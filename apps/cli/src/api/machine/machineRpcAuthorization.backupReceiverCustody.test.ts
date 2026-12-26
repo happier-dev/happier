@@ -1,4 +1,5 @@
-import { expect, it, vi } from 'vitest';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -19,6 +20,9 @@ import { encodeStoredCredentials } from '@/persistence';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent, type MachineRpcAdmissionBoundary } from './machineRpcAuthorization';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 it('opens the sealed requester custody for a Backup receiver Setup child only on the receiver its review named', async () => {
   const homeId = 'home';
@@ -50,7 +54,7 @@ it('opens the sealed requester custody for a Backup receiver Setup child only on
     purpose: { kind: 'machine_rpc', method: RPC_METHODS.MACHINE_SETUP_PLAN, params: request, reviewedChild,
       recipient: { machineId: admission.machineId, installationId: admission.installationId } },
     credentials: encodeStoredCredentials({ token: 'requester-account', credentialProvenance: 'stored_session', encryption: null }),
-    installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes });
+    ...installationRecipientFixture(receiver), randomBytes: tweetnacl.randomBytes });
   const requestId = '0123456789abcdef0123456789abcdef';
   const method = `${admission.machineId}:${RPC_METHODS.MACHINE_SETUP_PLAN}`;
   const packet = (params: unknown, proof = reviewedChild) => ({ method, requestId, params: projectNativeJsonValueForTransport(params),

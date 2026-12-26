@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { resolveDeploymentEnvironmentAdmissionInTx } from './deploymentAdmission';
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
@@ -193,6 +194,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 metadata: 'meta',
                 installationId,
                 installationPublicKey: privacyKit.encodeBase64(keyPair.publicKey),
+                installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
                 active: true,
                 lastActiveAt: new Date(),
             },
@@ -291,7 +293,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             const viewerAdmission = await mint(viewer, viewerToken, controller.id);
             expect(viewerAdmission.statusCode, viewerAdmission.statusCode === 200 ? undefined : viewerAdmission.body).toBe(200);
             expect(ExternalActionExecutionAuthorizationV1Schema.parse(viewerAdmission.json())).toMatchObject({
-                deploymentReadCarrierInstallationPublicKey: expect.any(String),
+                installationRecipient: { installationPublicKey: expect.any(String), installationXWingPublicKey: expect.any(String) },
                 binding: {
                     accountId: viewer.id, custodianAccountId: owner.id, machineId: controller.id,
                     installationId: controller.installationId,

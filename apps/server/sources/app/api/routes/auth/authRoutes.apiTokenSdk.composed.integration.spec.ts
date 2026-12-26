@@ -1,8 +1,9 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { Server as SocketServer } from 'socket.io';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import {
     normalizeActionsSettingsV1,
@@ -105,6 +106,9 @@ describe('protected SDK invocation over HTTP', () => {
         });
 
         // CLI configuration must initialize after the isolated Home has its actual TCP origin.
+        const installationStore = await importTestModule<typeof import('../../../../../../cli/src/daemon/identity/store')>('../../../../../../cli/src/daemon/identity/store');
+        const { readMachineSecretGrantTestSeedForIdentity } = await importTestModule<typeof import('../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit')>('../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit');
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const { createCliActionExecutorHarness } = await importTestModule<{
             createCliActionExecutorHarness: (options: unknown) => Readonly<{ executor: unknown }>;
         }>('../../../../../../cli/src/session/actions/createCliActionExecutorHarness');
@@ -217,7 +221,7 @@ describe('protected SDK invocation over HTTP', () => {
             accountId: account.id,
             metadata: 'encrypted-test-metadata',
             installationId,
-            installationPublicKey: new Uint8Array(installationIdentity.publicKey),
+            installationPublicKey: new Uint8Array(installationIdentity.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationIdentity.publicKey),
             operationProtocolCapabilities: {
                 externalActionExecutionAuthorization: { protocolVersions: [1] },
             },

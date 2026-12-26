@@ -1,4 +1,5 @@
-import { expect, it, onTestFinished } from 'vitest';
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
@@ -26,6 +27,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/scm-github/src/manifest';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 it('delivers signed GitHub Direct material to a finite Project Setup process and refuses withdrawn access', async () => {
   const server = '../../../../server/sources/';
@@ -73,7 +78,7 @@ it('delivers signed GitHub Direct material to a finite Project Setup process and
   if (!installation) throw new Error('Fixture Machine installation is missing');
   const { installationId, publicKey, privateKey } = installation.identity;
   await db.machine.update({ where: { id: selected.machine.id }, data: {
-    accountId: selected.custodian.id, installationId, installationPublicKey: Buffer.from(publicKey, 'base64url'), operationProtocolCapabilitiesRevision: 1,
+    accountId: selected.custodian.id, installationId, installationPublicKey: Buffer.from(publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(publicKey, 'base64url')), operationProtocolCapabilitiesRevision: 1,
     operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
   } });
   await db.machineGrant.create({ data: { principalKind: 'account', machineId: selected.machine.id, accountId: selected.recipient.id,

@@ -1,3 +1,4 @@
+import { readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readFile, stat, writeFile } from 'node:fs/promises';
@@ -145,7 +146,7 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                     const authorization = parsedAuthorization.data;
                     const executionAuthorization = 'authentication' in authorization.binding ? sealExternalActionRequesterAccountContextV1({ authorization,
                         credentials: { token, encryption: null }, purpose: { kind: 'external_action' },
-                        installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes,
+                        ...(await readAuthorizationRecipientV1(authorization))!, randomBytes,
                         invocation: { caller: { kind: 'host' }, surface: 'ui', authority } }) : authorization;
                     const response = await fetch(`${home.baseUrl}/v1/actions/${actionId}`, { method: 'POST', headers,
                         body: JSON.stringify({ v: 1, machineId, envelope, executionAuthorization }) });

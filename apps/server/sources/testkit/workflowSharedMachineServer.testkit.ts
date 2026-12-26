@@ -1,3 +1,4 @@
+import { installationXWingSeedFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol';
 import { auth } from '@/app/auth/auth';
@@ -6,7 +7,6 @@ import { inTx } from '@/storage/inTx';
 import { setMachineAccessGrantInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { makeShareEligibleForTest } from './shareEligibility.testkit';
 import { createEnrolledE2eeFixtureAccount } from './accountEncryption';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { materializeWorkflowAcceptedSnapshotFixture } from './workflowAcceptedSnapshot';
@@ -19,17 +19,13 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ encrypt
     try {
         const encryptedGuest = input.encryptedGuest ? await createEnrolledE2eeFixtureAccount() : null;
         const guest = encryptedGuest ?? await db.account.create({ data: { encryptionMode: 'plain' } });
-        // What an updated computer registers: it keeps a guest's work apart, and has the key an encrypted guest's start is sealed to.
+        // What an updated computer registers: it keeps a guest's work apart.
         const installationXWingSeeds = new Map<string, Uint8Array>();
         for (const machine of server.machines) {
             await db.machine.update({ where: { id: machine.id }, data: { operationProtocolCapabilitiesRevision: { increment: 1 },
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                     requesterExecutionIsolation: { protocolVersions: [1] } } } });
-            if (!encryptedGuest) continue;
-            const seed = crypto.getRandomValues(new Uint8Array(32));
-            const { publicKey } = await createXWingDraft11Recipient(seed);
-            installationXWingSeeds.set(machine.id, seed);
-            await db.machine.update({ where: { id: machine.id }, data: { installationXWingPublicKey: Uint8Array.from(publicKey) } });
+            installationXWingSeeds.set(machine.id, installationXWingSeedFixture(machine.keys.publicKey));
         }
         const foreign = await server.createForeignAccount();
         await makeShareEligibleForTest(server.accountId, guest.id);

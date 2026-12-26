@@ -1,14 +1,20 @@
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { isInstallationXWingCodecRootV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, isRequesterKeyPacketV1,
-  type InstallationXWingOpenerV1, type ManagedControllerOpenedActionCodec } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
+  type InstallationRecipientV1, type InstallationXWingOpenerV1, type ManagedControllerOpenedActionCodec } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 
 const ED25519_PUBLIC_KEY_BYTES = 32;
 
-async function withInstallationXWing<T>(installation: Readonly<{ installationId: string; installationPrivateKey: Uint8Array }>,
+type InstalledKeys = Readonly<{ installationId: string; installationPrivateKey: Uint8Array }>;
+
+/** The one place this computer opens what was sealed to it, with the X-Wing key it holds. */
+export async function withInstallationXWing<T>(installation: InstalledKeys,
   open: (installationXWing: InstallationXWingOpenerV1) => T): Promise<T> {
   const seed = await readOrCreateInstallationXWingSeed({ installationId: installation.installationId,
     publicKey: encodeBase64(installation.installationPrivateKey.slice(-ED25519_PUBLIC_KEY_BYTES), 'base64url') });
@@ -20,24 +26,27 @@ async function withInstallationXWing<T>(installation: Readonly<{ installationId:
   } finally { seed.fill(0); }
 }
 
-/** Opens a controller packet on the installation it names. A Session start needs this installation's X-Wing key. */
+/** This computer as the recipient of its own box. It reads both keys itself, so nobody has to name them. */
+export async function readOwnInstallationRecipient(
+  installation: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>): Promise<InstallationRecipientV1> {
+  return await loadInstallationKeysV1({ installationPublicKey: installation.publicKey,
+    installationXWingPublicKey: await readInstallationXWingPublicKey(installation) });
+}
+
+/** Opens a controller packet on the installation it names. */
 export async function openInstalledControllerCodec(
   input: Omit<Parameters<typeof openManagedControllerActionCodecV1>[0], 'authorization' | 'installationXWing' | 'includeInvocation'>
-    & Readonly<{ authorization: ExternalActionExecutionAuthorizationV1 }>,
+    & InstalledKeys & Readonly<{ authorization: ExternalActionExecutionAuthorizationV1 }>,
 ): Promise<ManagedControllerOpenedActionCodec | null> {
-  if (!isInstallationXWingCodecRootV1(input.authorization.binding)) return openManagedControllerActionCodecV1({ ...input, includeInvocation: true });
   return await withInstallationXWing(input, installationXWing =>
     openManagedControllerActionCodecV1({ ...input, includeInvocation: true, installationXWing }));
 }
 
-/** Opens a requester's sign-in packet on the installation it names. A packet that also holds a key or lent accounts needs this installation's X-Wing key. */
+/** Opens a requester's sign-in packet on the installation it names. */
 export async function openInstalledRequesterAccountContext(
   input: Omit<Parameters<typeof openExternalActionRequesterAccountContextV1>[0], 'authorization' | 'installationXWing' | 'includeInvocation'>
-    & Readonly<{ authorization: ExternalActionExecutionAuthorizationV1 }>,
+    & InstalledKeys & Readonly<{ authorization: ExternalActionExecutionAuthorizationV1 }>,
 ) {
-  if (!isRequesterKeyPacketV1(input.authorization.binding, input.purpose.kind)) {
-    return openExternalActionRequesterAccountContextV1({ ...input, includeInvocation: true });
-  }
   return await withInstallationXWing(input, installationXWing =>
     openExternalActionRequesterAccountContextV1({ ...input, includeInvocation: true, installationXWing }));
 }

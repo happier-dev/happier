@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -229,7 +230,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       const exact = await homeRead(...args);
       const { machine } = z.object({ machine: z.record(z.string(), z.unknown()) }).parse(exact.data);
       return { ...exact, data: { machine: { ...machine,
-        installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64') } } };
+        ...machineRowKeysFixture(h.f.installation, h.f.installation.installationId) } } };
     }
     if (path === '/v2/account/settings' && accountPolicy && (!reviewStartScenario
       || args[1]?.headers?.Authorization === `Bearer ${h.f.bootstrap.credentials.token}`)) return { status: 200, data: {

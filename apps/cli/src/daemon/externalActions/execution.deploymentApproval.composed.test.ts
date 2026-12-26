@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import * as syncClient from '@happier-dev/sync-client';
 import { z } from 'zod/mini';
@@ -113,7 +114,7 @@ it.each(['missing candidate', 'admitted receipt'] as const)('replays private nat
         data: { ok: true, deployment: receipt.deployment } };
       if (path === '/v1/machines/runtime') return { status: 200, data: { machine: { id: 'runtime', kind: 'persistent', active: true,
         revokedAt: null, replacedByMachineId: null, storageMode: 'plain', installationId: 'runtime-installation',
-        installationPublicKey: Buffer.from(h.installation.publicKey, 'base64url').toString('base64'),
+        ...machineRowKeysFixture(h.installation, 'runtime-installation'),
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId: 'account', displayName: 'Account' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
       if (path === '/v1/artifacts/artifact-candidate') {

@@ -1,8 +1,9 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
@@ -32,6 +33,10 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAgentIsolationEffectsBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const database = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null,
   homeServerIdentityId: null as string | null }));
@@ -242,6 +247,7 @@ describe('installed own Machine isolation status admission', () => {
       const response = await getHome(url, options);
       if (String(url).endsWith(`/v1/machines/${f.machineId}`)) Object.assign(response.data.machine, {
         kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+        ...installationKeysAnswerFixture(f.installation, f.installation.installationId),
         installationPublicKey: Buffer.from(f.installation.publicKey, 'base64url').toString('base64'),
       });
       return response;
@@ -255,12 +261,13 @@ describe('installed own Machine isolation status admission', () => {
       if (path.endsWith('/execution-authorization')) {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         const envelope = ExternalActionRequestEnvelopeSchema.parse(request.envelope);
-        return { status: 200, data: await auth.mintExternalActionExecutionAuthorization(
+        return { status: 200, data: { installationRecipient: installationRecipientAnswerFixture(f.installation, f.installation.installationId),
+          ...await auth.mintExternalActionExecutionAuthorization(
           ExternalActionExecutionAuthorizationBindingV1Schema.parse({ serverIdentityId: f.homeServerIdentityId, accountId: 'requester', custodianAccountId: 'requester',
             authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', machineId: f.machineId,
             installationId: f.installation.installationId, actionId, requestId: envelope.requestId, target: envelope.target,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }),
-          { input: envelope.v === 1 ? envelope.input : undefined }) };
+          { input: envelope.v === 1 ? envelope.input : undefined }) } };
       }
       if (path.endsWith(`/actions/${actionId}`)) {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);

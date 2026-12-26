@@ -1,10 +1,11 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { normalizeActionsSettingsV1, setActionApprovalOverride, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
@@ -38,6 +39,10 @@ import { openSessionMessageContent } from '@/session/transport/encryption/sessio
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { executeExternalAction } from './executeExternalAction';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The private OS listener, Home HTTP and the Machine RPC socket are the boundaries. Agent dispatch, the
@@ -185,6 +190,7 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
     MachinePublishedRowV1Schema.parse({ id, kind: 'persistent', managedMachineRef: null, metadata: null, metadataVersion: 0,
       daemonState: null, daemonStateVersion: 0, active: true, revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
       dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: installation.installationId,
+      ...installationKeysAnswerFixture({ publicKey: Buffer.from(installation.publicKey, 'base64') }),
       installationPublicKey: Buffer.from(installation.publicKey, 'base64').toString('base64'),
       access: { custodian: { accountId: custodian, displayName: 'Custodian' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
   const machineRows: Readonly<Record<string, ReturnType<typeof machineRow>>> = {
@@ -253,7 +259,7 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
       // Home mints the child for the signed request it receives and binds the plugin caller that request names.
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);
       const invocation = request.envelope.pluginInvocation;
-      return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'child-root', binding: {
+      return { status: 200, data: JSON.parse(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'child-root', installationRecipient: installationRecipientAnswerFixture(machineId === 'machine' ? h.f.installation : receiver, installationId), binding: {
         accountId: 'requester', custodianAccountId: machineId === 'machine' ? 'requester' : 'other-person', serverIdentityId: homeId,
         authentication: { kind: 'terminal', tokenEpoch: 0 }, accountEncryptionMode: 'plain', machineId: request.machineId, installationId,
         admittedMachineRole: 'manage', actionId: decodeURIComponent(minted[1]!), requestId: request.envelope.requestId,
@@ -261,7 +267,7 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource,
         ...(invocation?.kind === 'clientPluginAction' ? { sessionPluginChild: invocation.clientActionBinding } : {}),
-      } }) };
+      } }))) };
     }
     if (path !== '/v1/actions/action.invoke') return await homeWrite(...args);
     // Home's relay hands the unchanged signed child to the installed daemon it names, and a closed request ends it there.

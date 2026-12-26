@@ -1,4 +1,6 @@
 import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import '../../../ui/sources/dev/vitestSetup';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -81,7 +83,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import * as fsPromises from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 import { ed25519 } from '@noble/curves/ed25519';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
@@ -168,6 +170,10 @@ import { serveSessionActionHome } from '../../../ui/sources/dev/testkit/harness/
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createLegacyAccountEncryptionCurrentnessFixture } from '../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineReadBatchResponseFixture } from '../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { createDefaultActionExecutor } from '../../../ui/sources/sync/ops/actions/defaultActionExecutor';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Terminal reads and controlling-TTY availability are genuine user/OS boundaries;
 // the consent owner and its default-no answer parsing stay real.
@@ -218,7 +224,7 @@ it.each([
       const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
       expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-        serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey }))
+        serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) }))
         .toMatchObject({ token: tokenOnAliceMachine });
       expect(terminal.prompts).toHaveLength(0);
     } finally { output.restore(); }
@@ -331,11 +337,11 @@ it.each(['plain', 'e2ee'] as const)(
       expect(received.envelope.v).toBe(mode === 'e2ee' ? 2 : 1);
       const requester = openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-        serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, includeInvocation: true });
+        serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey), includeInvocation: true });
       expect(requester).toBeNull();
       const codec = openManagedControllerActionCodecV1({ authorization: received.executionAuthorization,
         machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId,
-        installationPrivateKey: target.privateKey, includeInvocation: true });
+        installationXWing: installationXWingFixture(target.privateKey), includeInvocation: true });
       expect(codec).toMatchObject({ invocation: { surface: 'cli' } });
       expect(codec).not.toHaveProperty('credentials');
       if (received.envelope.v === 2 && codec) {
@@ -396,7 +402,7 @@ it('seals requester credentials for shared service logs with no consent step', a
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, includeInvocation: true }))
+      serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey), includeInvocation: true }))
       .toMatchObject({ credentials: { token: tokenOnAliceMachine }, invocation: { surface } });
     expect(events).toContain('dispatch');
   });
@@ -404,12 +410,14 @@ it('seals requester credentials for shared service logs with no consent step', a
 async function createSignedFixtureInstallation() {
   const { randomBytes } = await import('node:crypto');
   const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+  const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
   const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
   const { census: { signedXWingRecipient, recipientEd25519Pk } } = await enrollPresetRecipient(homeIdentityId, 'alice', 72, randomBytes);
   if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Expected the enrolled custodian');
   const recipient = await createXWingDraft11Recipient(randomBytes(32));
   const installationId = 'alice-installation';
-  const installationPublicKey = encodeBase64(ed25519.getPublicKey(new Uint8Array(32).fill(19)), 'base64url');
+  const publicKey = ed25519.getPublicKey(new Uint8Array(32).fill(19));
+  const installationPublicKey = encodeBase64(publicKey, 'base64url');
   const installationXWingPublicKey = encodeBase64(recipient.publicKey, 'base64url');
   const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: new Uint8Array(32).fill(72),
     accountMlDsa65Pk: signedXWingRecipient.binding.mlDsa65Pk, randomBytes,
@@ -418,6 +426,8 @@ async function createSignedFixtureInstallation() {
   if (!installationBinding) throw new Error('Expected the direct installation binding');
   return { opener: { recipient, kem: await loadXWingDraft11() },
     installation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
+      installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId, installationXWingPublicKey },
+        new Uint8Array([...new Uint8Array(32).fill(19), ...publicKey])),
       custodianRecipient: { recipientEd25519Pk, signedXWingRecipient } } };
 }
 
@@ -470,7 +480,7 @@ it.each([
   const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
   const opened = await openManagedControllerActionCodecV1({ authorization: received.executionAuthorization!, includeInvocation: true,
     installationXWing: receiver.opener, machineId: 'alice-machine', installationId: 'alice-installation',
-    serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey });
+    serverIdentityId: homeIdentityId });
   // The other computer cannot read the requester's Settings, so it must receive their decision.
   expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId: REVIEW_START_ACTION_ID_V1,
     requestId: 'request-1', approvalRequired: expect.any(Boolean) });
@@ -550,7 +560,7 @@ it.each([
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     const opened = await openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization, includeInvocation: true,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, installationXWing: receiver.opener });
+      serverIdentityId: homeIdentityId, installationXWing: receiver.opener });
     // The one Discussion's key goes along, and still no Account key.
     expect(opened?.reviewRunKey).toEqual({ discussionId: 'discussion-1', reviewDataKey: encodeBase64(resource.dataKey),
       dataEncryptionKey: resource.dataEncryptionKey });
@@ -609,7 +619,7 @@ it('tells the receiving computer that an agent Session’s Review was decided at
   if (!('authorization' in prepared)) throw new Error(JSON.stringify(prepared));
   const opened = await openManagedControllerActionCodecV1({ authorization: prepared.authorization, includeInvocation: true,
     installationXWing: receiver.opener, machineId: 'alice-machine', installationId: 'alice-installation',
-    serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey });
+    serverIdentityId: homeIdentityId });
   expect(opened?.invocation).toMatchObject({ surface: 'agent', caller,
     requesterPolicy: { actionId: REVIEW_START_ACTION_ID_V1, requestId: 'request-1', approvalRequired: false } });
 });
@@ -629,7 +639,7 @@ it('uses the foreign installation transport after the requester Account switches
   const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
   const opened = openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization, includeInvocation: true,
     purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-    installationPrivateKey: target.privateKey, serverIdentityId: homeIdentityId });
+    installationXWing: installationXWingFixture(target.privateKey), serverIdentityId: homeIdentityId });
   expect(opened).not.toBeNull();
   expect(Object.keys(opened?.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
   expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId: 'agents.models.list',
@@ -841,7 +851,7 @@ it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'app-binding', 'cl
         const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
         const opener = { authorization: delivered.executionAuthorization, includeInvocation: true,
           purpose: { kind: 'external_action' as const }, machineId: machineTarget.machineId, installationId,
-          installationPrivateKey: target.privateKey, serverIdentityId: homeIdentityId };
+          installationXWing: installationXWingFixture(target.privateKey), serverIdentityId: homeIdentityId };
         const opened = openExternalActionRequesterAccountContextV1(opener);
         expect(opened?.invocation?.selectedProviderConnection).toMatchObject({ machineId: machineTarget.machineId,
           revision: 1, catalog: {
@@ -994,7 +1004,7 @@ it.each([
   expect(dispatched).toEqual({ ok: true, result });
   const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
   const recipient = { authorization: delivered.executionAuthorization, machineId: 'alice-machine',
-    installationId: 'alice-installation', installationPrivateKey: target.privateKey, serverIdentityId: homeIdentityId };
+    installationId: 'alice-installation', installationXWing: installationXWingFixture(target.privateKey), serverIdentityId: homeIdentityId };
   const accountContext = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true,
     purpose: { kind: 'external_action' } });
   if (unread) {
@@ -1016,7 +1026,7 @@ it.each([
   expect(openExternalActionRequestV2({ envelope: delivered.envelope, binding: projectExternalActionEncryptionBindingV2(delivered.executionAuthorization.binding),
     material: accountMaterial, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toBeNull();
   const otherInstallation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(98));
-  expect(openManagedControllerActionCodecV1({ ...recipient, installationPrivateKey: otherInstallation.secretKey })).toBeNull();
+  expect(openManagedControllerActionCodecV1({ ...recipient, installationXWing: installationXWingFixture(otherInstallation.secretKey) })).toBeNull();
   const policy = opened?.invocation?.requesterPolicy;
   expect(policy).toMatchObject({ actionId, requestId: 'request-1', providerDescribe: { connectionId: 'pc_saved',
     rows: [{ connection: { id: 'pc_saved', displayName: 'Requester connection' } }] } });
@@ -1113,7 +1123,7 @@ it.each([...requesterProviderActions.flatMap(action => (['before enabling', 'ena
   const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
   const opened = openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization, includeInvocation: true,
     purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-    installationPrivateKey: target.privateKey, serverIdentityId: homeIdentityId });
+    installationXWing: installationXWingFixture(target.privateKey), serverIdentityId: homeIdentityId });
   // What reaches the friend's computer opens neither the guest's Settings nor another key.
   expect(Object.keys(opened?.credentials ?? {}).sort()).toEqual(mode === 'e2ee' ? ['accountXWingPublicKey', 'token'] : ['token']);
   const selected = opened?.invocation?.selectedProviderConnection;
@@ -1315,7 +1325,7 @@ it('reopens a switched foreign Deploy approval and signed native child on the or
     } });
     const credentials = await encodeRequesterCredentials({ token: token(), encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } });
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization, credentials, randomBytes,
-      installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), purpose: { kind: 'external_action' },
+      ...await readOwnInstallationRecipient(installation), purpose: { kind: 'external_action' },
       transportMaterial: transport.material });
     const { requesterAccountContext: _transient, ...root } = sealed;
     const approvalOrigin = buildApprovalExecutionOriginV1({ actionId, input: actionInput, admittedInput: actionInput, targetSessionId: null,
@@ -1730,7 +1740,7 @@ it.each([{ refused: false, shared: false }, { refused: true, shared: false }, { 
     expect(received.executionAuthorization?.binding.actionId).toBe(REVIEW_NEW_ROUND_ACTION_ID_V1);
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, includeInvocation: true }))
+      serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey), includeInvocation: true }))
       .toMatchObject({ credentials: { token: shared ? tokenOnAliceMachine : credentials.token }, invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
     expect(genericRpc).not.toHaveBeenCalled();
   } finally { genericRpc.mockRestore(); }
@@ -1854,7 +1864,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   machineAccessClass?: 'full' | 'restricted' | null;
   encryptedBirth?: Readonly<{
     beforeActionSelection?: readonly { automationId: string; triggerId: string; triggerRevision: number }[];
-    installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
+    installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
     requesterFingerprint: string;
     observeBirth: (birth: RestrictedSessionBirthV1, invocation: ExternalActionRequesterInvocationV1 | undefined) => void;
     /** The Session starts with this Role. */
@@ -1866,9 +1876,9 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   }>;
   omitMachineAccessClass?: boolean;
   /** Home signs an encrypted Review for this other person's Machine. */
-  reviewInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
+  reviewInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** Home marks an encrypted background Run for this other person's Machine. */
-  backgroundRunInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
+  backgroundRunInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** The accepted start then failed on the receiving Machine. */
   operationRefused?: boolean;
   teamPick?: Readonly<{ bindings: SessionTeamCredentialBindingIntentListV1; response: 'refused' | 'lost' }>;
@@ -2018,8 +2028,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       installationPublicKey: encodeBase64(controllerPublicKey),
       access: { ...machine.access, custodian: { accountId: options.controllerCustodianAccountId ?? 'alice', displayName: 'Alice' } } };
     if (options.ownComputerSeals) {
-      const xWing = new Uint8Array(1216).fill(22);
       for (const [row, installedKey] of [[machine, publicKey], [controller, controllerPublicKey]] as const) {
+        const xWing = installationXWingPublicKeyFixture(installedKey);
         const seal = options.ownComputerSeals[row.id as 'alice-machine' | 'alice-controller'];
         Object.assign(row, { installationXWingPublicKey: encodeBase64(xWing, 'base64url'),
           ...(seal ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
@@ -2170,7 +2180,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         target: { kind: 'machine' as const, machineId: machine.id } };
       if (request.url.endsWith('/execution-authorization')) {
         events.push('requester-operation-authorized');
-        return respond({ v: 1, token: 'requester-operation-read', requesterOperationReadInstallationPublicKey: encodeBase64(publicKey, 'base64url'),
+        return respond({ v: 1, token: 'requester-operation-read', installationRecipient: installationRecipientAnswerFixture({ publicKey }, machine.installationId),
           binding: { ...readBinding, accountEncryptionMode: mode, custodianAccountId: options.custodianAccountId ?? 'alice',
             machineId: machine.id, installationId: machine.installationId, requesterOperationRead: true,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(read.envelope),
@@ -2179,7 +2189,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       events.push('requester-operation-read');
       const codec = read.executionAuthorization && openManagedControllerActionCodecV1({ authorization: read.executionAuthorization,
         machineId: machine.id, installationId: machine.installationId, serverIdentityId: homeIdentityId,
-        installationPrivateKey: new Uint8Array([...seed, ...publicKey]) });
+        installationXWing: installationXWingFixture(new Uint8Array([...seed, ...publicKey])) });
       if (!codec || read.envelope.v !== 2) throw new Error('Expected the sealed requester operation read');
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         envelope: read.envelope, binding: readBinding, material: codec })?.input)
@@ -2351,15 +2361,17 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
           origin: { kind: 'finite-command', actionRequestId: 'request-1' }, reason: 'admitted-work' }),
         ...(controller.access.custodian.accountId !== 'bob' && controller.access.custodian.accountId !== machine.access.custodian.accountId
           ? { requesterCredentialDisclosure: controller.access.custodian } : {}),
-        installationPublicKey: encodeBase64(controllerPublicKey, 'base64url'),
+        ...installationKeysAnswerFixture({ publicKey: controllerPublicKey, secretKey: new Uint8Array([...controllerSeed, ...controllerPublicKey]) }, controller.installationId),
       };
-      if (options.restrictedSessionBirth) authorization.sessionSpawnInstallation = options.encryptedBirth?.installation ?? {
+      authorization.installationRecipient = installationRecipientAnswerFixture(
+        { publicKey, secretKey: new Uint8Array([...seed, ...publicKey]) }, machine.installationId);
+      if (options.restrictedSessionBirth) authorization.installationRecipient = options.encryptedBirth?.installation ?? {
         installationId: machine.installationId, installationPublicKey: encodeBase64(publicKey, 'base64url'),
         installationXWingPublicKey: options.restrictedProfile?.installationXWingPublicKey
           ?? encodeBase64(new Uint8Array(1216).fill(22), 'base64url'),
       };
       const markedInstallation = options.reviewInstallation ?? options.backgroundRunInstallation;
-      if (markedInstallation) authorization.sessionSpawnInstallation = markedInstallation;
+      if (markedInstallation) authorization.installationRecipient = markedInstallation;
       if (options.mutateRoot) authorization.binding.requestId = 'different-request';
       if (options.deliverInstallationAction) deliveredRoot = authorization;
       return respond(authorization);
@@ -2377,11 +2389,11 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       const authorization = dispatched.executionAuthorization!;
       const codec = openManagedControllerActionCodecV1({ authorization, machineId: machine.id,
         installationId: machine.installationId, serverIdentityId: homeIdentityId,
-        installationPrivateKey: new Uint8Array([...seed, ...publicKey]) });
+        installationXWing: installationXWingFixture(new Uint8Array([...seed, ...publicKey])) });
       expect(codec).not.toBeNull();
       expect(openExternalActionRequesterAccountContextV1({ authorization, machineId: machine.id,
         installationId: machine.installationId, serverIdentityId: homeIdentityId, purpose: { kind: 'external_action' },
-        installationPrivateKey: new Uint8Array([...seed, ...publicKey]) })).toBeNull();
+        installationXWing: installationXWingFixture(new Uint8Array([...seed, ...publicKey])) })).toBeNull();
       const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
         actionId, requestId: 'request-1', target: { kind: 'machine' as const, machineId: machine.id } };
       const expected = { homeId: homeIdentityId, managedId: 'retained-machine' };
@@ -2400,10 +2412,11 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the encrypted Restricted invocation');
       const request = { authorization: executionAuthorization, machineId: machine.id, installationId: machine.installationId,
-        serverIdentityId: homeIdentityId, installationPrivateKey: new Uint8Array([...seed, ...publicKey]) };
+        serverIdentityId: homeIdentityId, installationXWing: options.encryptedBirth.installationXWing };
       expect(openExternalActionRequesterAccountContextV1({ ...request, purpose: { kind: 'external_action' } })).toBeNull();
-      expect(openManagedControllerActionCodecV1(request)).toBeNull();
-      const opened = openManagedControllerActionCodecV1({ ...request, includeInvocation: true, installationXWing: options.encryptedBirth.installationXWing });
+      expect(openManagedControllerActionCodecV1({ ...request, includeInvocation: true,
+        installationXWing: installationXWingFixture(new Uint8Array([...seed, ...publicKey])) })).toBeNull();
+      const opened = openManagedControllerActionCodecV1({ ...request, includeInvocation: true });
       if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-owned Session birth');
       // Only a start the Home signed as Full on both sides brings a sign-in, in the box that holds the Session's key.
       const { credentials, ...birth } = opened.restrictedSessionBirth;
@@ -2479,7 +2492,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         authentication: { kind: options.authenticationKind ?? 'account', tokenEpoch: 7 },
         actionId, requestId: envelope.requestId, target: { kind: 'machine' as const, machineId: machine.id } };
       const recipient = { authorization: executionAuthorization, machineId: machine.id,
-        installationId: machine.installationId, serverIdentityId: homeIdentityId, installationPrivateKey: new Uint8Array([...seed, ...publicKey]) };
+        installationId: machine.installationId, serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(new Uint8Array([...seed, ...publicKey])) };
       const material = openManagedControllerActionCodecV1(recipient) ?? openExternalActionInvocationTransportKeyV1(recipient);
       const decoded = material && openExternalActionRequestV2({ envelope, binding, material,
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
@@ -2493,14 +2506,14 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     }
     const codec = openManagedControllerActionCodecV1({ authorization: dispatched.data.executionAuthorization,
       machineId: machine.id, installationId: machine.installationId, serverIdentityId: homeIdentityId,
-      installationPrivateKey: new Uint8Array([...seed, ...publicKey]) });
+      installationXWing: installationXWingFixture(new Uint8Array([...seed, ...publicKey])) });
     if (dispatched.data.envelope.v === 2) return respond(prepareExternalActionResponseV2({ request: dispatched.data.envelope,
       binding: { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: options.authenticationKind ?? 'account', tokenEpoch: 7 },
         actionId, requestId: dispatched.data.envelope.requestId, target: { kind: 'machine', machineId: 'alice-machine' } },
       // Another person's Machine receives a one-use key; only the requester's own Machine uses their Account key.
       material: codec ?? openExternalActionInvocationTransportKeyV1({ authorization: dispatched.data.executionAuthorization,
         machineId: machine.id, installationId: machine.installationId, serverIdentityId: homeIdentityId,
-        installationPrivateKey: new Uint8Array([...seed, ...publicKey]) })
+        installationXWing: installationXWingFixture(new Uint8Array([...seed, ...publicKey])) })
         ?? { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(23)) },
       executedMachineId: 'alice-machine', randomBytes: length => new Uint8Array(length).fill(6),
       execution }).response);
@@ -2673,7 +2686,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(delivered.envelope).toMatchObject({ target: { kind: 'machine', machineId: 'alice-machine' }, input });
     expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
-      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+      installationXWing: installationXWingFixture(target.privateKey), purpose: { kind: 'external_action' }, machineId: 'alice-machine',
       installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true }))
       .toMatchObject({ invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
   });
@@ -2704,7 +2717,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       input: { sessionId, stopIntent: 'lifecycle_control' } });
     expect(delivered.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'alice' });
     expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
-      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+      installationXWing: installationXWingFixture(target.privateKey), purpose: { kind: 'external_action' }, machineId: 'alice-machine',
       installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true }))
       .toMatchObject({ invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
   });
@@ -2884,7 +2897,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
           const opened = openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
             machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId,
-            purpose: { kind: 'external_action' }, installationPrivateKey: target.privateKey, includeInvocation: true });
+            purpose: { kind: 'external_action' }, installationXWing: installationXWingFixture(target.privateKey), includeInvocation: true });
           expect(opened?.invocation).toEqual(invocation);
           expect(opened?.credentials.token).toBe(tokenOnAliceMachine);
         } else {
@@ -2951,7 +2964,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(delivered.envelope).toMatchObject({ v: 2, managedAdmission: { actionId, input } });
     const receiver = { authorization: delivered.executionAuthorization, machineId: 'alice-machine',
-      installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey };
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) };
     expect(openManagedControllerActionCodecV1(receiver)).not.toBeNull();
     expect(openExternalActionRequesterAccountContextV1({ ...receiver, purpose: { kind: 'external_action' } })).toBeNull();
   });
@@ -3095,7 +3108,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(received.executionAuthorization?.binding).toMatchObject({ actionId, accountId: 'bob', custodianAccountId: 'bob',
       machineId: machineTarget.machineId, installationId: 'alice-installation' });
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
-      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: machineTarget.machineId,
+      installationXWing: installationXWingFixture(target.privateKey), purpose: { kind: 'external_action' }, machineId: machineTarget.machineId,
       installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true }))
       .toMatchObject({ invocation });
     expect(events).toEqual(['home-authorized', 'dispatch']);
@@ -3174,7 +3187,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(delivered.envelope.v === 1 && delivered.envelope.startingRole).toEqual(
       { changes: { status: 'unavailable' }, own: { status: 'ready', entries: [] }, leftOut: [] });
     expect(delivered.executionAuthorization?.requesterAccountContext).toBeUndefined();
-    expect(delivered.executionAuthorization?.sessionSpawnInstallation).toBeUndefined();
+    expect(delivered.executionAuthorization?.installationRecipient).toBeUndefined();
   });
 
   it.each([['their own Restricted computer', 'bob', true], ['a computer of the person who shared it', 'olivia', true],
@@ -3665,7 +3678,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toHaveProperty('executionAuthorization.requesterAccountContext');
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     const opened = openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization!,
-      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+      installationXWing: installationXWingFixture(target.privateKey), purpose: { kind: 'external_action' }, machineId: 'alice-machine',
       installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true });
     expect(opened).toMatchObject({ invocation });
     expect(events).toEqual(['home-authorized', 'dispatch']);
@@ -3683,7 +3696,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toHaveProperty('executionAuthorization.requesterAccountContext');
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization!,
-      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+      installationXWing: installationXWingFixture(target.privateKey), purpose: { kind: 'external_action' }, machineId: 'alice-machine',
       installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true })).toMatchObject({ invocation });
     expect(result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
     expect(events).toEqual(['home-authorized', 'dispatch']);
@@ -3916,7 +3929,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           .toBe(computeExternalActionRequestEnvelopeDigestV1(received.envelope));
         expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
           purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-          serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, includeInvocation: true }))
+          serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey), includeInvocation: true }))
           .toMatchObject({ invocation: { surface: 'cli' } });
         expect(received.envelope.v).toBe(mode === 'plain' ? 1 : 2);
         expect(events).toEqual(['home-authorized', 'dispatch']);
@@ -4022,7 +4035,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         expect(received.executionAuthorization?.binding.accountEncryptionMode).toBe('plain');
         const opened = openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
           purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-          serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, includeInvocation: true });
+          serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey), includeInvocation: true });
         expect(opened?.credentials).toEqual({ token: credentials.token });
         expect(events).toEqual(['home-authorized', 'dispatch']);
         const retained = await readStoredCredentialsForServerId('home');
@@ -4228,7 +4241,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
         expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
           purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-          serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual({ token: tokenOnAliceMachine });
+          serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) })).toEqual({ token: tokenOnAliceMachine });
         expect(events).not.toContain('local-daemon');
       } finally { Object.assign(configuration, originalConfiguration); }
     });
@@ -4414,7 +4427,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(received.executionAuthorization?.requesterAccountContext?.installationId).toBe('alice-installation');
     const opening = { authorization: received.executionAuthorization, purpose: { kind: 'external_action' as const },
-      machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey };
+      machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) };
     expect(openExternalActionRequesterAccountContextV1(opening)).toEqual({ ...await encodeRequesterCredentials(credentials), token: tokenOnAliceMachine });
     expect(openExternalActionRequesterAccountContextV1({ ...opening, purpose: { kind: 'machine_rpc', method: 'other', params: {} } })).toBeNull();
     expect(JSON.stringify(received)).not.toContain(credentials.token);
@@ -4525,7 +4538,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(received.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', machineId: 'alice-machine', actionId });
     const opening = { authorization: received.executionAuthorization, machineId: 'alice-machine',
-      installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey };
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) };
     const codec = openManagedControllerActionCodecV1(opening);
     expect(codec).not.toBeNull();
     if (mode === 'e2ee') {
@@ -4552,7 +4565,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual({ token: tokenOnAliceMachine });
+      serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) })).toEqual({ token: tokenOnAliceMachine });
   });
 
   it.each([
@@ -4586,7 +4599,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       authentication: { kind: authenticationKind, tokenEpoch: 7 } });
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual(
+      serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) })).toEqual(
       mode === 'e2ee' ? { token: tokenOnAliceMachine, accountXWingPublicKey: expect.any(String) } : { token: tokenOnAliceMachine });
   });
 
@@ -4701,7 +4714,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(events, JSON.stringify(result)).toContain('dispatch');
     const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     const address = { authorization: executionAuthorization, purpose: { kind: 'external_action' as const }, includeInvocation: true as const,
-      machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey };
+      machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) };
     expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
     const opened = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: receiver.opener });
     expect(opened?.credentials.token).toBe(tokenOnAliceMachine);
@@ -4767,7 +4780,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(owners.readReceived());
     const opened = openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization, purpose: { kind: 'external_action' },
       includeInvocation: true, machineId: target.machineId, installationId: 'alice-installation', serverIdentityId: homeIdentityId,
-      installationPrivateKey: owners.privateKey });
+      installationXWing: installationXWingFixture(owners.privateKey) });
     // Only the folders on that computer, and nothing about setup steps: reading a list runs none. Another plugin gets neither.
     expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual(way === 'another plugin' ? undefined : { workspaceRefs: [here] });
   });
@@ -4854,7 +4867,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(received.executionAuthorization?.binding).toMatchObject({ authentication: { kind: 'terminal', tokenEpoch: 7 } });
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual({ token: tokenOnAliceMachine });
+      serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) })).toEqual({ token: tokenOnAliceMachine });
   });
 
   it('preserves terminal authentication in the genuine protected managed acquire to Session-start child cipher', async () => {
@@ -4899,7 +4912,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
               controller: { machineId: controller.machineId, installationId: 'controller-installation' }, includeEnrollmentInstallation: true });
             response.setHeader('Content-Type', 'application/json');
             response.end(JSON.stringify({ requestId: 'request-1', enrollmentInstallation: { machineId: guest.machineId,
-              installationId: 'guest-installation', installationPublicKey: encodeBase64(guestPublicKey, 'base64url') } }));
+              ...installationRecipientAnswerFixture({ publicKey: guestPublicKey }, 'guest-installation') } }));
             return;
           }
           const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -4916,7 +4929,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
               controller: { machineId: controller.machineId, installationId: 'controller-installation' },
               acquireRequestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } } };
           const childMaterial = openManagedCreationActionCodecV1({ authorization: childAuthorization, envelope: parsed.envelope,
-            machineId: guest.machineId, installationId: 'guest-installation', serverIdentityId: homeIdentityId, installationPrivateKey: guestPrivateKey });
+            machineId: guest.machineId, installationId: 'guest-installation', serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(guestPrivateKey) });
           if (!childMaterial) throw new Error('Exact guest child codec did not open');
           expect(childMaterial.machineKey).not.toEqual(material.machineKey);
           opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: parsed.envelope, binding, material: childMaterial })?.input;
@@ -4979,7 +4992,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       const controllerContext = openExternalActionRequesterAccountContextV1({ authorization,
         purpose: { kind: 'managed_finite_wake', target: authorization.managedFiniteWake.target },
         machineId: 'alice-controller', installationId: 'controller-installation', serverIdentityId: homeIdentityId,
-        installationPrivateKey: target.controllerPrivateKey });
+        installationXWing: installationXWingFixture(target.controllerPrivateKey) });
       expect(Object.keys(controllerContext ?? {}).filter(key => key !== 'accountXWingPublicKey')).toEqual(['token']);
     });
   });
@@ -5051,12 +5064,12 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(openExternalActionRequesterAccountContextV1({ authorization,
       purpose: { kind: 'managed_finite_wake', target: authorization.managedFiniteWake.target },
       machineId: 'alice-controller', installationId: 'controller-installation', serverIdentityId: homeIdentityId,
-      installationPrivateKey: target.controllerPrivateKey }))
+      installationXWing: installationXWingFixture(target.controllerPrivateKey) }))
       .toEqual({ token: createOtherComputerSignInToken('bob', 'alice-controller') });
     expect(authorization.requesterAccountContext === undefined).toBe(guestCustodian === 'bob');
     if (guestCustodian === 'alice') expect(openExternalActionRequesterAccountContextV1({ authorization,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual({ token: tokenOnAliceMachine });
+      serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) })).toEqual({ token: tokenOnAliceMachine });
     expect(events).toContain('home-authorized');
     expect(JSON.stringify(received)).not.toContain(credentials.token);
   });
@@ -5132,7 +5145,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(received.executionAuthorization?.binding).toMatchObject({ actionId, accountId: 'bob',
         custodianAccountId: 'alice', machineId: 'alice-machine' });
       const opening = { authorization: received.executionAuthorization, machineId: 'alice-machine',
-        installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey };
+        installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) };
       const codec = openManagedControllerActionCodecV1(opening);
       expect(codec).not.toBeNull();
       expect(openExternalActionRequesterAccountContextV1({ ...opening, purpose: { kind: 'external_action' } })).toBeNull();
@@ -5209,7 +5222,7 @@ it.each([
     expect(delivered.envelope).toMatchObject({ input });
     if (approved) {
       expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
-        installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+        installationXWing: installationXWingFixture(target.privateKey), purpose: { kind: 'external_action' }, machineId: 'alice-machine',
         installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true }))
         .toMatchObject({ invocation: { surface: 'cli', authority: 'present_user',
           presentUserConfirmation: { ...approval, accountId: 'bob', serverId: homeIdentityId,

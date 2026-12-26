@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFileSync } from 'node:child_process';
@@ -31,15 +32,7 @@ import { projectSourceRoutes } from '../projects/projectSourceRoutes';
 import { registerProjectAccountRowRoutes } from '../projects/registerProjectAccountRowRoutes';
 import { machinesRoutes } from '../machines/machinesRoutes';
 import Fastify, { type FastifyRequest } from 'fastify';
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
 import nacl from 'tweetnacl';
@@ -106,6 +99,8 @@ import { createDeploymentEnvironmentV1, createDeploymentReceiptDetailV1, createD
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 function importCli(specifier: string): Promise<unknown> {
   return import(specifier);
@@ -176,7 +171,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
         id: crypto.randomUUID(),
         accountId: account.id,
         installationId: crypto.randomUUID(),
-        installationPublicKey: new Uint8Array(installationKeys.publicKey),
+        installationPublicKey: new Uint8Array(installationKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeys.publicKey),
         active: true,
         metadata:
           mode === 'plain'

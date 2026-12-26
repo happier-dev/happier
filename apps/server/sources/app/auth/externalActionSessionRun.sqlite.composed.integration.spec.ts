@@ -1,7 +1,8 @@
+import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import type { Socket } from 'socket.io';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -33,6 +34,10 @@ import { createRequesterCurrentnessSocketHarness } from '../../../../cli/src/tes
 import { prepareAccountSettingsV2Content } from '../../../../cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { EXECUTION_RUN_KIND_BY_INTENT, ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { readLlmTaskPermissionModeV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
+import * as installationStore from '../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 /** These Actions open their Run through one nested `execution.run.start`. */
 const isNestedStart = (actionId: string) => ['scm.diffSummary.generate', 'review.start', 'subagents.delegate.start'].includes(actionId);
@@ -49,7 +54,7 @@ describe('signed Account Session Run RPC admission', () => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const keys = nacl.sign.keyPair();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+            installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'session-key' } });
@@ -81,7 +86,7 @@ describe('signed Account Session Run RPC admission', () => {
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
             credentials: { token: await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) },
             invocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
-            purpose: { kind: 'machine_rpc', method: methodSuffix, params }, installationPublicKey: new Uint8Array(keys.publicKey), randomBytes: nacl.randomBytes });
+            purpose: { kind: 'machine_rpc', method: methodSuffix, params }, ...installationRecipientFixture(keys), randomBytes: nacl.randomBytes });
         const effectActionId = !preflight && isNestedStart(actionId) ? 'execution.run.start' : actionId;
         const packet = (sessionId = preflight ? machine.id : session.id, signingKey = keys.secretKey) => {
             const method = `${sessionId}:${methodSuffix}`;
@@ -116,7 +121,7 @@ describe('signed Account Session Run RPC admission', () => {
         const f = await fixture(actionId);
         const publisherMachine = publisherOnOtherMachine
             ? await db.machine.create({ data: { id: randomUUID(), accountId: f.account.id,
-                installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey),
+                installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(nacl.sign.keyPair().publicKey),
                 metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } })
             : f.machine;
         if (publisherOnOtherMachine) await db.accessKey.create({ data: {

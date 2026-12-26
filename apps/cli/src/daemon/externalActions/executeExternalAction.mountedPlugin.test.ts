@@ -1,3 +1,4 @@
+import { installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
@@ -11,7 +12,7 @@ import { DatabaseInsightSourceContributionProtocolV1 as insightSource, DatabaseI
   DATABASE_INSIGHT_SOURCES_POINT_REF_V1 } from '@happier-dev/database-protocol/v1';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { readAuthoritativePluginSlotOccurrence } from '@/plugins/runtime/reload/runtimeLease';
 import { createHash } from 'node:crypto';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
@@ -50,6 +51,9 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Network and on-disk machine credentials are the only replaced boundaries.
 vi.mock('axios', async importOriginal => {
@@ -334,7 +338,7 @@ describe('external Action mounted plugin admission', () => {
         ...(encrypted ? { accountProofKeys: { contentKey: encrypted.material.machineKey } } : {}),
         invocation: { caller: { ...caller, occurrenceId: mountedBinding.occurrenceId, sourceCustody: mountedBinding.sourceCustody },
           surface: 'ui', authority: 'account_automation', selectedActionInput: { ...selection, carrier: received } },
-        installationPublicKey: key.publicKey, randomBytes: tweetnacl.randomBytes,
+        ...installationRecipientFixture(key), randomBytes: tweetnacl.randomBytes,
       });
       return executeExternalAction({ actionId: 'action.invoke', envelope: encrypted?.request ?? request, executionAuthorization,
         principal: { authority: 'account_automation', accountId: 'account-1', authentication },
@@ -355,7 +359,7 @@ describe('external Action mounted plugin admission', () => {
             }) });
           const opened = openExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
             machineId: target.machineId, installationId: 'installation-1', serverIdentityId: 'srv_home-1',
-            installationPrivateKey: key.secretKey, includeInvocation: true });
+            installationXWing: installationXWingFixture(key.secretKey), includeInvocation: true });
           return opened ? { authorization, invocation: opened.invocation, executor: execution,
             resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: channel.serverUrl }),
             resolveEncryption: async () => encrypted ? { serverIdentityId: 'srv_home-1', material: encrypted.material } : null, dispose: async () => {} } : null;

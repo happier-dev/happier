@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -54,7 +55,7 @@ it.each([
             vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
                 homeRequests.push({ url, body });
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'reboot-home-proof', binding: {
+                if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'reboot-home-proof', installationRecipient: installationRecipientAnswerFixture(keys, machine.installationId), binding: {
                     accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 4 },
                     accountEncryptionMode: 'plain', serverIdentityId, machineId, installationId: machine.installationId,
                     actionId, requestId: request.envelope.requestId, target: request.envelope.target,

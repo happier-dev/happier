@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -31,7 +32,8 @@ afterEach(async () => {
 });
 
 // Substitute only Home HTTP: real custody, authorization and cancellation owners execute.
-const installationPublicKey = encodeBase64(nacl.sign.keyPair().publicKey, 'base64');
+const installationKeys = nacl.sign.keyPair();
+const installationPublicKey = encodeBase64(installationKeys.publicKey, 'base64');
 function controllerHttp(path: string, homeId: string, init?: RequestInit): Response | null {
     if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === 'controller'
         ? { ...createPlainMachineRowFixture({ id, accountId: 'catalog-owner', machine: createManagedControllerMachineFixture({ id, installationId: 'installation', installationPublicKey }) }), installationId: 'installation', installationPublicKey } : null);
@@ -44,7 +46,8 @@ function controllerHttp(path: string, homeId: string, init?: RequestInit): Respo
     if (!path.startsWith('/v1/actions/') || !path.endsWith('/execution-authorization')) return null;
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
     const actionId = ActionIdSchema.parse(path.slice('/v1/actions/'.length, -'/execution-authorization'.length));
-    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-authorization', binding: {
+    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-authorization',
+        installationRecipient: installationRecipientAnswerFixture(installationKeys, 'installation'), binding: {
         accountId: 'catalog-owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
         machineId: 'controller', installationId: 'installation', custodianAccountId: 'catalog-owner', accountEncryptionMode: 'plain',
         actionId, requestId: request.envelope.requestId, target: request.envelope.target,

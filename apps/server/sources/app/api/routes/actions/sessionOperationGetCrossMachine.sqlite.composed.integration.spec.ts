@@ -1,9 +1,10 @@
+import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import type { Socket } from 'socket.io';
 import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi, beforeEach } from 'vitest';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -28,6 +29,10 @@ import { createExternalActionSourceMachineRpcExecution,
 import { createHostActionOperationRuntime } from '../../../../../../cli/src/daemon/actionOperations/createHostActionOperationRuntime';
 import { installAxiosFastifyAdapter } from '../../../../../../cli/src/testkit/http/axiosAdapter';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let harness: LightSqliteHarness;
 beforeAll(async () => {
@@ -44,7 +49,7 @@ async function createInstalledAccount() {
         metadata: encodePlainMachineStoredContent({ host: 'test', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-        installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+        installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
         operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
     } });
@@ -162,7 +167,7 @@ it('lets an installed Team Session read its requester’s accepted operation on 
         if (!('authorization' in prepared)) return prepared;
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: prepared.authorization,
             credentials: { token: source.token }, purpose: { kind: 'machine_rpc', method: methodName, params },
-            installationPublicKey: owner.keys.publicKey, randomBytes: nacl.randomBytes });
+            ...installationRecipientFixture(owner.keys), randomBytes: nacl.randomBytes });
         const method = `${machineId}:${methodName}`;
         const { actionId, requestId } = authorization.binding;
         const execution = createExternalActionSourceMachineRpcExecution({ authorization, effectActionId: actionId, target,

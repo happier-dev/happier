@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -155,7 +156,7 @@ it.each([
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
   } });
   const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: encodeStoredCredentials(requesterCredentials),
-    purpose: { kind: 'external_action' }, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
+    purpose: { kind: 'external_action' }, ...await readOwnInstallationRecipient(h.f.installation), randomBytes: nacl.randomBytes,
     invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, presentUserConfirmation: {
       actionId: 'session.spawn_new', requestId: envelope.requestId, accountId, serverId: homeId, target,
       inputDigest: computeActionInputApprovalDigestV1('session.spawn_new', input),

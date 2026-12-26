@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -58,7 +59,8 @@ export function answerScmRunMachineCustodyForTests(homes: HomeGovernanceHarness,
     homes.answer(serverId, `/v1/machines/${binding.machineId}`, { body: { machine } });
     homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root',
+            installationRecipient: installationRecipientAnswerFixture(installation, binding.installationId), binding: {
             accountId: binding.accountId, custodianAccountId: binding.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
             accountEncryptionMode: 'plain', serverIdentityId: binding.homeId, machineId: binding.machineId,
             installationId: binding.installationId, actionId, requestId: mint.envelope.requestId, target: mint.envelope.target,

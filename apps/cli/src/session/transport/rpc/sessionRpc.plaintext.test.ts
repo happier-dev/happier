@@ -1,7 +1,8 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage } from 'node:http';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { projectSocketRpcTargetAcknowledgementV1 } from '@happier-dev/protocol/socketRpc';
@@ -175,6 +176,10 @@ function holdNextRpcAcknowledgement() {
 
 import { callSessionRpc, readSessionRpcRequestDisposition } from './sessionRpc';
 import { startExecutionRunStream, waitForExecutionRun, watchExecutionRun } from '@/session/services/executionRuns';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('execution-run caller authority at the Socket.IO boundary', () => {
   it('separates connection from a pending RPC acknowledgement in opt-in phase observations', async () => {
@@ -803,7 +808,7 @@ describe('current-turn cancellation through the CLI Action owner', () => {
   it.each(['session.turn.cancel', 'session.compact'] as const)('carries the admitted external %s proof to the exact payload', async actionId => {
     const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const target = { kind: 'session' as const, sessionId };
-    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture(key, 'installation'), binding: {
       serverIdentityId: 'home', accountId: 'account', custodianAccountId: 'account', installationId: 'installation', principalId: 'account',
       credentialId: '11111111-1111-4111-8111-111111111111', machineId: 'machine',
       actionId, requestId: 'cancel-request', requestEnvelopeDigest: 'A'.repeat(43),
@@ -1222,7 +1227,7 @@ describe('callSessionRpc (plaintext sessions)', () => {
   it('seals the original private caller into the signed Session transition packet at the actual RPC boundary', async () => {
     const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
     const target = { kind: 'session' as const, sessionId: 'sess_1' };
-    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', installationRecipient: installationRecipientAnswerFixture(key, 'installation'), binding: {
       accountId: 'account', custodianAccountId: 'account', accountEncryptionMode: 'plain',
       authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
       actionId: 'session.agent.transition', requestId: 'original', requestEnvelopeDigest: 'a'.repeat(43),
@@ -1250,7 +1255,7 @@ describe('callSessionRpc (plaintext sessions)', () => {
       const packet = nextSocket?.emitted.find(item => item.event === 'rpc-call')?.data;
       expect(openExternalActionRequesterAccountContextV1({ authorization: packet.externalActionExecution.authorization,
         purpose: { kind: 'machine_rpc', method: 'session.providerInput.admission', params: request },
-        machineId: 'machine', installationId: 'installation', serverIdentityId: 'home', installationPrivateKey: key.secretKey,
+        machineId: 'machine', installationId: 'installation', serverIdentityId: 'home', installationXWing: installationXWingFixture(key.secretKey),
         includeInvocation: true })?.invocation).toEqual(invocation);
     } finally { await admitted?.dispose(); get.mockRestore(); }
   });
@@ -1263,7 +1268,7 @@ describe('callSessionRpc (plaintext sessions)', () => {
   ] as const)('binds an external %s %s RPC to its exact payload and refuses missing proof', async (mode, effectActionId, method) => {
     const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const target = { kind: 'session' as const, sessionId: 'sess_1' };
-    const authorization = { v: 1 as const, token: 'home-proof', binding: {
+    const authorization = { v: 1 as const, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture(key, 'installation'), binding: {
       serverIdentityId: 'home', accountId: 'account', custodianAccountId: 'account', installationId: 'installation', principalId: 'account',
       credentialId: '11111111-1111-4111-8111-111111111111', machineId: 'machine',
       actionId: effectActionId, requestId: 'outer-request', requestEnvelopeDigest: 'A'.repeat(43),

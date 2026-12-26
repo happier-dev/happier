@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -94,7 +95,7 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode => (['http', 'socket'] as cons
                     ...binding, custodianAccountId: admission.custodianAccountId, machineId: target.machineId,
                     installationId: admission.installationId, admittedMachineRole: admission.role, accountEncryptionMode: mode,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                } }), material, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
+                } }), material, ...await readOwnInstallationRecipient(h.f.installation), randomBytes: nacl.randomBytes,
             });
             // Home signature/currentness is the transport boundary. It carries
             // no requester credential; startup, crypto, RPC and Actions stay real.

@@ -1,9 +1,10 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createRequesterHopAccount, createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import { createServer, type Server } from 'node:http';
 import { Server as SocketIoServer } from 'socket.io';
 import { randomUUID } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import {
@@ -40,6 +41,10 @@ import { MachineRpcTargetNotCurrentError, callExactMachineRpc } from '@/session/
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import type { StoredCredentials } from '@/persistence';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const servers: Server[] = [];
 const channels: Array<{ close(): Promise<void> }> = [];
@@ -265,6 +270,7 @@ async function createSubjectHomeServer(options: Readonly<{
                 dataEncryptionKey: null,
                 encryptionMode: 'plain',
                 installationId: subjectInstallationId,
+                ...installationKeysAnswerFixture({ publicKey, secretKey: privateKey }, subjectInstallationId),
                 installationPublicKey: Buffer.from(publicKey).toString('base64'),
                 access: {
                     accessState: 'ready',
@@ -294,6 +300,7 @@ async function createSubjectHomeServer(options: Readonly<{
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
                 v: 1,
                 token: `minted-detail-proof-${randomUUID()}`,
+                installationRecipient: installationRecipientAnswerFixture({ publicKey, secretKey: privateKey }, subjectInstallationId),
                 binding: {
                     accountId,
                     custodianAccountId: options.subjectCustodianAccountId,
@@ -423,7 +430,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
             const observerRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
                 v: 1,
                 token: 'observer-root-proof',
-                binding: {
+                installationRecipient: installationRecipientAnswerFixture({ publicKey: home.privateKey.slice(32), secretKey: home.privateKey }, f.observer.installationId), binding: {
                     accountId: 'requester-bob',
                     custodianAccountId: 'installed-observer-owner',
                     actionId: ACTION_INVOKE_ACTION_ID_V1,
@@ -471,6 +478,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
                             resolveTarget: async () => ({
                                 machineId: subjectMachineId,
                                 installationId: home.subjectInstallationId,
+                                ...installationKeysAnswerFixture({ publicKey: home.publicKey, secretKey: home.privateKey }, home.subjectInstallationId),
                                 installationPublicKey: Buffer.from(home.publicKey).toString('base64'),
                                 codec: { mode: 'plain' },
                                 access: {
@@ -561,7 +569,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
                     machineId: subjectMachineId,
                     installationId: home.subjectInstallationId,
                     serverIdentityId: homeId,
-                    installationPrivateKey: home.privateKey,
+                    installationXWing: installationXWingFixture(home.privateKey),
                     includeInvocation: true,
                 });
                 expect(openedCodec?.invocation, scenario.label).toMatchObject(scenario.invocation);
@@ -571,7 +579,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
                     installationId: home.subjectInstallationId,
                     serverIdentityId: homeId,
                     purpose: { kind: 'external_action' },
-                    installationPrivateKey: home.privateKey,
+                    installationXWing: installationXWingFixture(home.privateKey),
                 }), scenario.label).toBeNull();
             } finally {
                 await admitted?.dispose();
@@ -627,7 +635,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
         const eveRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'eve-observer-proof',
-            binding: {
+            installationRecipient: installationRecipientAnswerFixture({ publicKey: home.privateKey.slice(32), secretKey: home.privateKey }, f.observer.installationId), binding: {
                 accountId: 'outsider-eve',
                 custodianAccountId: 'installed-observer-owner',
                 actionId: ACTION_INVOKE_ACTION_ID_V1,
@@ -743,7 +751,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
         const observerRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'observer-root-proof',
-            binding: {
+            installationRecipient: installationRecipientAnswerFixture({ publicKey: home.privateKey.slice(32), secretKey: home.privateKey }, f.observer.installationId), binding: {
                 accountId: 'requester-bob',
                 custodianAccountId: 'installed-observer-owner',
                 actionId: ACTION_INVOKE_ACTION_ID_V1,
@@ -933,7 +941,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
         const observerRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'observer-root-agent-fallback',
-            binding: {
+            installationRecipient: installationRecipientAnswerFixture({ publicKey: home.privateKey.slice(32), secretKey: home.privateKey }, f.observer.installationId), binding: {
                 accountId: 'requester-bob',
                 custodianAccountId: 'installed-observer-owner',
                 actionId: ACTION_INVOKE_ACTION_ID_V1,
@@ -992,7 +1000,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
             expect(delivered.executionAuthorization?.binding).toMatchObject({ accountId: 'requester-bob', machineId: subjectMachineId });
             expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization, machineId: subjectMachineId,
                 installationId: home.subjectInstallationId, serverIdentityId: homeId, purpose: { kind: 'external_action' },
-                installationPrivateKey: home.privateKey })).toBeNull();
+                installationXWing: installationXWingFixture(home.privateKey) })).toBeNull();
         } finally {
             await admitted?.dispose();
         }

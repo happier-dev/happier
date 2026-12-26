@@ -75,6 +75,7 @@ import { createManagedActivityInventory, type LiveWorkItemV1 } from '@/daemon/li
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createMachineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { logger } from '@/ui/logger';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
@@ -97,6 +98,10 @@ vi.mock('@/persistence', async importOriginal => ({
 vi.mock('@/daemon/identity/store', async importOriginal => ({
   ...await importOriginal<typeof import('@/daemon/identity/store')>(),
   readInstallationIdentityIfExistsSync: () => osStore.identity,
+  // This computer's X-Wing key is the one a fixture Home names beside its Ed25519 key.
+  readOrCreateInstallationXWingSeed: async (identity: Readonly<{ publicKey: string }>) =>
+    (await import('../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit'))
+      .installationXWingSeedFixture(decodeBase64(identity.publicKey, 'base64url')),
 }));
 
 export type NativeSoftwareScenario = 'brew' | 'apt' | 'apt-none' | 'first-absent' | 'first-present' | 'first-arrived' | 'first-forged-absent' | 'first-absent-e2ee' | 'remove-absent' | 'remove-absent-e2ee' | 'excluded-to-selected' | 'native-confirm';

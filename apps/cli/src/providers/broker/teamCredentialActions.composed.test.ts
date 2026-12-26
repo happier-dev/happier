@@ -1,5 +1,6 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -52,6 +53,10 @@ import { createTeamCredentialBrokerActionExecutor } from './teamCredentialAction
 import { withTeamCredentialActionRuntime } from './teamCredentialActionRuntime';
 import { createTeamCredentialBrokerActionPurposeExecutor } from './teamCredentialActionClient';
 import { captureConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const brokerProvider = vi.hoisted(() => ({ requests: [] as Array<{ authorization: string | null; body: string | undefined }> }));
 // Home and the native carrier remain real. Only the external cloud HTTP API is substituted.
@@ -102,7 +107,7 @@ describe('two-Account declared provisioner Action material admission', () => {
     const signing = nacl.sign.keyPair();
     const installationId = crypto.randomUUID();
     await db.machine.update({ where: { id: selected.machine.id }, data: {
-      installationId, installationPublicKey: signing.publicKey, operationProtocolCapabilitiesRevision: 1,
+      installationId, installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), operationProtocolCapabilitiesRevision: 1,
     } });
     await db.pluginMachineMaterialization.create({ data: { accountId: selected.recipient.id, serverIdentityId: homeId,
       machineId: selected.machine.id, materializationId: installationId, pluginId: manifest.id, version: manifest.version,
@@ -318,10 +323,10 @@ describe('two-Account finite broker Action through the real generic registry and
     const installationId = crypto.randomUUID();
     const custodianKeys = nacl.sign.keyPair();
     const custodianInstallationId = crypto.randomUUID();
-    await db.machine.update({ where: { id: shared.machine.id }, data: { installationId, installationPublicKey: keys.publicKey,
+    await db.machine.update({ where: { id: shared.machine.id }, data: { installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
       operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], ...source.endpoint } } } });
     await db.machine.update({ where: { id: shared.broker.id }, data: { installationId: custodianInstallationId,
-      installationPublicKey: custodianKeys.publicKey, operationProtocolCapabilitiesRevision: 1,
+      installationPublicKey: custodianKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(custodianKeys.publicKey), operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 3] }, irohMachineEndpoint: { protocolVersions: [1], ...target.endpoint } } } });
     await presence.connect({ baseUrl: serverUrl, accountId: shared.recipient.id,
       machineId: shared.machine.id, installationId, keys });

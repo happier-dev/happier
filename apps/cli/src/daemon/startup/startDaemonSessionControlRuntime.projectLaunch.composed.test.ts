@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +17,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { afterAll, afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterAll, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
@@ -90,6 +91,10 @@ import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { agentLaunchOperationRuntimeHome } from '@/daemon/agentIsolation/agentLaunchRuntime';
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { QWEN_PROVIDER_BINDING_ADAPTER } from '../../../../../packages/plugins/qwen/src/agent/providerBinding';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null,
   memberWorkspaceRoots: new Set<string>() }));
@@ -1560,7 +1565,8 @@ it('reports the same Project setup readiness through Account, agent and MCP ingr
     }
     if (path === bindExternalActionExecutionAuthorizationHttpPathV1('projects.inspect')) {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);
-      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'readiness-proof', binding: {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'readiness-proof',
+        installationRecipient: installationRecipientAnswerFixture(h.f.installation, h.f.installation.installationId), binding: {
         accountId: 'requester', authentication: { kind: request.sessionActionOrigin ? 'account' : 'terminal', tokenEpoch: 0 }, serverIdentityId: 'srv_readiness',
         machineId: 'machine', custodianAccountId: 'requester', installationId: h.f.installation.installationId,
         admittedMachineRole: 'manage',
@@ -1568,7 +1574,7 @@ it('reports the same Project setup readiness through Account, agent and MCP ingr
         accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource,
       } });
-      return { status: 200, data: authorization };
+      return { status: 200, data: JSON.parse(JSON.stringify(authorization)) };
     }
     if (path === '/v1/actions/projects.inspect') {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);

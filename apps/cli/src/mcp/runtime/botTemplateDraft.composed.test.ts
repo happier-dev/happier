@@ -6,7 +6,7 @@ import { createExternalActionHomeProcessForTests } from '../../../../server/sour
 import { prepareExternalActionRequesterAccountAuthorizationResult } from '@/api/externalActionExecutionAuthorization';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { AccountSettingsSchema, ArtifactJsonUpdateHttpInputV1Schema, decodePlainArtifactStoredContent,
   FeaturesResponseSchema, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
@@ -35,6 +35,10 @@ import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClien
 import { configuration } from '@/configuration';
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createSessionDaemonAuthorityFixture } from './sessionDaemonAuthority.testkit';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
 

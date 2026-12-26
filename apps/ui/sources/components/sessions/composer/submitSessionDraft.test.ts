@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
@@ -80,7 +81,7 @@ beforeEach(async () => {
     for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
         homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
             const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: { v: 1, token: 'capture-root', binding: { accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
+            return { body: { v: 1, token: 'capture-root', installationRecipient: installationRecipientAnswerFixture(installation, 'capture-installation'), binding: { accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
                 serverIdentityId: 'srv_capture_home', machineId: 'machine_1', installationId: 'capture-installation', custodianAccountId: 'alice',
                 accountEncryptionMode: 'plain', actionId, requestId: authorized.envelope.requestId,
                 target: authorized.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(authorized.envelope) } } };

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -244,7 +245,7 @@ it.each([
             requests.push(String(url));
             envelopes.push(request.envelope);
             const deploymentNativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope: request.envelope });
-            if (String(url).endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-proof', binding: {
+            if (String(url).endsWith('/execution-authorization')) return { status: 200, data: JSON.parse(JSON.stringify({ v: 1, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture(keys, selectedMachine.installationId), binding: {
                 accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
                 serverIdentityId: 'srv_home', custodianAccountId: 'owner', machineId: selectedMachine.id, installationId: selectedMachine.installationId,
                 actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -253,7 +254,7 @@ it.each([
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
                 ...(actionId === 'deployments.environments.create' || template
                     ? { deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input) } : {}),
-            } } };
+            } })) };
             if (actionId === 'deployments.environments.create' || template)
                 expect(request.executionAuthorization?.binding.deploymentPreparationAdmission).toMatchObject({ operation: template ? 'template' : 'create', mode });
             else if (actionId !== 'deployments.restart') expect(request.executionAuthorization?.requesterAccountContext).toBeDefined();

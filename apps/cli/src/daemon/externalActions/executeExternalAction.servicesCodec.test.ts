@@ -1,6 +1,7 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { createHash } from 'node:crypto';
@@ -20,6 +21,10 @@ import { createDeploymentSourceMaterializationPort } from '@/deployments/targets
 import { createScmBackendRegistry } from '@/scm/registry';
 import { executeExternalAction } from './executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('credential-free native services codec', () => {
   it.each(['plain', 'e2ee'] as const)('lists native services without requester credentials and preserves requester disclosure ($0)', async accountEncryptionMode => {
@@ -124,7 +129,7 @@ describe('credential-free native services codec', () => {
           admittedMachineRole: 'manage', machineId: machine.machineId, installationId: 'company-installation',
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } }), material,
         invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
-        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+        ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
       const run = async () => {
         const response = await executeExternalAction({ actionId: binding.actionId, envelope,
           principal: { accountId: 'member', authority: 'present_user', authentication }, surface: 'cli',

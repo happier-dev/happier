@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -57,7 +58,7 @@ beforeEach(async () => {
     });
     homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'restore-root', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'restore-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
             accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
             machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'owner',
             accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId,
@@ -72,7 +73,7 @@ beforeEach(async () => {
         const invocation = authorized.success ? openExternalActionRequesterAccountContextV1({
             authorization: authorized.data.executionAuthorization, purpose: { kind: 'external_action' },
             machineId: machine.id, installationId: machine.installationId, serverIdentityId,
-            installationPrivateKey: installation.secretKey, includeInvocation: true,
+            installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true,
         })?.invocation : undefined;
         const execution = await daemon.execute(actionId, envelope.input, {
             ...invocation, surface: invocation?.surface ?? 'ui', authority: invocation?.authority ?? 'present_user',

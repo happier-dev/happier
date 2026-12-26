@@ -1,6 +1,7 @@
+import { installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecutor, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -58,6 +59,9 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 it.each(['registered', 'retained'] as const)('closes selected receiving admission while existing creation drains, then reopens on release (%s handler)', async binding => {
   const rpc = new RpcHandlerManager({ scopePrefix: 'session', encryptionMode: 'plain', logger: () => {} });
@@ -564,7 +568,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
   } };
   const seal = (root = authorization, payload = params, purposeMethod = 'machines.managed.list') => sealExternalActionRequesterAccountContextV1({ authorization: root,
     credentials: encodedCredentials, accountProofKeys, invocation, purpose: { kind: 'machine_rpc', method: purposeMethod, params: payload },
-    installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+    ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
   const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: mode === 'plain' ? 'plain' : 'encrypted' });
   let current = true;
   let retired: (() => Promise<boolean>) | undefined;
@@ -637,10 +641,10 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
         callerPermissionMode: invocation.callerPermissionMode, workspaceWrites: invocation.workspaceWrites,
         defaultSessionId: invocation.defaultSessionId });
     const child = await root.requesterAccountProjection?.sealRequesterAccountContext?.({ authorization: root,
-      purpose: { kind: 'machine_rpc', method: purposeMethod, params }, installationPublicKey: installation.publicKey });
+      purpose: { kind: 'machine_rpc', method: purposeMethod, params }, ...installationRecipientFixture(installation) });
     expect(child).not.toBeNull();
     const opened = openExternalActionRequesterAccountContextV1({ authorization: child!, purpose: { kind: 'machine_rpc', method: purposeMethod, params },
-      machineId: 'machine', installationId: 'installation', serverIdentityId: 'home', installationPrivateKey: installation.secretKey,
+      machineId: 'machine', installationId: 'installation', serverIdentityId: 'home', installationXWing: installationXWingFixture(installation.secretKey),
       includeInvocation: true });
     expect(opened?.invocation).toEqual(invocation);
     // The Account's public key travels so an Ask can be sealed to it; no private key does.
@@ -672,7 +676,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
     const freshRoot = sealExternalActionRequesterAccountContextV1({ authorization: transition,
       credentials: encodedCredentials, accountProofKeys, invocation,
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.SPAWN_HAPPY_SESSION, params: freshSpawn },
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     const freshMethod = `machine:${RPC_METHODS.SPAWN_HAPPY_SESSION}`;
     const freshResponse = await rpc.handleRequest({ method: freshMethod, requestId: 'fresh-relay', machineAdmission,
       callerAuthority: 'present_user', callerInputAuthorization: freshRoot,
@@ -684,7 +688,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
     const resumeRoot = sealExternalActionRequesterAccountContextV1({ authorization: transition,
       credentials: encodedCredentials, accountProofKeys, invocation,
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.SPAWN_HAPPY_SESSION, params: resume },
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     const resumeResponse = await rpc.handleRequest({ method: freshMethod, requestId: 'resume-relay', machineAdmission,
       callerAuthority: 'present_user', callerInputAuthorization: resumeRoot,
       params: mode === 'plain' ? resume : await sealRpcRequest(machineKey, freshMethod, resume) });
@@ -701,7 +705,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
             target: { kind: 'session', sessionId: 'original-session' } },
         }), credentials: encodedCredentials, accountProofKeys, invocation,
         purpose: { kind: 'machine_rpc', method: SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, params: {} },
-        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes }));
+        ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes }));
       const response = await sessionRpc.handleRequest({ method: sessionMethod, requestId: `transition-${kind}`,
         callerAuthority: kind === 'terminal' ? 'account_automation' : 'present_user', callerInputAuthorization: sessionRoot,
         params: mode === 'plain' ? {} : await sealRpcRequest(machineKey, sessionMethod, {}) });
@@ -729,7 +733,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
           ...authorization, binding: { ...authorization.binding, actionId, custodianAccountId: 'bob', target },
         }, credentials: encodedCredentials, accountProofKeys, invocation: voiceInvocation,
           purpose: { kind: 'machine_rpc', method: runMethod, params: runInput },
-          installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+          ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
         const fullMethod = `original-session:${runMethod}`;
         const response = await sessionRpc.handleRequest({ method: fullMethod, requestId: `voice-${runMethod}`,
           authorization: { kind: 'session.write', sessionId: 'original-session' },
@@ -770,7 +774,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
           const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root,
             credentials: encodedCredentials, accountProofKeys, invocation: voiceInvocation,
             purpose: { kind: 'machine_rpc', method: runMethod, params: input },
-            installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+            ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
           const response = await sessionRpc.handleRequest({ method: fullMethod, requestId: `continued-${rootActionId}`,
             authorization: { kind: 'session.write', sessionId: 'original-session' },
             callerAuthority: 'present_user', callerInputAuthorization: sealed,
@@ -797,7 +801,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
             ? { ...root, binding: { ...root.binding, accountId: 'foreign-person' } } : root,
             credentials: encodedCredentials, accountProofKeys, invocation: voiceInvocation,
             purpose: { kind: 'machine_rpc', method, params: input },
-            installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+            ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
           const fullMethod = `original-session:${method}`;
           const response = await sessionRpc.handleRequest({ method: fullMethod, requestId: variant,
             authorization: { kind: 'session.write', sessionId: 'original-session' },
@@ -822,7 +826,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
       const root = sealExternalActionRequesterAccountContextV1({ authorization: { ...authorization, binding },
         credentials: encodedCredentials, accountProofKeys, invocation: voiceInvocation,
         purpose: { kind: 'machine_rpc', method: SESSION_RPC_METHODS.EXECUTION_RUN_START, params: runInput },
-        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+        ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
       get.mockClear(); post.mockClear();
       const response = await sessionRpc.handleRequest({ method, requestId: 'wrong-run-binding',
         authorization: { kind: 'session.write', sessionId: 'original-session' },

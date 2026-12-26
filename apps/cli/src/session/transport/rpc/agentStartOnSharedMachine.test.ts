@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions';
@@ -28,6 +28,10 @@ vi.mock('axios', async (importOriginal) => {
   }) };
 });
 import { dispatchRequesterSessionSpawnNewRpc } from './machineRpc';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => { home.get.mockReset(); home.post.mockReset(); });
 
@@ -94,7 +98,7 @@ it.each([
         ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: request.restrictedSpawnBeforeActionSelection } : {}),
         actionId: 'session.spawn_new', requestId: request.envelope.requestId,
         target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) },
-      sessionSpawnInstallation: { ...installation.published, accessClass: 'full' } } };
+      installationRecipient: { ...installation.published, accessClass: 'full' } } };
     }
     sent.push(body);
     const execution = { ok: true as const, result: { type: 'success', disposition: 'created', sessionId: 'bob-session-there',
@@ -105,9 +109,9 @@ it.each([
     // Alice's computer opens the start with its own keys and finds the new Session's key, but no sign-in.
     if (!executionAuthorization) throw new Error('Expected the start Home admitted');
     const sealed = { authorization: executionAuthorization, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: 'srv_home', installationPrivateKey: installation.signing.secretKey };
+      serverIdentityId: 'srv_home', installationXWing: installation.xWing };
     expect(openExternalActionRequesterAccountContextV1({ ...sealed, purpose: { kind: 'external_action' } })).toBeNull();
-    const opened = openManagedControllerActionCodecV1({ ...sealed, includeInvocation: true, installationXWing: installation.xWing });
+    const opened = openManagedControllerActionCodecV1({ ...sealed, includeInvocation: true });
     if (!opened) throw new Error('Expected the start this computer can open');
     births.push(opened.restrictedSessionBirth);
     expect(JSON.stringify(opened)).not.toContain(token);

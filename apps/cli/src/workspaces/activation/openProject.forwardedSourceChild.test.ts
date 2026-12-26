@@ -1,4 +1,5 @@
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -25,6 +26,9 @@ import { encodeStoredCredentials } from '@/persistence';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const { openProject } = await import('./openProject');
 
@@ -151,7 +155,7 @@ describe('openProject as a forwarded session_project_files_source child on Boat'
         reviewedChild,
       },
       credentials: encodeStoredCredentials(credentials),
-      installationPublicKey: boatKey.publicKey,
+      ...installationRecipientFixture(boatKey),
       randomBytes: tweetnacl.randomBytes,
     });
     const requesterAccountContext = authorization.requesterAccountContext;

@@ -1,3 +1,4 @@
+import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -51,7 +52,7 @@ export async function createProjectServiceMoveHome(input: Readonly<{
                 homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), metadataVersion: 1,
             installationId: machineId === 'machine' ? 'source-installation' : 'installation',
-            installationPublicKey: new Uint8Array(nacl.sign.keyPair.fromSecretKey(privateKey).publicKey) } });
+            installationPublicKey: new Uint8Array(nacl.sign.keyPair.fromSecretKey(privateKey).publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(nacl.sign.keyPair.fromSecretKey(privateKey).publicKey))} });
     }
     const privateKey = input.machineInstallationKeys.get('machine');
     if (!privateKey) throw new Error('Move SOURCE installation key missing');
@@ -105,7 +106,8 @@ export async function createProjectServiceMoveHome(input: Readonly<{
                 if (admission.kind !== 'admitted') throw new Error(`Move receiver unavailable: ${JSON.stringify(admission)}`);
                 const authorization = root && seal ? await seal({ authorization: root, purpose: { kind: 'machine_rpc', method: call.method,
                     params: call.request, recipient: { machineId, installationId: receiverInstallation.installationId } },
-                    installationPublicKey: receiverPublicKey, destinationCustodianAccountId: admission.custodianAccountId }) : undefined;
+                    ...installationRecipientFixture({ publicKey: receiverPublicKey, secretKey: receiverKey }, receiverInstallation.installationId),
+                    destinationCustodianAccountId: admission.custodianAccountId }) : undefined;
                 if (external && !authorization) throw new Error('Move child requester sealing failed');
                 expect(call.credentials.token).toBe(input.credentials.token);
                 const machineAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: admission.actorAccountId,
@@ -154,7 +156,7 @@ export async function createProjectServiceMoveHome(input: Readonly<{
                 authorization: ExternalActionExecutionAuthorizationV1Schema.parse(issued.json()),
                 credentials: { ...encodeStoredCredentials(input.credentials), token },
                 invocation: { caller: { kind: 'host' }, surface, authority }, purpose: { kind: 'external_action' },
-                installationPublicKey: publicKey, randomBytes: nacl.randomBytes });
+                ...installationRecipientFixture({ publicKey }), randomBytes: nacl.randomBytes });
             const resolveOrigin = async () => ({ serverIdentityId: input.serverIdentityId, machineId: 'machine' });
             const prepareRequesterAccountContext: NonNullable<Parameters<typeof executeExternalAction>[0]['prepareRequesterAccountContext']> = request =>
                 prepareInstalledRequesterAccountActionContext({ ...request,

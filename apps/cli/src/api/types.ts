@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import type { NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
-import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MachineInstallationStoredBindingSchema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { z } from 'zod/mini'
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
@@ -411,6 +411,7 @@ export const MachineRegistrationIdentitySchema = lazyZodSchema(() => z.object({
   installationId: z.string().check(z.trim(), z.minLength(1)),
   installationPublicKey: MachineInstallationPublicKeySchema,
   installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
+  installationXWingKeySignature: mini.optional(MachineInstallationXWingKeySignatureV1Schema),
   installationProof: MachineInstallationProofV1Schema,
   replacesMachineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   replacementReason: mini.optional(MachineReplacementReasonSchema),

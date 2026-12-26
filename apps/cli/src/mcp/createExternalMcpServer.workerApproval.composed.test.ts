@@ -40,6 +40,9 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '../../../serv
 import { setEligibleMachineAccessGrantInTx } from '../../../server/sources/testkit/machineAccessGrant.testkit';
 import { resolveMachineAdmission } from '../../../server/sources/app/machines/machineAccess';
 import { createExternalActionHomeProcessForTests, type ExternalActionHomeForTests } from '../../../server/sources/testkit/externalActionExecution.testkit.mjs';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
 
 const socketIo = vi.hoisted(() => vi.fn());
 vi.mock('socket.io-client', () => ({ io: socketIo }));
@@ -72,6 +75,7 @@ beforeAll(async () => { sqlite = await createLightSqliteHarness({ tempDirPrefix:
 afterAll(async () => { if (sqlite) await sqlite.close(); vi.unstubAllGlobals(); });
 // The stubbed fetch was put over the fixture's spy: take it away first, or the spy stays.
 beforeEach(async () => { native.reset(); vi.unstubAllGlobals(); vi.restoreAllMocks();
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
   // This harness owns the disposable SQLite boundary for each entry journey.
   await db.machine.deleteMany(); await db.account.deleteMany();
 });

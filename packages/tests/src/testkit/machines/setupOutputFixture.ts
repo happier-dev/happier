@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios, { AxiosHeaders } from 'axios';
 import { onTestFinished, vi } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -194,6 +195,7 @@ async function rollout(input: unknown): Promise<unknown> {
       const authorization = (proposal.success && !workflow ? proposal.data.executionAuthorization : undefined)
         ?? ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
           token: `native-${id}-${envelope.requestId}-${computeExternalActionRequestEnvelopeDigestV1(envelope)}`,
+          installationRecipient: installationRecipientAnswerFixture(fixture.pair, fixture.installation.installationId),
           binding: { accountId: 'alice', authentication, serverIdentityId: homeId, machineId: fixture.machine.id,
             custodianAccountId: 'alice', installationId: fixture.installation.installationId, admittedMachineRole: 'manage',
             accountEncryptionMode: fixture.accountEncryptionMode, actionId: id, requestId: envelope.requestId,

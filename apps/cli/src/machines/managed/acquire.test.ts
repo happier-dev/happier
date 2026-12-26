@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -29,7 +30,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { REMOTE_HOST_SSH_PROVISIONER, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import tweetnacl from 'tweetnacl';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createManagedMachineAcquisitionDriver, createManagedMachineControllerClient, openManagedPresetAdmission } from './acquire';
@@ -138,6 +139,10 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { StoredCredentials } from '@/persistence';
 import { createManagedPresetHydrator, openManagedPresetCarrier } from './presetHydration';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Only the filesystem removal boundary is mutable; every protection, codec,
 // SavedSecret and invocation owner still runs against the actual implementation.
@@ -561,8 +566,7 @@ describe('creation environment stage', () => {
             if (url.endsWith('/v1/machines/managed/controller/context')) {
                 if (body && typeof body === 'object' && 'includeEnrollmentInstallation' in body) installationReads++;
                 return { status: 200, data: { machine: retained, requestId: 'original-creation',
-                    enrollmentInstallation: { machineId: 'guest', installationId: 'guest-installation',
-                        installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } } };
+                    enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(keys, 'guest-installation') } } };
             }
             if (url.endsWith('/v1/actions/machines.agentIsolation.preview')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -3030,7 +3034,7 @@ describe('opaque managed preset admission', () => {
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 } });
             const authorization = ingress === 'api-token' ? root : sealManagedControllerActionCodecV1({
-                authorization: root, material, installationPublicKey: signing.publicKey, randomBytes: tweetnacl.randomBytes,
+                authorization: root, material, ...installationRecipientFixture(signing), randomBytes: tweetnacl.randomBytes,
                 // Session and Workflow origin is Home-signed; the real source
                 // producer does not project it as a host/plugin invocation.
                 ...(ingress === 'account' ? { invocation: { caller: { kind: 'host' as const },

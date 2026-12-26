@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import axios from 'axios';
@@ -33,6 +34,10 @@ import { withClaudeEngine } from './claude';
 import { openSession, resolveRunEngine, startRun as openRun } from './host';
 import recording from './recordings/claude.json';
 import type { SimulatedEngine } from './types';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const OWNER = 'computer-owner';
 const GUEST = 'guest';
@@ -61,7 +66,7 @@ async function admitGuestRunStart(input: Record<string, unknown>, signal: AbortS
   const purpose = { kind: 'external_action' } as const;
   const signed = sealExternalActionRequesterAccountContextV1({
     authorization, purpose, credentials: await encodeRequesterCredentials(signIn(GUEST)), randomBytes,
-    installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+    ...await readOwnInstallationRecipient(installation),
   });
   const opened = await prepareInstalledRequesterAccountActionContext({
     authorization: signed, purpose, machineId: MACHINE, serverId: SERVER, serverHttpBaseUrl: HOME_URL,

@@ -381,6 +381,19 @@ export async function readOrCreateInstallationIdentity(
     throw new Error(`Timed out waiting for installation identity creation lock at ${resolveCreationLockPath(path)}`);
 }
 
+function readStoredInstallationXWingSeed(stored: unknown,
+    expected: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>): Uint8Array | null {
+    const identity = MachineInstallationIdentityV1Schema.parse(stored);
+    if (identity.installationId !== expected.installationId || identity.publicKey !== expected.publicKey) {
+        throw new Error('Installation identity changed before KEM seed access');
+    }
+    if (typeof stored !== 'object' || stored === null || !('xWingSeed' in stored)) return null;
+    const seed = typeof stored.xWingSeed === 'string'
+        ? decodeCanonicalBase64UrlFixedLength(stored.xWingSeed, XWING_DRAFT11_SEED_BYTES) : null;
+    if (!seed) throw new Error('Invalid persisted installation KEM seed');
+    return seed;
+}
+
 /**
  * Provision the independent KEM seed used by signed registration and exact
  * content-root or message delivery. Seed access always checks the installed identity.
@@ -389,6 +402,10 @@ export async function readOrCreateInstallationXWingSeed(
     expected: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>,
     path = configuration.installationIdentityFile,
 ): Promise<Uint8Array> {
+    // The file is replaced atomically and its seed never changes, so opening work needs no lock.
+    const stored: unknown = await readFile(path, 'utf8').then(JSON.parse).catch(() => null);
+    const existing = stored ? readStoredInstallationXWingSeed(stored, expected) : null;
+    if (existing) return existing;
     for (let attempt = 0; attempt < CREATION_LOCK_MAX_ATTEMPTS; attempt += 1) {
         const lock = await acquireCreationLock(path);
         if (!lock) {
@@ -399,18 +416,9 @@ export async function readOrCreateInstallationXWingSeed(
         try {
             await chmodPrivate(path);
             const stored: unknown = JSON.parse(await readFile(path, 'utf8'));
-            const identity = MachineInstallationIdentityV1Schema.parse(stored);
-            if (identity.installationId !== expected.installationId || identity.publicKey !== expected.publicKey) {
-                throw new Error('Installation identity changed before KEM seed access');
-            }
+            const existing = readStoredInstallationXWingSeed(stored, expected);
+            if (existing) return existing;
             if (typeof stored !== 'object' || stored === null) throw new Error('Invalid installation identity file');
-            if ('xWingSeed' in stored) {
-                const existing = typeof stored.xWingSeed === 'string'
-                    ? decodeCanonicalBase64UrlFixedLength(stored.xWingSeed, XWING_DRAFT11_SEED_BYTES)
-                    : null;
-                if (!existing) throw new Error('Invalid persisted installation KEM seed');
-                return existing;
-            }
             const seed = randomFillSync(new Uint8Array(XWING_DRAFT11_SEED_BYTES));
             const updated = { ...stored, xWingSeed: encodeBase64(seed, 'base64url') };
             await writeFileAtomically({

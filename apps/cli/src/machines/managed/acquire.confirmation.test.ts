@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -5,7 +6,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import * as childProcesses from 'node:child_process';
 import nacl from 'tweetnacl';
-import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { readReviewedManagedEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -58,6 +59,10 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createLiveRemoteSshBootstrapTaskKind } from '@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap';
 import { encodeStoredCredentials } from '@/persistence';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 type SshRequest = Parameters<typeof import('@happier-dev/cli-common/ssh')['runOpenSshRemoteCommand']>[0];
 const sshBoundary = vi.hoisted(() => ({ run: vi.fn<(request: SshRequest) => Promise<{ status: number; stdout: string; stderr: string }>>() }));
@@ -290,7 +295,7 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
             const envelope = carrier.success ? carrier.data.envelope : ExternalActionRequestEnvelopeV1Schema.parse(body);
             // Home admits raw original-Account requests before forwarding to
             // the daemon too; transport admission is not parent consent.
-            const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-child', binding: {
+            const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-child', installationRecipient: installationRecipientAnswerFixture(guestKeys, guestRow.installationId), binding: {
                     accountId, custodianAccountId: accountId, authentication: { kind: 'terminal', tokenEpoch: 2 }, accountEncryptionMode: 'plain',
                     serverIdentityId: homeId, machineId: guestRow.id, installationId: guestRow.installationId, actionId,
                     requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,

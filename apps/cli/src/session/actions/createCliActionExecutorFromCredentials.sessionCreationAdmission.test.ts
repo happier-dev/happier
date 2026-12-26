@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 // Transform the Account host graph during collection; the test clock measures execution.
@@ -46,6 +47,10 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { BotTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // The daemon uses bundled Undici; keep the file's HTTP fixtures at that same
 // network boundary while retaining its real control transport and parsers.
@@ -156,7 +161,7 @@ describe('paired terminal Action admission', () => {
                 const requestId = request.envelope.requestId;
                 if (url === `${actionPath}/execution-authorization`) {
                     return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
-                        v: 1, token: 'provider-read-root', binding: { accountId, custodianAccountId: accountId,
+                        v: 1, token: 'provider-read-root', installationRecipient: installationRecipientAnswerFixture(keys, machine.installationId), binding: { accountId, custodianAccountId: accountId,
                             authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
                             serverIdentityId: 'srv_home', machineId, installationId: machine.installationId,
                             actionId, requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) },
@@ -166,7 +171,7 @@ describe('paired terminal Action admission', () => {
                 expect(request.executionAuthorization?.token).toBe('provider-read-root');
                 const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId, installationId: machine.installationId,
-                    serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true });
+                    serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true });
                 expect(opened).toMatchObject({ credentials: { token }, invocation: { surface: 'cli', authority: 'present_user' } });
                 return { status: 200, data: { v: 1, actionId, requestId, execution: result } };
             });
@@ -381,7 +386,7 @@ describe('paired terminal Action admission', () => {
             });
             const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'observer-admission-root', binding: {
+                if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'observer-admission-root', installationRecipient: installationRecipientAnswerFixture(keys, machine.installationId), binding: {
                     accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 4 },
                     accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: machine.id, installationId: machine.installationId,
                     actionId: 'session.spawn_new', requestId: request.envelope.requestId, target: request.envelope.target,
@@ -479,7 +484,7 @@ describe('paired terminal Action admission', () => {
                 expect(request.envelope).toMatchObject({ v: 1, input });
                 if (url.endsWith('/execution-authorization')) {
                     expect(request.machineId).toBe(machine.id);
-                    return { status: 200, data: { v: 1, token: 'machine-root', binding: {
+                    return { status: 200, data: { v: 1, token: 'machine-root', installationRecipient: installationRecipientAnswerFixture(keys, machine.installationId), binding: {
                         accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 0 },
                         accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: machine.id, installationId: machine.installationId,
                         actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -488,7 +493,7 @@ describe('paired terminal Action admission', () => {
                 expect(url).toBe(`https://home.test/v1/actions/${actionId}`);
                 const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId,
-                    serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true });
+                    serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true });
                 expect(opened?.credentials).toEqual({ token });
                 admittedInvocations.push(opened?.invocation);
                 return { status: 200, data: { v: 1, actionId, requestId: request.envelope.requestId, execution: expected } };
@@ -756,14 +761,14 @@ describe('paired terminal Action admission', () => {
                 expect(envelope.target).toEqual({ kind: 'machine', machineId: 'selected-machine' });
                 expect(envelope.input).toEqual(actionId === 'action.spec.get' ? { id }
                     : { action: { pluginId: 'acme.source', localId: 'discover' }, input: { limit: 100 } });
-                if (minting && signed) return { status: 200, data: { v: 1, token: 'invoke-root', binding: {
+                if (minting && signed) return { status: 200, data: { v: 1, token: 'invoke-root', installationRecipient: installationRecipientAnswerFixture(keys, 'installed'), binding: {
                     accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 4 },
                     accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: selectedMachine.id, installationId: 'installed',
                     actionId, contributedActionId: id, requestId: envelope.requestId, target: envelope.target,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(signed.envelope) } } };
                 if (signed) expect(openExternalActionRequesterAccountContextV1({ authorization: signed.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: selectedMachine.id, installationId: 'installed',
-                    serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true }))
+                    serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true }))
                     .toMatchObject({ credentials: { token }, invocation: { authority: 'account_automation' } });
                 routed.push(actionId);
                 return { status: 200, data: { v: 1, actionId, requestId: envelope.requestId,
@@ -995,7 +1000,7 @@ describe('paired terminal Action admission', () => {
                             ? { status: 'present', revision: 1, content: { t: 'plain', v: row } } : { status: 'absent' } }) };
                 }
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'root-proof', binding: {
+                if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'root-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'installed'), binding: {
                     accountId: 'owner', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 4 },
                     accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: machine.id, installationId: 'installed',
                     actionId: 'session.spawn_new', requestId: request.envelope.requestId, target: request.envelope.target,
@@ -1004,7 +1009,7 @@ describe('paired terminal Action admission', () => {
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } } };
                 const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: 'installed',
-                    serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true });
+                    serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true });
                 receivingAccount = request.executionAuthorization?.binding.accountId;
                 receivedDefaults = opened?.invocation?.sessionCreationDefaults?.context;
                 receivedPresetBindings = opened?.invocation?.admittedPresetSecretBindingsV1;
@@ -1085,7 +1090,7 @@ describe('paired terminal Action admission', () => {
                 expect(request.envelope.target).toEqual({ kind: 'machine', machineId: machine.id });
                 if (url.endsWith('/execution-authorization')) {
                     expect(request.machineId).toBe(machine.id);
-                    return { status: 200, data: { v: 1, token: 'terminal-create-root', binding: {
+                    return { status: 200, data: { v: 1, token: 'terminal-create-root', installationRecipient: installationRecipientAnswerFixture(keys, machine.installationId), binding: {
                         accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 4 },
                         accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: machine.id, installationId: machine.installationId,
                         actionId: 'session.spawn_new', requestId: request.envelope.requestId, target: request.envelope.target,
@@ -1094,7 +1099,7 @@ describe('paired terminal Action admission', () => {
                 expect(url).toBe('https://home.test/v1/actions/session.spawn_new');
                 const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId,
-                    serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true });
+                    serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true });
                 expect(opened?.credentials).toEqual({ token });
                 admittedInvocations.push(opened?.invocation);
                 return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,

@@ -64,6 +64,7 @@ import { isSharedRequesterActionV1, readExplicitActionApprovalPreferenceV1, reso
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -922,7 +923,7 @@ export async function executeContributedAction(params: Readonly<{
             return { status: 'unavailable', code: 'approval_context_unavailable' };
           }
           const sealed = await seal({ authorization, purpose: { kind: 'external_action' },
-            installationPublicKey: decodeBase64(installation.publicKey, 'base64url') });
+            ...await readOwnInstallationRecipient(installation) });
           if (!sealed?.requesterAccountContext || sealed.token !== authorization.token
             || !sameStrictJsonValue(sealed.binding, binding)) {
             return { status: 'unavailable', code: 'approval_context_unavailable' };

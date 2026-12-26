@@ -1,6 +1,7 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1, openExternalActionResponseV2,
   sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
@@ -13,6 +14,10 @@ import { createDaemonHostResourceRead } from '@/rpc/handlers/daemonHostResourceR
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('credential-free shared service inventory Resource', () => {
   it.each(['plain', 'e2ee'] as const)('opens the same admitted %s codec for finite and Resource reads', async mode => {
@@ -50,7 +55,7 @@ describe('credential-free shared service inventory Resource', () => {
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       } });
       const authorization = sealManagedControllerActionCodecV1({ authorization: admitted, material,
-        installationPublicKey: kind === 'wrong-recipient' ? tweetnacl.sign.keyPair().publicKey : installation.publicKey,
+        ...installationRecipientFixture(kind === 'wrong-recipient' ? tweetnacl.sign.keyPair() : installation),
         randomBytes: tweetnacl.randomBytes });
       // Home signature verification and the receiving Resource RPC are genuine
       // transport boundaries. Crypto, operand binding and dispatch stay real.

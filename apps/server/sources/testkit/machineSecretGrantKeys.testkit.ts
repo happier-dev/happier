@@ -1,13 +1,14 @@
-import { createHash } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
+import { installationXWingSeedFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 /**
  * Server-spec fixture keys for MachineSecretGrant's `machine-secret-grant` X-Wing recipient.
  *
- * Server specs may not add relative imports of CLI source, so this is the server's own fixture. It only has to
- * agree with itself: a spec seals with `machineSecretGrantTestKeys(signer)` and routes the in-process CLI opener's
- * seed read through `readMachineSecretGrantTestSeedForIdentity`, both derived from the installation's signing seed.
+ * A spec seals with `machineSecretGrantTestKeys(signer)` and routes the in-process CLI opener's
+ * seed read through `readMachineSecretGrantTestSeedForIdentity`, both derived from the installation's
+ * public key, as every other test installation is.
  */
 export type MachineSecretGrantTestKeys = Readonly<{
     /** A fresh copy per call: production openers may zero the seed they are handed. */
@@ -32,8 +33,7 @@ export async function machineSecretGrantTestKeys(signingSecretKey: Uint8Array): 
     let entry = derived.get(key);
     if (!entry) {
         entry = (async () => {
-            const xWingSeed = new Uint8Array(createHash('sha256').update('happier-server-test:machine-secret-grant:xwing')
-                .update(signingSeed).digest());
+            const xWingSeed = installationXWingSeedFixture(tweetnacl.sign.keyPair.fromSeed(signingSeed).publicKey);
             return { xWingSeed, xWingPublicKey: await xWingPublicKeyFromSeed(xWingSeed) };
         })();
         derived.set(key, entry);
@@ -43,9 +43,6 @@ export async function machineSecretGrantTestKeys(signingSecretKey: Uint8Array): 
 }
 
 /** Substitute for the installed identity file's X-Wing seed read when a spec supplies the identity in memory. */
-export async function readMachineSecretGrantTestSeedForIdentity(identity: object): Promise<Uint8Array> {
-    if (!('privateKey' in identity) || typeof identity.privateKey !== 'string') {
-        throw new Error('The in-memory test identity carries no signing key');
-    }
-    return (await machineSecretGrantTestKeys(decodeBase64(identity.privateKey, 'base64url'))).xWingSeed;
+export async function readMachineSecretGrantTestSeedForIdentity(identity: Readonly<{ publicKey: string }>): Promise<Uint8Array> {
+    return installationXWingSeedFixture(decodeBase64(identity.publicKey, 'base64url'));
 }

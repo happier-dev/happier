@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { acquireWorkflowRequesterCredentials, createWorkflowRequesterCustody } from '../../../../cli/src/daemon/workflows/requesterCustody';
 import { createRequesterBoundDeploymentActionDeps } from '../../../../cli/src/daemon/externalActions/deploymentActionDeps';
 import { startAutomationWorker } from '../../../../cli/src/daemon/automation/automationWorker';
@@ -111,7 +112,7 @@ import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automation
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import axios, { AxiosHeaders } from 'axios';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { readDeploymentSourceIntentForHost } from '../../../../cli/src/deployments/readDeploymentSourceIntentForHost';
@@ -282,6 +283,8 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protoco
 import { readProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity, xWingPublicKeyFromSeed } from '@/testkit/machineSecretGrantKeys.testkit';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('deployment children retain their controller Action authority', () => {
     const serverId = 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN';
@@ -6356,18 +6359,18 @@ describe('deployment children retain their controller Action authority', () => {
                         targetLinkId: f.link.id, machineId, installationId: selectedInstallationId, kind: 'build' } } } });
             const initial = await mint(installationId);
             expect(initial.statusCode, initial.body).toBe(200);
-            expect(ExternalActionExecutionAuthorizationV1Schema.parse(initial.json()).deploymentReadCarrierInstallationPublicKey)
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(initial.json()).installationRecipient?.installationPublicKey)
                 .toBe(Buffer.from(f.controller.keys.publicKey).toString('base64url'));
             const updated = nacl.sign.keyPair();
             await db.machine.update({ where: { accountId_id: { accountId: f.account.id, id: machineId } },
-                data: { installationPublicKey: Buffer.from(updated.publicKey) } });
+                data: { installationPublicKey: Buffer.from(updated.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(updated.publicKey) } });
             const rotated = await mint(installationId);
             expect(rotated.statusCode, rotated.body).toBe(200);
-            expect(ExternalActionExecutionAuthorizationV1Schema.parse(rotated.json()).deploymentReadCarrierInstallationPublicKey)
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(rotated.json()).installationRecipient?.installationPublicKey)
                 .toBe(Buffer.from(updated.publicKey).toString('base64url'));
             const rejected = await mint(crypto.randomUUID());
             expect(rejected.statusCode).not.toBe(200);
-            expect(rejected.json()).not.toHaveProperty('deploymentReadCarrierInstallationPublicKey');
+            expect(rejected.json()).not.toHaveProperty('installationRecipient');
         }, { authentication: 'real' });
     });
 

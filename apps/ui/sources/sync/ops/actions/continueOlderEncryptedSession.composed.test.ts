@@ -1,3 +1,4 @@
+import { installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -72,7 +73,7 @@ async function continueFromSource(source: Readonly<{ id: string; encryptionMode:
     expect(births).toEqual([expect.objectContaining({ sourceContext: expect.objectContaining({ sourceSessionId: source.id }) })]);
     const opened = openExternalActionRequesterAccountContextV1({ authorization: receiver.requests[0]?.remote.authorization,
         purpose: { kind: 'external_action' }, machineId: 'machine-1', installationId: receiver.machine.installationId!,
-        serverIdentityId: SERVER_IDENTITY, installationPrivateKey: receiver.installationPrivateKey, includeInvocation: true });
+        serverIdentityId: SERVER_IDENTITY, installationXWing: installationXWingFixture(receiver.installationPrivateKey), includeInvocation: true });
     if (!opened) throw new Error('Expected the private Account box of an own start');
     return { secret, opened, token: account.credentials.token };
 }

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import {
   accountSettingsParse,
@@ -47,6 +47,10 @@ import { createWorkflowCodeModeConnection, type WorkflowCodeMcpBrokerOpener } fr
 import { createCredentialedWorkflowAcceptedAuthorizationCurrentness, openWorkflowCodeModeMcpBroker } from './daemonRuntime';
 import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 import * as mcpCatalogReader from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 function makeToken(sub: string): string {
   return `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;

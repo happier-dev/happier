@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 
 import * as privacyKit from "privacy-kit";
@@ -73,7 +74,7 @@ export async function createMaterializedEphemeralRunnerFixture(
             metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             installationId,
-            installationPublicKey: Buffer.from(installation.publicKey),
+            installationPublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey),
         },
     });
     await db.accessKey.create({

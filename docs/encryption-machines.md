@@ -243,7 +243,7 @@ duplicate delivery under their existing identifiers.
 
 The Machine's daemon publishes an optional `installationKeySelfBindingV1` during
 registration. It contains a SELF-sealed, versioned digest of the Home, Account,
-Machine, installation and Ed25519 public key, under a dedicated wrapping purpose.
+Machine, installation, Ed25519 public key and X-Wing public key, under a dedicated wrapping purpose.
 The computer that creates a Restricted one seals this binding for it with a
 digest word of its own (`restricted`). Such a binding confirms the keys of the
 person's own computer (`readOwnMachineRecipientV1`), and never one that may
@@ -330,10 +330,43 @@ and response, and the collector uses the signed Environment scope without
 receiving the reader's Account credentials. A new presentation of the signed
 root passes through the existing admission boundary.
 
-Home delivers the executor's installation key with the admission. Before
-sealing, the sealing owner compares that key with the expected fingerprint.
+Home delivers the executor's installation keys with the admission, in one
+answer for every kind of request (`installationRecipient`). Before
+sealing, the sealing owner compares the Ed25519 key with the expected fingerprint.
 It uses `installation_key_mismatch` and `installation_key_unbound` for pin
 failures.
+
+**One format.** Everything `sealInstallationContext` makes is sealed to the
+installation's X-Wing key (`openInstallationSealedContext` opens it).
+There is no X25519 form of these packets. The pin names the Ed25519 key, so the
+X-Wing key beside it needs its own proof (`assertXWingKeyNamedV1`):
+
+- A pin from the Account's own binding names both keys. Another X-Wing key is
+  refused.
+- For every other pin the computer signs its X-Wing key with its Ed25519 key,
+  under a purpose of its own (`signMachineInstallationXWingKeyV1`). It sends the
+  signature at each registration, Home stores it beside the keys and hands it out
+  with them, and the sender checks it against the pinned Ed25519 key. Home hands
+  it only to somebody who may send that computer work: beside a request it
+  admitted, or in the read of that one computer by its id. A list has neither.
+
+A Full computer sends that signature at every daemon start. A Restricted
+computer sends it once, when it enrolls. For a hosted one Home made the row
+before the computer existed, so the confirmation of that enrollment stores it,
+after checking it against both keys in the confirmed binding
+(`confirmHostedRestrictedEnrollmentInTx` and its route). A Restricted computer
+enrolled without it cannot add it later and has to be made again.
+
+Without a pin the sender uses the delivered keys, as described at the end of
+this section. Where the answer carries the custodian Account's signed
+installation binding, that signature must match the keys. It never replaces a
+missing computer signature behind a pin: Home names that Account in the same
+answer and could have invented it. A Machine that has not registered an X-Wing
+key yet gets no sealed request; it registers one at its daemon's next start.
+
+Limit: the pin and that signature are Ed25519. Recorded traffic stays closed to
+a later quantum computer. Somebody who can forge an Ed25519 signature while the
+request is sent, and controls the Home, is not stopped by it.
 
 For the Account's own Machine, requester sign-ins, managed codecs, finite wakes,
 prepared Session starts and workspace steps take the pin from `installationKeySelfBindingV1`, which the
@@ -1601,9 +1634,7 @@ that opens the first request to the installation's X-Wing key
 (`sealManagedControllerActionCodecV1`, purpose `requester-bootstrap`). The box
 context is the signed authorization's token and binding, so a packet can't move
 to another start. The daemon opens it once with its installation seed, at
-admission, and later launch steps read that result. The sealing owner throws
-without an X-Wing recipient, and the opening owner returns null for an X25519
-packet on this root. The packet never holds the requester's bearer, content
+admission, and later launch steps read that result. The packet never holds the requester's bearer, content
 root, recovery locator or a secret value.
 
 For first attach, the installed daemon signs `GET /v2/sessions/:sessionId`

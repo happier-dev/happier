@@ -1,6 +1,7 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -24,6 +25,10 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { createCounterWidgetFixture, registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction, type ExternalActionPrincipal } from './executeExternalAction';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const home = 'http://widget-catalog-pat.test';
 const homeId = 'srv_widget_catalog_pat';
@@ -112,7 +117,7 @@ async function callCatalog(receiver: ReturnType<typeof setupReceiver>, input: Re
     authorization: root,
     credentials: await encodeRequesterCredentials({ token: jwt(input.requester), encryption: null }), accountProofKeys: resolveAccountProofKeys({ token: jwt(input.requester), encryption: null }),
     purpose: { kind: 'external_action' },
-    installationPublicKey: receiver.installation.publicKey,
+    ...installationRecipientFixture(receiver.installation),
     randomBytes: tweetnacl.randomBytes,
   }) : root;
   const verifyExecutionAuthorization = async () => input.verified ?? true;

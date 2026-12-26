@@ -1,10 +1,11 @@
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type ServerResponse } from 'node:http';
 import axios, { AxiosHeaders } from 'axios';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { ActionOperationSnapshotV1Schema, FeaturesResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentEnvironmentAccessInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -53,6 +54,10 @@ import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/mac
 import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
 import type { RpcHandlerContext } from './rpc/types';
 import { ApiClient } from './api';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Only the private listener is replaced. Startup, signed ingress, requester
 // custody, Action admission and the mounted native service remain real.
@@ -303,7 +308,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
                         // Canonical public authority resolution and installation
                         // signatures/requester custody below stay real.
                         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-                            token: `home-${envelope.requestId}`, binding: { serverIdentityId: target.serverId,
+                            token: `home-${envelope.requestId}`, installationRecipient: installationRecipientAnswerFixture(installation, installation.installationId), binding: { serverIdentityId: target.serverId,
                                 accountId: 'requester', custodianAccountId: 'requester', accountEncryptionMode: 'plain',
                                 authentication, actionId, requestId: envelope.requestId,
                                 machineId: target.machineId, installationId: installation.installationId,
@@ -313,8 +318,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
                         if (mint) {
                             roots.set(root.token, root);
                             response.setHeader('content-type', 'application/json');
-                            response.end(JSON.stringify(observes ? { ...root,
-                                requesterOperationReadInstallationPublicKey: installation.publicKey } : root));
+                            response.end(JSON.stringify(root));
                             return;
                         }
                         const authorization = submitted.executionAuthorization;

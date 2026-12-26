@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -452,7 +453,7 @@ async function render(
         const requesterOperationRead = isRequesterOperationActionIdV1(actionId)
           && request.envelope.v === 2 && request.envelope.requesterOperationRead;
         return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'scripts-body-root',
-          ...(requesterOperationRead ? { requesterOperationReadInstallationPublicKey: encodeBase64(installationKeys.publicKey, 'base64url') } : {}), binding: {
+          installationRecipient: installationRecipientAnswerFixture(installationKeys, machine.installationId!), binding: {
           accountId: 'account-1', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: workspace.serverId,
           machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'account-1', accountEncryptionMode: 'plain',
           actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -477,7 +478,7 @@ async function render(
           const { envelope, executionAuthorization, machineId } = root.data;
           const material = openManagedControllerActionCodecV1({ authorization: executionAuthorization,
             machineId, installationId: 'test-installation', serverIdentityId: workspace.serverId,
-            installationPrivateKey: installationKeys.secretKey });
+            installationXWing: installationXWingFixture(installationKeys.secretKey) });
           if (!envelope.target) throw new Error('Expected a targeted requester operation read');
           const binding = { actionId, requestId: envelope.requestId, target: envelope.target,
             accountId: 'account-1', serverIdentityId: workspace.serverId, authentication: { kind: 'account' as const, tokenEpoch: 0 } };
@@ -503,7 +504,7 @@ async function render(
           const reviewed = openExternalActionRequesterAccountContextV1({
             authorization: root.data.executionAuthorization, purpose: { kind: 'external_action' },
             machineId: root.data.machineId, installationId: 'test-installation', serverIdentityId: workspace.serverId,
-            installationPrivateKey: installationKeys.secretKey, includeInvocation: true,
+            installationXWing: installationXWingFixture(installationKeys.secretKey), includeInvocation: true,
           });
           if (reviewed?.invocation?.presentUserConfirmation?.actionId !== actionId) {
             return Response.json({ error: 'admission_unavailable' }, { status: 403 });

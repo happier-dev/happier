@@ -1,4 +1,6 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from 'node:crypto';
+import nacl from 'tweetnacl';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -185,7 +187,7 @@ describe('native log viewer authority withdrawal', () => {
         }) });
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            return { body: { v: 1, token: 'runtime-proof', binding: {
+            return { body: { v: 1, token: 'runtime-proof', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation'), binding: {
                 serverIdentityId: 'srv_log_viewer_current', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                 actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
                 machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
@@ -313,6 +315,8 @@ describe('native log viewer authority withdrawal', () => {
             let captureWithdrawnRenders = false;
             const withdrawnRenders: string[] = [];
             let finishFreshFirst: (() => void) | undefined;
+            // A read still at the Home when the fresh Action is admitted is answered then.
+            const heldReads = new Set<() => void>();
             let deliver: (() => void) | undefined;
             const content = () => {
                 const bytes = Buffer.from(JSON.stringify(current));
@@ -331,7 +335,7 @@ describe('native log viewer authority withdrawal', () => {
             }) });
             homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-                return { body: { v: 1, token: 'home-log-currentness-proof', binding: {
+                return { body: { v: 1, token: 'home-log-currentness-proof', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation'), binding: {
                     serverIdentityId: 'srv_log_viewer_current', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                     actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
                     machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
@@ -356,6 +360,7 @@ describe('native log viewer authority withdrawal', () => {
                             current = { kind: 'page', page: { ...page.page, text: 'freshly admitted replacement' } };
                             request.signal?.removeEventListener('abort', aborted);
                             resolve(reply({ kind: 'page', page: { ...page.page, text: 'freshly admitted replacement' } }));
+                            heldReads.forEach(answer => answer());
                         };
                         request.signal?.addEventListener('abort', aborted, { once: true });
                         if (request.signal?.aborted) aborted();
@@ -369,6 +374,7 @@ describe('native log viewer authority withdrawal', () => {
                     pendingReplacementReads++;
                     return new Promise<HomeDomainAnswer>(resolve => {
                         const aborted = () => resolve(reply({ ok: false, code: 'service_unavailable', reason: 'unavailable' }));
+                        heldReads.add(() => resolve(reply({ ok: true, resource: continuation.params.resource, ...content() })));
                         request.signal?.addEventListener('abort', aborted, { once: true });
                         if (request.signal?.aborted) aborted();
                     });

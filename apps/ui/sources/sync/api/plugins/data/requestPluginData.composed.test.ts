@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -98,12 +99,13 @@ describe("an encrypted person's saved Capture choice on another person's compute
                     contributedActionId: formatQualifiedPluginActionId(projectExternalActionContributedActionEnvelopeV1({ actionId, envelope })!) } : {}),
                 ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) } } };
+                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+                installationRecipient: installationRecipientAnswerFixture(receivingInstallation, installationId) } };
         } });
         homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the sealed request');
-            const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId, installationPrivateKey: receivingInstallation.secretKey };
+            const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId, installationXWing: installationXWingFixture(receivingInstallation.secretKey) };
             const context = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true, purpose: { kind: 'external_action' } });
             expect(context?.credentials.encryption).toBeUndefined();
             const material = openExternalActionInvocationTransportKeyV1(recipient)!;

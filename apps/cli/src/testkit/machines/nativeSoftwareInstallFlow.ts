@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createNativeSoftwareInstallFixture, osStore, type NativeSoftwareScenario } from '@/testkit/machines/nativeSoftwareInstall';
 import { nativeTerminal } from '@/testkit/machines/nativeSoftwareOs';
@@ -388,7 +389,8 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
       });
       roots.set(authorization.token, authorization);
       if (path === bindExternalActionExecutionAuthorizationHttpPathV1(actionId))
-        return { status: 200, data: authorization };
+        return { status: 200, data: { ...authorization,
+          installationRecipient: installationRecipientAnswerFixture(fixture.pair, installation.installationId) } };
       if (path !== `/v1/actions/${actionId}`) throw new Error(`Unexpected native Home HTTP path: ${path}`);
       delivery = { actionId, origin: authorization.binding.workflowActionOrigin ? 'workflow' : 'ordinary', phase: 'delivering' };
       homeActionDeliveries.push(delivery);
@@ -397,10 +399,10 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
         // The admitted finite Setup leaf carries its invocation codec, without Account credentials.
         const codec = openManagedControllerActionCodecV1({ authorization,
           machineId: machine.id, installationId: installation.installationId,
-          serverIdentityId: 'srv_home', installationPrivateKey: fixture.pair.secretKey });
+          serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(fixture.pair.secretKey) });
         const requester = openExternalActionRequesterAccountContextV1({ authorization,
           purpose: { kind: 'external_action' }, machineId: machine.id, installationId: installation.installationId,
-          serverIdentityId: 'srv_home', installationPrivateKey: fixture.pair.secretKey });
+          serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(fixture.pair.secretKey) });
         const parentBinding = workflowParent?.binding;
         workflowRequesterCustody.push({ codecOpened: codec !== null,
           requesterCredentialsAbsent: requester === null,

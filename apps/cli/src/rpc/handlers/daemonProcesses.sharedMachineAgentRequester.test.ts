@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -32,6 +33,8 @@ import type { ProcessCensusInput, ProcessCensusSnapshot } from '@/processes/cens
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { registerDaemonProcessesRpcHandlers } from './daemonProcesses';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Native census I/O is the system boundary; ownership, view, admission and custody owners are real.
 const census = vi.hoisted(() => ({ read: vi.fn<(input: ProcessCensusInput) => Promise<ProcessCensusSnapshot>>() }));
@@ -99,7 +102,7 @@ it('serves a switched member’s Agent Session on the owner’s shared Machine w
     const purpose = { kind: 'machine_rpc' as const, method: RPC_METHODS.MACHINES_PROCESSES_LIST, params: input };
     const sealFor = async (credentials: StoredCredentials) => sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
         credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
-        installationPublicKey: receiver.publicKey, randomBytes: nacl.randomBytes });
+        ...installationRecipientFixture(receiver), randomBytes: nacl.randomBytes });
 
     census.read.mockImplementation(async () => ({ status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2, rows: [{ pid: 100, ppid: 1,
         start: { startTimeMs: 100 }, principal: { kind: 'uid', value: '1000' }, name: 'daemon', memory: { bytes: 20, kind: 'rss' }, cpuTimeUs: null }] }));

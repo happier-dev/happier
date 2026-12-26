@@ -3352,6 +3352,8 @@ model Machine {
     installationId     String?
     installationPublicKey Bytes?
     installationXWingPublicKey Bytes?
+    /// The installation's own Ed25519 signature over its X-Wing key; public, and good for nothing else.
+    installationXWingKeySignature Bytes?
     /// Account-signed binding of these installation keys from pairing (machineInstallationBindingV1); cleared when the installation is replaced.
     installationBinding Json?
     /// Current installation key binding sealed under its Account content root.

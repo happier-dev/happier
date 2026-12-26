@@ -1,6 +1,7 @@
+import { installationXWingPublicKeyFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1, type SignedRootActionId } from '@happier-dev/protocol/actions';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, type ExternalActionExecutionAuthorizationV1 }
   from '@happier-dev/protocol/actions/externalActionApi';
@@ -48,6 +49,9 @@ import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDepl
 import { createOwnServerDeploymentRuntimeForHost } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Only database, HTTP, socket endpoints and installation I/O are substituted.
 // Home token minting, signed verification, custody and Action semantics stay real.
@@ -57,7 +61,7 @@ const storage = vi.hoisted(() => {
     id: string; projectSourceId: string; controllerMachineId: string; deletedAt: null; deployerMode: 'members';
   }> | null } = { publicKey: new Uint8Array(), revokedAt: null, deploymentEnvironment: null };
   const machine = () => ({ id: 'project-machine', accountId: account.id, kind: 'persistent', active: true,
-    installationId: 'project-installation', installationPublicKey: state.publicKey, revokedAt: state.revokedAt,
+    installationId: 'project-installation', installationPublicKey: state.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(state.publicKey), revokedAt: state.revokedAt,
     metadata: encodePlainMachineStoredContent({}), daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
     replacedByMachineId: null, account, grants: [] });
   const reader = { $executeRaw: async () => 0,
@@ -380,7 +384,7 @@ describe('paired terminal Project Account Actions through CLI custody and signed
         return { status: 200, data: { machine: {
         id: 'deployment-member', kind: 'persistent', active: true, installationId: 'member-installation',
         revokedAt: null, replacedByMachineId: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-        installationPublicKey: Buffer.from(memberKeys.publicKey).toString('base64'),
+        ...machineRowKeysFixture(memberKeys, 'member-installation'),
         ...(contentMode === 'published' ? { storageMode: 'plain', access: {
           custodian: { accountId: 'project-owner', displayName: 'Project Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
         } } : {}),

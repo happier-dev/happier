@@ -155,7 +155,7 @@ describe('managed remote terminal enrollment', () => {
           machineKeyEnvelope: (body as { installationDataEncryptionKey?: string }).installationDataEncryptionKey };
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
         if (hosted) expect(body).toEqual({ id: payload.machineId, installationId: local.installationId, managedEnrollment,
-          installationBinding, installationProof: expect.anything() });
+          installationBinding, installationProof: expect.anything(), installationXWingKeySignature: expect.any(String) });
         else expect(body).toMatchObject({ id: payload.machineId, managedEnrollment: correlation, installationBinding,
           dataEncryptionKey: expect.any(String), installationDataEncryptionKey: expect.any(String) });
         return httpResult({ machine: { id: payload.machineId } });

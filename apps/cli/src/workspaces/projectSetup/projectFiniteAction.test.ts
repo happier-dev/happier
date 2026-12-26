@@ -1,3 +1,4 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
@@ -119,6 +120,9 @@ import { beginWorkspaceTargetMaterialization } from '@/scm/workspace/workspaceEx
 import { computeWorkspaceSyncRootFingerprint, readWorkspaceSyncRootObjectIdentity } from '@/workspaces/sync/workspaceSyncRootIdentity';
 import { createWorkspaceSyncSourceOperationContinuation, openWorkspaceSyncTargetOperationContinuation } from '@/api/rpc/workspaceSyncOperationContinuation';
 import type { SocketRpcContinuationCall, SocketRpcContinuationHandler } from '@happier-dev/sync-client';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 /** Direct owner tests supply the same captured identity as installed runtime composition. */
 // Native controller responses are the network boundary; preparation and selection remain real.
@@ -1602,7 +1606,7 @@ describe('authenticated finite Project Action owner', () => {
                     const installation = h.receivingInstallation;
                     const method = PROJECT_FINITE_ACTION_RPC_METHODS_V1[actionId];
                     const sealed = sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: 'bob' },
-                        purpose: { kind: 'machine_rpc', method, params: input }, installationPublicKey: installation.publicKey,
+                        purpose: { kind: 'machine_rpc', method, params: input }, ...installationRecipientFixture(installation),
                         randomBytes: nacl.randomBytes });
                     const rpc = createInstalledMachineRpcFixture(installed.machineId, {
                         authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
@@ -2663,11 +2667,11 @@ describe('authenticated finite Project Action owner', () => {
             if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
             if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-            const published = { ...sourceRow, installationPublicKey: Buffer.from(sourceKeys.publicKey).toString('base64') };
+            const published = { ...sourceRow, ...installationKeysAnswerFixture(sourceKeys, 'source-installation'), installationPublicKey: Buffer.from(sourceKeys.publicKey).toString('base64') };
             if (String(url).endsWith('/v1/machines')) return { status: 200, data: [published] };
             if (String(url).endsWith('/v1/machines/source-machine')) return { status: 200, data: { machine: published } };
             if (String(url).endsWith('/v1/machines/machine')) return { status: 200, data: { machine: { ...published,
-                id: 'machine', installationId: 'installation' } } };
+                ...installationKeysAnswerFixture(sourceKeys, 'installation'), installationPublicKey: published.installationPublicKey, id: 'machine', installationId: 'installation' } } };
             return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
         });
         const request = { workspace: h.address, selection: { kind: 'named' as const, name: 'checked' } };
@@ -2696,10 +2700,11 @@ describe('authenticated finite Project Action owner', () => {
             accessPolicy: { kind: 'restrictedRoots', roots: [h.root] }, nativeIo: h.runtime.nativeIo });
         h.post.mockImplementation(async (url, body, options) => {
             if (!String(url).includes('/v1/actions/projects.inspect')) return rowPost(url, body, options);
+            const { workspaceSyncAdmission: _finiteOnly, ...sourceBinding } = authorization.binding;
             const packet = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(packet.envelope);
             if (String(url).endsWith(bindExternalActionExecutionAuthorizationHttpPathV1('projects.inspect'))) return { status: 200,
-                data: { v: 1, token: 'source-proof', binding: { ...authorization.binding, workspaceSyncAdmission: undefined, machineId: 'source-machine', installationId: 'source-installation',
+                data: { v: 1, token: 'source-proof', installationRecipient: installationRecipientAnswerFixture(sourceKeys, 'source-installation'), binding: { ...sourceBinding, machineId: 'source-machine', installationId: 'source-installation',
                     actionId: 'projects.inspect', requestId: envelope.requestId, target: envelope.target,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
             const result = await sourceAction({ actionId: 'projects.inspect', input: envelope.input, context: { serverId: 'home' } });
@@ -3211,6 +3216,7 @@ describe('authenticated finite Project Action owner', () => {
                 if (String(url) === 'https://home.example/v1/machines') return { status: 200, data: machineRows };
                 const machine = machineRows.find(row => String(url) === `https://home.example/v1/machines/${row.id}`);
                 if (machine) return { status: 200, data: { machine: { ...machine,
+                    ...installationKeysAnswerFixture(installation, machine.installationId!),
                     installationPublicKey: Buffer.from(installation.publicKey).toString('base64') } } };
                 if (String(url) === 'https://home.example/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
                 if (String(url) === 'https://home.example/v1/account/profile') return { status: 200, data: { id: 'owner' } };
@@ -3246,6 +3252,7 @@ describe('authenticated finite Project Action owner', () => {
                     const targetMachine = authorizationAction === 'projects.inspect' ? sourcePublished : installed;
                     expect(request.machineId).toBe(targetMachine.id);
                     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-finite-authorization',
+                        installationRecipient: installationRecipientAnswerFixture(installation, targetMachine.installationId!),
                         binding: { accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId,
                             machineId: targetMachine.id, custodianAccountId: 'owner', installationId: targetMachine.installationId,
                             accountEncryptionMode: 'plain', actionId: authorizationAction, requestId,

@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { createDeploymentTargetRoleAdmissionFixture } from '@/deployments/targets/deploymentTargetRoleAdmission.testkit';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
@@ -8,6 +9,10 @@ import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('Team platform Home operation binding', () => {
     it.each(['recipient', 'ungranted-source-owner'] as const)('binds signed Home material to the accepted deploy receipt (%s)', async actor => {
@@ -89,7 +94,7 @@ describe('Team platform Home operation binding', () => {
                 metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'controller', platform: 'linux',
                     happyCliVersion: '0.3.0', homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' })),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-                installationId: 'installation-controller', installationPublicKey: identityPair.publicKey,
+                installationId: 'installation-controller', installationPublicKey: identityPair.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(identityPair.publicKey),
                 operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } });
             if (actorAccountId !== custodian.id) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
                 actorAccountId: custodian.id, machineId: 'controller', principal: { kind: 'account', accountId: actorAccountId }, level: 'admin' })))

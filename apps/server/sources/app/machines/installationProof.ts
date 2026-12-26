@@ -5,6 +5,7 @@ import { ContentPublicKeyFingerprintSchema, computeContentPublicKeyFingerprint a
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, verifyMachineInstallationProof, type MachineInstallationProofPayloadV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { verifyMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineInstallationBindingV2Schema, MachineInstallationStoredBindingSchema, verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV2, type MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -60,6 +61,8 @@ export type VerifiedMachineInstallationIdentity = Readonly<{
     installationId: string;
     installationPublicKey: Uint8Array<ArrayBuffer>;
     installationXWingPublicKey?: Uint8Array<ArrayBuffer>;
+    /** This installation's own signature over its X-Wing key, for senders that know only its Ed25519 key. */
+    installationXWingKeySignature?: Uint8Array<ArrayBuffer>;
     contentPublicKeyFingerprint: string | null;
     replacesMachineId: string | null;
     /** Signed binding of exactly these keys, verified by the registration route. */
@@ -104,11 +107,14 @@ export function readStoredEnrolledInstallationBinding(value: unknown): Readonly<
 /** Project only the public recipient of the installation the caller already admitted. */
 export function projectMachineInstallationRecipient(row: Readonly<{
     installationXWingPublicKey?: Uint8Array | null;
+    installationXWingKeySignature?: Uint8Array | null;
     installationBinding?: unknown;
 }>) {
     if (!row.installationXWingPublicKey) return undefined;
     return {
         installationXWingPublicKey: encodeBase64(row.installationXWingPublicKey, 'base64url'),
+        ...(row.installationXWingKeySignature
+            ? { installationXWingKeySignature: encodeBase64(row.installationXWingKeySignature, 'base64url') } : {}),
         ...readStoredMachineInstallationBinding(row.installationBinding),
     };
 }
@@ -184,6 +190,7 @@ export function validateMachineInstallationProof(params: Readonly<{
     installationId: string | null | undefined;
     installationPublicKey: string | null | undefined;
     installationXWingPublicKey?: string;
+    installationXWingKeySignature?: string;
     installationProof: unknown;
     installationKeySelfBindingV1?: Uint8Array<ArrayBuffer>;
     replacesMachineId: string | null | undefined;
@@ -260,6 +267,11 @@ export function validateMachineInstallationProof(params: Readonly<{
     if (!verified) {
         return { ok: false, reason: "installation_proof_invalid" };
     }
+    const keySignature = params.installationXWingKeySignature;
+    if (keySignature !== undefined && !(parsedRecipient.success && verifyMachineInstallationXWingKeyV1({ installationId,
+        installationXWingPublicKey: parsedRecipient.data, installationPublicKey, signature: keySignature }))) {
+        return { ok: false, reason: "installation_proof_invalid" };
+    }
 
     return {
         ok: true,
@@ -267,6 +279,7 @@ export function validateMachineInstallationProof(params: Readonly<{
             installationId,
             installationPublicKey,
             ...(recipient ? { installationXWingPublicKey: recipient } : {}),
+            ...(keySignature !== undefined ? { installationXWingKeySignature: Uint8Array.from(decodeBase64(keySignature, 'base64url')) } : {}),
             ...(params.installationKeySelfBindingV1 ? { installationKeySelfBindingV1: params.installationKeySelfBindingV1 } : {}),
             contentPublicKeyFingerprint,
             replacesMachineId,

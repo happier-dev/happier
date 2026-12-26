@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
@@ -315,7 +316,7 @@ it.each(['accepted', 'refused', 'foreign-root', 'uncertain'] as const)('FIX81 ca
         if (!envelope.success) throw new Error('The direct start must use the admitted requester carrier');
         expect(openExternalActionRequesterAccountContextV1({ authorization: envelope.data.executionAuthorization,
             purpose: { kind: 'external_action' }, machineId, installationId: 'installation', serverIdentityId: homeId,
-            installationPrivateKey: installation.secretKey, includeInvocation: true })).toMatchObject({
+            installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })).toMatchObject({
                 invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
             });
         return { body: { v: 1, actionId: 'execution.run.start', requestId: request.requestId,
@@ -325,7 +326,7 @@ it.each(['accepted', 'refused', 'foreign-root', 'uncertain'] as const)('FIX81 ca
     } });
     homes.answer(serverId, '/v1/actions/execution.run.start/execution-authorization', { select: body => {
         const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', installationRecipient: installationRecipientAnswerFixture(installation, 'installation'), binding: {
             accountId: scenario === 'foreign-root' ? 'another-account' : 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
             accountEncryptionMode: 'plain', serverIdentityId: homeId, machineId, installationId: 'installation',
             actionId: 'execution.run.start', requestId: mint.envelope.requestId, target: mint.envelope.target,

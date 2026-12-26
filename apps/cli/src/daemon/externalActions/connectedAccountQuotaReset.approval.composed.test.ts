@@ -9,6 +9,7 @@ import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approval
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 as actionId } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/rpc/methods';
+import { installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
@@ -118,7 +119,8 @@ async function createConnectedResetFixture() {
   await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId: home.installationId,
     createdAt: 1, publicKey: Buffer.from(home.keys.publicKey).toString('base64url'),
-    privateKey: Buffer.from(home.keys.secretKey).toString('base64url') }), { mode: 0o600 });
+    privateKey: Buffer.from(home.keys.secretKey).toString('base64url'),
+    xWingSeed: Buffer.from(installationXWingSeedFixture(home.keys.publicKey)).toString('base64url') }), { mode: 0o600 });
   const providerCalls = join(home.baseDir, 'fake-provider.log');
   await writeFile(providerCalls, '');
   const plugin = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController, happyHomeDir: configuration.happyHomeDir,

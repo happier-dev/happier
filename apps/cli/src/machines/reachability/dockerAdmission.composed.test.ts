@@ -3,7 +3,11 @@ import { createDockerNetworkAuthoredProvider, createGenericDefaultFactoryJourney
   journey, machineId, parseReachabilityInspectResult, selection,
 } from './genericMachineReachability.composed.testkit';
 import { userInfo } from 'node:os';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('public Docker setup admission', () => {
   let fixture: Awaited<ReturnType<typeof journey>>;

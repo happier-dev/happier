@@ -1,3 +1,5 @@
+import { installationKeysAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -88,6 +90,9 @@ import { buildAccountIdentitiesChangeV1, type ChangeEntry } from '@happier-dev/p
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
   readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { DeploymentEnvironmentArtifactHeaderV1Schema, readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>;
 it.each(['plain', 'e2ee'] as const)('carries exact native incumbent custody through the %s installed review HTTP projection', async encryptionMode => {
@@ -207,7 +212,7 @@ describe('admitted requester Action projection', () => {
       const wire = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, invocation,
         credentials: requesterCredentials, accountProofKeys: resolveAccountProofKeys(proofSecret
           ? { ...terminal, encryption: { type: 'legacy', secret: proofSecret } } : terminal),
-        installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+        ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
       vi.spyOn(axios, 'get').mockImplementation(async (url: string, options) => {
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
         if (url === serverHttpBaseUrl + '/v1/account/encryption/currentness') return { status: 200, data: currentness };
@@ -714,7 +719,7 @@ describe('admitted requester Action projection', () => {
           purpose: { kind: 'machine_rpc', method: RPC_METHODS.SESSION_SPAWN_NEW, params: value,
             recipient: { machineId: 'model-machine', installationId: installation.installationId } },
           credentials: { token: 'bob-private' },
-          installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes });
+          ...installationRecipientFixture(keys), randomBytes: nacl.randomBytes });
         const execution = createExternalActionMachineRpcExecution({ context: { externalActionExecutionAuthorization: sealed,
           externalActionTarget: root.binding.target }, effectActionId: 'session.spawn_new', installationId: root.binding.installationId,
           method, requestId: 'native-opinion', params: value, privateKey: nacl.sign.keyPair().secretKey });
@@ -1024,7 +1029,7 @@ describe('admitted requester Action projection', () => {
         accountEncryptionMode: 'e2ee', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
       const purpose = { kind: 'external_action' } as const;
       const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-        credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+        credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), ...await readOwnInstallationRecipient(installation),
         randomBytes: nacl.randomBytes });
       // Exercise the exact production initializer without starting a daemon or its background services.
       // This remains sensitive to either call site being wired to the canonical identity address.
@@ -1173,7 +1178,7 @@ describe('admitted requester Action projection', () => {
     const purpose = { kind: 'machine_rpc', method: 'projects.worker.status', params: {},
       recipient: { machineId: 'recipient', installationId: installed.installationId } } as const;
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-      credentials: { token: 'bob-private' }, installationPublicKey: keys.publicKey,
+      credentials: { token: 'bob-private' }, ...installationRecipientFixture(keys),
       randomBytes: nacl.randomBytes });
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -1252,7 +1257,7 @@ describe('admitted requester Action projection', () => {
     const purpose = { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START, params: {},
       recipient: { machineId: 'recipient', installationId: installed.installationId } } as const;
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-      credentials: { token: 'bob-private' }, installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes });
+      credentials: { token: 'bob-private' }, ...installationRecipientFixture(keys), randomBytes: nacl.randomBytes });
     const ref = 'happier:shared-secret:v1:linked';
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -1322,7 +1327,7 @@ describe('admitted requester Action projection', () => {
     const purpose = { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job,
       recipient: { machineId: 'receiver', installationId: installed.installationId } } as const;
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-      credentials: { token: 'bob-private' }, installationPublicKey: keys.publicKey,
+      credentials: { token: 'bob-private' }, ...installationRecipientFixture(keys),
       randomBytes: nacl.randomBytes });
     const packet = { method: `receiver:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId: 'child-request', params: job,
       originalActionEnvelope: envelope, externalActionExecution: { v: 1 as const, authorization: sealed,
@@ -1579,7 +1584,7 @@ describe('admitted requester Action projection', () => {
     const purpose = { kind: 'workspace_sync_prepare', controller: { machineId: 'controller', installationId: installation.installationId },
       request: params } as const;
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-      credentials: { token: 'bob-private' }, installationPublicKey: controller.publicKey,
+      credentials: { token: 'bob-private' }, ...installationRecipientFixture(controller),
       randomBytes: nacl.randomBytes });
     const routing = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: 'source-sync',
       accountServerId: 'stable-home', sourceMachineId: 'source', sourceRootPath: '/source', originalActionEnvelope: envelope,
@@ -1717,7 +1722,7 @@ describe('admitted requester Action projection', () => {
     const purpose = { kind: 'workspace_sync_prepare', controller: { machineId: 'controller', installationId: 'controller-installation' },
       request: { sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'target' } } as const;
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-      credentials: { token: 'bob-private' }, installationPublicKey: controller.publicKey,
+      credentials: { token: 'bob-private' }, ...installationRecipientFixture(controller),
       randomBytes: nacl.randomBytes });
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -1801,7 +1806,7 @@ describe('admitted requester Action projection', () => {
     const ingress = new AbortController();
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
       credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
-      installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: nacl.randomBytes });
     const prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed,
       purpose, machineId: 'machine', serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
       signal: ingress.signal, ownCredentials: credentials,
@@ -1852,11 +1857,10 @@ describe('admitted requester Action projection', () => {
     const guestPublicKey = encodeBase64(Buffer.from((await proof('guest')).signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'));
     const homeProof = await proof(named);
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
-    const installationSeed = new Uint8Array(32).fill(44);
     const installed = { version: 1 as const, installationId: 'installation', createdAt: 1,
       publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') };
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
-    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async () => installationSeed.slice());
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async () => installationXWingSeedFixture(installation.publicKey));
     const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45));
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -1887,8 +1891,7 @@ describe('admitted requester Action projection', () => {
       credentials: { token, accountXWingPublicKey: guestPublicKey },
       invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
         requesterPolicy: { actionId: 'workflow.run.start', requestId: 'start', approvalRequired: false } },
-      transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(47) }, installationPublicKey: installation.publicKey,
-      installationXWing: { publicKey: (await createXWingDraft11Recipient(installationSeed)).publicKey, kem: await loadXWingDraft11() },
+      transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(47) }, ...installationRecipientFixture(installation),
       randomBytes: nacl.randomBytes });
     const prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed,
       purpose, machineId: 'machine', serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
@@ -1948,10 +1951,9 @@ describe('admitted requester Action projection', () => {
     const accountSecret = new Uint8Array(32).fill(41);
     const homeProof = await createArtifactOwnerRecipientFixture({ homeId, accountId: 'bob', accountSecret });
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
-    const installationSeed = new Uint8Array(32).fill(44);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation', createdAt: 1,
       publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') });
-    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async () => installationSeed.slice());
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async () => installationXWingSeedFixture(installation.publicKey));
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
@@ -1979,8 +1981,7 @@ describe('admitted requester Action projection', () => {
         accountXWingPublicKey: encodeBase64(Buffer.from(homeProof.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url')) },
       invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
         requesterPolicy: { actionId, requestId: 'review', approvalRequired: false } },
-      transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(47) }, installationPublicKey: installation.publicKey,
-      installationXWing: { publicKey: (await createXWingDraft11Recipient(installationSeed)).publicKey, kem: await loadXWingDraft11() },
+      transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(47) }, ...installationRecipientFixture(installation),
       randomBytes: nacl.randomBytes });
     await withConfiguredDaemonTestHome({ prefix: 'guest-review-key-' }, async () => {
       for (const run of [{ runId: 'run-x', reviewId: 'discussion-x', accountId: 'bob' }, { runId: 'run-y', reviewId: 'discussion-y', accountId: 'bob' },
@@ -2047,7 +2048,7 @@ describe('admitted requester Action projection', () => {
         credentials: { token: fixtureAccountToken(guest, 'guest-sign-in') },
         invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
           requesterPolicy: { actionId: 'agents.models.list', requestId: 'read', approvalRequired: false, actionChoices: choices } },
-        transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(47) }, installationPublicKey: installation.publicKey,
+        transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(47) }, ...installationRecipientFixture(installation),
         randomBytes: nacl.randomBytes });
       const prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed,
         purpose, machineId: 'machine', serverId: 'home-profile', requesterSessionCustodyServerId: 'home-profile',
@@ -2072,7 +2073,7 @@ describe('admitted requester Action projection', () => {
       serverIdentityId: 'srv_current_machine_fixture', machineId: 'private-guest', installationId: 'guest-installation',
       actionId: 'projects.prepare', requestId: 'private-finite', target: { kind: 'machine', machineId: 'private-guest' },
       requestEnvelopeDigest: 'a'.repeat(43),
-    }, managedFiniteWake: { target: wakeTarget, installationPublicKey: Buffer.from(installation.publicKey).toString('base64url') } });
+    }, managedFiniteWake: { target: wakeTarget, ...installationKeysAnswerFixture(installation) } });
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
@@ -2091,7 +2092,7 @@ describe('admitted requester Action projection', () => {
     })), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     const purpose = { kind: 'managed_finite_wake' as const, target: wakeTarget };
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-      credentials: { token: fixtureAccountToken('bob', 'bob-ordinary') }, installationPublicKey: installation.publicKey,
+      credentials: { token: fixtureAccountToken('bob', 'bob-ordinary') }, ...installationRecipientFixture(installation),
       randomBytes: nacl.randomBytes });
     const cancel = new AbortController();
     const prepare = (wake = purpose) => requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed,
@@ -2143,7 +2144,7 @@ describe('admitted requester Action projection', () => {
       features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentity } },
     })), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-      credentials: { token: fixtureAccountToken('bob', 'bob-ordinary') }, installationPublicKey: installation.publicKey,
+      credentials: { token: fixtureAccountToken('bob', 'bob-ordinary') }, ...installationRecipientFixture(installation),
       randomBytes: nacl.randomBytes });
     // Use the installed owner; only HTTP and installation/origin OS boundaries
     // are substituted, including the real split of root and local custody.
@@ -2374,7 +2375,7 @@ describe('admitted requester Action projection', () => {
         ...(custodianAccountId === binding.accountId
           ? { accountProofKeys: resolveAccountProofKeys(requester) }
           : { transportMaterial: { type: 'dataKey', machineKey: nacl.randomBytes(32) } }),
-        installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
+        ...installationRecipientFixture(installation), randomBytes: nacl.randomBytes });
       return requesterAccountOwner.prepareRequesterAccountActionContext({
         authorization: sealed, purpose, machineId: 'machine', installationId: 'installation',
         installationPrivateKey: installation.secretKey, serverId: 'home-profile', serverIdentityId: binding.serverIdentityId,
@@ -2442,7 +2443,7 @@ describe('admitted requester Action projection', () => {
     const requester = { token: fixtureAccountToken('bob'), encryption };
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: signedRoot, purpose,
       credentials: await encodeRequesterCredentials(requester), accountProofKeys: resolveAccountProofKeys(requester),
-      installationPublicKey: peerInstallation.publicKey, randomBytes: nacl.randomBytes });
+      ...installationRecipientFixture(peerInstallation), randomBytes: nacl.randomBytes });
     const prepare = (receivingCustodianAccountId: string | undefined, authenticatedOwnAccountId: string) =>
       requesterAccountOwner.prepareRequesterAccountActionContext({
         authorization: sealed, purpose, machineId: 'peer-machine', installationId: 'peer-installation',
@@ -2558,11 +2559,11 @@ describe('admitted requester Action projection', () => {
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
     const seal = account.requesterAccountProjection?.sealRequesterAccountContext;
     if (!seal) throw new Error('Expected admitted requester sealing port');
-    const sealInput = { authorization: root, purpose: { kind: 'external_action' as const }, installationPublicKey: installation.publicKey };
+    const sealInput = { authorization: root, purpose: { kind: 'external_action' as const }, ...installationRecipientFixture(installation) };
     const sealed = await seal(sealInput);
     if (!sealed) throw new Error('Expected same-destination requester custody');
     const openInput = { authorization: sealed, purpose: sealInput.purpose, machineId: 'machine', installationId: 'installation',
-      serverIdentityId: 'stable-home', installationPrivateKey: installation.secretKey };
+      serverIdentityId: 'stable-home', installationXWing: installationXWingFixture(installation.secretKey) };
     expect(openExternalActionRequesterAccountContextV1(openInput)).toEqual({
       ...await encodeRequesterCredentials(credentials), token: credentials.token,
     });

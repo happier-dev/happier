@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -94,9 +95,9 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         const authorization = req.executionAuthorization!;
         const recipient = {
             authorization, machineId: hostMachineId, installationId, serverIdentityId,
-            installationPrivateKey: daemonSignKey.secretKey,
+            installationXWing: installationXWingFixture(daemonSignKey.secretKey),
         };
-        expect(authorization.deploymentReadCarrierInstallationPublicKey).toBeUndefined();
+        expect(authorization.installationRecipient).toBeUndefined();
         const signIn = openExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' }, includeInvocation: true });
         const controller = openManagedControllerActionCodecV1({ ...recipient, includeInvocation: true });
         expect(Boolean(signIn)).toBe(!restricted);
@@ -186,7 +187,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                             deploymentReadAdmission: expectedAdmission,
                             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
                         },
-                        deploymentReadCarrierInstallationPublicKey: encodeBase64(daemonSignKey.publicKey, 'base64url'),
+                        installationRecipient: installationRecipientAnswerFixture(daemonSignKey, installationId),
                     },
                 };
             },
@@ -300,7 +301,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                 target: { kind: 'machine', machineId: hostMachineId }, restrictedTarget: true,
                 deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, input),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
-            }, deploymentReadCarrierInstallationPublicKey: encodeBase64(daemonSignKey.publicKey, 'base64url') } };
+            }, installationRecipient: installationRecipientAnswerFixture(daemonSignKey, installationId) } };
         } });
         homes.answer(serverId, path, { select: body => {
             const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -395,7 +396,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                         } : {}),
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
                     },
-                    deploymentReadCarrierInstallationPublicKey: encodeBase64(daemonSignKey.publicKey, 'base64url'),
+                    installationRecipient: installationRecipientAnswerFixture(daemonSignKey, installationId),
                 } };
             },
         });
@@ -517,7 +518,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                             deploymentReadAdmission: expectedAdmission,
                             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
                         },
-                        deploymentReadCarrierInstallationPublicKey: encodeBase64(daemonSignKey.publicKey, 'base64url'),
+                        installationRecipient: installationRecipientAnswerFixture(daemonSignKey, installationId),
                     },
                 };
             },

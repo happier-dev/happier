@@ -1,6 +1,7 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { beforeEach, afterAll, beforeAll, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -29,6 +30,10 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { settleCommittedSessionLaunchFailure } from '@/session/services/settleCommittedSessionLaunchFailure';
 import { registerSessionTurnMutationRoute } from '../../../../server/sources/app/api/routes/session/registerSessionTurnMutationRoute';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let database: LightSqliteHarness;
 beforeAll(async () => {
@@ -45,7 +50,7 @@ it.each([{ reopened: false, bound: false }, { reopened: true, bound: false },
     const homeId = await getOrCreateServerIdentityId();
     const controllerKeys = nacl.sign.keyPair(), guestKeys = nacl.sign.keyPair();
     const createMachine = (accountId: string, keys: typeof controllerKeys) => db.machine.create({ data: {
-        id: randomUUID(), accountId, installationId: randomUUID(), installationPublicKey: keys.publicKey,
+        id: randomUUID(), accountId, installationId: randomUUID(), installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
         active: true, lastActiveAt: new Date(),
         metadata: encodePlainMachineStoredContent({ host: 'scope-fixture', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/scope', happyHomeDir: '/home/scope/.happier' }),

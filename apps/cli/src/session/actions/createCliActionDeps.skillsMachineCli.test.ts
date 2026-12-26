@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@/api/encryption';
@@ -109,13 +110,13 @@ async function fixture(approvalRequired = false, invalidReply = false) {
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(carrier.envelope);
       const actionId = path.split('/')[3]!;
       expect(envelope.target).toEqual({ kind: 'machine', machineId: 'selected-machine' });
-      if (path.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'skills-admission', binding: {
+      if (path.endsWith('/execution-authorization')) return { status: 200, data: JSON.parse(JSON.stringify({ v: 1, token: 'skills-admission', installationRecipient: installationRecipientAnswerFixture(installation, 'skills-installation'), binding: {
         accountId: 'skills-account', custodianAccountId: 'skills-account', authentication: { kind: 'account', tokenEpoch: 1 },
         accountEncryptionMode: 'plain', serverIdentityId: identity, machineId: 'selected-machine', installationId: 'skills-installation',
         actionId, requestId: envelope.requestId, target: envelope.target, idempotencyKey: envelope.idempotencyKey,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         ...('machineRuntimeDemand' in envelope ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
-      } } };
+      } })) };
       expect(carrier.executionAuthorization?.token).toBe('skills-admission');
       if (actionId !== 'skills.machine.install' && actionId !== 'skills.machine.uninstall') throw new Error('Unexpected Skills Action');
       const id = actionId;

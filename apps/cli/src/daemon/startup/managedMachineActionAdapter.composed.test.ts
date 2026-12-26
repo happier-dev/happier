@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import '../../../../ui/sources/dev/vitestSetup';
 import { tmpdir } from 'node:os';
@@ -155,6 +156,10 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { admitRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
 import { rebindRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import { createManagedPresetHydrator } from '@/machines/managed/presetHydration';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const approvalWire = vi.hoisted(() => ({ sockets: [] as Array<{ update(value: unknown): void }>,
     registrations: new Map<string, { deliver(packet: unknown, acknowledge: (value: unknown) => void): void }>(),
@@ -503,7 +508,7 @@ describe('daemon managed Machine Action factory', () => {
             if (path.endsWith('/execution-authorization')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 roots.push(path);
-                return { status: 200, data: { v: 1, token: 'prepare-original-root', binding: { accountId, custodianAccountId,
+                return { status: 200, data: { v: 1, token: 'prepare-original-root', installationRecipient: installationRecipientAnswerFixture(signing, 'installation'), binding: { accountId, custodianAccountId,
                     authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: mode, serverIdentityId: 'srv_home',
                     machineId: 'controller', installationId: 'installation', actionId, presetPreparationAdmission: admittedInput, requestId: request.envelope.requestId,
                     target: { kind: 'machine', machineId: 'controller' }, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } } };
@@ -1117,7 +1122,7 @@ describe('daemon managed Machine Action factory', () => {
                     requestEnvelopeDigest: 'a'.repeat(43) } } : {}) },
         }), material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(3) },
             invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'account_automation' },
-            installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes });
+            ...installationRecipientFixture(keys), randomBytes: nacl.randomBytes });
         const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'srv_home', custodianAccountId: 'account',
             controller: { machineId: 'controller', installationId: 'installation' },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
@@ -3078,12 +3083,11 @@ describe('daemon managed Machine Action factory', () => {
                 if (path === `/v2/sessions/${caller.sessionId}/pending`) return { status: 200, data: { didWrite: true } };
                 if (path === '/v1/machines/actual-guest/admission/verify') return { status: 200, data: { v: 1, ok: true } };
                 if (path === '/v1/machines/managed/controller/context') return { status: 200, data: { requestId: sessionActionOrigin.requestId,
-                    enrollmentInstallation: { machineId: 'actual-guest', installationId: 'guest-installation',
-                        installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') } } };
+                    enrollmentInstallation: { machineId: 'actual-guest', ...installationRecipientAnswerFixture(guestKeys, 'guest-installation') } } };
                 if (path.endsWith('/verify')) return { status: 200, data: { ok: true } };
                 if (path === '/v1/actions/machines.managed.acquire/execution-authorization') {
                     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                    return { status: 200, data: { v: 1, token: 'root-proof', binding: { serverIdentityId: 'srv_home', accountId: 'account',
+                    return { status: 200, data: { v: 1, token: 'root-proof', installationRecipient: installationRecipientAnswerFixture(guestKeys, 'installation'), binding: { serverIdentityId: 'srv_home', accountId: 'account',
                         custodianAccountId: 'account', machineId: 'controller', installationId: 'installation', authentication: { kind: 'account', tokenEpoch: 0 },
                         accountEncryptionMode: 'plain', actionId: 'machines.managed.acquire', requestId: sessionActionOrigin.requestId,
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target: { kind: 'machine', machineId: 'controller' },
@@ -3096,7 +3100,7 @@ describe('daemon managed Machine Action factory', () => {
                         const request = ChildRequestSchema.parse(body);
                         if (request.envelope.v !== 1 || !request.managedContinuation) throw new Error('Expected a Plain managed child wrapper');
                         const root = original!.binding;
-                        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'child-proof', binding: {
+                        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'child-proof', installationRecipient: installationRecipientAnswerFixture(guestKeys, 'guest-installation'), binding: {
                             ...root, machineId: 'actual-guest', installationId: 'guest-installation', actionId: 'session.spawn_new', target: request.envelope.target,
                             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
                             managedContinuation: { ...request.managedContinuation, controller: selection.controller, acquireRequestEnvelopeDigest: root.requestEnvelopeDigest },

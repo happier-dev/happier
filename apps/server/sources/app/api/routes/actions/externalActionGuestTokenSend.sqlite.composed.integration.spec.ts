@@ -1,7 +1,8 @@
+import { readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { fetchOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
-import { expect, it } from 'vitest';
+import { expect, it, beforeEach, vi } from 'vitest';
 import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -69,6 +70,10 @@ import { createDaemonExternalActionExecution } from '../../../../../../cli/src/d
 import { createDaemonShutdownCancellationDomains } from '../../../../../../cli/src/daemon/startup/shutdownCancellationDomains';
 import { readInstallationIdentityIfExistsSync } from '../../../../../../cli/src/daemon/identity/store';
 import { fetchServerFeaturesSnapshot } from '../../../../../../cli/src/features/serverFeaturesClient';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Daemon capabilities the guest-token Session path never reaches; any use fails the test loudly.
 const unmounted = <T,>(name: string): T => {
@@ -492,6 +497,8 @@ it.each([
                         if (recipient.kind !== 'installation' || !recipient.machineDataEncryptionKey || !recipient.machineMetadata || !recipient.sessionDataEncryptionKey) {
                             throw new Error('Missing admitted Machine or Session projection');
                         }
+                        const installation = await readAuthorizationRecipientV1(recipient.authorization);
+                        if (!installation) throw new Error('The Home named no keys for the admitted Machine');
                         const machineKey = await openSharedMachineDataKey(recipient.machineDataEncryptionKey, encryption.contentRoot);
                         if (!machineKey) throw new Error('The caller could not authenticate the granted Machine');
                         const opened: unknown = decrypt(machineKey, 'dataKey', decodeBase64(recipient.machineMetadata));
@@ -501,7 +508,7 @@ it.each([
                             : key === 'wrong' ? tweetnacl.randomBytes(32) : undefined;
                         const authorization = transportCodec.sealExternalActionApiTokenInvocationV1({
                             authorization: recipient.authorization, invocationSecret,
-                            installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'),
+                            ...installation,
                             executorKeyPin: transportCodec.readExecutorKeyPinFromMachineContentV1({
                                 machineId: shared.id, contentMode: 'e2ee', installationPublicKey: pin,
                             }) ?? null,

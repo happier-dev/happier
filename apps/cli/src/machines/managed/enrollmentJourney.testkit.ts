@@ -27,6 +27,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import * as installationStore from '@/daemon/identity/store';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { createHostActionOperationRuntime } from '@/daemon/actionOperations';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -322,6 +323,13 @@ lines.close(); process.stdin.destroy();\n`);
                         keys: { publicKey: decodeBase64(identity.publicKey, 'base64url'), secretKey: decodeBase64(identity.privateKey, 'base64url') },
                         machineEncryptionKey: decodeBase64(result.machineEncryptionKey) };
                     observed.guest = guest;
+                    // This process also plays the guest, which made its own X-Wing seed in its own home folder.
+                    const { xWingSeed }: { xWingSeed: string } = JSON.parse(await readFile(join(guestHome, 'installation-identity.json'), 'utf8'));
+                    const readOtherSeed = vi.mocked(installationStore.readOrCreateInstallationXWingSeed).getMockImplementation();
+                    if (!readOtherSeed) throw new Error('The journey names its controller seed before it enrolls a guest');
+                    vi.mocked(installationStore.readOrCreateInstallationXWingSeed).mockImplementation(async (expected, path) =>
+                        expected.installationId === identity.installationId
+                            ? decodeBase64(xWingSeed, 'base64url') : await readOtherSeed(expected, path));
                     await ports.startGuest(guest, guestNative);
                     // The receiving fixture returns only after real handler
                     // registration, capability ACK and Home alive publication.

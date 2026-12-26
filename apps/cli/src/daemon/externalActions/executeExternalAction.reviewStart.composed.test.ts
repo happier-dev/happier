@@ -1,8 +1,10 @@
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
-import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
@@ -37,7 +39,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { readOrCreateInstallationXWingSeed, readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -193,8 +195,9 @@ async function startReview(request: ReviewRequest = {}) {
       ...(request.agentSession ? { sessionActionOrigin,
         sessionActionSource: { machineId, installationId: installation.installationId } } : {}),
     } });
+    const recipient = await readOwnInstallationRecipient(installation);
     const accountAuthorization = request.encrypted ? rootAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
-      credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' }, installationPublicKey: installationKey, randomBytes,
+      credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' }, ...recipient, randomBytes,
       ...(request.agentSession ? {} : {
         invocation: request.unsignedForeignCaller ? {
           caller: { kind: 'session' as const, sessionId: otherSessionId, starterDepth: 0, turnDepth: 0 },
@@ -202,8 +205,6 @@ async function startReview(request: ReviewRequest = {}) {
           defaultSessionId: otherSessionId,
         } : { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const } }) });
 
-    const xwing = request.encrypted
-      ? await createXWingDraft11Recipient(await readOrCreateInstallationXWingSeed(installation)) : null;
     const invocation = projectExternalActionRequesterInvocationV1({ actionId, target,
       account: { accountId: requesterId, serverId: homeId }, context: request.agentSession
         ? { actionCaller: sessionActionOrigin.caller, surface: 'agent', authority: 'account_automation',
@@ -216,11 +217,11 @@ async function startReview(request: ReviewRequest = {}) {
       authorization: { v: 1, token: 'review-root', binding: { ...accountAuthorization.binding,
         ...(request.restricted ? { restrictedTarget: true } : {}), restrictedReviewStartCodec: true, admittedMachineRole: 'manage' } },
       material: invocationMaterial!, restrictedReviewBirth, invocation,
-      installationPublicKey: installationKey, randomBytes,
+      ...recipient, installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId: installation.installationId,
+        installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') }, installationPrivateKey), randomBytes,
       executorKeyPin: request.executorKeyPin === 'missing' ? null : { machineId,
         installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(request.executorKeyPin === 'mismatched'
           ? randomBytes(32) : installationKey) },
-      ...(xwing ? { installationXWing: { publicKey: xwing.publicKey, kem: await loadXWingDraft11() } } : {}),
     }) : request.restricted ? { v: 1 as const, token: 'review-root', binding: {
       ...accountAuthorization.binding, restrictedTarget: true as const, admittedMachineRole: 'manage' as const,
     } } : accountAuthorization;

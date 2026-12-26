@@ -1,10 +1,11 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import nacl from 'tweetnacl';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol';
 import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -131,6 +132,10 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '.
 import { createDaemonShutdownCancellationDomains } from './shutdownCancellationDomains';
 import { readInstallationIdentityIfExistsSync } from '../identity/store';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from './createDaemonSessionAccountActionAuthorizationPreparer';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 function unmounted<T>(name: string): T {
   const unavailable = () => { throw new Error(`Unexpected daemon capability: ${name}`); };
@@ -215,7 +220,7 @@ async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee', level:
   const machineMetadata = { host: 'guest computer', platform: 'linux', happyCliVersion: 'test', homeDir: home.baseDir, happyHomeDir: home.baseDir };
   const installation = nacl.sign.keyPair();
   const ownMachine = await db.machine.create({ data: { id: randomUUID(), accountId, signInId, active: true, installationId: randomUUID(),
-    installationPublicKey: new Uint8Array(installation.publicKey),
+    installationPublicKey: new Uint8Array(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installation.publicKey)),
     metadata: machineKey ? await createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: machineKey, encryptionVariant: 'dataKey' })
       .encodeStored(machineMetadata) : encodePlainMachineStoredContent(machineMetadata),
     dataEncryptionKey: machineKey && keys ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,

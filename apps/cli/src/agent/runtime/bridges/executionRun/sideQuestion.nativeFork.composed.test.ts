@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
@@ -164,7 +165,9 @@ it('carries a protected encrypted requester from signed Start into the native ch
     const { sessionId } = fixture.session;
     const requester = fixture.requesterWorkAttributionV1;
     const installed = { ...requester, accountId: 'installed-account' };
-    const { installationId, publicKey } = await readOrCreateInstallationIdentity();
+    const installation = await readOrCreateInstallationIdentity();
+    const { installationId } = installation;
+    const recipient = await readOwnInstallationRecipient(installation);
     const home = 'srv_admitted_home';
     const method = SESSION_RPC_METHODS.EXECUTION_RUN_START;
     const start = { sessionId, intent: 'delegate', instructions: 'Answer the task.', permissionMode: 'read_only',
@@ -177,7 +180,7 @@ it('carries a protected encrypted requester from signed Start into the native ch
         serverIdentityId: home, machineId: installed.machineId, installationId, actionId: EXECUTION_RUN_START_ACTION_ID_V1,
         requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId },
       } }), credentials: { token: fixture.credentials.token }, purpose: { kind: 'machine_rpc', method, params },
-      installationPublicKey: Buffer.from(publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+      ...recipient, randomBytes: nacl.randomBytes });
     const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: installed.machineId,
       encryptionMode: 'plain', protectedSessionRequester: { accountId: requester.accountId, homeServerIdentityId: home },
       authorizeRequest: createSessionRpcAuthorization({ sessionId, localMachineId: installed.machineId,

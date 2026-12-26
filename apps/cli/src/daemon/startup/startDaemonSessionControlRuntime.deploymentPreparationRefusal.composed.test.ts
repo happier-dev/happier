@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import axios from 'axios';
@@ -120,7 +121,7 @@ it.each(['prepare refusal', 'create defaults'] as const)('%s through the ordinar
     if (path === '/v1/machines/store-target') return { status: 200, data: { machine: { id: 'store-target', kind: 'persistent',
       managedMachineRef: null, active: true, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       revokedAt: null, replacedByMachineId: null, installationId: h.f.installation.installationId,
-      installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64'),
+      ...machineRowKeysFixture(h.f.installation, h.f.installation.installationId),
       access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
     return homeRead(...args);
   });

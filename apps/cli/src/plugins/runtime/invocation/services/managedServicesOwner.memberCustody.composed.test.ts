@@ -1,7 +1,9 @@
+import {  } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import axios from 'axios';
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, MachineServicesListResultV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol';
@@ -42,6 +44,10 @@ import { logger } from '@/ui/logger';
 import { adoptServerProfileHomeConnectionDescriptor, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Runs beside the Service owner because it needs the native process helper, which only CLI test runs build.
 describe('Machine custody over a member Service', () => {
@@ -207,12 +213,12 @@ describe('Machine custody over a member Service', () => {
         const invoke = async (actor: string, actionId: ServiceAction, input: unknown) => {
             const { admission, envelope, authorization } = await createInvocation(actor, actionId, input);
             const invocation = { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const };
-            const installationPublicKey = decodeBase64(installation.publicKey, 'base64url');
+            const recipient = await readOwnInstallationRecipient(installation);
             const boxed = usesManagedControllerExternalActionCodecV1(authorization.binding)
-                ? sealManagedControllerActionCodecV1({ authorization, invocation, installationPublicKey,
+                ? sealManagedControllerActionCodecV1({ authorization, invocation, ...recipient,
                     material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, randomBytes: tweetnacl.randomBytes })
                 : sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-                    invocation, installationPublicKey, credentials: { token: token(actor) }, randomBytes: tweetnacl.randomBytes });
+                    invocation, ...recipient, credentials: { token: token(actor) }, randomBytes: tweetnacl.randomBytes });
             const projected = usesManagedControllerExternalActionCodecV1(boxed.binding)
                 ? await projectExternalActionRequesterHttpAuthorization({ authorization: boxed,
                     serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: endpoint, target: envelope.target,
@@ -349,9 +355,10 @@ describe('Machine custody over a member Service', () => {
                     externalActionExecutionAuthorization: ownerWire } })).toEqual({ kind: 'snapshot', services: [] });
 
             // Consume the incumbent Workspace Stop Action owner, not a captured member handle.
+            const recipient = await readOwnInstallationRecipient(installation);
             expect(() => sealExternalActionRequesterAccountContextV1({ authorization: memberStop.authorization,
                 purpose: { kind: 'external_action' }, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-                installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
+                ...recipient,
                 credentials: { token: token(member.id) }, randomBytes: tweetnacl.randomBytes }))
                 .toThrow('managed_controller_credentials_forbidden');
             expect(service.snapshot().state).toBe('running');

@@ -1,5 +1,6 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInToken, registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
@@ -37,6 +38,10 @@ import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/services/types';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/deployment-supabase/src/manifest';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 function makeAccountJwt(accountId: string): string {
     const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -184,6 +189,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
             revokedAt: null,
             replacedByMachineId: null,
             installationId: 'installation-local',
+            ...installationKeysAnswerFixture(localKeyPair, 'installation-local'),
             installationPublicKey: encodeBase64(localKeyPair.publicKey, 'base64'),
             storageMode: 'plain',
             accessClass: 'full',
@@ -201,6 +207,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
             revokedAt: null,
             replacedByMachineId: null,
             installationId: 'installation-remote',
+            ...installationKeysAnswerFixture(remoteKeyPair, 'installation-remote'),
             installationPublicKey: encodeBase64(remoteKeyPair.publicKey, 'base64'),
             storageMode: 'plain',
             accessClass: 'full',
@@ -452,6 +459,8 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
         return ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: `exact-home-root-${prepared.envelope.requestId}`,
+            installationRecipient: installationRecipientAnswerFixture(
+                machine.id === 'local-controller' ? localKeyPair : remoteKeyPair, machine.installationId),
             binding: {
                 serverIdentityId: 'home',
                 accountId: requesterId,
@@ -678,7 +687,7 @@ describe('Workbench database catalogue environment grouping and local dispatch c
                     installationId,
                     serverIdentityId: 'home',
                     purpose: { kind: 'external_action' },
-                    installationPrivateKey: keyPair.secretKey,
+                    installationXWing: installationXWingFixture(keyPair.secretKey),
                     includeInvocation: true,
                 });
                 expect(opened?.credentials.token).toBe(createOtherComputerSignInToken('requester-bob', call.machineId));

@@ -58,11 +58,6 @@ export const MachineInstallationKeySelfBindingV1Schema = lazyZodSchema(() => z.s
     value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG,
 )));
 
-export const MachineInstallationRecipientPublicationV1Schema = lazyZodSchema(() => z.strictObject({
-    installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-    installationBinding: z.optional(MachineInstallationStoredBindingSchema),
-}));
-
 /** Use the requester's admitted Home and Account and the exact installation receiving the seal. */
 export type MachineInstallationKeySelfBindingTargetV1 = Readonly<{
     homeId: string;
@@ -102,8 +97,6 @@ export function verifyMachineInstallationKeySelfBindingV1(input: Readonly<{
     binding: unknown;
     expected: MachineInstallationKeySelfBindingTargetV1;
     contentRoot: Uint8Array;
-    /** The row's recipient when this check establishes only the installation identity. */
-    publishedInstallationXWingPublicKey?: Uint8Array;
     /** For work made for this computer. What only a Full computer may receive must leave this out. */
     acceptRestricted?: true;
 }>): boolean {
@@ -113,12 +106,11 @@ export function verifyMachineInstallationKeySelfBindingV1(input: Readonly<{
     if (!envelope) return false;
     const digest = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: selfBindingPurpose, contentRoot: input.contentRoot });
     if (!digest) return false;
-    const requiredRecipient = input.expected.installationXWingPublicKey;
-    const recipient = requiredRecipient ?? input.publishedInstallationXWingPublicKey;
+    const recipient = input.expected.installationXWingPublicKey;
     if (recipient && (equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient))
         || input.acceptRestricted && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient, true)))) return true;
     // The older digest authenticates the signing identity only.
-    return requiredRecipient === undefined && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, undefined));
+    return recipient === undefined && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, undefined));
 }
 
 /**
@@ -132,16 +124,19 @@ export function readOwnMachineExecutorKeyPinV1(input: Readonly<{
     contentRoot: Uint8Array;
     machine: Readonly<{ id: string; installationId?: string | null; installationPublicKey?: unknown;
         installationXWingPublicKey?: unknown; installationKeySelfBindingV1?: unknown }>;
-}>): Readonly<{ machineId: string; installationKeyFingerprint: string }> | null {
+}>): Readonly<{ machineId: string; installationKeyFingerprint: string; installationXWingPublicKey?: string }> | null {
     const { machine } = input;
     if (!machine.installationId || typeof machine.installationPublicKey !== 'string') return null;
     const installationPublicKey = decodeBase64(machine.installationPublicKey, 'base64');
     const xWing = MachineInstallationXWingPublicKeySchema.safeParse(machine.installationXWingPublicKey);
-    return verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot,
-        expected: { homeId: input.homeId, accountId: input.accountId, machineId: machine.id,
-            installationId: machine.installationId, installationPublicKey },
-        ...(xWing.success ? { publishedInstallationXWingPublicKey: decodeBase64(xWing.data, 'base64url') } : {}) })
-        ? { machineId: machine.id, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationPublicKey) } : null;
+    const expected = { homeId: input.homeId, accountId: input.accountId, machineId: machine.id,
+        installationId: machine.installationId, installationPublicKey };
+    const names = (installationXWingPublicKey?: Uint8Array) => verifyMachineInstallationKeySelfBindingV1({
+        binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot,
+        expected: { ...expected, ...(installationXWingPublicKey ? { installationXWingPublicKey } : {}) } });
+    const pin = { machineId: machine.id, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationPublicKey) };
+    return xWing.success && names(decodeBase64(xWing.data, 'base64url')) ? { ...pin, installationXWingPublicKey: xWing.data }
+        : names() ? pin : null;
 }
 
 /** The key that receives work for the Account's own Machine, Full or Restricted, only when the Account content root sealed exactly it. */

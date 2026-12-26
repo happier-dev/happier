@@ -1,3 +1,5 @@
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createDeferred } from '@/testkit/createDeferred';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -30,7 +32,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import type { Server, Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import {
@@ -155,6 +157,10 @@ import { createEnrollmentJourneyProviderAuthority } from '../../../../../../cli/
 import { createHostActionOperationRuntime } from '../../../../../../cli/src/daemon/actionOperations/createHostActionOperationRuntime';
 import { admitManagedControl, requireManagedPolicyPurposeInTx } from '@/app/machines/managed/managedMutations';
 import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const nativeVendor = vi.hoisted(() => ({ request: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>() }));
 // Terminal input is the OS boundary; keep the real presenter and approval decision.
@@ -163,6 +169,8 @@ vi.mock('../../../../../../cli/src/terminal/prompts/promptInput', async importOr
     promptInput: async () => 'no',
     isInteractiveTerminal: () => true,
 }));
+
+const kem = await loadXWingDraft11();
 
 describe('composed CLI managed Action origination', () => {
     const homeId = managedQb56Input.selection.homeId;
@@ -269,7 +277,7 @@ describe('composed CLI managed Action origination', () => {
             metadata: mode === 'e2ee' ? 'retained-machine-ciphertext' : encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             active: online, pluginMaterializationRevision: BigInt(1),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         expect(await resolveMachineAccess({ actorAccountId: account.id, machineId: controller.machineId }),
@@ -365,7 +373,7 @@ describe('composed CLI managed Action origination', () => {
                 machineUniqueReads: readUnique.mock.calls.length, machineFirstReads: readFirst.mock.calls.length })).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
             expect(authorization.binding).toMatchObject({ machineId, installationId, custodianAccountId: owner.account.id });
-            expect(authorization.requesterOperationReadInstallationPublicKey).toBe(Buffer.from(owner.keys.publicKey).toString('base64url'));
+            expect(authorization.installationRecipient?.installationPublicKey).toBe(Buffer.from(owner.keys.publicKey).toString('base64url'));
             const carrierReads = [...readUnique.mock.calls, ...readFirst.mock.calls]
                 .filter(([query]) => query.where?.id === machineId);
             expect.soft(carrierReads).toHaveLength(1);
@@ -440,8 +448,8 @@ describe('composed CLI managed Action origination', () => {
             // The person's app and CLI then relay the read with the one-use codec (requesterReadV1), carrying no Account sign-in.
             const relayed = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
                 headers: { authorization: `Bearer ${requester.token}` }, payload: { v: 1, machineId, envelope,
-                    executionAuthorization: sealManagedControllerActionCodecV1({ authorization: { ...authorization, requesterOperationReadInstallationPublicKey: undefined }, material,
-                        installationPublicKey: owner.keys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
+                    executionAuthorization: sealManagedControllerActionCodecV1({ authorization: authorization, material,
+                        ...installationRecipientFixture(owner.keys), randomBytes: tweetnacl.randomBytes }) } });
             console.info('PATH2 requester read relay', accessClass, mode, relayed.statusCode, relayed.body.slice(0, 400));
             // Home admits the read and hands it to the Machine, whose operation owner answers only this person's operations.
             expect(relayed.json(), relayed.body).not.toMatchObject({ code: 'requester_account_material_unavailable' });
@@ -606,7 +614,7 @@ describe('composed CLI managed Action origination', () => {
             expect(root.binding).toMatchObject({ admittedMachineRole: role, sessionActionSource: requester.controller });
             const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: { token },
                 purpose: { kind: 'machine_rpc', method: actionId, params: input },
-                installationPublicKey: owner.keys.publicKey, randomBytes: tweetnacl.randomBytes });
+                ...installationRecipientFixture(owner.keys), randomBytes: tweetnacl.randomBytes });
             const signed = createExternalActionSourceMachineRpcExecution({ authorization, effectActionId: actionId, target,
                 sourceMachineId: requester.controller.machineId, sourceInstallationId: requester.controller.installationId,
                 method, requestId, params: input, privateKey: requester.keys.secretKey });
@@ -1102,6 +1110,7 @@ describe('composed CLI managed Action origination', () => {
             encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
         const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
         const guestKeys = tweetnacl.sign.keyPair();
+        const guestInstallationId = crypto.randomUUID();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: caller.account.id, active: true,
             metadata: createMachineContentCodec(mode === 'e2ee'
                 ? { encryptionMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' } : { encryptionMode: 'plain' })
@@ -1109,7 +1118,8 @@ describe('composed CLI managed Action origination', () => {
                     happyHomeDir: '/home/happier/.happier',
                     installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') }),
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey),
+            installationId: guestInstallationId, installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
+            installationXWingKeySignature: decodeBase64(installationRecipientFixture(guestKeys, guestInstallationId).installationXWingKeySignature!, 'base64url'),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         const parentInput = ManagedAcquireInputV1Schema.parse({ ...selected.input,
             enrollmentIdentity: scenario === 'undeclared' ? { kind: 'existingUser', role: 'adopted' }
@@ -1532,7 +1542,7 @@ describe('composed CLI managed Action origination', () => {
                 // The controller runs without this person's sign-in, so the start brings only its invocation.
                 const invocation = { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
                     sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {}, managedPresetAcquisition: acquisition } };
-                const recipient = { invocation, installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes };
+                const recipient = { invocation, ...installationRecipientFixture(selected.keys, selected.controller.installationId), randomBytes: tweetnacl.randomBytes };
                 expect(() => sealExternalActionRequesterAccountContextV1({ ...recipient, authorization, purpose: { kind: 'external_action' },
                     credentials: { token: requester.token, encryption: null } })).toThrow('requester_account_material_unavailable');
                 const sealed = sealManagedControllerActionCodecV1({ ...recipient, authorization,
@@ -1543,7 +1553,7 @@ describe('composed CLI managed Action origination', () => {
                 const received = ExternalActionDaemonDispatchRequestSchema.parse(relayedToGuest).executionAuthorization!;
                 const opened = openManagedControllerActionCodecV1({ authorization: received, includeInvocation: true,
                     machineId: selected.controller.machineId, installationId: selected.controller.installationId,
-                    serverIdentityId: homeId, installationPrivateKey: selected.keys.secretKey });
+                    serverIdentityId: homeId, installationXWing: installationXWingFixture(selected.keys.secretKey) });
                 expect(opened?.invocation).toEqual(invocation);
                 relayedToGuest = undefined;
             }
@@ -1684,7 +1694,7 @@ describe('composed CLI managed Action origination', () => {
                 const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user',
                     creationKey: SessionCreationKeyV1Schema.parse('original-creation') });
                 const guestEnvelope = sealManagedCreationActionCodecV1({ authorization, actionId, continuation, envelope: plainEnvelope,
-                    recipient: { ...requester.controller, installationPublicKey: Buffer.from(requester.keys.publicKey).toString('base64url') },
+                    recipient: { ...requester.controller, ...installationRecipientAnswerFixture(requester.keys, requester.controller.installationId) }, kem,
                     sessionCreationTag, randomBytes: tweetnacl.randomBytes });
                 const relay = async (envelope = guestEnvelope, managedContinuation = continuation) => {
                     const path = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
@@ -1892,7 +1902,7 @@ describe('composed CLI managed Action origination', () => {
             const guestEnvelope = sealManagedCreationActionCodecV1({ authorization, actionId: start.actionId, continuation,
                 envelope: { v: 1, requestId: authorization.binding.requestId, target: { kind: 'machine', machineId: guest.controller.machineId },
                     input: guestInput, sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(guestInput) },
-                recipient: { ...guest.controller, installationPublicKey: Buffer.from(guest.keys.publicKey).toString('base64url') },
+                recipient: { ...guest.controller, ...installationRecipientAnswerFixture(guest.keys, guest.controller.installationId) }, kem,
                 sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: SessionCreationKeyV1Schema.parse('home-made') }),
                 randomBytes: tweetnacl.randomBytes });
             const session = await signed(bindExternalActionExecutionAuthorizationHttpPathV1(start.actionId),
@@ -1903,7 +1913,7 @@ describe('composed CLI managed Action origination', () => {
                 machineId: guest.controller.machineId, managedContinuation: { ...continuation, acquireRequestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } });
             // The new computer opens exactly what the Home signed; no other computer does.
             const open = (computer: typeof guest) => openManagedCreationActionCodecV1({ authorization: guestRoot, envelope: guestEnvelope,
-                ...computer.controller, serverIdentityId: homeId, installationPrivateKey: computer.keys.secretKey, includeInvocation: true });
+                ...computer.controller, serverIdentityId: homeId, installationXWing: installationXWingFixture(computer.keys.secretKey), includeInvocation: true });
             expect(open(guest)).toMatchObject({ material: null, sessionCreationTag: expect.any(String) });
             expect(open(owner)).toBeNull();
             expect(open(coworker)).toBeNull();
@@ -2422,7 +2432,7 @@ describe('composed CLI managed Action origination', () => {
                 // The custodian opens omitted policy. Relay must reach that boundary before a managed row exists.
                 const sealedForCustodian = sealManagedControllerActionCodecV1({ authorization, material,
                     invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-                    installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes });
+                    ...installationRecipientFixture(selected.keys), randomBytes: tweetnacl.randomBytes });
                 const refused = await instance.inject({ method: 'POST', url: '/v1/actions/machines.managed.acquire',
                     headers: { authorization: `Bearer ${selected.token}` },
                     payload: { v: 1, machineId: target.machineId, envelope, executionAuthorization: sealedForCustodian } });
@@ -2739,7 +2749,7 @@ describe('composed CLI managed Action origination', () => {
             const authorization = sealManagedControllerActionCodecV1({
                 authorization: ExternalActionExecutionAuthorizationV1Schema.parse(issued.json()), material,
                 invocation: { caller: { kind: 'host' }, surface, authority: 'present_user' },
-                installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes });
+                ...installationRecipientFixture(selected.keys), randomBytes: tweetnacl.randomBytes });
             if (delegated && mode === 'plain' && surface === 'cli') {
                 const origin = buildApprovalExecutionOriginV1({ actionId, input, targetSessionId: null, context: {
                     surface, authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: binding.requestId,
@@ -2761,7 +2771,7 @@ describe('composed CLI managed Action origination', () => {
                     metadata: encodePlainMachineStoredContent({ host: 'other', platform: 'linux', happyCliVersion: 'test',
                         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
                     dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-                    installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(selected.keys.publicKey) } });
+                    installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(selected.keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(selected.keys.publicKey) } });
                 const wrongController = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
                     headers: { authorization: `Bearer ${requester.token}` }, payload: { v: 1, machineId: other.id,
                         envelope: { ...envelope, target: { kind: 'machine', machineId: other.id } } } });
@@ -2900,7 +2910,7 @@ describe('composed CLI managed Action origination', () => {
                 material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
                 invocation: { caller: { kind: 'session', sessionId: 'member-session', starterDepth: 1, turnDepth: 2 }, surface: 'agent', authority: 'account_automation',
                     requesterPolicy: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: issued.envelope.requestId, approvalRequired: false } },
-                installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes });
+                ...installationRecipientFixture(selected.keys), randomBytes: tweetnacl.randomBytes });
             await relay(issued.actionId, authorization, issued.envelope);
             expect(delivered).toEqual([expect.objectContaining({ actionId: issued.actionId, accountId: requester.account.id,
                 custodianAccountId: selected.account.id, ...selected.controller, restrictedTarget: true,
@@ -2997,7 +3007,7 @@ describe('composed CLI managed Action origination', () => {
             const authorization = sealManagedControllerActionCodecV1({
                 authorization: ExternalActionExecutionAuthorizationV1Schema.parse(issued.json()), material,
                 invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-                installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes });
+                ...installationRecipientFixture(selected.keys), randomBytes: tweetnacl.randomBytes });
             const refused = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
                 headers: { authorization: `Bearer ${requester.token}` },
                 payload: { v: 1, machineId: target.machineId, envelope, executionAuthorization: authorization } });
@@ -3193,7 +3203,7 @@ describe('composed CLI managed Action origination', () => {
                 authorization: rootAuthorization,
                 material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
                 invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
-                installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes });
+                ...installationRecipientFixture(selected.keys), randomBytes: tweetnacl.randomBytes });
             const execution = creator ? await dispatchOriginalAccountAction({ actionId, input, requestId, target,
                 credentials: { token: requester.token, credentialProvenance: 'stored_session', encryption: null },
                 serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl, authority: 'present_user',
@@ -3733,7 +3743,7 @@ describe('composed CLI managed Action origination', () => {
                 managedAdmission: { actionId, input: { homeId, managedId: admitted.machine.id, when: 'now', intent, expectedRevision } } });
             // Whoever asks, the managing computer gets the request and a key made for it: no sign-in and no key of theirs.
             expect(JSON.stringify(dispatch)).not.toContain(requesterToken);
-            expect(openManagedControllerActionCodecV1({ authorization: dispatch.executionAuthorization!, installationPrivateKey: selected.keys.secretKey,
+            expect(openManagedControllerActionCodecV1({ authorization: dispatch.executionAuthorization!, installationXWing: installationXWingFixture(selected.keys.secretKey),
                 installationId: selected.controller.installationId, machineId: selected.controller.machineId, serverIdentityId: homeId,
                 includeInvocation: true })).toEqual({ material: { type: 'dataKey', machineKey: expect.any(Uint8Array) },
                 invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });

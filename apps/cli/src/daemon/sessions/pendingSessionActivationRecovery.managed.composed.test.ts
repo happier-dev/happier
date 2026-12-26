@@ -1,8 +1,9 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -76,6 +77,9 @@ import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/ag
 import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import type { Metadata } from '@/api/types';
 import { resolveWorkflowSessionConversation } from '../workflows/invocationRecoveryObserver';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('managed Pending rearm through Home and daemon reconnect', () => {
   let database: LightSqliteHarness;
@@ -167,7 +171,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       });
       await db.machine.create({ data: {
         id: machineId, accountId: owner.id, active: true, installationId: identity.installationId,
-        installationPublicKey: decodeBase64(identity.publicKey, 'base64url'),
+        installationPublicKey: decodeBase64(identity.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(identity.publicKey, 'base64url')),
         metadata: encodeBase64(encrypt(machineKey.encryptionKey, machineKey.encryptionVariant, {
           host: 'own-host', platform: 'linux', happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory,
         }), 'base64'),
@@ -181,7 +185,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       if (rotated) await db.machine.update({ where: { id: machineId }, data: {
         contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId: owner.id, machineId,
           installationId: identity.installationId, installation: { publicKey: decodeBase64(identity.publicKey, 'base64url'),
-            secretKey: decodeBase64(identity.privateKey, 'base64url') }, currentRecipient: rotated.currentRecipient }),
+            secretKey: decodeBase64(identity.privateKey, 'base64url') }, currentRecipient: rotated.currentRecipient,
+          installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(identity.publicKey, 'base64url')) }),
       } });
       const managed = guest && !ownComputerGuest ? await db.managedMachine.create({ data: {
         homeId, custodianAccountId: owner.id, controllerMachineId: machineId, controllerInstallationId: identity.installationId,
@@ -537,7 +542,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     const installationId = randomUUID();
     const guest = await db.machine.create({ data: {
       id: randomUUID(), accountId: custodian.id, installationId, active: true,
-      installationPublicKey: new Uint8Array(keyPair.publicKey),
+      installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(keyPair.publicKey)),
       metadata: encodePlainMachineStoredContent({ host: 'restarted-guest', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
       dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),

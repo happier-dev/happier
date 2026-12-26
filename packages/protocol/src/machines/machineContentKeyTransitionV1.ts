@@ -12,7 +12,7 @@ import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
-import { MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
+import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineInstallationKeySelfBindingV1Schema, MachineInstallationStoredBindingSchema } from './identity/machineInstallationBindingV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
@@ -92,6 +92,7 @@ const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject(
   installationId: z.optional(z.nullable(z.string())),
   installationPublicKey: z.optional(z.nullable(z.string())),
   installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
+  installationXWingKeySignature: z.catch(z.optional(MachineInstallationXWingKeySignatureV1Schema), undefined),
   /** Account-signed binding of the installation keys; sealers verify it against their trusted Account key. */
   installationBinding: z.optional(MachineInstallationStoredBindingSchema),
   installationKeySelfBindingV1: z.catch(z.optional(MachineInstallationKeySelfBindingV1Schema), undefined),

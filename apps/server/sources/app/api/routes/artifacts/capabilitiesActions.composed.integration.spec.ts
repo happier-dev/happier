@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import tweetnacl from 'tweetnacl';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { io as ioClient, type Socket } from 'socket.io-client';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import {
     ArtifactHttpReadV1Schema,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -115,6 +115,10 @@ import { resolveServerFeaturePayload } from '@/app/features/catalog/resolveServe
 import { serverFeatureRegistry } from '@/app/features/catalog/serverFeatureRegistry';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import serverIntegrationConfig from '../../../../../vitest.integration.config';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('capability Actions through the production CLI host, HTTP, SQLite and Socket.IO', () => {
     let harness: LightSqliteHarness;

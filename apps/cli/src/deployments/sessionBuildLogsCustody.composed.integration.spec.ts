@@ -1,3 +1,4 @@
+import { installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -111,7 +112,7 @@ async function createMachineForAccount(input: Readonly<{
             active: true,
             lastActiveAt: new Date(),
             installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(keys.publicKey)),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         },
@@ -1334,7 +1335,7 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
             const rogueKeyPair = nacl.sign.keyPair();
             await db.machine.update({
                 where: { id: home.machineId },
-                data: { installationPublicKey: new Uint8Array(rogueKeyPair.publicKey) },
+                data: { installationPublicKey: new Uint8Array(rogueKeyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(rogueKeyPair.publicKey)) },
             });
             const rogueRequestId = randomUUID();
             const preparedRogue = await prepareBuildForA(rogueRequestId, 'turn-e2ee-rogue');
@@ -1603,7 +1604,7 @@ describe('D39: a Team member’s Agent Session reads Environment telemetry from 
             expect(received[0]?.binding).toMatchObject({ accountId: member.account.id, requestId: admitted.requestId,
                 sessionActionOrigin: { caller }, sessionActionSource: { machineId: member.machineId, installationId: member.installationId } });
             expect(openExternalActionRequesterAccountContextV1({ authorization: received[0]!, machineId: home.machineId,
-                installationId: home.installationId, serverIdentityId: home.serverId, installationPrivateKey: home.keys.secretKey,
+                installationId: home.installationId, serverIdentityId: home.serverId, installationXWing: installationXWingFixture(home.keys.secretKey),
                 purpose: { kind: 'external_action' } })).toBeNull();
 
             const olderHomeRead = read(shared.id);

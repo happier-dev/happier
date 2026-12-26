@@ -69,7 +69,7 @@ async function bensInstallation() {
       installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
   const binding = { v: 1 as const, homeId: HOME, accountId: 'ben', ed25519Pk: encodeBase64(account.publicKey, 'base64url'), mlDsa65Pk: accountMlDsa65Pk,
     xWingDraft11Pk: encodeBase64((await createXWingDraft11Recipient(bytes(65))).publicKey, 'base64url'), predecessorInstallations: [] };
-  return { machine, machineXWing, sessionSpawnInstallation: { installationId: INSTALLATION, installationPublicKey, installationXWingPublicKey, installationBinding,
+  return { machine, machineXWing, installationRecipient: { installationId: INSTALLATION, installationPublicKey, installationXWingPublicKey, installationBinding,
     custodianRecipient: { recipientEd25519Pk: binding.ed25519Pk, signedXWingRecipient: { binding,
       incumbentSignature: encodeBase64(nacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), account.secretKey), 'base64url'),
       possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signing, getRandomBytes), 'base64url') } } } };
@@ -123,7 +123,7 @@ describe("an encrypted Session moves to another person's computer", () => {
 
     const ben = await bensInstallation();
     const bensRow = { ...createPlainMachineRowFixture({ id: BENS, accountId: 'ben' }), accessClass: 'full' as const, installationId: INSTALLATION,
-      installationPublicKey: ben.sessionSpawnInstallation.installationPublicKey,
+      installationPublicKey: ben.installationRecipient.installationPublicKey,
       access: { custodian: { accountId: 'ben', displayName: 'Ben' }, role: 'manage' as const, resourceMode: 'plain' as const,
         accessState: 'ready' as const, sessionStart: 'scoped' as const } };
     // Ada's own computer talks to her devices with a key of her Account.
@@ -174,7 +174,7 @@ describe("an encrypted Session moves to another person's computer", () => {
       const { envelope, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       if (!authorization || envelope.v !== 2) throw new Error('Expected a sealed start');
       const box = openManagedControllerActionCodecV1({ authorization, machineId: BENS, installationId: INSTALLATION, serverIdentityId: HOME,
-        installationPrivateKey: ben.machine.secretKey, includeInvocation: true, installationXWing: { recipient: ben.machineXWing, kem } });
+        includeInvocation: true, installationXWing: { recipient: ben.machineXWing, kem } });
       if (!box?.restrictedSessionBirth) throw new Error('Expected a Session in the box');
       return { envelope, box, birth: box.restrictedSessionBirth, input: openExternalActionRequestV2({ envelope, binding: root(envelope.requestId), material: box.material,
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input };
@@ -187,7 +187,7 @@ describe("an encrypted Session moves to another person's computer", () => {
         accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, sealsRequesterSignIn: true, restrictedSpawnBeforeActionSelection,
         ...(movesSessionId ? { movesSession: { sessionId: movesSessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 1 } } : {}),
         machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
-        sessionSpawnInstallation: ben.sessionSpawnInstallation } };
+        installationRecipient: ben.installationRecipient } };
     } });
     homes.answer(serverId, 'POST /v1/actions/session.spawn_new', { select: body => {
       steps.push('start');

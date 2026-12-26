@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
   createManagedCpuOptionsFixture,
   createMachineProvisionerEditorManifestFixture,
@@ -1430,7 +1431,7 @@ describe('reachable preset detail', () => {
         select: value => {
           const issued = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
           const envelope = ExternalActionRequestEnvelopeSchema.parse(issued.envelope);
-          return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-saved-lima', binding: {
+          return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-saved-lima', installationRecipient: installationRecipientAnswerFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)), preset.controller.installationId), binding: {
             serverIdentityId: preset.homeId, accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
             machineId: preset.controller.machineId, installationId: preset.controller.installationId, custodianAccountId: 'other-account',
             accountEncryptionMode: 'plain', actionId: 'machines.managed.acquire', requestId: envelope.requestId,
@@ -1556,6 +1557,7 @@ describe('reachable preset detail', () => {
               body: ExternalActionExecutionAuthorizationV1Schema.parse({
                 v: 1,
                 token: 'home-signed-delegated-root',
+                installationRecipient: installationRecipientAnswerFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)), preset.controller.installationId),
                 binding: {
                   serverIdentityId: preset.homeId,
                   accountId: 'owner',

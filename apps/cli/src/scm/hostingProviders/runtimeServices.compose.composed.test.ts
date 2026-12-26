@@ -1,10 +1,11 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -47,6 +48,10 @@ import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedSer
 import { createHostScmHostingProviderRuntimeServices } from './runtimeServices';
 import { createGitPullRequestReadOperations } from '../../../../../packages/plugins/scm-git/src/operations/pullRequestReadOperations';
 import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const PLUGIN_MANIFEST = PluginManifestV2Schema.parse(COLD_PLUGIN_MANIFEST);
 
@@ -159,7 +164,7 @@ it('preserves Team admission failures through the real native SCM entry after a 
     const signing = nacl.sign.keyPair();
     const installationId = crypto.randomUUID();
     await db.machine.update({ where: { id: selected.machine.id }, data: {
-        installationId, installationPublicKey: signing.publicKey, operationProtocolCapabilitiesRevision: 1,
+        installationId, installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), operationProtocolCapabilitiesRevision: 1,
         pluginMaterializationRevision: BigInt(1),
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
     } });

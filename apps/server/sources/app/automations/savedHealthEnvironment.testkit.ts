@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
@@ -61,7 +62,7 @@ export async function seedSavedChecksEnvironment(serverId: string, teamId?: stri
             ...(installationPublicKey ? { installationPublicKey: Buffer.from(installationPublicKey).toString('base64url') } : {}),
         }, dataKey));
         return db.machine.create({ data: { ...data, metadata,
-            ...(installationPublicKey ? { installationPublicKey: new Uint8Array(installationPublicKey) } : {}),
+            ...(installationPublicKey ? { installationPublicKey: new Uint8Array(installationPublicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationPublicKey) } : {}),
             dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'self', dataKey,
                 contentRoot: encryption.owner.rotatedRoot, randomBytes: nacl.randomBytes }),
         } });

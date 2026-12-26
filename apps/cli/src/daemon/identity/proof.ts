@@ -1,4 +1,6 @@
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ContentPublicKeyFingerprint, MachineInstallationIdentityV1, MachineInstallationProofPayloadV1, MachineInstallationProofV1, MachineReplacementReason, MachineReplacementRegistrationIntent } from '@happier-dev/protocol';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -7,6 +9,7 @@ export type InstallationMachineProofBundle = Readonly<{
     installationId: string;
     installationPublicKey: string;
     installationXWingPublicKey?: string;
+    installationXWingKeySignature?: string;
     installationProof: MachineInstallationProofV1;
     payload: MachineInstallationProofPayloadV1;
     contentPublicKeyFingerprint?: ContentPublicKeyFingerprint;
@@ -44,7 +47,9 @@ export function buildInstallationProofForMachine(params: Readonly<{
     return {
         installationId: params.identity.installationId,
         installationPublicKey: params.identity.publicKey,
-        ...(params.installationXWingPublicKey ? { installationXWingPublicKey: params.installationXWingPublicKey } : {}),
+        ...(params.installationXWingPublicKey ? { installationXWingPublicKey: params.installationXWingPublicKey,
+            installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId: params.identity.installationId,
+                installationXWingPublicKey: params.installationXWingPublicKey }, decodeBase64(params.identity.privateKey, 'base64url')) } : {}),
         installationProof: signMachineInstallationProof({
             payload,
             privateKey: params.identity.privateKey,

@@ -45,6 +45,7 @@ import { prepareRequesterAccountActionContext } from '../../../../apps/cli/src/d
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver }
     from '../../../../apps/cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import * as installationStore from '../../../../apps/cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../apps/cli/src/deployments/secrets/machineSecretGrant.testkit';
 
 // The currentness update channel is a network boundary; Account admission,
 // issuance, signing, HTTP validation and persistence all use the real owners.
@@ -87,6 +88,7 @@ it('enrolls generic failure and success observers after a real Home-admitted Clo
     const installation = { version: 1 as const, createdAt: 1,
         installationId: machine.installationId, publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
         privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
     const project = await server.createDeploymentProjectSource();
     const content = DeploymentEnvironmentContentV1Schema.parse({ name: 'Pages observer', retainPreviousDeployments: 1,

@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { afterAll, beforeAll, describe, expect, it, beforeEach, vi } from "vitest";
 import type { FastifyRequest } from "fastify";
 import tweetnacl from "tweetnacl";
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
@@ -53,6 +54,10 @@ import { executeAdmittedHomeDomainAction } from '@/app/api/routes/actions/execut
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { registerTeamCredentialResourceRoutes } from "./registerTeamCredentialResourceRoutes";
 import { upsertTeamCredentialRecipientMaterialInTx } from "./recipientMaterial";
+import * as installationStore from '../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 type DirectMaterialOpen = (input: Readonly<{
     teamId?: string;
@@ -106,7 +111,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const installationId = crypto.randomUUID();
         const machine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: author.id, metadata: 'encrypted-test-metadata', active: true,
-            installationId, installationPublicKey: new Uint8Array(signingKey.publicKey),
+            installationId, installationPublicKey: new Uint8Array(signingKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signingKey.publicKey),
         } });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         const requests: string[] = [];

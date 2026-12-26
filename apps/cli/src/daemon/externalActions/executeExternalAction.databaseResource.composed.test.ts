@@ -1,5 +1,6 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -33,6 +34,10 @@ import { createDaemonExternalActionTargetResolver } from './daemonExternalAction
 import { executeExternalAction } from './executeExternalAction';
 import { prepareRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const credentials = vi.hoisted(() => ({ token: `e30.${Buffer.from(JSON.stringify({ sub: 'resource-owner' })).toString('base64url')}.signature`,
     encryption: null as null | { type: 'legacy'; secret: Uint8Array } }));
@@ -113,7 +118,7 @@ it.each([
         });
         if (!invocation || 'ok' in invocation) throw new Error('Expected carried requester settings');
         const authorization = sealManagedControllerActionCodecV1({ authorization: admission, material, invocation,
-            installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+            ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
         const result = await executeExternalAction({ actionId: binding.actionId, envelope,
             principal: { accountId: guestId, authentication: binding.authentication, authority: 'present_user' },
             executionAuthorization: authorization, currentMachineId: target.machineId, currentAccountId: ownerId,
@@ -250,7 +255,7 @@ it.each([
             authorization: admitted, credentials: await encodeRequesterCredentials(requesterCredentials), accountProofKeys: resolveAccountProofKeys(requesterCredentials),
             purpose: { kind: 'external_action' }, ...(transport ? { transportMaterial: transport.material } : {}),
             ...(invocation && !('ok' in invocation) ? { invocation } : {}),
-            installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
+            ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes,
         }) : admitted;
         const result = await executeExternalAction({ actionId: binding.actionId, envelope,
             principal: { accountId: binding.accountId, authentication: binding.authentication, authority: 'present_user' },

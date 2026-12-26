@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
@@ -229,7 +230,7 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
   } });
   const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
-    installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'), credentials: { token: credentials.token },
+    ...await readOwnInstallationRecipient(h.f.installation), credentials: { token: credentials.token },
     randomBytes: length => new Uint8Array(randomBytes(length)) });
   const admitted = await h.daemon.externalActionIngressOwner!.prepareRequesterAccountContext!({ authorization });
   if (!admitted) throw new Error('Missing admitted requester');

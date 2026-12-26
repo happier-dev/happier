@@ -71,7 +71,8 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
-import { isRestrictedDeploymentCarrierCodecV1, openExternalActionRequesterAccountContextV1, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openInstalledRequesterAccountContext, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { isRestrictedDeploymentCarrierCodecV1, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { readDeploymentChildRpcV1, doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -1315,11 +1316,10 @@ export class RpcHandlerManager {
                 && writerTargetInputAuthorizationMatchesRequest && admittedWriterTarget?.target.phase === 'remove') {
                 const installation = readInstallationIdentityIfExistsSync();
                 const removal = WorkspaceSyncCommittedCopyTargetV1Schema.safeParse(decryptedParams);
-                const admitted = installation && removal.success && openRetainedCheckoutTeardownV1({
-                    authorization: callerInputAuthorization, routing: admittedWriterTarget, request: removal.data,
-                    machineId: this.scopePrefix, installationId: installation.installationId,
-                    installationPrivateKey: decodeBase64(installation.privateKey, 'base64url'),
-                });
+                const admitted = installation && removal.success && await withInstallationXWing({ installationId: installation.installationId,
+                    installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') }, installationXWing => openRetainedCheckoutTeardownV1({
+                    authorization: callerInputAuthorization!, routing: admittedWriterTarget!, request: removal.data,
+                    machineId: this.scopePrefix, installationId: installation.installationId, installationXWing }));
                 if (!admitted || controller.signal.aborted) return await deny('requester_account_binding');
                 retainedCheckoutTeardown = admitted;
             } else if (callerInputAuthorization?.requesterAccountContext && !deploymentArchiveChild) {
@@ -1340,13 +1340,13 @@ export class RpcHandlerManager {
                 const protectedRequester = signedSessionRequest && this.protectedSessionRequester?.accountId === accountId
                     && this.protectedSessionRequester.homeServerIdentityId === serverIdentityId;
                 const method = this.readUnprefixedMethod(request.method);
-                const openProtectedInvocation = () => {
+                const openProtectedInvocation = async () => {
                     const hostInstallation = readInstallationIdentityIfExistsSync();
                     if (!hostInstallation || !this.localMachineId || !callerInputAuthorization) return null;
-                    const opened = openExternalActionRequesterAccountContextV1({ authorization: callerInputAuthorization,
+                    const opened = await openInstalledRequesterAccountContext({ authorization: callerInputAuthorization,
                         machineId: this.localMachineId, installationId: hostInstallation.installationId, serverIdentityId,
                         installationPrivateKey: decodeBase64(hostInstallation.privateKey, 'base64url'),
-                        purpose: { kind: 'machine_rpc', method, params: decryptedParams }, includeInvocation: true });
+                        purpose: { kind: 'machine_rpc', method, params: decryptedParams } });
                     if (!opened) return null;
                     // This Session's authenticated daemon supplies its admitted Account facts.
                     // Keep the bound invocation and discard the credential carrier at this hop.

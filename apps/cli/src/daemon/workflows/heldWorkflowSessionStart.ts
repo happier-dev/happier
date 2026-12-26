@@ -184,20 +184,20 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       throw new WorkflowSessionCompositionError('machine_access_withdrawn' satisfies SessionLifecycleStateReason);
     }
     if (!minted.ok) throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
-    const { sessionSpawnInstallation, ...signed } = minted.authorization;
+    const { installationRecipient, ...signed } = minted.authorization;
     const { binding } = signed;
-    if (!sessionSpawnInstallation || binding.accountId !== accountId || binding.serverIdentityId !== serverIdentityId
+    if (!installationRecipient || binding.accountId !== accountId || binding.serverIdentityId !== serverIdentityId
       || binding.machineId !== machineId || binding.installationId !== installation.installationId || binding.requestId !== creationKey
       // The Session's key and its accounts are sealed to this computer itself, never to a key the Home names for it.
-      || sessionSpawnInstallation.installationXWingPublicKey !== await readInstallationXWingPublicKey(installation)
+      || installationRecipient.installationXWingPublicKey !== await readInstallationXWingPublicKey(installation)
       || binding.restrictedSessionSpawnCodec !== true || binding.restrictedTarget !== true
       || binding.enrolledWorkflowRunStep?.runId !== (ownScope ? runId : undefined)
       // The Home's signature doesn't make a step: the opened definition must have the one it signed.
       || !input.isAcceptedStep(binding.requestId)
-      || !await verifyRestrictedSpawnSessionRecipientV1({ binding, installation: sessionSpawnInstallation, managedId })) {
+      || !await verifyRestrictedSpawnSessionRecipientV1({ binding, installation: installationRecipient, managedId })) {
       throw new WorkflowSessionCompositionError('credential_scope_denied');
     }
-    const { recipient } = guestRecipient ?? await confirmRecipient(sessionSpawnInstallation.custodianRecipient?.signedXWingRecipient);
+    const { recipient } = guestRecipient ?? await confirmRecipient(installationRecipient.custodianRecipient?.signedXWingRecipient);
     const sessionId = deriveHeldWorkflowStepSessionId(runDataKey, creationKey);
     const { directory } = sessionInput;
     if (directory.kind !== 'path' && directory.kind !== 'managed') throw new WorkflowSessionCompositionError('target_unavailable');
@@ -225,7 +225,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
       // The Session's own process reads its key back from here, as every Session of another person does.
       publishKey: async bornSessionId => {
-        const publication: Parameters<typeof publishRestrictedSpawnSessionKeyV1>[0] = { authorization, installation: sessionSpawnInstallation,
+        const publication: Parameters<typeof publishRestrictedSpawnSessionKeyV1>[0] = { authorization, installation: installationRecipient,
           sessionId: bornSessionId, dataKey: decodeBase64(birth.sessionDataKey), managedId, randomBytes, checkCurrent,
           request: async (method, path, body, headers) => {
             // A cold computer's own sign-in writes nothing by itself; this start's signature admits the Session's key.

@@ -1,3 +1,4 @@
+import { installationRecipientFixture, installationXWingFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
 import { expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '../../actions/externalActionApi.js';
@@ -33,11 +34,11 @@ it('seals and opens requester custody only for the receiver a Backup configure r
   };
   const seal = (value: ReturnType<typeof purpose> | Omit<ReturnType<typeof purpose>, 'reviewedChild'>) =>
     sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose: value,
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
   const sealed = seal(purpose('receiver'));
   expect(openExternalActionRequesterAccountContextV1({ authorization: sealed, purpose: purpose('receiver'),
     machineId: 'receiver', installationId: 'receiver-installation', serverIdentityId: homeId,
-    installationPrivateKey: installation.secretKey })).toEqual(credentials);
+    installationXWing: installationXWingFixture(installation.secretKey) })).toEqual(credentials);
   // A Machine the review did not name, or a purpose without the reviewed child, gets no custody.
   expect(() => seal(purpose('elsewhere'))).toThrow('requester_account_move_root_mismatch');
   const { reviewedChild: _withheld, ...unreviewed } = purpose('receiver');

@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import nacl from 'tweetnacl';
@@ -21,7 +22,7 @@ export async function exerciseManagedSessionBirth(options: Readonly<{
     const keys = nacl.sign.keyPair();
     const guestInstallationId = randomUUID();
     const guest = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
-        installationId: guestInstallationId, installationPublicKey: Buffer.from(keys.publicKey) } });
+        installationId: guestInstallationId, installationPublicKey: Buffer.from(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
     const homeId = await getOrCreateServerIdentityId();
     const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: account.id,
         name: 'Managed Session fixture', setup: { scripts: [{ body: 'echo setup' }] } } });

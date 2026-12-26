@@ -1,3 +1,5 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyAnswer } from '@/dev/testkit/fixtures/machineFixtures';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -44,7 +46,8 @@ async function createSuggestionFixture(input: Readonly<{
         const accountId = authorization?.startsWith('Bearer ') ? parseToken(authorization.slice(7)) : null;
         if ((path === '/v1/machines' || path === '/v1/machines/m1' || path === '/v1/machines/read-batch') && accountId) {
             const machine = { ...createPlainMachineRowFixture({ id: 'm1', accountId }),
-                installationId: 'suggestion-installation', installationPublicKey: encodeBase64(installation.publicKey) };
+                installationId: 'suggestion-installation', installationPublicKey: encodeBase64(installation.publicKey),
+                ...installationXWingPublicKeyAnswer(encodeBase64(installation.publicKey)) };
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
                 return createMachineReadBatchResponseFixture(init.body, id => id === machine.id ? machine : null);
             }
@@ -59,7 +62,7 @@ async function createSuggestionFixture(input: Readonly<{
                 accountEncryptionMode: 'plain', serverIdentityId, machineId: 'm1', installationId: 'suggestion-installation',
                 actionId, requestId: mint.envelope.requestId, target: mint.envelope.target,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
-            } }));
+            }, installationRecipient: installationRecipientAnswerFixture(installation, 'suggestion-installation') }));
         }
         if (path === '/v1/actions/agents.models.list') {
             const body: unknown = JSON.parse(String(init?.body));

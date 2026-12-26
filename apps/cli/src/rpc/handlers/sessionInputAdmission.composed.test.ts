@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
@@ -64,6 +65,10 @@ import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '@/daemon/
 import { clearDaemonStateForTestTeardown, writeDaemonState, type StoredCredentials } from '@/persistence';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({ readCredentials: vi.fn(), readDaemonState: vi.fn(), createSocket: vi.fn() }));
 // Filesystem credential/settings reads and HTTP requests are system boundaries.
@@ -655,7 +660,8 @@ describe('daemon RPC to protected Session input admission composition', () => {
          actionId: 'session.spawn_new', envelope: request.envelope,
        });
       if (path.endsWith('/execution-authorization')) return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
-        v: 1, token: 'home-session-spawn-proof', binding: {
+        v: 1, token: 'home-session-spawn-proof',
+        installationRecipient: installationRecipientAnswerFixture(installation, installation.installationId), binding: {
           accountId: 'account-admission-test', authentication: { kind: 'account', tokenEpoch: 0 },
           serverIdentityId: 'srv_session_admission', machineId, custodianAccountId: 'account-admission-test',
           installationId: installation.installationId, actionId: 'session.spawn_new',

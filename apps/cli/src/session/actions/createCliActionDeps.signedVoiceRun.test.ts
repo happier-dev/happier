@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -42,6 +43,10 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@/daemon/workflows/workflowRunSt
 import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { createCliActionDeps } from './createCliActionDeps';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Socket.IO and HTTP are the genuine process boundaries; all Action, Session,
 // encryption and execution-run transport owners beneath them remain real.
@@ -155,12 +160,12 @@ describe('attached Voice Run signed Session transport', () => {
     const method = operation === 'start' ? SESSION_RPC_METHODS.EXECUTION_RUN_START : operation === 'ensure' ? SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE : SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START;
     const request = operation === 'start' ? start : operation === 'ensure' ? { runId: 'run-voice' } : { runId: 'run-voice', start };
     const invocation = { surface: 'voice', authority: 'present_user', caller: { kind: 'host' } } as const;
-    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1 as const, token: 'home-voice-proof', binding: {
+    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1 as const, token: 'home-voice-proof', installationRecipient: installationRecipientAnswerFixture(keys, installationId), binding: {
       accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account' as const, tokenEpoch: 1 },
       accountEncryptionMode: 'plain' as const, serverIdentityId: 'srv_home', machineId: target.machineId,
       installationId, actionId, requestId: 'voice-start-request', requestEnvelopeDigest: 'a'.repeat(43), target,
     } }, credentials: { token: 'account-token' }, invocation,
-      purpose: { kind: 'machine_rpc', method, params: request }, installationPublicKey: keys.publicKey, randomBytes });
+      purpose: { kind: 'machine_rpc', method, params: request }, ...installationRecipientFixture(keys), randomBytes });
     const context = { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' },
       externalActionTarget: target, externalActionExecutionAuthorization: authorization } satisfies ActionExecutorContext;
     const deps = createCliActionDeps({ token: 'account-token', credentials: { token: 'account-token', encryption: null },
@@ -184,7 +189,7 @@ describe('attached Voice Run signed Session transport', () => {
       params: packet.params, signature: execution.machineSignature, publicKey: keys.publicKey })).toBe(true);
     expect(openExternalActionRequesterAccountContextV1({ authorization: execution.authorization,
       purpose: { kind: 'machine_rpc', method, params: request }, machineId: target.machineId,
-      installationId, serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true }))
+      installationId, serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true }))
       .toMatchObject({ credentials: { token: 'account-token' }, invocation });
   });
 
@@ -194,7 +199,7 @@ describe('attached Voice Run signed Session transport', () => {
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
     });
     const context = { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' }, externalActionTarget: target,
-      externalActionExecutionAuthorization: { v: 1, token: 'home-voice-proof', binding: {
+      externalActionExecutionAuthorization: { v: 1, token: 'home-voice-proof', installationRecipient: installationRecipientAnswerFixture(keys, installationId), binding: {
         accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
         accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: target.machineId, installationId,
         actionId: 'execution.run.start', requestId: 'voice-start-request', requestEnvelopeDigest: 'a'.repeat(43), target,

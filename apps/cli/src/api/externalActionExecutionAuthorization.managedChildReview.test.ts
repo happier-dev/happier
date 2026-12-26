@@ -1,7 +1,8 @@
+import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -25,6 +26,10 @@ import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -138,7 +143,7 @@ it.each([
             // Home is the network trust boundary. It binds the enrolled guest,
             // requester and request; it refuses a different Machine.
             if (scenario === 'other Machine') return { status: 403, data: { error: 'permission_denied' } };
-            return { status: 200, data: { v: 1, token: 'home-proof', binding: {
+            return { status: 200, data: { v: 1, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture(keyPair, 'guest-installation'), binding: {
                 accountId: 'account', custodianAccountId: 'account', authentication: { kind: 'terminal', tokenEpoch: 2 },
                 accountEncryptionMode: mode, serverIdentityId: 'srv_home', machineId: target.machineId,
                 installationId: 'guest-installation', actionId: childAction, requestId: 'creation', target,

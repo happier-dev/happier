@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -137,7 +138,7 @@ async function invitationApproval(actionId: 'teams.invitations.create' | 'teams.
     const requestId = `proposal-${actionId}`;
     const proposalInput = { actionId, actionArgs: input, summary: 'Set my name', createdBy: { surface: 'agent' } };
     const authorization: ExternalActionExecutionAuthorizationV1 = {
-        v: 1, token: 'signed-proposal-fixture', binding: {
+        v: 1, token: 'signed-proposal-fixture', installationRecipient: installationRecipientAnswerFixture(installation, 'installation-1'), binding: {
             serverIdentityId: 'srv_approval_home', accountId: 'account-a',
             authentication: { kind: 'account', tokenEpoch: 0 },
             machineId: target.machineId, custodianAccountId: 'account-a', installationId: 'installation-1',
@@ -442,7 +443,7 @@ describe('createDefaultActionExecutor approvals', () => {
         const original = liveCliConfidentialApproval();
         const target = { kind: 'machine' as const, machineId: 'machine-exact' };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
-            v: 1, token: 'signed-live-cli-proof', binding: {
+            v: 1, token: 'signed-live-cli-proof', installationRecipient: installationRecipientAnswerFixture(installation, 'installation-1'), binding: {
                 accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 },
                 serverIdentityId: 'srv_approval_home', machineId: target.machineId,
                 installationId: 'installation-1', custodianAccountId: 'account-a', accountEncryptionMode: 'plain',
@@ -1195,7 +1196,7 @@ describe('createDefaultActionExecutor approvals', () => {
         const artifactId = `blocking-${actionId}`;
         const target = { kind: 'machine' as const, machineId };
         const requestId = `request-${actionId}`;
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-live-daemon', binding: {
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-live-daemon', installationRecipient: installationRecipientAnswerFixture(installation, 'installation-1'), binding: {
             accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_approval_home',
             machineId, installationId: 'installation-1', custodianAccountId: 'account-a', accountEncryptionMode: 'plain',
             actionId, requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target,
@@ -1723,7 +1724,7 @@ describe('createDefaultActionExecutor approvals', () => {
             for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
                 homes.answer(homeId, `POST /v1/actions/${actionId}/execution-authorization`, { select: body => {
                     const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                    return { body: { v: 1, token: 'result-root', binding: { actionId, machineId: 'machine-exact',
+                    return { body: { v: 1, token: 'result-root', installationRecipient: installationRecipientAnswerFixture(installation, 'installation-1'), binding: { actionId, machineId: 'machine-exact',
                         accountId: 'account-a', serverIdentityId: 'srv_approval_home', custodianAccountId: 'account-a',
                         accountEncryptionMode: 'plain', installationId: 'installation-1', authentication: { kind: 'account', tokenEpoch: 0 },
                         requestId: envelope.requestId, target: envelope.target,
@@ -1744,7 +1745,7 @@ describe('createDefaultActionExecutor approvals', () => {
                 dispatched.push('input' in request.envelope ? request.envelope.input : undefined);
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: 'machine-exact', installationId: 'installation-1',
-                    serverIdentityId: 'srv_approval_home', installationPrivateKey: installation.secretKey,
+                    serverIdentityId: 'srv_approval_home', installationXWing: installationXWingFixture(installation.secretKey),
                     includeInvocation: true })?.invocation).toMatchObject({ caller: { kind: 'host' }, authority: 'account_automation' });
                 if (state === 'lost acknowledgement') throw new TypeError('Failed to fetch');
                 return { body: { v: 1, actionId: 'session.message.send', requestId: request.envelope.requestId,
@@ -2623,7 +2624,7 @@ describe('createDefaultActionExecutor approvals', () => {
             expectedRevision: 4, reviewedEffectDigest: 'a'.repeat(64) };
         const originalEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'original-native-request',
             target: { kind: 'machine', machineId }, input: nativeInput });
-        const originalRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-native-home-root', binding: {
+        const originalRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-native-home-root', installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: {
             accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_approval_home',
             machineId, installationId, custodianAccountId: 'foreign-owner', accountEncryptionMode: 'plain',
             actionId, requestId: originalEnvelope.requestId, target: originalEnvelope.target,
@@ -2643,7 +2644,7 @@ describe('createDefaultActionExecutor approvals', () => {
             decisionRequestId = mint.envelope.requestId;
             expect(decisionRequestId).toBeTruthy();
             expect(mint.envelope).toMatchObject({ requestId: decisionRequestId, target: originalEnvelope.target });
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fresh-decision-home-root', binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fresh-decision-home-root', installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: {
                 accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_approval_home',
                 machineId, installationId, custodianAccountId: 'foreign-owner', accountEncryptionMode: 'plain',
                 actionId: 'approval.request.decide', requestId: decisionRequestId, target: mint.envelope.target,
@@ -2655,7 +2656,7 @@ describe('createDefaultActionExecutor approvals', () => {
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: 'srv_approval_home',
-                installationPrivateKey: installation.secretKey })).toEqual({ token: createOtherComputerSignInTokenForTests('account-a', machineId) });
+                installationXWing: installationXWingFixture(installation.secretKey) })).toEqual({ token: createOtherComputerSignInTokenForTests('account-a', machineId) });
             if (carried.envelope.v !== 1) throw new Error('expected_plain_account_envelope');
             // The remote HTTP/daemon boundary uses the real canonical Action admission schema.
             const admitted = getActionSpec('approval.request.decide').inputSchema.safeParse(carried.envelope.input);
@@ -3047,7 +3048,7 @@ describe('createDefaultActionExecutor approvals', () => {
         const actionArgs = { path: '/plugins/acme', dev: true };
         const target = { kind: 'machine' as const, machineId: 'machine-exact' };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
-            v: 1, token: 'plugin-install-home-proof', binding: {
+            v: 1, token: 'plugin-install-home-proof', installationRecipient: installationRecipientAnswerFixture(installation, 'installation-1'), binding: {
                 accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 },
                 serverIdentityId: 'srv_approval_home', machineId: target.machineId,
                 installationId: 'installation-1', custodianAccountId: 'account-a', accountEncryptionMode: 'plain',

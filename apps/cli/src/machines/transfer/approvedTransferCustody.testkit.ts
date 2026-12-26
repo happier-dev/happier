@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -289,7 +290,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
       accountId: actorAccountId, custodianAccountId: 'alice', authentication, accountEncryptionMode: 'plain', machineId: 'machine',
       installationId: installation.installationId, admittedMachineRole, serverIdentityId: homeId, actionId, requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target } });
-    const recipient = { installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes };
+    const recipient = { ...await readOwnInstallationRecipient(installation), randomBytes };
     const confirmation = presentUserConfirmation ? { presentUserConfirmation } : {};
     const boxed = actorAccountId !== 'alice' && isManagedControllerCodecActionV1(authorization.binding)
       ? (() => {

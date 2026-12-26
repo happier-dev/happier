@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -76,7 +77,7 @@ export async function createSignedDiscussionHttpFixture(allowedActionId?: Action
             homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), metadataVersion: 1,
         daemonState: null, daemonStateVersion: 0,
-        installationId: randomUUID(), installationPublicKey: new Uint8Array(keyPair.publicKey),
+        installationId: randomUUID(), installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
     } });
     if (machine.accountId !== account.id) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
         actorAccountId: machine.accountId, machineId: machine.id, principal: { kind: 'account', accountId: account.id }, level: 'admin',
@@ -164,7 +165,7 @@ export async function createSignedDiscussionModelBirthFixture(f: Awaited<ReturnT
     const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Independent resource' }] };
     const targetKeys = tweetnacl.sign.keyPair();
     const target = await db.machine.create({ data: { ...f.machine, id: randomUUID(),
-        installationId: randomUUID(), installationPublicKey: new Uint8Array(targetKeys.publicKey) } });
+        installationId: randomUUID(), installationPublicKey: new Uint8Array(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey) } });
     if (target.accountId !== f.account.id) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
         actorAccountId: target.accountId, machineId: target.id, principal: { kind: 'account', accountId: f.account.id }, level: 'admin',
     }))).toMatchObject({ kind: 'saved' });

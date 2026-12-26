@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -64,7 +65,9 @@ export async function startBrowserMachineActionServer(input: Readonly<{
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.machine.create({ data: { id: input.machineId, accountId: owner.id, active: true, lastActiveAt: new Date(),
             installationId: input.installation.installationId,
-            installationPublicKey: Uint8Array.from(decodeBase64(input.installation.publicKey, 'base64url')),
+            installationPublicKey: Uint8Array.from(decodeBase64(input.installation.publicKey, 'base64url')), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(input.installation.publicKey, 'base64url')),
+            installationXWingKeySignature: Uint8Array.from(decodeBase64(installationRecipientAnswerFixture(input.installation,
+                input.installation.installationId).installationXWingKeySignature!, 'base64url')),
             metadata: encodePlainMachineStoredContent({ host: 'installed-browser-fixture', platform: 'linux', happyCliVersion: 'test',
                 homeDir: input.happyHomeDir, happyHomeDir: input.happyHomeDir }),
             dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
@@ -122,7 +125,7 @@ export async function startBrowserMachineActionServer(input: Readonly<{
                 if (existing) return existing.id;
                 const machine = await db.machine.create({ data: { id: fixture.id, accountId: fixture.accountId ?? owner.id,
                     active: fixture.active ?? false, lastActiveAt: new Date(), installationId: randomUUID(),
-                    installationPublicKey: Uint8Array.from(decodeBase64(input.installation.publicKey, 'base64url')),
+                    installationPublicKey: Uint8Array.from(decodeBase64(input.installation.publicKey, 'base64url')), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(input.installation.publicKey, 'base64url')),
                     metadata: encodePlainMachineStoredContent({ host: fixture.id, platform: 'linux', happyCliVersion: 'test',
                         homeDir: input.happyHomeDir, happyHomeDir: input.happyHomeDir }),
                     dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });

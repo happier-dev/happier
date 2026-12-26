@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import Fastify from 'fastify';
@@ -152,7 +153,7 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
             metadata: sealedMetadata.t === 'encrypted' ? sealedMetadata.c : encodePlainMachineStoredContent(machineMetadata), metadataVersion: 1,
             dataEncryptionKey: sessionKey?.dataEncryptionKey ?? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: keyPair.publicKey,
+            installationId: crypto.randomUUID(), installationPublicKey: keyPair.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
             active: true, lastActiveAt: new Date(),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },

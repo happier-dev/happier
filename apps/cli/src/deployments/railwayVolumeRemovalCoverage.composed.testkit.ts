@@ -1,4 +1,5 @@
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { installationRecipientFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
@@ -138,7 +139,7 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
         expect(minted.status, JSON.stringify(minted.ok ? null : mintPayload)).toBe(200);
         const root = ExternalActionExecutionAuthorizationV1Schema.parse(mintPayload);
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
-            purpose: { kind: 'external_action' }, installationPublicKey: home.keys.publicKey, randomBytes: nacl.randomBytes,
+            purpose: { kind: 'external_action' }, ...installationRecipientFixture(home.keys), randomBytes: nacl.randomBytes,
             credentials: await encodeRequesterCredentials({ token: home.token, encryption: material }),
             accountProofKeys: resolveAccountProofKeys({ token: home.token, encryption: material }),
             invocation,

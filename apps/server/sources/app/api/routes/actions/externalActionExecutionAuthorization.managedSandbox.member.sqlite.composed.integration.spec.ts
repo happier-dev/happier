@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import Fastify from "fastify";
@@ -18,7 +19,7 @@ import tweetnacl from "tweetnacl";
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { Server, Socket } from "socket.io";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi, beforeEach } from "vitest";
 import * as cliPersistence from '../../../../../../cli/src/persistence';
 import { logger as cliLogger } from '../../../../../../cli/src/ui/logger';
 import { bootstrapAccountSettingsContext } from '../../../../../../cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -318,6 +319,9 @@ import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol
 import { COPY_ENVIRONMENT_BINDINGS_ROLE } from '../../../../../../cli/src/deployments/copyEnvironmentForHost';
 
 import { machineOperationSupportForTest } from '@/testkit/machineOperationSupport.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const ACTION_ID = "teams.policy.set" as const;
 function createTeamPolicyInput(teamId: string) {
@@ -454,7 +458,7 @@ describe("external Action managed sandbox member admission", () => {
                 daemonState: null,
                 daemonStateVersion: 0,
                 installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(keyPair.publicKey),
+                installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
             },
         });
         expect(await resolveMachineAccess({ actorAccountId: account.id, machineId: machine.id }),

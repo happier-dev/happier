@@ -409,6 +409,7 @@ export async function createMachineWithInstallationIdentityInTx(
                     installationId: params.installationIdentity.installationId,
                     installationPublicKey: params.installationIdentity.installationPublicKey,
                     installationXWingPublicKey: params.installationIdentity.installationXWingPublicKey,
+                    installationXWingKeySignature: params.installationIdentity.installationXWingKeySignature,
                     ...(params.installationIdentity.installationBinding
                         ? { installationBinding: params.installationIdentity.installationBinding } : {}),
                     ...(!isPlainMachineDataKeyMarker(params.dataEncryptionKey) && installationKeySelfBindingV1

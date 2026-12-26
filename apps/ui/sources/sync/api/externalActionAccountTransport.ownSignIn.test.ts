@@ -1,3 +1,4 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, expect, it, onTestFinished } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -5,7 +6,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
@@ -47,15 +48,15 @@ async function openOwnHome(input: Readonly<{ enrolled: boolean; replacedKeys?: t
         ...(input.replacedKeys ? { signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator),
             rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)) } : {}) } });
     const rows = await Promise.all(input.computers.map(async ({ id, keys, seal, offline }) => {
-        const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
+        const xWingPublicKey = installationXWingPublicKeyFixture(keys.publicKey);
         const installationId = `installation-${id}`;
         return { ...createPlainMachineRowFixture({ id, accountId }), accessClass: 'full' as const, installationId,
             ...(offline ? { active: false, presenceProtocolVersion: 1 as const } : {}),
-            installationPublicKey: encodeBase64(keys.publicKey), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url'),
+            installationPublicKey: encodeBase64(keys.publicKey), installationXWingPublicKey: encodeBase64(xWingPublicKey, 'base64url'),
             access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const },
             ...(seal ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: getRandomBytes,
                 ...(seal === 'restricted' ? { restricted: true as const } : {}),
-                target: { homeId, accountId, machineId: id, installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey: xWing.publicKey } }) } : {}) };
+                target: { homeId, accountId, machineId: id, installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey: xWingPublicKey } }) } : {}) };
     }));
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
         body: await createMachineReadBatchResponseFixture(body, id => rows.find(row => row.id === id) ?? null).json() }) });
@@ -69,20 +70,21 @@ async function openOwnHome(input: Readonly<{ enrolled: boolean; replacedKeys?: t
 }
 
 /** One reviewed Action on the person's own computer, which `controller` first has to start when given. */
-async function actOnOwnComputer({ account, serverId }: Awaited<ReturnType<typeof openOwnHome>>, computer: Computer, controller?: Computer) {
+async function actOnOwnComputer({ account, serverId }: Awaited<ReturnType<typeof openOwnHome>>, computer: Computer, controller?: Computer,
+    named = installationRecipientAnswerFixture(computer.keys, `installation-${computer.id}`)) {
     const authentication = { kind: 'account' as const, tokenEpoch: 0 };
     const binding = { serverIdentityId: homeId, accountId, authentication, actionId, requestId: 'own-action',
         target: { kind: 'machine' as const, machineId: computer.id } } as const;
     homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         const sync = envelope.v === 2 ? envelope.workspaceSyncAdmission : undefined;
-        return { body: { v: 1, token: 'home-proof', binding: { ...binding, machineId: computer.id, installationId: `installation-${computer.id}`,
+        return { body: { v: 1, token: 'home-proof', installationRecipient: named, binding: { ...binding, machineId: computer.id, installationId: `installation-${computer.id}`,
             custodianAccountId: accountId, accountEncryptionMode: 'e2ee', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
             ...(sync ? { workspaceSyncAdmission: { relationshipId: sync.relationshipId ?? deriveWorkspaceSyncRelationshipId(binding.requestId),
                 sourceWorkspaceRefId: sync.sourceWorkspaceRefId, source: { actorAccountId: accountId, custodianAccountId: accountId,
                     machineId: sync.sourceMachineId, installationId: `installation-${computer.id}`, role: 'manage', encryptionMode: 'e2ee' } } } : {}) },
-            ...(controller ? { managedFiniteWake: { installationPublicKey: encodeBase64(controller.keys.publicKey, 'base64url'),
+            ...(controller ? { managedFiniteWake: { ...installationKeysAnswerFixture(controller.keys, `installation-${controller.id}`),
                 target: { homeId, managedId: 'managed', enrolledMachineId: computer.id, expectedIntentRevision: 0,
                     controller: { machineId: controller.id, installationId: `installation-${controller.id}` },
                     reason: 'admitted-work', origin: { kind: 'finite-command', actionRequestId: binding.requestId } } } } : {}) } };
@@ -128,4 +130,18 @@ it.each(['full', 'restricted'] as const)('gives the sign-in to the computer that
     const result = await actOnOwnComputer(await openOwnHome({ enrolled: true, computers: [target, controller] }), target, controller);
     expect(homes.requestsFor(actionPath)).toHaveLength(seal === 'full' ? 1 : 0);
     if (seal !== 'full') expect(result).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', details: { machineId: 'own-controller' } });
+});
+
+it.each([
+    { name: 'another key, which the Account confirmed otherwise', seal: 'full', change: 'key', errorCode: 'installation_key_mismatch' },
+    { name: 'another key beside the computer\'s own signature', seal: undefined, change: 'key', errorCode: 'installation_key_mismatch' },
+    { name: 'a key without the computer\'s signature', seal: undefined, change: 'signature', errorCode: 'installation_key_unbound' },
+] as const)('sends nothing when the Home names $name for the person\'s computer', async ({ seal, change, errorCode }) => {
+    const target = computer('own-computer', 23, { seal, namesKeyInContent: true });
+    const { installationXWingKeySignature, ...keys } = installationRecipientAnswerFixture(target.keys, 'installation-own-computer');
+    const other = installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(25)));
+    const result = await actOnOwnComputer(await openOwnHome({ enrolled: seal === 'full', computers: [target] }), target, undefined,
+        change === 'key' ? { ...keys, installationXWingPublicKey: other.installationXWingPublicKey, installationXWingKeySignature } : keys);
+    expect(homes.requestsFor(actionPath)).toEqual([]);
+    expect(result).toMatchObject({ ok: false, errorCode, effectAttempted: false });
 });

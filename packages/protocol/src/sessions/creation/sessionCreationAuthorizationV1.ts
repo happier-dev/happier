@@ -6,7 +6,7 @@ import { RPC_METHODS } from '../../rpc/methods.js';
 import { MachineInstallationProofV1Schema } from '../../machines/identity/installationIdentity.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
-import { encodeBase64 } from '../../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1 } from '../../actions/externalActionApi.js';
 import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1.js';
 import { deriveActionChildRequestIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
@@ -16,6 +16,7 @@ import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1R
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediation/strictBase64Url.js';
 import type { MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
+import type { InstallationRecipientV1 } from './sessionRequesterBootstrapV1.js';
 import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.js';
 import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machineSecretGrantV1.js';
@@ -127,11 +128,67 @@ export function readRestrictedSpawnSessionIdentityV1(binding: Parameters<typeof 
   return binding.movesSession ? { id: binding.movesSession.sessionId } : { tag: deriveRestrictedSpawnSessionCreationTagV1(binding) };
 }
 
+type InstallationRecipientInput = Readonly<{
+  binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId' | 'enrolledWorkflowRunStep'>;
+  installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
+  managedId?: string;
+}>;
+
+/**
+ * The keys the Home named for the computer that receives work. Where that computer's Account signed them and its
+ * current key is known, the signature must match; nothing is sealed to keys it doesn't name.
+ */
+export async function verifyInstallationRecipientV1({ binding, installation, managedId }: InstallationRecipientInput) {
+  const { custodianRecipient, installationBinding, installationXWingKeySignature } = installation;
+  if (installation.installationId !== binding.installationId) return null;
+  const expected: MachineInstallationBindingPayloadV1 = {
+    v: 1, homeId: binding.serverIdentityId, accountId: binding.custodianAccountId,
+    machineId: binding.machineId, installationId: binding.installationId,
+    installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey,
+  };
+  if (!custodianRecipient || !installationBinding) return { expected, installationXWingKeySignature };
+  const { verifyAccountPqCurrentBinding } = await import('../../crypto/accountPqCurrentBinding.js');
+  const custodian = await verifyAccountPqCurrentBinding(custodianRecipient.signedXWingRecipient, {
+    homeId: expected.homeId, accountId: expected.accountId, ed25519Pk: custodianRecipient.recipientEd25519Pk,
+  });
+  if (!custodian) return null;
+  const { readMachineInstallationDelegationContextV1, verifyMachineInstallationBindingV1 } = await import('../../machines/identity/machineInstallationBindingV1.js');
+  const step = binding.enrolledWorkflowRunStep;
+  const accountMlDsa65Pk = custodian.binding.mlDsa65Pk;
+  const delegated = step && managedId ? readMachineInstallationDelegationContextV1(installationBinding, { runId: step.runId, managedId }) : undefined;
+  if (!await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk, delegated })) return null;
+  return { expected, installationXWingKeySignature };
+}
+
+/** An installation's published keys (base64url) in the form every installation sealer takes. */
+export async function loadInstallationKeysV1(keys: Readonly<{
+  installationPublicKey: string; installationXWingPublicKey: string; installationXWingKeySignature?: string | undefined;
+}>): Promise<InstallationRecipientV1> {
+  const { loadXWingDraft11 } = await import('../../crypto/xWingDraft11.js');
+  return { installationPublicKey: decodeBase64(keys.installationPublicKey, 'base64url'),
+    installationXWing: { publicKey: decodeBase64(keys.installationXWingPublicKey, 'base64url'), kem: await loadXWingDraft11() },
+    installationXWingKeySignature: keys.installationXWingKeySignature };
+}
+
+/** The verified recipient in the form every installation sealer takes. */
+export async function loadInstallationRecipientV1({ expected, installationXWingKeySignature }:
+  NonNullable<Awaited<ReturnType<typeof verifyInstallationRecipientV1>>>): Promise<InstallationRecipientV1> {
+  return loadInstallationKeysV1({ installationPublicKey: expected.installationEd25519Pk,
+    installationXWingPublicKey: expected.installationXWingPk, installationXWingKeySignature });
+}
+
+/** The computer the Home named beside this authorization, checked; null when it named none or its keys don't match. */
+export async function readAuthorizationRecipientV1({ binding, installationRecipient }:
+  Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'installationRecipient'>): Promise<InstallationRecipientV1 | null> {
+  const verified = installationRecipient && await verifyInstallationRecipientV1({ binding, installation: installationRecipient });
+  return verified ? await loadInstallationRecipientV1(verified) : null;
+}
+
 type RestrictedSpawnRecipientInput = Readonly<{
   binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
     'actionId' | 'accountEncryptionMode' | 'accountId' | 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId'
     | 'enrolledWorkflowRunStep'>;
-  installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
+  installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** The allocation a cold computer's sign-in was enrolled with; its binding is signed for exactly this one. */
   managedId?: string;
 }>;
@@ -152,22 +209,7 @@ export async function verifyRestrictedSpawnSessionRecipientV1({ binding, install
     || step && (!sameAccount || binding.actionId !== 'session.spawn_new') || sameAccount && !step && installation.accessClass !== 'restricted'
     || installation.installationId !== binding.installationId
     || (sameAccount || installation.accessClass !== 'full') && (!custodianRecipient || !installationBinding)) return null;
-  const expected: MachineInstallationBindingPayloadV1 = {
-    v: 1, homeId: binding.serverIdentityId, accountId: binding.custodianAccountId,
-    machineId: binding.machineId, installationId: binding.installationId,
-    installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey,
-  };
-  if (!custodianRecipient || !installationBinding) return { expected };
-  const { verifyAccountPqCurrentBinding } = await import('../../crypto/accountPqCurrentBinding.js');
-  const custodian = await verifyAccountPqCurrentBinding(custodianRecipient.signedXWingRecipient, {
-    homeId: expected.homeId, accountId: expected.accountId, ed25519Pk: custodianRecipient.recipientEd25519Pk,
-  });
-  if (!custodian) return null;
-  const { readMachineInstallationDelegationContextV1, verifyMachineInstallationBindingV1 } = await import('../../machines/identity/machineInstallationBindingV1.js');
-  const accountMlDsa65Pk = custodian.binding.mlDsa65Pk;
-  const delegated = step && managedId ? readMachineInstallationDelegationContextV1(installationBinding, { runId: step.runId, managedId }) : undefined;
-  if (!await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk, delegated })) return null;
-  return { expected };
+  return verifyInstallationRecipientV1({ binding, installation, ...(managedId ? { managedId } : {}) });
 }
 
 export async function sealRestrictedSpawnSessionDataKeyV1(input: RestrictedSpawnRecipientInput & Readonly<{
@@ -314,7 +356,7 @@ export type RestrictedSpawnSelectedGrantV1 = Readonly<{
 /** Seal each picked credential to the admitted installation for this one Session; one unavailable credential refuses them all. */
 export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
   binding: ExternalActionExecutionAuthorizationBindingV1;
-  installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
+  installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   sessionId: string;
   /** The Session's own data key. `null` only for a plain Session. */
   sessionCipher: SessionDataKeyCipher | null;
@@ -350,7 +392,7 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
 
 type RestrictedSpawnKeyPublicationInput = Readonly<{
   authorization: Pick<ExternalActionExecutionAuthorizationV1, 'binding'>;
-  installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
+  installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   sessionId: string;
   dataKey: Uint8Array | undefined;
   managedId?: string;

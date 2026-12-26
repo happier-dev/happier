@@ -9,6 +9,7 @@ import { ProviderDescribeProjectionV1Schema, projectProviderDescribeV1 } from '.
 import { DaemonProviderConnectionsDescribeRequestV1Schema } from '../../rpc/providers.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
+import { verifyMachineInstallationXWingKeyV1 } from '../../machines/identity/installationXWingKeySignatureV1.js';
 import { isMachineSetupNativeCodecActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { listRequesterRoleIdsV1 } from '../../prompts/roles/requesterRolesV1.js';
@@ -691,6 +692,12 @@ const InstallationContextPlaintextV1Schema = lazyZodSchema(() => z.union([
   RetainedCheckoutTeardownPlaintextV1Schema,
 ]));
 
+/** The recipient's keys are for the sender alone; the receiver gets the authorization without them. */
+function parseSentAuthorization(value: ExternalActionExecutionAuthorizationV1): ExternalActionExecutionAuthorizationV1 {
+  const { installationRecipient: _recipient, ...authorization } = ExternalActionExecutionAuthorizationV1Schema.parse(value);
+  return authorization;
+}
+
 type RetainedCheckoutTeardownRoute = Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   routing: WorkspaceSyncSourceWriterTargetRoutingV1;
@@ -711,33 +718,31 @@ function retainedCheckoutTeardownPurpose(input: RetainedCheckoutTeardownRoute) {
 }
 
 /** The signed SOURCE RPC authenticates the exact operation; this box grants only its selected Project data. */
-export function sealRetainedCheckoutTeardownV1(input: RetainedCheckoutTeardownRoute & Readonly<{
+export function sealRetainedCheckoutTeardownV1(input: RetainedCheckoutTeardownRoute & InstallationRecipientV1 & Readonly<{
   data: RetainedCheckoutTeardownDataV1 | null;
-  installationPublicKey: Uint8Array;
   executorKeyPin?: InstallationKeyPinV1 | null;
   randomBytes(length: number): Uint8Array;
 }>): ExternalActionExecutionAuthorizationV1 {
-  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
+  const authorization = parseSentAuthorization(input.authorization);
   const purpose = retainedCheckoutTeardownPurpose({ ...input, authorization });
   if (!purpose) throw new Error('retained_checkout_teardown_root_mismatch');
   const plaintext = RetainedCheckoutTeardownPlaintextV1Schema.parse({ v: 1,
     authorization: { v: authorization.v, token: authorization.token, binding: authorization.binding },
     purpose, data: input.data });
-  return { ...authorization, requesterAccountContext: sealInstallationContext({ plaintext, installationId: input.installationId,
-    installationPublicKey: input.installationPublicKey, randomBytes: input.randomBytes, machineId: input.machineId,
-    accountEncryptionMode: authorization.binding.accountEncryptionMode, executorKeyPin: input.executorKeyPin }) };
+  return { ...authorization, requesterAccountContext: sealInstallationContext({ ...input, plaintext,
+    context: authorizationBoxContextV1(authorization), accountEncryptionMode: authorization.binding.accountEncryptionMode }) };
 }
 
 /** Call only after admitting the SOURCE signature and exact writer target route. */
 export function openRetainedCheckoutTeardownV1(input: RetainedCheckoutTeardownRoute & Readonly<{
-  installationPrivateKey: Uint8Array;
+  installationXWing: InstallationXWingOpenerV1;
 }>): Readonly<{ data: RetainedCheckoutTeardownDataV1 | null }> | null {
   try {
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
     const sealed = authorization.requesterAccountContext;
     const purpose = retainedCheckoutTeardownPurpose({ ...input, authorization });
     if (!sealed || sealed.installationId !== input.installationId || !purpose) return null;
-    const plaintext = openInstallationSealedContext(sealed, input.installationPrivateKey);
+    const plaintext = openInstallationSealedContext(sealed, authorizationBoxContextV1(authorization), input.installationXWing);
     if (!plaintext || !('data' in plaintext)
       || createCanonicalJsonSigningInput(plaintext.authorization) !== createCanonicalJsonSigningInput({
         v: authorization.v, token: authorization.token, binding: authorization.binding,
@@ -766,6 +771,7 @@ type SealManagedCreationActionCodecInput = Readonly<{
   continuation: Pick<z.infer<typeof ExternalActionManagedContinuationV1Schema>, 'managedId' | 'creationRequestId' | 'expectedIntentRevision'>;
   envelope: ExternalActionRequestEnvelope;
   recipient: z.infer<typeof ManagedEnrollmentInstallationV1Schema>;
+  kem: XWingDraft11Kem;
   material?: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
   executorKeyPin?: InstallationKeyPinV1 | null;
   randomBytes(length: number): Uint8Array;
@@ -790,7 +796,7 @@ export function projectManagedCreationContinuationV1(root: ExternalActionExecuti
 export function sealManagedCreationActionCodecV1(input: SealManagedCreationActionCodecInput & Readonly<{ envelope: ExternalActionRequestEnvelopeV2 }>): ExternalActionRequestEnvelopeV2;
 export function sealManagedCreationActionCodecV1(input: SealManagedCreationActionCodecInput): ExternalActionRequestEnvelope;
 export function sealManagedCreationActionCodecV1(input: SealManagedCreationActionCodecInput): ExternalActionRequestEnvelope {
-  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
+  const authorization = parseSentAuthorization(input.authorization);
   const root = authorization.binding;
   const recipient = ManagedEnrollmentInstallationV1Schema.parse(input.recipient);
   const envelope = ExternalActionRequestEnvelopeSchema.parse(input.envelope);
@@ -815,7 +821,10 @@ export function sealManagedCreationActionCodecV1(input: SealManagedCreationActio
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
     ...(needsCodecMaterial ? { codec: { machineKey: encodeBase64(input.material!.machineKey) } } : {}) });
   return { ...envelope, managedCreationCodec: sealInstallationContext({ plaintext, installationId: recipient.installationId,
-    installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'), randomBytes: input.randomBytes,
+    context: managedCreationBoxContextV1(plaintext.purpose),
+    installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'),
+    installationXWing: { publicKey: decodeBase64(recipient.installationXWingPublicKey, 'base64url'), kem: input.kem },
+    installationXWingKeySignature: recipient.installationXWingKeySignature, randomBytes: input.randomBytes,
     machineId: recipient.machineId, accountEncryptionMode: root.accountEncryptionMode, executorKeyPin: input.executorKeyPin }) };
 }
 
@@ -829,7 +838,7 @@ function isManagedCreationCodecParent(root: ExternalActionExecutionAuthorization
 /** Called only after Home verifies the child root; no Account credentials are recovered. */
 type OpenManagedCreationActionCodecInput = Readonly<{
   authorization: unknown; envelope: ExternalActionRequestEnvelope;
-  machineId: string; installationId: string; serverIdentityId: string; installationPrivateKey: Uint8Array;
+  machineId: string; installationId: string; serverIdentityId: string; installationXWing: InstallationXWingOpenerV1;
 }>;
 export function openManagedCreationActionCodecV1(input: OpenManagedCreationActionCodecInput & Readonly<{ includeInvocation: true }>):
   Readonly<{ material: ManagedControllerCodecMaterial | null; invocation?: ExternalActionRequesterInvocationV1;
@@ -849,13 +858,15 @@ export function openManagedCreationActionCodecV1(input: OpenManagedCreationActio
       || envelope.target?.kind !== 'machine' || envelope.target.machineId !== input.machineId
       || envelope.requestId !== root.requestId || sealed.installationId !== input.installationId
       || root.requestEnvelopeDigest !== computeExternalActionRequestEnvelopeDigestV1(envelope)) return null;
-    const plaintext = openInstallationSealedContext(sealed, input.installationPrivateKey);
-    if (!plaintext || !hasManagedCodecPurpose(plaintext, 'managed_creation_codec')) return null;
-    const parent = plaintext.authorization.binding;
-    const continuesSession = parent.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && root.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     // The final Home-signed digest includes the box. Its internal base digest
     // commits all other envelope bytes, avoiding a circular digest definition.
     const { managedCreationCodec: _codec, ...baseEnvelope } = envelope;
+    const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(baseEnvelope);
+    const plaintext = openInstallationSealedContext(sealed, managedCreationBoxContextV1({ requestEnvelopeDigest,
+      recipient: { machineId: input.machineId, installationId: input.installationId } }), input.installationXWing);
+    if (!plaintext || !hasManagedCodecPurpose(plaintext, 'managed_creation_codec')) return null;
+    const parent = plaintext.authorization.binding;
+    const continuesSession = parent.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && root.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     if (!isManagedCreationCodecParent(parent, root.actionId) || parent.serverIdentityId !== root.serverIdentityId
       || parent.accountId !== root.accountId || !('authentication' in parent)
       || createCanonicalJsonSigningInput(parent.authentication) !== createCanonicalJsonSigningInput(root.authentication)
@@ -867,7 +878,7 @@ export function openManagedCreationActionCodecV1(input: OpenManagedCreationActio
       || plaintext.reviewedParent && plaintext.reviewedParent.actionId !== parent.actionId
       || continuesSession !== (plaintext.sessionCreationTag !== undefined)
       || continuesSession && root.managedContinuation.creationRequestId !== parent.requestId
-      || plaintext.purpose.requestEnvelopeDigest !== computeExternalActionRequestEnvelopeDigestV1(baseEnvelope)) return null;
+      || plaintext.purpose.requestEnvelopeDigest !== requestEnvelopeDigest) return null;
     if (parent.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
       if (parent.target.kind !== 'machine' || !parent.target.project) return null;
       // Setup and enrollment children are Machine-scoped; the canonical
@@ -899,27 +910,18 @@ export function openManagedCreationActionCodecV1(input: OpenManagedCreationActio
   } catch { return null; }
 }
 
-function openInstallationXWingSealedContext(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>,
-  authorization: ExternalActionExecutionAuthorizationV1, installationXWing: InstallationXWingOpenerV1) {
-  const bytes = openXWingBoxV1({ envelope: decodeBase64(sealed.ciphertext, 'base64url'), ...installationXWing,
-    purpose: 'requester-bootstrap', context: installationXWingCodecContextV1(authorization) });
-  if (!bytes) return null;
-  try {
-    const plaintext = InstallationContextPlaintextV1Schema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-    return plaintext.success ? plaintext.data : null;
-  } finally { bytes.fill(0); }
-}
-
-function openInstallationSealedContext(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>, privateKey: Uint8Array) {
-  const plaintext = InstallationContextPlaintextV1Schema.safeParse(openInstallationSealedValue(sealed, privateKey));
+function openInstallationSealedContext(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>, context: Uint8Array,
+  installationXWing: InstallationXWingOpenerV1) {
+  const plaintext = InstallationContextPlaintextV1Schema.safeParse(openInstallationSealedValue(sealed, context, installationXWing));
   return plaintext.success ? plaintext.data : null;
 }
 
-function openInstallationSealedValue(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>, privateKey: Uint8Array): unknown {
-  if (privateKey.length !== ED25519_SECRET_KEY_BYTES) return null;
-  const bytes = openBoxBundleWithSecretKey({ bundle: decodeBase64(sealed.ciphertext, 'base64url'),
-    recipientSecretKey: ed25519.utils.toMontgomerySecret(privateKey.subarray(0, 32)) });
-  return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+function openInstallationSealedValue(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>, context: Uint8Array,
+  installationXWing: InstallationXWingOpenerV1): unknown {
+  const bytes = openXWingBoxV1({ envelope: decodeBase64(sealed.ciphertext, 'base64url'), ...installationXWing,
+    purpose: 'requester-bootstrap', context });
+  if (!bytes) return null;
+  try { return JSON.parse(new TextDecoder().decode(bytes)); } finally { bytes.fill(0); }
 }
 
 /** A Home-admitted finite Setup leaf needs only its existing invocation codec. */
@@ -930,34 +932,28 @@ export function isReviewedMachineSetupCodecV1(binding: Readonly<{
     && binding.workflowActionOrigin !== undefined;
 }
 
-/**
- * A Session birth carries that Session's data key and the key to its first prompt, so its packet opens only
- * with the installation's X-Wing key. The signed binding selects the form; neither form falls back to the other.
- */
-export function isInstallationXWingCodecRootV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
-  return binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true;
-}
-
 /** On an E2EE Account the signed Full Workflow start needs that Run's key; a Plain Account has none to send. */
 export function requiresWorkflowRunBirthV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee' && binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
 }
 
-/** Only the start itself carries the Run key, and only to the installation's X-Wing key. A wake or RPC under it never does. */
+/** Only the start itself carries the Run key. A wake or RPC under it never does. */
 function carriesWorkflowRunBirthV1(binding: ExternalActionExecutionAuthorizationV1['binding'], purposeKind: string): boolean {
   return purposeKind === 'external_action' && requiresWorkflowRunBirthV1(binding);
 }
 
-/** Whether this sign-in packet also holds a key or lent accounts, so it opens only with the installation's X-Wing key. */
-export function isRequesterKeyPacketV1(binding: ExternalActionExecutionAuthorizationV1['binding'], purposeKind: string): boolean {
-  return carriesWorkflowRunBirthV1(binding, purposeKind) || purposeKind === 'external_action' && startsEncryptedForeignRunV1(binding);
-}
-
-/** The exact signed start the X-Wing box is bound to. */
-function installationXWingCodecContextV1(authorization: ExternalActionExecutionAuthorizationV1): Uint8Array {
+/** The exact signed start a box is bound to. */
+function authorizationBoxContextV1(authorization: ExternalActionExecutionAuthorizationV1): Uint8Array {
   return new TextEncoder().encode(createCanonicalJsonSigningInput({
     v: authorization.v, token: authorization.token, binding: authorization.binding,
   }));
+}
+
+/** A new computer's box travels inside its request, so it is bound to the rest of that request. */
+function managedCreationBoxContextV1({ recipient, requestEnvelopeDigest }: Readonly<{
+  recipient: Readonly<{ machineId: string; installationId: string }>; requestEnvelopeDigest: string;
+}>): Uint8Array {
+  return new TextEncoder().encode(createCanonicalJsonSigningInput({ kind: 'managed_creation_codec', recipient, requestEnvelopeDigest }));
 }
 
 export function isManagedControllerCodecActionV1(binding: Readonly<{
@@ -1032,8 +1028,20 @@ export function usesManagedControllerExternalActionCodecV1(binding: ExternalActi
     && isManagedControllerCodecRootV1(binding);
 }
 
-/** A Machine installation key fingerprint read from E2EE content that Home cannot forge. */
-export type InstallationKeyPinV1 = Readonly<{ machineId: string; installationKeyFingerprint: string }>;
+/**
+ * A Machine installation key fingerprint read from E2EE content that Home cannot forge. The person's own confirmed
+ * computer also names its X-Wing key; every other pin relies on the pinned key's signature over it.
+ */
+export type InstallationKeyPinV1 = Readonly<{ machineId: string; installationKeyFingerprint: string; installationXWingPublicKey?: string }>;
+
+/** The installation that opens a box: both its public keys, and its own signature over the X-Wing one. */
+export type InstallationRecipientV1 = Readonly<{
+  installationPublicKey: Uint8Array;
+  installationXWing: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
+  installationXWingKeySignature?: string | undefined;
+}>;
+/** Opens a box with the X-Wing key this installation holds. */
+export type InstallationXWingOpenerV1 = Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }>;
 
 /** One admitted Environment's private collector pin, read from its content by the reader. */
 export type TelemetryCollectorKeyPinV1 = Readonly<{
@@ -1081,6 +1089,22 @@ function isInstallationKeyPinnedV1(pin: InstallationKeyPinV1, machineId: string,
   return pin.machineId === machineId && pin.installationKeyFingerprint === fingerprint;
 }
 
+/** The box opens with the X-Wing key, so a pinned computer must have named exactly that one. */
+function assertXWingKeyNamedV1({ installationPublicKey, installationXWing, installationXWingKeySignature, ...input }: InstallationRecipientV1 & Readonly<{
+  machineId: string; installationId: string; pinnedXWingPublicKey?: string | undefined;
+}>): void {
+  const sent = encodeBase64(installationXWing.publicKey, 'base64url');
+  const details = { machineId: input.machineId, recovery: 'restart_daemon' };
+  if (input.pinnedXWingPublicKey !== undefined) {
+    if (input.pinnedXWingPublicKey !== sent) refuseInstallationKey('installation_key_mismatch', details);
+    return;
+  }
+  // The Home names the Account that signs an installation binding too, so only the pinned key can vouch here.
+  if (installationXWingKeySignature === undefined) refuseInstallationKey('installation_key_unbound', details);
+  if (!verifyMachineInstallationXWingKeyV1({ installationId: input.installationId, installationXWingPublicKey: sent,
+    signature: installationXWingKeySignature, installationPublicKey })) refuseInstallationKey('installation_key_mismatch', details);
+}
+
 function assertEnvironmentKeyPinnedV1(binding: ExternalActionExecutionAuthorizationV1['binding'], installationPublicKey: Uint8Array,
   input: Readonly<{ collectorKeyPins?: readonly TelemetryCollectorKeyPinV1[]; savedHealthWatcherPin?: SavedHealthWatcherKeyPinV1 }>): void {
   if (!isTelemetryCollectorKeyPinRequiredV1(binding)) return;
@@ -1105,7 +1129,7 @@ function assertEnvironmentKeyPinnedV1(binding: ExternalActionExecutionAuthorizat
   if (mismatched.length) refuseInstallationKey('installation_key_mismatch', { environmentIds: mismatched, recovery: 'telemetry_setup' });
 }
 
-export function sealManagedControllerActionCodecV1(input: Readonly<{
+export function sealManagedControllerActionCodecV1(input: InstallationRecipientV1 & Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
   invocation?: ExternalActionRequesterInvocationV1;
@@ -1114,16 +1138,13 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
   restrictedReviewBirth?: RestrictedReviewBirthV1;
   startValues?: RestrictedSessionStartValuesV1;
   workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
-  installationPublicKey: Uint8Array;
-  /** The verified installation recipient. Required for a Session birth, which has no classical form. */
-  installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
   /** Required for an E2EE Environment collector read; see isTelemetryCollectorKeyPinRequiredV1. */
   collectorKeyPins?: readonly TelemetryCollectorKeyPinV1[];
   savedHealthWatcherPin?: SavedHealthWatcherKeyPinV1;
   executorKeyPin?: InstallationKeyPinV1 | null;
   randomBytes(length: number): Uint8Array;
 }>): ExternalActionExecutionAuthorizationV1 {
-  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
+  const authorization = parseSentAuthorization(input.authorization);
   const providerDescribeCodec = isForeignProviderDescribeBindingV1(authorization.binding);
   if (authorization.binding.actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1) {
     const refusal = readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials');
@@ -1136,9 +1157,6 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
   if (!(providerDescribeCodec || isManagedControllerCodecRootV1(authorization.binding))
     || authorization.binding.target.kind !== 'machine' || authorization.binding.target.machineId !== authorization.binding.machineId)
     throw new Error('managed_controller_codec_root_mismatch');
-  const installationXWing = isInstallationXWingCodecRootV1(authorization.binding) ? input.installationXWing : undefined;
-  if (isInstallationXWingCodecRootV1(authorization.binding) && !installationXWing)
-    throw new Error('installation_xwing_recipient_required');
   assertEnvironmentKeyPinnedV1(authorization.binding, input.installationPublicKey, input);
   const environment = isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
     ? readTelemetryEnvironmentContentV1(authorization.binding) : undefined;
@@ -1157,8 +1175,8 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
     ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
   return { ...authorization, ...(providerDescribeCodec ? { providerDescribeCodec: true as const } : {}),
-    requesterAccountContext: sealInstallationContext({ ...input, plaintext,
-    installationXWing: installationXWing && { ...installationXWing, context: installationXWingCodecContextV1(authorization) },
+    requesterAccountContext: sealInstallationContext({ ...input, plaintext, context: authorizationBoxContextV1(authorization),
+    pinnedByEnvironment: isTelemetryCollectorKeyPinRequiredV1(authorization.binding),
     installationId: authorization.binding.installationId, machineId: authorization.binding.machineId,
     accountEncryptionMode: authorization.binding.accountEncryptionMode }) };
 }
@@ -1179,21 +1197,24 @@ export function assertExecutorKeyPinnedV1(input: Readonly<{
 }
 
 /** The one installation sealer for an Action. Plain Accounts are server-readable by contract, so their key is not pinned. */
-function sealInstallationContext(input: Readonly<{
+function sealInstallationContext(input: InstallationRecipientV1 & Readonly<{
   plaintext: z.infer<typeof InstallationContextPlaintextV1Schema> | z.infer<typeof ExternalActionInvocationTransportKeyV1Schema>;
-  installationId: string;
-  installationPublicKey: Uint8Array; randomBytes(length: number): Uint8Array;
-  installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem; context: Uint8Array }> | undefined;
+  /** What the opener knows by itself; a box moved anywhere else stays closed. */
+  context: Uint8Array;
+  installationId: string; randomBytes(length: number): Uint8Array;
+  /** The Environment's own content already pinned the Ed25519 key. */
+  pinnedByEnvironment?: boolean;
   machineId: string; accountEncryptionMode: 'plain' | 'e2ee' | undefined; executorKeyPin?: InstallationKeyPinV1 | null | undefined;
 }>) {
   if (!isValidEd25519PublicKey(input.installationPublicKey)) throw new Error('invalid_installation_public_key');
-  if (input.accountEncryptionMode === 'e2ee') assertExecutorKeyPinnedV1(input);
-  const plaintext = new TextEncoder().encode(JSON.stringify(input.plaintext));
-  const ciphertext = input.installationXWing
-    ? sealXWingBoxV1({ plaintext, recipientPublicKey: input.installationXWing.publicKey, purpose: 'requester-bootstrap',
-        context: input.installationXWing.context, kem: input.installationXWing.kem, randomBytes: input.randomBytes })
-    : sealBoxBundle({ plaintext, recipientPublicKey: ed25519.utils.toMontgomery(input.installationPublicKey),
-        randomBytes: input.randomBytes });
+  if (input.accountEncryptionMode === 'e2ee') {
+    assertExecutorKeyPinnedV1(input);
+    if (input.executorKeyPin || input.pinnedByEnvironment) assertXWingKeyNamedV1({ ...input,
+      pinnedXWingPublicKey: input.executorKeyPin?.installationXWingPublicKey });
+  }
+  const ciphertext = sealXWingBoxV1({ plaintext: new TextEncoder().encode(JSON.stringify(input.plaintext)),
+    recipientPublicKey: input.installationXWing.publicKey, purpose: 'requester-bootstrap', context: input.context,
+    kem: input.installationXWing.kem, randomBytes: input.randomBytes });
   return { kind: 'installation_sealed_v1' as const, installationId: input.installationId,
     ciphertext: encodeBase64(ciphertext, 'base64url') };
 }
@@ -1241,7 +1262,7 @@ function withoutSelectedProviderConnection({ selectedProviderConnection: _select
 }
 
 /** Reuses the installed-key box and credential codec on the existing Home authorization carrier. */
-export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
+export function sealExternalActionRequesterAccountContextV1(input: InstallationRecipientV1 & Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>;
   invocation?: ExternalActionRequesterInvocationV1;
@@ -1253,11 +1274,8 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   runSignIns?: WorkflowRunSignInsV1;
   reviewRunKey?: ReviewRunKeyV1;
   secretAnswer?: RequestedSecretAnswerV1;
-  /** The verified installation recipient; a Run's key, its lent accounts and a Review's key have no classical form. */
-  installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
   transportMaterial?: ExternalActionInvocationMaterialV2;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
-  installationPublicKey: Uint8Array;
   /** The sender's own Account keys. They stay here; an own encrypted request carries only a proof made with them.
    * A Plain Account passes the keys it kept only to continue an older encrypted Session. */
   accountProofKeys?: AccountProofKeysV1;
@@ -1265,7 +1283,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   executorKeyPin?: InstallationKeyPinV1 | null;
   randomBytes(length: number): Uint8Array;
 }>): ExternalActionExecutionAuthorizationV1 {
-  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
+  const authorization = parseSentAuthorization(input.authorization);
   const refusal = readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials');
   if (refusal) throw createActionExecuteFailureError(refusal);
   if (input.purpose.kind === 'external_action' && isManagedControllerCodecActionV1(authorization.binding)
@@ -1278,7 +1296,8 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   const wake = input.purpose.kind === 'managed_finite_wake' ? authorization.managedFiniteWake : undefined;
   if (input.purpose.kind === 'managed_finite_wake' && (!wake?.target.controller
     || createCanonicalJsonSigningInput(wake.target) !== createCanonicalJsonSigningInput(input.purpose.target)
-    || wake.installationPublicKey !== encodeBase64(input.installationPublicKey, 'base64url'))) {
+    || wake.installationPublicKey !== encodeBase64(input.installationPublicKey, 'base64url')
+    || wake.installationXWingPublicKey !== encodeBase64(input.installationXWing.publicKey, 'base64url'))) {
     throw new Error('requester_account_controller_mismatch');
   }
   const destinationOwnerAccountId = readRequesterAccountContextTargetOwnerAccountIdV1(authorization, input.purpose);
@@ -1299,9 +1318,6 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(input.secretAnswer ? { secretAnswer: input.secretAnswer } : {}),
     ...(invocation ? { invocation } : {}) });
-  const holdsKey = isRequesterKeyPacketV1(authorization.binding, input.purpose.kind);
-  const installationXWing = holdsKey ? input.installationXWing : undefined;
-  if (holdsKey && !installationXWing) throw new Error('installation_xwing_recipient_required');
   const mode = authorization.binding.accountEncryptionMode;
   if (mode === undefined) throw new Error('requester_account_mode_mismatch');
   // Another person's installation opens an encrypted Action only with its one-request key; a stored request brings its own.
@@ -1320,8 +1336,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   if (ownRequest && !accountKeyProof) throw createActionExecuteFailureError({
     ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
   });
-  const sealed = sealInstallationContext({ ...input,
-    installationXWing: installationXWing && { ...installationXWing, context: installationXWingCodecContextV1(authorization) },
+  const sealed = sealInstallationContext({ ...input, context: authorizationBoxContextV1(authorization),
     plaintext: accountKeyProof ? { ...plaintext, accountKeyProof } : plaintext,
     installationId: moveRecipient?.installationId ?? preparation?.controller.installationId ?? wake?.target.controller?.installationId ?? authorization.binding.installationId,
     machineId: moveRecipient?.machineId ?? preparation?.controller.machineId ?? wake?.target.controller?.machineId ?? authorization.binding.machineId,
@@ -1332,8 +1347,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     if (binding?.kind !== 'external_action_invocation_key' || input.purpose.kind !== 'external_action') {
       throw new Error('invocation_transport_scope_mismatch');
     }
-    return sealInvocationTransportKey({ installationPublicKey: input.installationPublicKey,
-      executorKeyPin: input.executorKeyPin, randomBytes: input.randomBytes, transportBinding: binding, invocationSecret: input.transportMaterial.machineKey });
+    return sealInvocationTransportKey({ ...input, transportBinding: binding, invocationSecret: input.transportMaterial.machineKey });
   })() : undefined;
   return wake ? { ...authorization, managedFiniteWake: { ...wake, requesterAccountContext: sealed } }
     : { ...authorization, requesterAccountContext: sealed, ...(invocationTransportKey ? { invocationTransportKey } : {}) };
@@ -1346,11 +1360,8 @@ type OpenRequesterAccountContextInput = Readonly<{
   machineId: string;
   installationId: string;
   serverIdentityId: string;
-  installationPrivateKey: Uint8Array;
-  installationXWing?: InstallationXWingOpenerV1;
+  installationXWing: InstallationXWingOpenerV1;
 }>;
-/** Opens a Session birth or a Run key; every other root stays with `installationPrivateKey`. */
-export type InstallationXWingOpenerV1 = Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }>;
 type OpenManagedControllerActionCodecInput = Omit<OpenRequesterAccountContextInput, 'purpose'>;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation: true }>):
   Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>; invocation?: ExternalActionRequesterInvocationV1;
@@ -1402,13 +1413,17 @@ function readInvocationTransportKeyBinding(authorization: ExternalActionExecutio
     binding: { ...placement, credentialId: binding.credentialId, actionId: binding.actionId, sessionId: binding.target.sessionId } };
 }
 
-type SealInvocationKeyInputV1 = Readonly<{
-  installationPublicKey: Uint8Array;
+type SealInvocationKeyInputV1 = InstallationRecipientV1 & Readonly<{
   executorKeyPin?: InstallationKeyPinV1 | null;
   invocationSecret: Uint8Array;
   sessionDataKey?: Uint8Array;
   randomBytes(length: number): Uint8Array;
 }>;
+/** The key is bound to the one request it opens, not to the sign-in beside it. */
+function invocationKeyBoxContextV1(transportBinding: NonNullable<ReturnType<typeof readInvocationTransportKeyBinding>>): Uint8Array {
+  return new TextEncoder().encode(createCanonicalJsonSigningInput(transportBinding));
+}
+
 function sealInvocationTransportKey(input: SealInvocationKeyInputV1 & Readonly<{
   transportBinding: NonNullable<ReturnType<typeof readInvocationTransportKeyBinding>>;
 }>) {
@@ -1417,7 +1432,8 @@ function sealInvocationTransportKey(input: SealInvocationKeyInputV1 & Readonly<{
     v: 1, kind, binding, transportKey: encodeBase64(input.invocationSecret),
     ...(input.sessionDataKey ? { sessionDataKey: encodeBase64(input.sessionDataKey) } : {}),
   });
-  return sealInstallationContext({ ...input, plaintext, installationId: binding.installationId, machineId: binding.machineId,
+  return sealInstallationContext({ ...input, plaintext, context: invocationKeyBoxContextV1(input.transportBinding),
+    installationId: binding.installationId, machineId: binding.machineId,
     accountEncryptionMode: input.transportBinding.mode,
     ...(kind === 'external_action_token_session_invocation_key' ? { executorKeyPin: input.executorKeyPin ?? null } : {}),
   });
@@ -1427,7 +1443,7 @@ function sealInvocationTransportKey(input: SealInvocationKeyInputV1 & Readonly<{
 export function sealExternalActionApiTokenInvocationV1(input: SealInvocationKeyInputV1 & Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1; executorKeyPin: InstallationKeyPinV1 | null;
 }>): ExternalActionExecutionAuthorizationV1 {
-  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
+  const authorization = parseSentAuthorization(input.authorization);
   const transportBinding = readInvocationTransportKeyBinding(authorization);
   if (transportBinding?.kind !== 'external_action_token_session_invocation_key') {
     throw new Error('invocation_transport_scope_mismatch');
@@ -1439,7 +1455,7 @@ export function sealExternalActionApiTokenInvocationV1(input: SealInvocationKeyI
 export function sealExternalActionOwnInstallationInvocationV1(input: Omit<SealInvocationKeyInputV1, 'sessionDataKey' | 'executorKeyPin'> & Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
 }>): ExternalActionExecutionAuthorizationV1 {
-  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
+  const authorization = parseSentAuthorization(input.authorization);
   const transportBinding = readInvocationTransportKeyBinding(authorization);
   if (transportBinding?.kind !== 'external_action_invocation_key') throw new Error('invocation_transport_scope_mismatch');
   return { ...authorization, invocationTransportKey: sealInvocationTransportKey({ ...input, transportBinding }) };
@@ -1468,7 +1484,8 @@ export function openExternalActionInvocationTransportKeyV1(
   if (!sealed || sealed.installationId !== input.installationId || binding.installationId !== input.installationId
     || binding.machineId !== input.machineId || binding.serverIdentityId !== input.serverIdentityId) return null;
   try {
-    const opened = ExternalActionInvocationTransportKeyV1Schema.safeParse(openInstallationSealedValue(sealed, input.installationPrivateKey));
+    const opened = ExternalActionInvocationTransportKeyV1Schema.safeParse(openInstallationSealedValue(sealed,
+      invocationKeyBoxContextV1(transportBinding), input.installationXWing));
     if (!opened.success || opened.data.kind !== kind
       || createCanonicalJsonSigningInput(opened.data.binding) !== createCanonicalJsonSigningInput(binding)) return null;
     if (opened.data.kind === 'external_action_token_session_invocation_key') {
@@ -1533,13 +1550,8 @@ function openInstallationContext(input: OpenManagedControllerActionCodecInput & 
     const sealed = wake ? wake.requesterAccountContext : authorization.requesterAccountContext;
     if (!sealed || sealed.installationId !== input.installationId
       || recipient.machineId !== input.machineId || recipient.installationId !== input.installationId
-      || authorization.binding.serverIdentityId !== input.serverIdentityId
-      || input.installationPrivateKey.length !== ED25519_SECRET_KEY_BYTES) return null;
-    const holdsKey = isRequesterKeyPacketV1(authorization.binding, input.purpose.kind);
-    const plaintext = !isInstallationXWingCodecRootV1(authorization.binding) && !holdsKey
-      ? openInstallationSealedContext(sealed, input.installationPrivateKey)
-      : (input.purpose.kind === 'managed_controller_codec' || holdsKey) && input.installationXWing
-        ? openInstallationXWingSealedContext(sealed, authorization, input.installationXWing) : null;
+      || authorization.binding.serverIdentityId !== input.serverIdentityId) return null;
+    const plaintext = openInstallationSealedContext(sealed, authorizationBoxContextV1(authorization), input.installationXWing);
     if (!plaintext
       || createCanonicalJsonSigningInput(plaintext.authorization) !== createCanonicalJsonSigningInput({
         v: authorization.v, token: authorization.token, binding: authorization.binding,

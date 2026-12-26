@@ -1,7 +1,8 @@
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createHostReviewedChildPortV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -44,6 +45,8 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Preset acquisitions (app Create one, CLI preset) omit the controller; Home's continuation names it (#160 op dbe4cd8c).
 // A sealed preset's policy children are opened only by its keyholder controller; the public declaration omits them (F14, #161).
@@ -106,7 +109,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
       launch: { provider: { pluginId: 'example.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
       retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
   });
-  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-create', binding: {
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-create', installationRecipient: installationRecipientAnswerFixture(guestKeys, controller.installationId), binding: {
     accountId: 'requester', custodianAccountId: controllerAccountId, authentication, accountEncryptionMode: mode,
     serverIdentityId: homeId, actionId: 'machines.managed.acquire', requestId,
     machineId: controller.machineId, installationId: controller.installationId,
@@ -226,8 +229,8 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
       return { status: 200, data: { ok: true } };
     }
     if (path.endsWith('/v1/machines/managed/controller/context')) return { status: 200, data: {
-      requestId: authorization.binding.requestId, enrollmentInstallation: { ...guest,
-        installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') } } };
+      requestId: authorization.binding.requestId, enrollmentInstallation: { machineId: guest.machineId,
+        ...installationRecipientAnswerFixture(guestKeys, guest.installationId) } } };
     if (delayedChild && path === '/v1/actions/machines.agentIsolation.preview') {
       return { status: 503, data: { error: 'target_unavailable' } };
     }
@@ -235,7 +238,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     if (path !== '/v1/actions/machines.setup.adminAccess.set') throw new Error(`Unexpected Home POST ${path}`);
     const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(rawBody);
     expect(body.envelope.managedCreationCodec).toBeDefined();
-    const childAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-guest-child', binding: {
+    const childAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-guest-child', installationRecipient: installationRecipientAnswerFixture(guestKeys, guest.installationId), binding: {
       ...authorization.binding, custodianAccountId: 'requester', machineId: guest.machineId,
       installationId: guest.installationId, actionId: 'machines.setup.adminAccess.set',
       target: body.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
@@ -319,7 +322,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     const controllerRequester = await prepareRequesterAccountActionContext({
       authorization: sealExternalActionRequesterAccountContextV1({ authorization,
         credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
-        installationPublicKey: controllerKeys.publicKey, randomBytes: nacl.randomBytes }),
+        ...installationRecipientFixture(controllerKeys), randomBytes: nacl.randomBytes }),
       purpose: { kind: 'external_action' }, ...controller, installationPrivateKey: controllerKeys.secretKey,
       serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl, ownCredentials: credentials,
       isCurrent: async () => true, createExecutor: () => controllerObserver,
@@ -482,7 +485,7 @@ it('restores reviewed child admission for controllerless requester-owned managed
   const rawAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
     v: 1,
     token: 'guest-creation-proof',
-    binding: {
+    installationRecipient: installationRecipientAnswerFixture(guestKeys, 'guest-install'), binding: {
       actionId: 'machines.setup.adminAccess.set',
       requestId: 'creation-1',
       serverIdentityId: homeId,
@@ -506,7 +509,7 @@ it('restores reviewed child admission for controllerless requester-owned managed
     authorization: rawAuthorization,
     credentials: { token: 'requester-token' },
     purpose: { kind: 'external_action' },
-    installationPublicKey: guestKeys.publicKey,
+    ...installationRecipientFixture(guestKeys),
     randomBytes: nacl.randomBytes,
     invocation: {
       caller: { kind: 'host' },
@@ -523,7 +526,7 @@ it('restores reviewed child admission for controllerless requester-owned managed
     machineId: 'guest',
     installationId: 'guest-install',
     serverIdentityId: homeId,
-    installationPrivateKey: guestKeys.secretKey,
+    installationXWing: installationXWingFixture(guestKeys.secretKey),
     includeInvocation: true,
   });
   expect(opened?.invocation?.reviewedParent).toEqual({ actionId: 'machines.managed.acquire', input: baseAcquire });

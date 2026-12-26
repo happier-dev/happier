@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
@@ -60,7 +61,9 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
     const { sessionId } = fixture.session;
     const guest = fixture.requesterWorkAttributionV1;
     expect(guest.accountId).not.toBe(computerOwnerAccountId);
-    const { installationId, publicKey } = await readOrCreateInstallationIdentity();
+    const installation = await readOrCreateInstallationIdentity();
+    const { installationId } = installation;
+    const recipient = await readOwnInstallationRecipient(installation);
     const native = createNativeSessionBoundary();
     fixture.nativeOpen.mockImplementation(native.open);
     let requests = 0;
@@ -79,7 +82,7 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
           accountEncryptionMode: encrypted ? 'e2ee' : 'plain', serverIdentityId: home, machineId: guest.machineId, installationId, actionId,
           requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId } } }),
         credentials: { token: fixture.credentials.token }, purpose: { kind: 'machine_rpc', method, params },
-        installationPublicKey: Buffer.from(publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+        ...recipient, randomBytes: nacl.randomBytes });
       return await fixture.rpc.handleRequest({ method: `${sessionId}:${method}`, params, traceId: requestId,
         requestId: `rpc_1111111${requests}-1111-4111-8111-111111111111`, callerAuthority: 'present_user',
         // A command such as `happier session run start` is not signed: the Home's word for the Session's owner carries it.

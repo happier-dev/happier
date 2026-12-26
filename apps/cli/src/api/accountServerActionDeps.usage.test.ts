@@ -1,3 +1,4 @@
+import { installationRecipientFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionRequesterInvocationContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -18,7 +19,7 @@ import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDeferred } from '@/testkit/async/deferred';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { z } from 'zod/mini';
 import fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
@@ -76,6 +77,9 @@ import { createAccountEncryptionCurrentnessObservation } from '@happier-dev/sync
 import { registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveActiveHomeHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const socketBoundary = vi.hoisted(() => vi.fn());
 vi.mock('socket.io-client', () => ({ io: socketBoundary }));
@@ -2640,7 +2644,7 @@ describe('CLI and MCP personal usage Account transport', () => {
         sessionActionOrigin: { v: 1, caller, sourceTurnId: 'requester-agent-turn', callerPermissionMode: null, requestId },
       } });
       const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, invocation,
-        purpose: { kind: 'external_action' }, credentials: { token: requester.token }, installationPublicKey: installation.publicKey, randomBytes });
+        purpose: { kind: 'external_action' }, credentials: { token: requester.token }, ...installationRecipientFixture(installation), randomBytes });
       const prepared = await prepareInstalledRequesterAccountActionContext({
         authorization, purpose: { kind: 'external_action' }, machineId: target.machineId, serverId: 'home', serverHttpBaseUrl: origin,
         ownCredentials: custodian,

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -91,7 +92,7 @@ it.each(['ready', 'account-ready', 'mcp-ready', 'unavailable', 'bound', 'denied'
             if (fixed && mcp && envelope.requestId) requestId = envelope.requestId;
             expect(envelope).toMatchObject({ target: { kind: 'machine', machineId: controller.machineId },
                 input: { controller } });
-            return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
+            return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', installationRecipient: installationRecipientAnswerFixture(installation, controller.installationId), binding: {
                 accountId: 'requester', custodianAccountId, authentication: { kind: 'terminal', tokenEpoch: 1 },
                 accountEncryptionMode: 'plain', serverIdentityId: homeId, machineId: controller.machineId,
                 installationId: controller.installationId, actionId: 'machines.managed.acquire', requestId,

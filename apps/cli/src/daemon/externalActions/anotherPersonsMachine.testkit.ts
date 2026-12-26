@@ -30,6 +30,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
+import { readOwnInstallationRecipient } from './openInstalledControllerCodec';
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from './execution';
 
 const endpoint = 'http://carried-ask.test';
@@ -166,7 +167,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
           credentials: await encodeRequesterCredentials(requester),
           ...(encrypted ? { accountProofKeys: resolveAccountProofKeys(requester), transportMaterial: material } : {}),
           ...(decision.secretAnswer ? { secretAnswer: decision.secretAnswer } : {}),
-          invocation, installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+          invocation, ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
         return { authorization, envelope, material };
       };
 

@@ -1,4 +1,7 @@
-import { onTestFinished, expect } from 'vitest';
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { onTestFinished, expect, vi } from 'vitest';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -257,7 +260,8 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
         const contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope });
         const custodianAccountId = input.readInstalledAccount?.().accountId ?? input.accountId;
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-            token: `fixture-decision-admission-${computeExternalActionRequestEnvelopeDigestV1(envelope)}`, binding: {
+            token: `fixture-decision-admission-${computeExternalActionRequestEnvelopeDigestV1(envelope)}`,
+            installationRecipient: installationRecipientAnswerFixture(input.installation, input.installation.installationId), binding: {
                 serverIdentityId: input.serverIdentityId, accountId: principal.accountId, custodianAccountId,
                 authentication: principal.authentication, accountEncryptionMode: input.accountEncryptionMode ?? 'plain',
                 ...(custodianAccountId !== principal.accountId ? { admittedMachineRole: 'manage' as const } : {}),
@@ -328,6 +332,8 @@ export async function registerMachineActionHomeHttp(app: FastifyInstance, input:
     }>) => void;
 }>) {
     const { actionId, principal, issue, issued } = registerMachineActionAuthorizationHomeHttp(app, input);
+    // This computer opens with the X-Wing key its Home names for it.
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const privateKey = decodeBase64(input.installation.privateKey, 'base64url');
     const lifetime = new AbortController();
     const readInstalledAccount = input.readInstalledAccount ?? (() => input);

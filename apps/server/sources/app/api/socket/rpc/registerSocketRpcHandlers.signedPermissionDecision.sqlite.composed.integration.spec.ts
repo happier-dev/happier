@@ -1,3 +1,4 @@
+import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -77,7 +78,7 @@ describe('signed Session permission decision RPC admission', () => {
         id: randomUUID(),
         accountId: account.id,
         installationId: randomUUID(),
-        installationPublicKey: new Uint8Array(keys.publicKey),
+        installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
         metadata: encodePlainMachineStoredContent({}),
         dataEncryptionKey: decodeBase64(
           MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -160,7 +161,7 @@ describe('signed Session permission decision RPC admission', () => {
         authority: terminal ? 'account_automation' : 'present_user',
       },
       purpose: { kind: 'machine_rpc', method: methodSuffix, params },
-      installationPublicKey: new Uint8Array(keys.publicKey),
+      ...installationRecipientFixture(keys),
       randomBytes: nacl.randomBytes,
     });
 

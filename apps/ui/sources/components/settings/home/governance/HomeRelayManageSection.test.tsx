@@ -21,7 +21,7 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { t } = await import('@/text');
-const { servedMachineActionRelayInstallationPublicKey } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+const { servedMachineActionRelayInstallationPublicKey, servedMachineActionRelayInstallationRecipient } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
 const { MachineSelector } = await import('@/components/sessions/new/components/MachineSelector');
 const { HomeRelayManageSection } = await import('./HomeRelayManageSection');
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -46,7 +46,7 @@ beforeEach(async () => {
     };
     for (const actionId of [inspectId, configureId]) homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const envelope = readEnvelope(body);
-        return { body: { v: 1, token: 'relay-action-proof', binding: { serverIdentityId: 'srv_relay_home', accountId: 'relay-owner',
+        return { body: { v: 1, token: 'relay-action-proof', installationRecipient: servedMachineActionRelayInstallationRecipient('installation-a'), binding: { serverIdentityId: 'srv_relay_home', accountId: 'relay-owner',
             authentication: { kind: 'account', tokenEpoch: 0 }, actionId, requestId: envelope.requestId,
             target: { kind: 'machine', machineId: 'relay-host' }, machineId: 'relay-host', installationId: 'installation-a',
             custodianAccountId: 'relay-owner', accountEncryptionMode: 'plain',

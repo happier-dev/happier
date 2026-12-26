@@ -1,7 +1,8 @@
 import type { StoredCredentials } from '@/persistence';
+import { installationKeysAnswerFixture, installationRecipientFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -63,6 +64,10 @@ import {
 import { MachineMetadataSchema, type Machine } from '@/api/types';
 
 import { ApiMachineClient } from './apiMachine';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const identityStore = vi.hoisted(() => ({ identity: null as import('@happier-dev/protocol').MachineInstallationIdentityV1 | null }));
 const workspaceTransportHomeId = 'srv_api_workspace_transport_home';
@@ -377,6 +382,8 @@ describe('ApiMachineClient machine admission transport', () => {
               callerInputAuthorization: raw.callerInputAuthorization } }) })).toBe(true);
         return { status: 200, data: { v: 1, ok: true, destinationInstallation: { machineId: destination === 'admitted' ? fixture.sourceRef.machineId : 'other-machine',
           installationId: fixture.controller.installationId, installationPublicKey: Buffer.from(sourceKey.publicKey).toString('base64url') },
+          destinationRecipient: (({ installationPublicKey: _named, ...recipient }) => recipient)(
+            installationKeysAnswerFixture(sourceKey, fixture.controller.installationId)),
           receivingMachineAdmission: { actorAccountId: 'project-owner', custodianAccountId: controllerCustodian,
             machineId: fixture.sourceRef.machineId, installationId: fixture.controller.installationId, role: 'use', encryptionMode: 'plain' } } };
       },
@@ -659,7 +666,7 @@ describe('ApiMachineClient machine admission transport', () => {
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: {
       ...encodeStoredCredentials(actorCredentials), token: actorCredentials.token,
     },
-      purpose: { kind: 'machine_rpc', method: publicMethod, params: input }, installationPublicKey: targetKey.publicKey, randomBytes: tweetnacl.randomBytes });
+      purpose: { kind: 'machine_rpc', method: publicMethod, params: input }, ...installationRecipientFixture(targetKey), randomBytes: tweetnacl.randomBytes });
     const makeReceiver = (machineId: string, installationId: string, key: typeof targetKey, credentials: StoredCredentials) =>
       new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: (message, fields) => {
         if (machineId !== fixture.sourceRef.machineId) return;

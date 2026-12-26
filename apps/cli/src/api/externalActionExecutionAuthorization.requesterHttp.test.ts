@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -12,7 +13,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import axios from 'axios';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, MachineSetupApplyInputV1Schema, accountSettingsParse, createRoleSourceReaderV1 } from '@happier-dev/protocol';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -58,6 +59,10 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { createMachineContentCodec } from './machine/machineStoredContent';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
@@ -72,7 +77,7 @@ const envelope = { v: 1 as const, requestId: 'bob-open', target, input: { messag
 const principal = { accountId: 'bob', principalId: 'bob', credentialId: 'bob-service',
   grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
-  v: 1, token: 'bob-home-proof', binding: {
+  v: 1, token: 'bob-home-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
     accountId: 'bob', principalId: 'bob', credentialId: 'bob-service', grant: principal.grant,
     serverIdentityId: 'srv_bob_home', machineId: target.machineId, custodianAccountId: 'alice',
     installationId: 'alice-installation', actionId: 'notifications.notify_me', requestId: envelope.requestId,
@@ -212,7 +217,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       if (String(url).endsWith('/execution-authorization')) {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         mintedTarget = request.envelope.target;
-        return { status: 200, data: { v: 1, token: 'workflow-proof', binding: {
+        return { status: 200, data: { v: 1, token: 'workflow-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'installation'), binding: {
           accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
           machineId: 'selected-machine', custodianAccountId: 'bob', installationId: 'installation', actionId,
           requestId: 'saved-machine-run', target: request.envelope.target, accountEncryptionMode: 'plain',
@@ -327,7 +332,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     { accountEncryptionMode: 'e2ee' as const, custodianAccountId: 'bob', terminalTransport: true, privateChild: true }])('delivers only invocation codec for reviewed setup ($accountEncryptionMode)', async ({ accountEncryptionMode, custodianAccountId, terminalTransport, privateChild, leafInReviewedRun }) => {
     const requestId = crypto.randomUUID();
     const publisherTarget = privateChild ? { kind: 'machine' as const, machineId: 'publisher-machine' } : target;
-    const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'captured-parent', binding: {
+    const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'captured-parent', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
       accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
       machineId: publisherTarget.machineId, custodianAccountId, installationId: 'alice-installation',
       actionId: privateChild ? 'machines.setup.apply' : 'session.spawn_new', requestId: crypto.randomUUID(), target: publisherTarget, admittedMachineRole: 'manage',
@@ -368,7 +373,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       if (String(url).endsWith('/execution-authorization')) {
         expect(request.executionAuthorization).toEqual(parent);
         expect(request.workflowActionOrigin).toEqual({ runId, requestId, reviewedChild });
-        return { status: 200, data: { v: 1, token: 'scoped-setup-leaf', binding: {
+        return { status: 200, data: { v: 1, token: 'scoped-setup-leaf', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
           ...parent.binding, machineId: target.machineId, target, actionId: 'machines.setup.apply', requestId,
           workflowActionOrigin: request.workflowActionOrigin,
           deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1('machines.setup.apply', childInput),
@@ -377,7 +382,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       }
       delivered = true;
       const opening = { authorization: request.executionAuthorization, machineId: target.machineId,
-        installationId: 'alice-installation', serverIdentityId: 'srv_bob_home', installationPrivateKey: keys.secretKey };
+        installationId: 'alice-installation', serverIdentityId: 'srv_bob_home', installationXWing: installationXWingFixture(keys.secretKey) };
       const codec = openManagedControllerActionCodecV1(opening);
       expect(codec?.machineKey).toHaveLength(32);
       if (request.envelope.v === 2) expect(openExternalActionRequestV2({
@@ -431,7 +436,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const rootActionId = origin === 'direct' ? 'machines.setup.apply' : origin === 'template' ? 'template.instantiate' : 'session.spawn_new';
     const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: false,
       actions: { families: [], ids: denial === 'grant' ? [rootActionId] : [...new Set([rootActionId, 'machines.setup.apply'])] } };
-    const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'captured-pat-parent', binding: {
+    const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'captured-pat-parent', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
       accountId: 'bob', principalId: 'bob', credentialId, grant,
       serverIdentityId: 'srv_bob_home', machineId: target.machineId, custodianAccountId: publisher,
       installationId: 'alice-installation', actionId: rootActionId, requestId: crypto.randomUUID(), target,
@@ -475,7 +480,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         if (denial === 'grant' || denial === 'revoked') return denial === 'grant'
           ? { status: 403, data: { error: 'credential_scope_denied' } }
           : { status: 401, data: { error: 'invalid_token' } };
-        return { status: 200, data: { v: 1, token: 'scoped-pat-setup-leaf', binding: {
+        return { status: 200, data: { v: 1, token: 'scoped-pat-setup-leaf', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
           ...parent.binding, actionId: 'machines.setup.apply', requestId, workflowActionOrigin: request.workflowActionOrigin,
           deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1('machines.setup.apply', childInput),
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
@@ -485,7 +490,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       }
       delivered = true;
       const opening = { authorization: request.executionAuthorization, machineId: target.machineId,
-        installationId: 'alice-installation', serverIdentityId: 'srv_bob_home', installationPrivateKey: keys.secretKey };
+        installationId: 'alice-installation', serverIdentityId: 'srv_bob_home', installationXWing: installationXWingFixture(keys.secretKey) };
       const codec = openManagedControllerActionCodecV1({ ...opening, includeInvocation: true });
       expect(codec?.material.machineKey).toHaveLength(32);
       expect(codec?.machineSetupAppBlockIds).toEqual(origin === 'direct' ? ['reviewed-app-block'] : undefined);
@@ -725,7 +730,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       requests.push(request);
-      const data = { v: 1, token: 'ordinary-update-root', binding: {
+      const data = { v: 1, token: 'ordinary-update-root', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
         serverIdentityId: 'srv_bob_home', accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
         actionId: 'template.updates.apply', requestId: request.envelope.requestId, target, machineId: target.machineId,
         custodianAccountId: 'bob', installationId: 'alice-installation', accountEncryptionMode: 'plain',
@@ -783,7 +788,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
 
   it('uses the installed Account bearer for an admitted same-Account template Release share child', async () => {
     const actionId = 'template.release' as const;
-    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'account-release-root', binding: {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'account-release-root', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
       accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
       machineId: target.machineId, custodianAccountId: 'bob', installationId: 'alice-installation',
       actionId, requestId: 'account-release', target, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
@@ -955,7 +960,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         externalActionOrigin: { homeId: 'srv_bob_home', actionId, requestId,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), origin: request.workflowActionOrigin! },
       } })).toBe(true);
-      return { status: 200, data: { v: 1, token: 'session-home-proof', binding: {
+      return { status: 200, data: { v: 1, token: 'session-home-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'publisher-installation'), binding: {
         accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
         accountEncryptionMode: 'plain', serverIdentityId: 'srv_bob_home', machineId: 'publisher',
         installationId: 'publisher-installation', actionId, requestId, target: sessionTarget,
@@ -1003,7 +1008,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       if (String(url).endsWith('/execution-authorization')) {
         minted = true;
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { status: 200, data: { v: 1, token: 'prepare-proof', binding: {
+        return { status: 200, data: { v: 1, token: 'prepare-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'installation'), binding: {
           accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
           machineId: target.machineId, custodianAccountId: 'bob', installationId: 'installation', actionId,
           requestId: 'direct-prepare', target, accountEncryptionMode: 'plain',
@@ -1045,7 +1050,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       expect(request.envelope).toMatchObject({ deploymentPreparationAdmission: admission });
       expect(JSON.stringify(request.envelope)).not.toContain('private/project');
-      return { status: 200, data: { v: 1, token: 'prepare-proof', binding: {
+      return { status: 200, data: { v: 1, token: 'prepare-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
         accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
         machineId: target.machineId, custodianAccountId: 'bob', installationId: 'alice-installation', actionId,
         requestId: 'prepare-request', target, accountEncryptionMode: 'e2ee',
@@ -1076,7 +1081,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       const admission = projectDeploymentReadAdmissionV1(actionId, readInput)!;
       expect(request.envelope).toMatchObject({ deploymentReadAdmission: admission });
       expect(JSON.stringify(request.envelope)).not.toContain('private-service');
-      return { status: 200, data: { v: 1, token: 'deployment-read-proof', binding: {
+      return { status: 200, data: { v: 1, token: 'deployment-read-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
         accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
         machineId: target.machineId, custodianAccountId: 'bob', installationId: 'alice-installation', actionId,
         requestId: 'deployment-read-request', target, accountEncryptionMode: 'e2ee',
@@ -1097,7 +1102,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
 
   /** The signed start another person's turn leaves in the owner's Run. */
   const turnStart = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-    token: 'turn', binding: { serverIdentityId: 'srv_bob_home', accountId: 'bob', custodianAccountId: 'bob',
+    token: 'turn', installationRecipient: installationRecipientAnswerFixture(keys, 'publisher-installation'), binding: { serverIdentityId: 'srv_bob_home', accountId: 'bob', custodianAccountId: 'bob',
       authentication: { kind: 'account', tokenEpoch: 9 }, actionId: 'workflow.run.start', requestId: 'start',
       machineId: 'publisher', installationId: 'publisher-installation', target: { kind: 'machine', machineId: 'publisher' },
       requestEnvelopeDigest: 'a'.repeat(43), sessionActionSource: { machineId: 'publisher', installationId: 'publisher-installation' },
@@ -1202,7 +1207,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(raw)));
       const root = () => {
         expect(request.workflowActionOrigin).toEqual({ runId, requestId });
-        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'installed-deployment-root', binding: {
+        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'installed-deployment-root', installationRecipient: installationRecipientAnswerFixture(keys, 'controller-installation'), binding: {
           serverIdentityId: 'srv_bob_home', accountId: 'bob', authentication,
           admittedMachineRole: 'manage', actionId, requestId, target: controller, machineId: controller.machineId,
           installationId: 'controller-installation', custodianAccountId: 'bob', accountEncryptionMode: 'plain',
@@ -1265,7 +1270,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     expect(delivered?.executionAuthorization?.binding, JSON.stringify(outcome)).toMatchObject({ actionId, workflowActionOrigin: { runId, requestId } });
     const opened = openExternalActionRequesterAccountContextV1({ authorization: delivered!.executionAuthorization!,
       machineId: controller.machineId, installationId: 'controller-installation', serverIdentityId: 'srv_bob_home',
-      installationPrivateKey: keys.secretKey, purpose: { kind: 'external_action' } });
+      installationXWing: installationXWingFixture(keys.secretKey), purpose: { kind: 'external_action' } });
     expect(opened).toMatchObject({ token });
   });
 
@@ -1311,7 +1316,8 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       if (String(url).endsWith('/execution-authorization')) {
         minted += 1;
         expect(config?.headers).toMatchObject({ [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
-        return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'foreign-leaf-root', binding: {
+        return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'foreign-leaf-root', installationRecipient: installationRecipientAnswerFixture(recipient,
+          variant === 'installation' ? 'replaced-installation' : 'alice-controller-installation'), binding: {
           serverIdentityId: 'srv_bob_home', accountId: 'bob', authentication,
           admittedMachineRole: 'use', actionId, requestId, target: controller, machineId: controller.machineId,
           installationId: variant === 'installation' ? 'replaced-installation' : 'alice-controller-installation',
@@ -1348,7 +1354,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       installationId: 'alice-controller-installation', workflowActionOrigin: { runId, requestId } });
     expect(openExternalActionRequesterAccountContextV1({ authorization: delivered!.executionAuthorization!,
       machineId: controller.machineId, installationId: 'alice-controller-installation', serverIdentityId: 'srv_bob_home',
-      installationPrivateKey: recipient.secretKey, purpose: { kind: 'external_action' } }))
+      installationXWing: installationXWingFixture(recipient.secretKey), purpose: { kind: 'external_action' } }))
       .toMatchObject({ token: createOtherComputerSignInToken('bob', controller.machineId) });
   });
 
@@ -1413,7 +1419,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (String(url).endsWith('/verify')) return { status: 403, data: { error: 'invalid_token', authorizationRefusal: 'verification_purpose' } };
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-      return { status: 200, data: { v: 1, token: 'fresh-local-proof', binding: {
+      return { status: 200, data: { v: 1, token: 'fresh-local-proof', installationRecipient: installationRecipientAnswerFixture(keys, reply === 'installation' ? 'replaced-installation' : 'alice-installation'), binding: {
         accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, custodianAccountId: 'alice',
         serverIdentityId: 'srv_bob_home', machineId: target.machineId, target,
         installationId: reply === 'installation' ? 'replaced-installation' : 'alice-installation',
@@ -1739,7 +1745,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
           actionId: 'session.pending.resetStart.set', requestId: 'reset-request', target: resetTarget,
         } })).toEqual({ input: resetInput });
       } else expect(request.envelope.input).toEqual(resetInput);
-      return { status: 200, data: { v: 1, token: 'reset-proof', binding: {
+      return { status: 200, data: { v: 1, token: 'reset-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
         accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
         serverIdentityId: 'srv_bob_home', machineId: target.machineId, custodianAccountId: 'bob',
         installationId: 'alice-installation', actionId: 'session.pending.resetStart.set', requestId: 'reset-request', target: resetTarget,
@@ -1813,7 +1819,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
   });
 
   it('derives read-only handoff preflight without custody and rejects a changed root digest', async () => {
-    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', installationRecipient: installationRecipientAnswerFixture(keys, 'source-installation'), binding: {
       accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
       machineId: 'source', custodianAccountId: 'alice', installationId: 'source-installation', actionId: 'session.handoff',
       requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
@@ -1830,7 +1836,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         target: root.binding.target, installationId: 'source-installation', requestId: root.binding.requestId,
         method: 'POST', path: new URL(String(url)).pathname, body, publicKey: keys.publicKey,
         signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
-      return { status: 200, data: { v: 1, token: 'preflight-child', binding: { ...root.binding,
+      return { status: 200, data: { v: 1, token: 'preflight-child', installationRecipient: installationRecipientAnswerFixture(keys, 'target-installation'), binding: { ...root.binding,
         machineId: 'target', installationId: 'target-installation', target: request.envelope.target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         handoffPreflight: { rootRequestId: root.binding.requestId,
@@ -1861,7 +1867,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
       caller: { kind: 'session', sessionId: 'same-session', starterDepth: 1, turnDepth: 2 },
       sourceTurnId: 'original-turn', callerPermissionMode: 'default', requestId: 'original-request' });
-    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', installationRecipient: installationRecipientAnswerFixture(keys, 'source-installation'), binding: {
       accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
       machineId: 'source', custodianAccountId: 'alice', installationId: 'source-installation', actionId: 'session.handoff',
       requestId: origin.requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
@@ -1878,7 +1884,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         target: root.binding.target, installationId: 'source-installation', requestId: root.binding.requestId,
         method: 'POST', path: new URL(String(url)).pathname, body, publicKey: keys.publicKey,
         signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
-      return { status: 200, data: { v: 1, token: 'handoff-child', binding: { ...root.binding,
+      return { status: 200, data: { v: 1, token: 'handoff-child', installationRecipient: installationRecipientAnswerFixture(keys, 'target-installation'), binding: { ...root.binding,
         machineId: 'target', installationId: 'target-installation', target: request.envelope.target,
         actionId: 'session.handoff.status.get', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         handoffContinuation: { rootRequestId: origin.requestId,
@@ -1900,7 +1906,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
   });
 
   it('accepts the admission Home puts on every TARGET handoff preflight, unchanged, and none on the SOURCE preflight', async () => {
-    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', installationRecipient: installationRecipientAnswerFixture(keys, 'source-installation'), binding: {
       accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
       machineId: 'source', custodianAccountId: 'alice', installationId: 'source-installation', actionId: 'session.handoff',
       requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
@@ -1918,7 +1924,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       const machineId = request.machineId;
-      return { status: 200, data: { v: 1, token: `${machineId}-preflight`, binding: { ...root.binding, machineId,
+      return { status: 200, data: { v: 1, token: `${machineId}-preflight`, installationRecipient: installationRecipientAnswerFixture(keys, `${machineId}-installation`), binding: { ...root.binding, machineId,
         installationId: `${machineId}-installation`, custodianAccountId: machineId === 'target' ? 'carol' : 'alice',
         target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
@@ -1938,7 +1944,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
   });
 
   it('presents the capture preflight on the TARGET continuation and accepts only the admission Home copied from it', async () => {
-    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', installationRecipient: installationRecipientAnswerFixture(keys, 'source-installation'), binding: {
       accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
       machineId: 'source', custodianAccountId: 'alice', installationId: 'source-installation', actionId: 'session.handoff',
       requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
@@ -1954,7 +1960,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       destinationInstallation: { machineId: 'target', installationId: 'target-installation',
         installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } });
     // The TARGET preflight that authorized the capture, as Home issued it.
-    const capture = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'target-capture-preflight', binding: {
+    const capture = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'target-capture-preflight', installationRecipient: installationRecipientAnswerFixture(keys, 'target-installation'), binding: {
       ...root.binding, machineId: 'target', installationId: 'target-installation', custodianAccountId: 'carol',
       target: { kind: 'machine', machineId: 'target' }, requestEnvelopeDigest: 'c'.repeat(43),
       handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
@@ -1967,7 +1973,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       const machineId = request.machineId;
       continuations.push(request.handoffContinuation);
       const copied = copyOverride ?? request.handoffContinuation?.targetCapturePreflight?.binding.handoffPreflight?.workspaceTargetAdmission;
-      return { status: 200, data: { v: 1, token: 'native-leaf', binding: { ...root.binding, machineId,
+      return { status: 200, data: { v: 1, token: 'native-leaf', installationRecipient: installationRecipientAnswerFixture(keys, `${machineId}-installation`), binding: { ...root.binding, machineId,
         installationId: `${machineId}-installation`, custodianAccountId: machineId === 'target' ? 'carol' : 'alice',
         target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         actionId: decodeURIComponent(new URL(String(url)).pathname.split('/')[3]!),
@@ -2017,7 +2023,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       events.push('mint');
       if (retireDuringMint) current = false;
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-      return { status: 200, data: { v: 1, token: 'original-source-proof', binding: {
+      return { status: 200, data: { v: 1, token: 'original-source-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'destination-installation'), binding: {
         accountId: args.accountId, authentication: { kind: 'account', tokenEpoch: 7 },
         serverIdentityId: args.serverIdentityId, machineId: target.machineId, custodianAccountId: 'alice',
         installationId: 'destination-installation', actionId: args.actionId, requestId: args.requestId, target,
@@ -2109,7 +2115,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       expect(verifyMachineInstallationProof({ payload: { ...payload, externalActionOrigin: {
         ...payload.externalActionOrigin, origin: { ...sessionActionOrigin, sourceTurnId: 'other-turn' },
       } }, proof, publicKey: keys.publicKey })).toBe(false);
-      return { status: 200, data: { v: 1, token: 'session-origin-proof', binding: {
+      return { status: 200, data: { v: 1, token: 'session-origin-proof', installationRecipient: installationRecipientAnswerFixture(keys, args.installationId), binding: {
         accountId: args.accountId, authentication: { kind: 'account', tokenEpoch: args.tokenEpochHint },
         serverIdentityId: args.serverIdentityId, machineId: args.machineId, custodianAccountId: 'alice',
         installationId: args.installationId, actionId: args.actionId, requestId: args.requestId, target,
@@ -2253,7 +2259,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
             requestId: args.requestId, target } })?.input).toEqual(envelope.input);
         expect(JSON.stringify(body)).not.toContain('Opened');
       }
-      return { status: 200, data: { v: 1, token: 'bob-original-proof', binding: {
+      return { status: 200, data: { v: 1, token: 'bob-original-proof', installationRecipient: installationRecipientAnswerFixture(keys, args.installationId), binding: {
         serverIdentityId: args.serverIdentityId, accountId: args.accountId,
         authentication: { kind: 'account', tokenEpoch: args.tokenEpochHint }, actionId: args.actionId,
         requestId: args.requestId, target, machineId: target.machineId, custodianAccountId: 'alice',
@@ -2285,7 +2291,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-      return { status: 200, data: { v: 1, token: 'mismatched-proof', binding: {
+      return { status: 200, data: { v: 1, token: 'mismatched-proof', installationRecipient: installationRecipientAnswerFixture(keys, args.installationId), binding: {
         serverIdentityId: args.serverIdentityId, accountId: mismatch === 'profile' ? 'mallory' : args.accountId,
         authentication: { kind: 'account', tokenEpoch: mismatch === 'epoch' ? 8 : args.tokenEpochHint },
         actionId: args.actionId, requestId: args.requestId, target, machineId: target.machineId,
@@ -2307,7 +2313,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const network = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       current = false;
-      return { status: 200, data: { v: 1, token: 'retired-proof', binding: {
+      return { status: 200, data: { v: 1, token: 'retired-proof', installationRecipient: installationRecipientAnswerFixture(keys, args.installationId), binding: {
         serverIdentityId: args.serverIdentityId, accountId: args.accountId,
         authentication: { kind: 'account', tokenEpoch: args.tokenEpochHint }, actionId: args.actionId,
         requestId: args.requestId, target, machineId: target.machineId, custodianAccountId: 'alice',

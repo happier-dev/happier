@@ -1,6 +1,8 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -34,6 +36,10 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import type { RpcHandler } from '@/api/rpc/types';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The listener, the Home and the provider's computer are boundaries. Ingress, the
@@ -177,7 +183,7 @@ it.each([
   if (!invocation || 'ok' in invocation) throw new Error(`The member's app could not project its start: ${JSON.stringify(invocation)}`);
   const executionAuthorization = sealManagedControllerActionCodecV1({ authorization: root, invocation,
     material: { type: 'dataKey', machineKey: nacl.randomBytes(32) }, randomBytes: nacl.randomBytes,
-    installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url') });
+    ...await readOwnInstallationRecipient(h.f.installation) });
 
   const guestInstallationPublicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url');
   const homePaths: string[] = [];
@@ -203,7 +209,7 @@ it.each([
     if (path.endsWith('/controller/admit')) return { status: 200, data: { machine: guest, presetContent: enrolledContent, replayed: true } };
     if (path.endsWith('/controller/current')) return { status: 200, data: { machine: guest } };
     if (path.endsWith('/controller/context')) return { status: 200, data: { machine: guest, requestId: envelope.requestId, presetContent: enrolledContent,
-      enrollmentInstallation: { machineId: 'guest', installationId: 'guest-installation', installationPublicKey: guestInstallationPublicKey } } };
+      enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture({ publicKey: guestInstallationPublicKey }, 'guest-installation') } } };
     if (path === '/v1/actions/session.spawn_new') {
       handovers.push(args[1]);
       return { status: 503, data: { error: 'fixture_guest_unavailable' } };

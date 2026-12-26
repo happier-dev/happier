@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
@@ -30,7 +31,7 @@ import { createLocalServiceActionRoutes } from '@/daemon/local/services/actions/
 import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
-import { decodeBase64, encodeBase64 } from '@/api/encryption';
+import { encodeBase64 } from '@/api/encryption';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { registerAccountHomeHttp, registerMachineActionHomeHttp } from './widgetApproval.testkit';
@@ -384,7 +385,7 @@ describe('credentialed CLI Local Services runtime dispatch', () => {
         app.get('/v1/features/authenticated', async () => features);
         app.get('/v1/machines/machine-a', async () => ({ machine: {
             id: 'machine-a', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-            installationId: installation.installationId, installationPublicKey: encodeBase64(decodeBase64(installation.publicKey, 'base64url')),
+            installationId: installation.installationId, ...machineRowKeysFixture(installation, installation.installationId),
             storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             metadata: JSON.stringify({ host: 'fixture', platform: 'linux', happyCliVersion: '0.3',
                 homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier', installationPublicKey: installation.publicKey }),

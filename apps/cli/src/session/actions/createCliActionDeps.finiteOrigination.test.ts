@@ -1,3 +1,4 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
@@ -27,6 +28,10 @@ import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
@@ -93,7 +98,7 @@ describe('original CLI Account finite Project admission', () => {
           envelope, binding, material })).toEqual({ input });
         expect(JSON.stringify(body)).not.toContain('echo reviewed');
       }
-      if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'exact-home-root', binding: {
+      if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'exact-home-root', installationRecipient: installationRecipientAnswerFixture(installation, 'guest-installation'), binding: {
         ...binding, accountEncryptionMode: mode, custodianAccountId: 'owner', machineId: 'guest', installationId: 'guest-installation',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         ...(envelope.v === 2 && envelope.machineRuntimeDemand !== undefined ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
@@ -104,7 +109,7 @@ describe('original CLI Account finite Project admission', () => {
       if (!carrier.executionAuthorization) throw new Error('Missing admitted requester custody');
       const requester = openExternalActionRequesterAccountContextV1({ authorization: carrier.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'guest', installationId: 'guest-installation',
-        serverIdentityId: input.homeId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+        serverIdentityId: input.homeId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
       expect(requester).toMatchObject({ invocation: { caller: { kind: 'host' }, surface: 'cli' } });
       // The computer gets the sign-in and, for an encrypted Account, a proof. It never gets the Account's keys.
       expect(requester?.credentials).toEqual({ token });
@@ -182,7 +187,7 @@ describe('original CLI Account finite Project admission', () => {
       const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(carrier.envelope);
       expect(envelope).toEqual({ v: 1, requestId: 'foreign-finite-request', target: { kind: 'machine', machineId: 'alice-guest' }, input });
-      if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'exact-home-root', binding: {
+      if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'exact-home-root', installationRecipient: installationRecipientAnswerFixture(installation, 'alice-installation'), binding: {
         accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, accountEncryptionMode: 'plain',
         serverIdentityId: 'srv_finite_home', custodianAccountId: 'alice', machineId: 'alice-guest', installationId: 'alice-installation',
         actionId: 'projects.prepare', requestId: envelope.requestId, target: envelope.target,
@@ -191,7 +196,7 @@ describe('original CLI Account finite Project admission', () => {
       expect(url).toBe('https://home-a.test/v1/actions/projects.prepare');
       expect(openExternalActionRequesterAccountContextV1({ authorization: carrier.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'alice-guest', installationId: 'alice-installation',
-        serverIdentityId: 'srv_finite_home', installationPrivateKey: installation.secretKey }))
+        serverIdentityId: 'srv_finite_home', installationXWing: installationXWingFixture(installation.secretKey) }))
         .toEqual({ token: createOtherComputerSignInToken('bob', 'alice-guest') });
       expect(JSON.stringify(body)).not.toContain(token);
       dispatched = true;
@@ -228,7 +233,7 @@ describe('original CLI Account finite Project admission', () => {
       expect(url).toBe('https://home-a.test/v1/actions/projects.prepare/execution-authorization');
       const envelope = ExternalActionRequestEnvelopeV2Schema.parse((body as Readonly<{ envelope: unknown }>).envelope);
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material })).toEqual({ input });
-      return { status: 200, data: { v: 1, token: 'home-terminal-origin', binding: {
+      return { status: 200, data: { v: 1, token: 'home-terminal-origin', installationRecipient: installationRecipientAnswerFixture(installation, 'guest-installation'), binding: {
         ...binding, machineId: 'guest', installationId: 'guest-installation', custodianAccountId: 'terminal-owner', accountEncryptionMode: 'e2ee',
         ...(returnedAccountAlias ? { authentication: { kind: 'account', tokenEpoch: 4 } } : {}),
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -252,8 +257,9 @@ describe('original CLI Account finite Project admission', () => {
     const result = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
     let credentialCurrent = true;
     let retireDuringInventory = false;
+    const guestKeys = nacl.sign.keyPair();
     const machine = { id: input.workspace.machineId, kind: 'persistent', active: false,
-      installationId: 'guest-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey), revokedAt: null, replacedByMachineId: null,
+      installationId: 'guest-installation', ...installationKeysAnswerFixture(guestKeys, 'guest-installation'), installationPublicKey: encodeBase64(guestKeys.publicKey), revokedAt: null, replacedByMachineId: null,
       dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'terminal-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -272,7 +278,7 @@ describe('original CLI Account finite Project admission', () => {
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(carrier.envelope);
       expect(envelope).toEqual({ v: 1, requestId: terminalApprovalWaived ? 'terminal-request' : 'terminal-needs-approval',
         target: { kind: 'machine', machineId: input.workspace.machineId }, input });
-      if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-terminal-origin', binding: {
+      if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-terminal-origin', installationRecipient: installationRecipientAnswerFixture(guestKeys, machine.installationId), binding: {
         accountId: 'terminal-owner', authentication: { kind: 'terminal', tokenEpoch: 4 }, accountEncryptionMode: 'plain',
         serverIdentityId: 'srv_finite_home', custodianAccountId: 'terminal-owner', machineId: machine.id, installationId: machine.installationId,
         actionId: 'projects.prepare', requestId: envelope.requestId, target: envelope.target,
@@ -317,9 +323,10 @@ describe('original CLI Account finite Project admission', () => {
     const input = { workspace: { serverId: 'srv_finite_home', workspaceId: 'checkout', machineId: 'guest', rootPath: '/private-repo' }, phase: 'setup' };
     const binding = { serverIdentityId: 'srv_finite_home', accountId: 'encrypted-owner', authentication: { kind: 'account' as const, tokenEpoch: 3 },
       actionId: 'projects.prepare' as const, requestId: 'encrypted-request', target: { kind: 'machine' as const, machineId: 'guest' } };
-    const installationPublicKey = nacl.sign.keyPair().publicKey;
+    const guestKeys = nacl.sign.keyPair();
+    const installationPublicKey = guestKeys.publicKey;
     const machine = { id: 'guest', kind: 'persistent', active: false, installationId: 'installation',
-      installationPublicKey: encodeBase64(installationPublicKey), revokedAt: null,
+      ...installationKeysAnswerFixture(guestKeys, 'installation'), installationPublicKey: encodeBase64(installationPublicKey), revokedAt: null,
       replacedByMachineId: null, ...encryptedPublication(material, installationPublicKey, keys.publicKey), runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'encrypted-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -335,7 +342,7 @@ describe('original CLI Account finite Project admission', () => {
       const envelope = ExternalActionRequestEnvelopeV2Schema.parse(carrier.envelope);
       expect(JSON.stringify(body)).not.toContain('/private-repo');
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material })).toEqual({ input });
-      if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-encrypted-origin', binding: {
+      if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-encrypted-origin', installationRecipient: installationRecipientAnswerFixture(guestKeys, machine.installationId), binding: {
         ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: 'encrypted-owner', machineId: machine.id,
         installationId: machine.installationId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         ...(envelope.machineRuntimeDemand === undefined ? {} : { machineRuntimeDemand: envelope.machineRuntimeDemand }),
@@ -376,8 +383,9 @@ describe('original CLI Account finite Project admission', () => {
       const result = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
       const rawGuest = vi.spyOn(machineTransport, 'callExactMachineRpc').mockRejectedValue(new Error('guest_offline'));
       const requests: unknown[] = [];
+      const guestKeys = nacl.sign.keyPair();
       const machine = { id: workspace.machineId, kind: 'persistent', active: false,
-        installationId: 'guest-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey), revokedAt: null, replacedByMachineId: null,
+        installationId: 'guest-installation', ...installationKeysAnswerFixture(guestKeys, 'guest-installation'), installationPublicKey: encodeBase64(guestKeys.publicKey), revokedAt: null, replacedByMachineId: null,
         dataEncryptionKey: null, runnerContentKeyBinding: null,
         access: { custodian: { accountId: 'finite-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
       vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -395,7 +403,7 @@ describe('original CLI Account finite Project admission', () => {
         if (!envelope.requestId) throw new Error('Missing finite request id');
         expect(envelope).toMatchObject({ v: 1, requestId: 'original-finite-request', target: { kind: 'machine', machineId: workspace.machineId }, input });
         const sync = projectWorkspaceSyncAdmissionInputV1(actionId, envelope.input);
-        if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-original-finite-origin', binding: {
+        if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-original-finite-origin', installationRecipient: installationRecipientAnswerFixture(guestKeys, machine.installationId), binding: {
           accountId: 'finite-owner', authentication: { kind: 'account', tokenEpoch: 2 }, accountEncryptionMode: 'plain',
           serverIdentityId: 'srv_finite_home', custodianAccountId: 'finite-owner', machineId: machine.id, installationId: machine.installationId,
           actionId, requestId: envelope.requestId, target: envelope.target,

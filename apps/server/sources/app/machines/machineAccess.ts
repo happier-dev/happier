@@ -147,6 +147,7 @@ type MachineOpeningBaseRow = Omit<Prisma.MachineGetPayload<{ select: typeof MACH
         presenceTransitions?: string | null;
         deploymentAppDeploymentId?: string | null;
         installationXWingPublicKey?: Uint8Array | null;
+        installationXWingKeySignature?: Uint8Array | null;
         installationBinding?: Prisma.JsonValue | null;
         installationKeySelfBindingV1?: Uint8Array | null;
     }>;
@@ -907,7 +908,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
     const machineSelect = { ...baseSelect,
         ...(projection === 'actionBootstrap' && input.includePresenceTransitions === true ? { presenceTransitions: true } as const : {}),
         ...(input.includeInstallationKeySelfBinding ? { installationKeySelfBindingV1: true } as const : {}),
-        ...(input.includeInstallationRecipient ? { installationXWingPublicKey: true, installationBinding: true } as const : {}) };
+        ...(input.includeInstallationRecipient ? { installationXWingPublicKey: true, installationXWingKeySignature: true, installationBinding: true } as const : {}) };
     const baseRows: MachineOpeningQueryRow[] = [];
     for (const ids of portableQueryChunks({ values: [...new Set(input.machineIds)], bindingsPerValue: 1,
         fixedBindings: input.discovery?.persistentOnly ? 4 : 3 })) {

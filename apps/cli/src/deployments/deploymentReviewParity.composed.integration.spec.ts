@@ -1,3 +1,4 @@
+import { installationRecipientFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { delimiter, join } from 'node:path';
@@ -422,7 +423,7 @@ it.skipIf(process.platform !== 'linux').each([
                 actionRequestId: requestId, externalActionTarget: machine } as const;
             const executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization,
                 credentials: await encodeRequesterCredentials(machineCredentials), purpose: { kind: 'external_action' },
-                installationPublicKey: home.keys.publicKey, randomBytes: nacl.randomBytes,
+                ...installationRecipientFixture(home.keys), randomBytes: nacl.randomBytes,
                 invocation: { surface: context.surface, caller: context.actionCaller, authority: context.authority },
             });
             const response = await post(`/v1/actions/${actionId}`, { v: 1, machineId: home.machineId, envelope, executionAuthorization });

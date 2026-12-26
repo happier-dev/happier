@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -220,7 +221,7 @@ it.each([false, true])('uses the original admitted continuation to configure a d
     } });
     const installationId = 'installed-guest';
     const installationKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey;
-    const enrollmentInstallation = { machineId: 'joined', installationId, installationPublicKey: encodeBase64(installationKey, 'base64url') };
+    const enrollmentInstallation = { machineId: 'joined', ...installationRecipientAnswerFixture({ publicKey: installationKey }, installationId) };
     const continuation = { managedId: enrolled.id, creationRequestId: 'original-creation', expectedIntentRevision: enrolled.intentRevision };
     const policies: string[] = [];
     const request: LazyActionAccountContext['request'] = async (path, init) => {
@@ -234,7 +235,7 @@ it.each([false, true])('uses the original admitted continuation to configure a d
         expect(body.envelope).toMatchObject({ v: 1, requestId: 'original-creation', target: { kind: 'machine', machineId: 'joined' } });
         if (mint) {
             expect(body.managedContinuation).toEqual(continuation);
-            return Response.json({ v: 1, token: 'guest-creation-proof', binding: { actionId, requestId: body.envelope.requestId,
+            return Response.json({ v: 1, token: 'guest-creation-proof', installationRecipient: installationRecipientAnswerFixture({ publicKey: installationKey }, installationId), binding: { actionId, requestId: body.envelope.requestId,
                 serverIdentityId: enrolled.homeId, accountId: enrolled.custodianAccountId,
                 authentication: { kind: 'account', tokenEpoch: 0 }, target: body.envelope.target,
                 machineId: 'joined', installationId, custodianAccountId: enrolled.custodianAccountId, accountEncryptionMode: 'plain',
@@ -282,7 +283,7 @@ it('forwards the reviewed managed creation parent on guest enrollment policy dis
     } });
     const installationId = 'installed-guest';
     const installationKeyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
-    const enrollmentInstallation = { machineId: 'joined', installationId, installationPublicKey: encodeBase64(installationKeyPair.publicKey, 'base64url') };
+    const enrollmentInstallation = { machineId: 'joined', ...installationRecipientAnswerFixture(installationKeyPair, installationId) };
     const continuation = { managedId: enrolled.id, creationRequestId: 'original-creation', expectedIntentRevision: enrolled.intentRevision };
     const reviewedParent = { actionId: 'machines.managed.acquire' as const, input: { homeId: enrolled.homeId, managedId: enrolled.id } };
     const observedInvocations: Array<Readonly<{ actionId: string; reviewedParent: unknown }>> = [];
@@ -293,7 +294,7 @@ it('forwards the reviewed managed creation parent on guest enrollment policy dis
         const [, actionId, mint] = /^\/v1\/actions\/([^/]+)(\/execution-authorization)?$/u.exec(path) ?? [];
         const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
         if (mint) {
-            return Response.json({ v: 1, token: 'guest-creation-proof', binding: { actionId, requestId: body.envelope.requestId,
+            return Response.json({ v: 1, token: 'guest-creation-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPair, installationId), binding: { actionId, requestId: body.envelope.requestId,
                 serverIdentityId: enrolled.homeId, accountId: enrolled.custodianAccountId,
                 authentication: { kind: 'account', tokenEpoch: 0 }, target: body.envelope.target,
                 machineId: 'joined', installationId, custodianAccountId: enrolled.custodianAccountId, accountEncryptionMode: 'plain',
@@ -309,7 +310,7 @@ it('forwards the reviewed managed creation parent on guest enrollment policy dis
                 machineId: 'joined',
                 installationId,
                 serverIdentityId: enrolled.homeId,
-                installationPrivateKey: installationKeyPair.secretKey,
+                installationXWing: installationXWingFixture(installationKeyPair.secretKey),
                 includeInvocation: true,
             })
             : null;

@@ -24,7 +24,8 @@ import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargeted
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
-    type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+    type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
+    loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -56,7 +57,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
-    type InstallationKeyPinV1, type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+    type InstallationKeyPinV1, type ExternalActionRequesterInvocationV1, type InstallationRecipientV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2,
@@ -92,7 +93,6 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
-import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
 import { getAgentCore } from '@happier-dev/agents';
@@ -1325,7 +1325,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 machineId: mintRequest.machineId, envelope: mintRequest.envelope })) return failure('admission_unavailable');
         const writeRefusal = readRestrictedDeploymentDatabaseWriteRefusalV1(root);
         if (writeRefusal) return { ...writeRefusal, effectAttempted: false };
-        const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, sessionSpawnInstallation, ...signedAuthorization } = authorization.data;
+        const { installationRecipient, ...signedAuthorization } = authorization.data;
         if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
             || root.movesSession?.sessionId !== params.movesSession?.sessionId
             || Boolean(root.restrictedReviewStartCodec) !== encryptedForeignReview
@@ -1341,18 +1341,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
         let workflowRunSources: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunSources'];
         let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
-        let restrictedInstallationPublicKey: Uint8Array | undefined;
-        let installationXWing: Parameters<typeof sealManagedControllerActionCodecV1>[0]['installationXWing'];
+        let startRecipient: InstallationRecipientV1 | undefined;
         // This device read its own Account mode; the signed start was already refused if the Home named another one.
         const encryptedForeignRun = foreignGuest && custody.accountMode === 'e2ee' && startsEncryptedForeignRunV1(root);
         const encryptedForeignWorkflow = foreignGuest && custody.accountMode === 'e2ee' && root.fullRequesterStart === true && !encryptedForeignRun;
         if (encryptedForeignReview || encryptedForeignWorkflow || encryptedForeignRun) {
             if (params.executorKeyPin) return failure('admission_unavailable');
-            if (!sessionSpawnInstallation || (encryptedForeignReview || reviewRun) && signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
-            const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
+            if (!installationRecipient || (encryptedForeignReview || reviewRun) && signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
+            const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: installationRecipient });
             if (!verified) return failure('admission_unavailable');
-            restrictedInstallationPublicKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
-            installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
+            startRecipient = await loadInstallationRecipientV1(verified);
             const openReviewKey = async (id: string) => {
                 const discussion = await account.openArtifactForCarriedAsk(id, params.signal);
                 // The exact Review's own-purpose key is the only one this start may lend.
@@ -1443,7 +1441,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             startEnvironments: await sealWorkflowStartEnvironmentsV1({ environments: startEnvironments,
                                 scope: { homeId: root.serverIdentityId, accountId: account.accountId, runId: confirmedRun.data.runId,
                                     installationId: root.installationId },
-                                recipientXWingPublicKey: installationXWing.publicKey, randomBytes: getRandomBytes }) }
+                                recipientXWingPublicKey: startRecipient.installationXWing.publicKey, randomBytes: getRandomBytes }) }
                         : lentSignIns;
                     // Their conditions are sealed for this person's devices, and the rules run before every step's Session.
                     const { readOwnSessionStartRulesInContext } = await import('@/sync/ops/actions/actionAutomations');
@@ -1473,14 +1471,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
         }
         if (foreignSessionSpawn) {
-            if (!sessionSpawnInstallation || sessionSpawnInstallation.installationId !== root.installationId
+            if (!installationRecipient || installationRecipient.installationId !== root.installationId
                 || signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
             spawnAuthorization = authorization.data;
             if (encryptedRestrictedSpawn) {
-                const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
+                const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: installationRecipient });
                 if (!verified || !spawnInput?.directory) return failure('admission_unavailable');
-                restrictedInstallationPublicKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
-                installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
+                startRecipient = await loadInstallationRecipientV1(verified);
                 try {
                     // The Account write policy selects the metadata format independently of the Session key wrap.
                     const { material: ownerMaterial, writePolicy } = await resolveActionAccountOwnerCrypto(
@@ -1507,12 +1504,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (key?.mode !== 'e2ee') return failure('requester_account_material_unavailable');
                     restrictedSessionDataKey = key.dataKey;
                     const sessionId = moved?.sessionId ?? randomUUID();
-                    const projectedSecrets = projectSessionSentSecretsV1({ machineId: root.machineId, installationId: sessionSpawnInstallation.installationId },
+                    const projectedSecrets = projectSessionSentSecretsV1({ machineId: root.machineId, installationId: installationRecipient.installationId },
                         spawnInput.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStartValues?.provider));
                     const sentSecrets = moved && !projectedSecrets?.resourceIds.length ? undefined : projectedSecrets;
                     if (sentSecrets) moved?.onSecretsSent?.(sentSecrets);
                     const scopedInstallation = !moved
-                        ? { machineId: verified.expected.machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(restrictedInstallationPublicKey) }
+                        ? { machineId: verified.expected.machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(startRecipient.installationPublicKey) }
                         : undefined;
                     restrictedSessionBirth = {
                         sessionId, sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
@@ -1561,12 +1558,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             return read ? read.value : await readOwnSignInExecutorKeyPin(account, machineId, params.signal);
         };
         const wake = executionAuthorization.managedFiniteWake;
-        let controllerPublicKey: Uint8Array | undefined;
+        const readRecipient = async () => startRecipient ?? await readAuthorizationRecipientV1(authorization.data);
         if (wake) {
-            if (!wake.target.controller) return failure('admission_unavailable');
-            // Home admitted the guest's exact installed controller and key.
+            // Home admitted the guest's exact installed controller and its keys.
             // Guest Use does not require a separate grant on that controller.
-            controllerPublicKey = decodeBase64(wake.installationPublicKey, 'base64url');
+            if (!wake.target.controller) return failure('admission_unavailable');
         }
         const wakeDisclosure = wake?.requesterCredentialDisclosure;
         const workflowDisclosure = params.workflowPlacement && foreignGuest ? custody?.custodian : undefined;
@@ -1586,11 +1582,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || foreignGuest && (isManagedControllerCodecActionV1(root) || isDelegatedPresetStartV1(root));
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         if (managedControllerCodec && controllerCodecMaterial) {
-            const scopedReadKey = telemetryRead ? telemetryReadInstallationPublicKey
-                : restrictedDeploymentCarrier ? deploymentReadCarrierInstallationPublicKey : undefined;
-            const installationPublicKey = restrictedInstallationPublicKey
-                ?? (scopedReadKey ? decodeBase64(scopedReadKey, 'base64url') : custody?.installationPublicKey);
-            if (!installationPublicKey || wake) return failure('admission_unavailable');
+            const recipient = await readRecipient();
+            if (!recipient || wake) return failure('admission_unavailable');
             if (isDelegatedPresetStartV1(root) || restrictedDeploymentCarrier && binding.actionId === ACTION_INVOKE_ACTION_ID_V1) {
                 const refused = await attachRequesterPolicy(true, restrictedDeploymentCarrier);
                 if (refused) return refused;
@@ -1607,7 +1600,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     : undefined;
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
-                    material: controllerCodecMaterial, installationPublicKey, randomBytes: getRandomBytes,
+                    material: controllerCodecMaterial, ...recipient, randomBytes: getRandomBytes,
                     ...await prepareSyncRows(),
                     executorKeyPin: restrictedDeploymentCarrier && !signedForeign
                         ? await readSignInPin(root.machineId, true)
@@ -1617,7 +1610,6 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
                     ...(restrictedReviewBirth ? { restrictedReviewBirth } : {}),
                     ...(restrictedStartValues ? { startValues: restrictedStartValues } : {}),
-                    ...(installationXWing ? { installationXWing } : {}),
                     ...(params.invocation ? { invocation: params.invocation } : {}) });
             } catch (error) {
                 await settleSync({ ...failure('cancelled'), effectAttempted: false });
@@ -1626,10 +1618,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 throw error;
             }
         } else if (plainDeploymentRead && transportMaterial && !signedForeign && !params.invocation) {
-            if (!deploymentReadCarrierInstallationPublicKey) return failure('admission_unavailable');
+            const recipient = await readRecipient();
+            if (!recipient) return failure('admission_unavailable');
             executionAuthorization = sealExternalActionOwnInstallationInvocationV1({ authorization: executionAuthorization,
-                invocationSecret: transportMaterial.machineKey, randomBytes: getRandomBytes,
-                installationPublicKey: decodeBase64(deploymentReadCarrierInstallationPublicKey, 'base64url') });
+                invocationSecret: transportMaterial.machineKey, randomBytes: getRandomBytes, ...recipient });
         } else if ((deploymentReadCarrier || plainDeploymentRead)
             && (buildLogInstallationId === undefined || params.invocation || signedForeign)) {
             const credentialRefusal = readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
@@ -1638,15 +1630,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const refused = await attachRequesterPolicy(true, true);
                 if (refused) return refused;
             }
-            if (!deploymentReadCarrierInstallationPublicKey) return failure('admission_unavailable');
+            const recipient = await readRecipient();
+            if (!recipient) return failure('admission_unavailable');
             try {
                 const credentials = await prepareRequesterAccountCredentials(account, { machineId: executionAuthorization.binding.machineId,
                     ownMachine: root.custodianAccountId === account.accountId }, params.signal);
                 params.signal?.throwIfAborted();
                 executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                     credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
-                    installationPublicKey: decodeBase64(deploymentReadCarrierInstallationPublicKey, 'base64url'),
-                    randomBytes: getRandomBytes,
+                    ...recipient, randomBytes: getRandomBytes,
                     ...(root.custodianAccountId === account.accountId ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
                     executorKeyPin: await readSignInPin(executionAuthorization.binding.machineId, root.custodianAccountId === account.accountId),
                     ...(params.invocation ? { invocation: params.invocation } : {}) });
@@ -1664,7 +1656,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (refusal) return refusal;
             let invocation = params.invocation;
             if (!invocation?.requesterPolicy) return failure('requester_account_material_unavailable');
-            if (!custody.installationPublicKey) return failure('content_unavailable');
+            const recipient = await readRecipient();
+            if (!recipient) return failure('content_unavailable');
             try {
                 params.signal?.throwIfAborted();
                 if (readLocalProviderDescribe) {
@@ -1681,7 +1674,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
             try {
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
-                    material: recipientTransport.material, invocation, installationPublicKey: custody.installationPublicKey,
+                    material: recipientTransport.material, invocation, ...recipient,
                     executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
                     randomBytes: getRandomBytes });
             } catch (error) {
@@ -1699,10 +1692,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     enrolled: hasSessionMachineAccountEnrollment(identity), scopedStart: workflowRunBirth !== undefined || encryptedForeignRun });
                 if (refusal) return refusal;
             }
-            if ((foreignGuest || params.invocation) && !custody.installationPublicKey) return failure('content_unavailable');
+            const recipient = foreignGuest || params.invocation ? await readRecipient() : undefined;
+            if (recipient === null) return failure('content_unavailable');
             try {
                 // The installation sealer refuses a Home-delivered key that this Account's opened Machine content does not pin.
-                if ((foreignGuest || params.invocation) && custody.installationPublicKey) {
+                if (recipient) {
                     // Where nothing takes the sign-in, the Home makes none and the person's device list names none.
                     const refusal = readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
                     if (refusal) return refusal;
@@ -1713,24 +1707,25 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
                         ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}),
                         ...(workflowReplaySourceKey ? { workflowReplaySourceKey } : {}),
-                        ...(reviewRunKey ? { reviewRunKey } : {}), ...(installationXWing ? { installationXWing } : {}),
+                        ...(reviewRunKey ? { reviewRunKey } : {}),
                         ...(params.secretAnswer ? { secretAnswer: params.secretAnswer } : {}),
                         ...await prepareSyncRows(),
-                        installationPublicKey: restrictedInstallationPublicKey ?? custody.installationPublicKey, randomBytes: getRandomBytes,
+                        ...recipient, randomBytes: getRandomBytes,
                         executorKeyPin: params.executorKeyPin ?? await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),
                         ...(foreignGuest ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,
                             custody.accountMode === 'plain' && isEncryptedSessionHere(account, spawnInput?.sourceContext?.sourceSessionId)
                                 ? 'historical' : 'active') }),
                         ...(params.invocation ? { invocation: params.invocation } : {}) });
                 }
-                if (wake?.target.controller && controllerPublicKey) {
+                if (wake?.target.controller) {
                     const controllerMachineId = wake.target.controller.machineId;
                     const ownController = readManagedFiniteWakeControllerOwnerAccountIdV1(executionAuthorization) === account.accountId;
                     const credentials = await prepareRequesterAccountCredentials(account,
                         { machineId: controllerMachineId, ownMachine: ownController }, params.signal);
                     params.signal?.throwIfAborted();
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
-                        credentials, purpose: { kind: 'managed_finite_wake', target: wake.target }, installationPublicKey: controllerPublicKey, randomBytes: getRandomBytes,
+                        credentials, purpose: { kind: 'managed_finite_wake', target: wake.target },
+                        ...await loadInstallationKeysV1(wake), randomBytes: getRandomBytes,
                         ...(wakeDisclosure ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials) }),
                         executorKeyPin: await readSignInPin(controllerMachineId, ownController),
                         ...(params.invocation ? { invocation: params.invocation } : {}) });
@@ -1746,7 +1741,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (foreignGuest) tellRequesterMachineUseOnce(
                 account, binding.serverIdentityId, receivingMachineId,
             );
-            if (wakeDisclosure && controllerPublicKey && wake?.target.controller) {
+            if (wakeDisclosure && wake?.target.controller) {
                 tellRequesterMachineUseOnce(account, binding.serverIdentityId, wake.target.controller.machineId);
             }
         }
@@ -1819,7 +1814,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
 
     async function publishAcceptedSpawn(result: ActionExecuteResult, current: LazyActionAccountContext, signal?: AbortSignal): Promise<ActionExecuteResult> {
         const authorization = spawnAuthorization;
-        const installation = authorization?.sessionSpawnInstallation;
+        const installation = authorization?.installationRecipient;
         if (!authorization || !installation || !result.ok) return result;
         const receipt = SessionSpawnNewResultV1Schema.safeParse(result.result);
         if (!receipt.success || receipt.data.type !== 'pending' || receipt.data.outcome !== 'accepted' || !receipt.data.sessionId) return result;

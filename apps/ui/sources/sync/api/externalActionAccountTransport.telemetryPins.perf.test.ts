@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -415,7 +416,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                         body: ExternalActionExecutionAuthorizationV1Schema.parse({
                             v: 1,
                             token: `auth-${watcher.machineId}`,
-                            telemetryReadInstallationPublicKey: watcher.publicKeyB64,
+                            installationRecipient: installationRecipientAnswerFixture(watcher.keyPair, watcher.installationId),
                             binding: {
                                 serverIdentityId: e2eeServerIdentityId,
                                 accountId: 'member-reader',
@@ -448,7 +449,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                         machineId: watcher.machineId,
                         installationId: watcher.installationId,
                         serverIdentityId: e2eeServerIdentityId,
-                        installationPrivateKey: watcher.keyPair.secretKey,
+                        installationXWing: installationXWingFixture(watcher.keyPair.secretKey),
                     });
                     if (!material) throw new Error('Failed to open savedHealthWatcher codec');
                     const binding = projectExternalActionEncryptionBindingV2(executionAuthorization!.binding);

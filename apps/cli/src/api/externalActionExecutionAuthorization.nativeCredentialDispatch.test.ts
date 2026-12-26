@@ -1,8 +1,9 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -30,6 +31,10 @@ import type { TrackedSession } from '@/daemon/types';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -67,7 +72,7 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
   const publicSpawnInput = { ...spawnInput, organizationPlacement: { sectionId: 'section', tagIds: [] } };
   const originalActionEnvelope = mode === 'plain' ? { v: 1 as const, requestId: 'spawn-request', target, input: StrictJsonValueSchema.parse(publicSpawnInput) }
     : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: encryptionBinding, material, input: publicSpawnInput, randomBytes: nacl.randomBytes });
-  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'approved-spawn', binding: {
+  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'approved-spawn', installationRecipient: installationRecipientAnswerFixture(keys, 'guest-installation'), binding: {
     serverIdentityId: 'srv_home', accountId: 'member', authentication: { kind: 'account', tokenEpoch: 2 },
     actionId: 'session.spawn_new', requestId: originalActionEnvelope.requestId,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
@@ -138,7 +143,7 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
       if (!authorization) throw new Error('Expected native install authority');
       if (!releasing) nativeRootAuthorities.push(resolveExternalActionRootInvocationAuthority(authorization));
       const codec = openManagedControllerActionCodecV1({ authorization,
-        machineId: 'controller', installationId: 'controller-installation', serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey });
+        machineId: 'controller', installationId: 'controller-installation', serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey) });
       expect(codec).not.toBeNull();
       if (!codec) throw new Error('Expected exact controller codec');
       const binding = authorization.binding;
@@ -167,7 +172,7 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
     mintBody = body;
     const envelope = (body as { envelope: typeof originalActionEnvelope }).envelope;
     const { machineRuntimeDemand: _spawnDemand, ...spawnBinding } = root.binding;
-    return { status: 200, data: { v: 1, token: 'native-install', binding: { ...spawnBinding,
+    return { status: 200, data: { v: 1, token: 'native-install', installationRecipient: installationRecipientAnswerFixture(keys, 'controller-installation'), binding: { ...spawnBinding,
       machineId: 'controller', installationId: 'controller-installation', custodianAccountId: 'company',
       target: { kind: 'machine', machineId: 'controller' }, actionId: 'machines.managed.credentials.install', requestId: envelope.requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),

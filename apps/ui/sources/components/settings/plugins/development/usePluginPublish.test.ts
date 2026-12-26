@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
@@ -96,7 +97,7 @@ beforeEach(async () => {
     } } } });
     for (const actionId of [...ids, ACTION_INVOKE_ACTION_ID_V1] as const) homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-test-invocation', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-test-invocation', installationRecipient: installationRecipientAnswerFixture(key, 'publisher-installation'), binding: {
             accountId: 'publisher-owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_publisher',
             machineId: 'publisher-machine', installationId: 'publisher-installation', custodianAccountId: 'publisher-owner',
             accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -213,7 +214,7 @@ describe('mounted plugin publisher', () => {
                 const request = ExternalActionRequestEnvelopeV1Schema.parse(carried.envelope);
                 const opened = openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: 'publisher-machine', installationId: 'publisher-installation',
-                    serverIdentityId: 'srv_publisher', installationPrivateKey: key.secretKey, includeInvocation: true });
+                    serverIdentityId: 'srv_publisher', installationXWing: installationXWingFixture(key.secretKey), includeInvocation: true });
                 expect(opened?.invocation).toMatchObject({ surface: 'agent', authority: 'account_automation', caller: { kind: 'host' } });
                 const origin = opened!.invocation!;
                 const proposed = await machine.execute('plugins.dev.publish', request.input, {

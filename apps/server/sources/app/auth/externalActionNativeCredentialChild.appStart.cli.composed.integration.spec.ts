@@ -1,7 +1,7 @@
 import nacl from 'tweetnacl';
 import { tmpdir } from 'node:os';
 import { decodeBase64 } from 'privacy-kit';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createExternalActionDaemonDispatchResponseV1, ExternalActionDaemonDispatchRequestSchema,
     ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -56,6 +56,11 @@ import { normalizeSessionTeamCredentialLaunch } from '../../../../cli/src/sessio
 import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '../../../../cli/src/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '../../../../cli/src/testkit/http/axiosAdapter';
+import * as installationStore from '../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/testkit/machineSecretGrantKeys.testkit';
+import { installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 type Fixture = Awaited<ReturnType<typeof createNativeSessionTeamCredentialFixture>>;
 type NormalizedBindings = NonNullable<Awaited<ReturnType<typeof normalizeSessionTeamCredentialLaunch>>['options']['teamCredentialBindings']>;
@@ -103,7 +108,10 @@ describe('a start with a Team key that the cloud provider delivers', () => {
         const guestKeys = nacl.sign.keyPair();
         const controllerKeys = nacl.sign.keyPair();
         for (const [machine, keys] of [[f.guest, guestKeys], [f.controller, controllerKeys]] as const) {
+            const recipient = installationRecipientFixture(keys, machine.installationId!);
             await db.machine.update({ where: { id: machine.id }, data: { active: true, installationPublicKey: new Uint8Array(keys.publicKey),
+                installationXWingPublicKey: Uint8Array.from(recipient.installationXWing.publicKey),
+                installationXWingKeySignature: Uint8Array.from(Buffer.from(recipient.installationXWingKeySignature!, 'base64url')),
                 metadata: encodePlainMachineStoredContent({ host: 'native', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/native', happyHomeDir: '/home/native/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -152,7 +160,7 @@ describe('a start with a Team key that the cloud provider delivers', () => {
         registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: {} as never, forwardRpc: async request => {
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             const opener = { authorization: dispatch.executionAuthorization, machineId: controller.machineId, installationId: controller.installationId,
-                serverIdentityId: f.homeId, installationPrivateKey: controllerKeys.secretKey };
+                serverIdentityId: f.homeId, installationXWing: installationXWingFixture(controllerKeys.secretKey) };
             packets.push({ body: request.callParams, codec: openManagedControllerActionCodecV1({ ...opener, includeInvocation: true }),
                 signIn: openExternalActionRequesterAccountContextV1({ ...opener, purpose: { kind: 'external_action' } }) });
             const result = await executeExternalAction({ ...dispatch, executor: receiver, currentMachineId: controller.machineId,

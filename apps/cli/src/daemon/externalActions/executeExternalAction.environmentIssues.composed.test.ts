@@ -1,4 +1,5 @@
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
@@ -37,6 +38,10 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const credentials = vi.hoisted(() => ({ token: `e30.${Buffer.from(JSON.stringify({ sub: 'collector-owner' })).toString('base64url')}.signature`, encryption: null }));
 // Stored credentials are an OS boundary. The ingress, codec, registry, Action handler and issue writer are real.
@@ -101,7 +106,7 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
             binding, input, material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes }),
             deploymentReadAdmission, telemetryCollectorCodec: true as const };
         // Home signs only the member's Environment facts. It sends no requester credentials or Saved Secret custody.
-        const authorization = sealManagedControllerActionCodecV1({ material, installationPublicKey: installation.publicKey,
+        const authorization = sealManagedControllerActionCodecV1({ material, ...installationRecipientFixture(installation, installationId),
             randomBytes: nacl.randomBytes, invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'account_automation' },
             collectorKeyPins: [{ environmentId, collector: { machineId,
                 installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } }],

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/ownServerDeployment.testkit';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeDeploymentChildExecutionV1, decodeReviewedActionChildHttpProofV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentTemplateInstantiateInputV1Schema, DeploymentReceiptResultV1Schema, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -36,6 +37,10 @@ import { machineSecretGrantTestKeysForIdentity } from '@/deployments/secrets/mac
 import { createHarness, resetFilesystemApprovalSocketBoundary } from './executeExternalAction.filesystemApprovals.testkit';
 import { terrariaCommit, terrariaDocument, terrariaIndex } from './terrariaTemplate.testkit';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); resetFilesystemApprovalSocketBoundary(); resetServerFeaturesClientForTests(); });
 
@@ -198,7 +203,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
         rootRequestId = request.envelope.requestId;
         rootMachineId = request.machineId;
         const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: request.envelope });
-        return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'template-home-root', binding: {
+        return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'template-home-root', installationRecipient: installationRecipientAnswerFixture(h.installation, h.installation.installationId), binding: {
           accountId: 'account', custodianAccountId: 'account', authentication: { kind: 'terminal', tokenEpoch: 1 },
           admittedMachineRole: 'manage', accountEncryptionMode: 'plain', serverIdentityId: 'srv_n2', machineId: 'machine',
           installationId: h.installation.installationId, actionId, requestId: request.envelope.requestId,

@@ -149,6 +149,7 @@ import { isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterClean
 import { WorkspaceSyncCommittedCopyPreviewResultV1Schema, WorkspaceSyncCommittedCopyTargetResultV1Schema, WorkspaceSyncCommittedCopyInspectV1Schema, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { sealRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomBytes } from 'node:crypto';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, type UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
@@ -5693,6 +5694,11 @@ export class ApiMachineClient {
             return markRpcRequestDisposition(error, disposition);
         };
         // Home names the destination's key; this computer confirms it before it seals.
+        const loadDestination = async (destination: MachineInstallationPublicIdentityV1,
+            recipient: Readonly<{ installationXWingPublicKey: string; installationXWingKeySignature?: string }> | undefined) => {
+            if (!recipient) throw unavailable();
+            return await loadInstallationKeysV1({ ...recipient, installationPublicKey: destination.installationPublicKey });
+        };
         const sealToDestination = async (destination: MachineInstallationPublicIdentityV1,
             routing: Parameters<typeof createWorkspaceSyncTargetContent>[0]['routing']): Promise<SocketRpcContent> => {
             const readMachine = this.lifecycleDependencies.readWorkspaceSyncParentMachine;
@@ -5815,7 +5821,7 @@ export class ApiMachineClient {
                     purpose: { kind: 'workspace_sync_prepare', controller: { machineId: destination.machineId,
                         installationId: destination.installationId }, request: WorkspaceSyncPrepareBetweenRequestV1Schema.parse(input.request) },
                     destinationCustodianAccountId: verified?.receivingMachineAdmission?.custodianAccountId,
-                    installationPublicKey: decodeBase64(destination.installationPublicKey, 'base64url') })
+                    ...await loadDestination(destination, verified?.destinationRecipient) })
                 : signedAuthorization;
             if (!forwardedAuthorization || !await input.context.verifyMachineAdmissionCurrent?.()) throw unavailable();
             return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
@@ -5878,7 +5884,7 @@ export class ApiMachineClient {
             const authorizationForTarget = teardown && signedAuthorization ? sealRetainedCheckoutTeardownV1({
                 authorization: signedAuthorization, routing: writerTarget, request: WorkspaceSyncCommittedCopyTargetV1Schema.parse(input.request),
                 machineId: destination.machineId, installationId: destination.installationId,
-                installationPublicKey: decodeBase64(destination.installationPublicKey, 'base64url'), randomBytes, data: teardown.data,
+                ...await loadDestination(destination, verified?.destinationRecipient), randomBytes, data: teardown.data,
             }) : signedAuthorization;
             if (writerTarget.target.phase === 'prepare' && !writerTarget.target.targetManaged
                 && destination.machineId === writerTarget.target.targetMachineId) {

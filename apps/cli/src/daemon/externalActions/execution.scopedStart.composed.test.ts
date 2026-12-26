@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -242,9 +243,7 @@ it.each([
       restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
       restrictedTarget: true } }),
     material, invocation, restrictedSessionBirth: birth, randomBytes: nacl.randomBytes,
-    installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'),
-    installationXWing: { publicKey: Buffer.from(await readInstallationXWingPublicKey(h.f.installation), 'base64url'),
-      kem: await loadXWingDraft11() } });
+    ...await readOwnInstallationRecipient(h.f.installation)});
 
   // On a Restricted computer the daemon and its Machine client hold the same sign-in: that computer's own.
   if (receiving === 'Restricted') Reflect.set(h.machine, 'token', restrictedSignIn(installationId).token);
@@ -316,7 +315,8 @@ it.each([
         serverIdentityId: homeId, accountId: starter, authentication, actionId: 'action.operations.get', requestId: 'member-follows-start', target,
         custodianAccountId: 'requester', accountEncryptionMode: plain ? 'plain' : 'e2ee', machineId: 'machine', installationId,
         requesterOperationRead: true, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope) },
-      requesterOperationReadInstallationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64url') } };
+      installationRecipient: { installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64url'),
+        installationXWingPublicKey: await readInstallationXWingPublicKey(h.f.installation) } } };
       const answer = await receive({ actionId: 'action.operations.get', envelope: body.envelope,
         principal: { accountId: starter, authority: 'present_user', authentication }, placement: { machineId: 'machine', target },
         executionAuthorization: body.executionAuthorization },

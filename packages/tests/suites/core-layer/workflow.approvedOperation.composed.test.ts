@@ -232,13 +232,8 @@ vi.mock('../../../../apps/cli/src/daemon/identity/store', async importOriginal =
             const current = nativeBoundary.installationScope?.getStore() ?? nativeBoundary;
             return current.machineId && current.identity ? current.identity : await actual.readOrCreateInstallationIdentity();
         },
-        readOrCreateInstallationXWingSeed: async (expected, path) => {
-            const current = nativeBoundary.installationScope?.getStore()?.identity ?? nativeBoundary.identity;
-            if (current && current.installationId === expected.installationId && current.publicKey === expected.publicKey) {
-                return await readMachineSecretGrantTestSeedForIdentity(current);
-            }
-            return await actual.readOrCreateInstallationXWingSeed(expected, path);
-        },
+        // No computer of this suite has an identity file; each opens with the X-Wing key its Home names.
+        readOrCreateInstallationXWingSeed: readMachineSecretGrantTestSeedForIdentity,
     };
 });
 vi.mock('node:module', async importOriginal => {

@@ -1,9 +1,10 @@
+import { installationRecipientAnswerFixture, machineRowKeysFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -48,6 +49,10 @@ import { CHANNELS_PLUGIN } from '../../../../../../../packages/plugins/channels/
 import { GITHUB_PLUGIN } from '../../../../../../../packages/plugins/scm-github/src/manifest';
 import { CHANNEL_STATE_COLLECTION } from '../../../../../../../packages/plugins/channels/src/collections';
 import { enableExternalActionHttpBody } from '../../../../../../server/sources/app/api/utils/externalActionHttpBody';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const homeUrl = 'https://channels-signed-home.test';
 const serverIdentityId = 'srv_channels_signed_home';
@@ -135,14 +140,15 @@ async function fixture(options: Readonly<{ signingBinding?: boolean }> = {}) {
     home.get('/v1/account/profile', async () => ({ id: accountId }));
     home.get(`/v1/machines/${machineId}`, async () => ({ machine: {
         id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-        installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+        installationId, ...machineRowKeysFixture(keys, installationId),
         access: { custodian: { accountId, displayName: 'Channels owner' }, role: 'manage',
             resourceMode: 'plain', accessState: 'ready' },
     } }));
     home.post<{ Params: { actionId: string } }>(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1, async request => {
         const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
         if (body.envelope.v !== 1) throw new Error('The plain requester must retain its plain Action envelope');
-        return issueAuthorization(body.envelope, ExternalActionActionIdV1Schema.parse(request.params.actionId));
+        return { ...issueAuthorization(body.envelope, ExternalActionActionIdV1Schema.parse(request.params.actionId)),
+            installationRecipient: installationRecipientAnswerFixture(keys, installationId) };
     });
     home.post<{ Params: { actionId: string } }>('/v1/actions/:actionId', async request => {
         const admitted = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(request.body);

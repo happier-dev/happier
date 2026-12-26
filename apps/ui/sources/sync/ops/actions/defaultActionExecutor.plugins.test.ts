@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -69,7 +70,7 @@ beforeEach(async () => {
     } });
     for (const actionId of ['plugins.install', 'plugins.disable'] as const) homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-install', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-install', installationRecipient: installationRecipientAnswerFixture(installMachineKey, `${request.machineId}-installation`), binding: {
             accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_plugin_home',
             machineId: request.machineId, installationId: `${request.machineId}-installation`, custodianAccountId: 'owner',
             accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId,
@@ -101,7 +102,7 @@ describe('plugin-management Actions in the UI host', () => {
             expect(request.input).toEqual(input);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: 'admitted', installationId: 'admitted-installation',
-                serverIdentityId: 'srv_plugin_home', installationPrivateKey: installMachineKey.secretKey,
+                serverIdentityId: 'srv_plugin_home', installationXWing: installationXWingFixture(installMachineKey.secretKey),
                 includeInvocation: true })?.invocation).toMatchObject({ surface: 'agent', authority: 'account_automation', caller: { kind: 'host' } });
             return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId,
                 requestId: carried.envelope.requestId, execution: { ok: true, result: approval } }) };
@@ -151,7 +152,7 @@ describe('plugin-management Actions in the UI host', () => {
                 if (!carried.success) throw new Error('Expected private invocation custody');
                 expect(openExternalActionRequesterAccountContextV1({ authorization: carried.data.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: 'admitted', installationId: 'admitted-installation',
-                    serverIdentityId: 'srv_plugin_home', installationPrivateKey: installMachineKey.secretKey,
+                    serverIdentityId: 'srv_plugin_home', installationXWing: installationXWingFixture(installMachineKey.secretKey),
                     includeInvocation: true })?.invocation).toMatchObject({ surface, authority, caller: { kind: 'host' } });
             }
             return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'plugins.install',

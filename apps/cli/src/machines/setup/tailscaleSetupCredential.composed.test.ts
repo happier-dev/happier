@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
 import { packageOs } from '@/testkit/machines/nativeSoftwareOs';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -250,7 +251,7 @@ else if (args.includes('show')) {
             externalActionOrigin: { homeId: 'srv_home', actionId: 'machines.setup.apply', requestId,
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), origin: request.workflowActionOrigin! },
           } })).toBe(true);
-          childAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-codec-child', binding: {
+          childAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-codec-child', installationRecipient: installationRecipientAnswerFixture(fixture.pair, fixture.installation.installationId), binding: {
             ...parent.binding, machineId: fixture.machine.id, installationId: fixture.installation.installationId,
             target: { kind: 'machine', machineId: fixture.machine.id }, requestId,
             workflowActionOrigin: request.workflowActionOrigin,
@@ -263,7 +264,7 @@ else if (args.includes('show')) {
         const authorization = request.executionAuthorization;
         if (!authorization) throw new Error('Expected Home child authority');
         const opening = { authorization, machineId: fixture.machine.id, installationId: fixture.installation.installationId,
-          serverIdentityId: 'srv_home', installationPrivateKey: fixture.pair.secretKey };
+          serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(fixture.pair.secretKey) };
         expect(openManagedControllerActionCodecV1(opening)?.machineKey).toHaveLength(32);
         expect(openExternalActionRequesterAccountContextV1({ ...opening, purpose: { kind: 'external_action' } })).toBeNull();
         codecDelivered = true;

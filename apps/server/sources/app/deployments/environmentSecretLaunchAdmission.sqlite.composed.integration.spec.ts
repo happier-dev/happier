@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { readEnvironmentMachineSecretGrantsInTx, readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi, beforeEach } from 'vitest';
 import * as serverLog from '@/utils/logging/log';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
@@ -98,6 +98,10 @@ import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { neonDatabaseRuntime } from '../../../../../packages/plugins/deployment-neon/src/data/database';
 import { plugin as databaseWorkbench } from '../../../../../packages/plugins/database-workbench/src/manifest';
 import * as neonEntry from '../../../../../packages/plugins/deployment-neon/src/index.js';
+import * as installationStore from '../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const readRolePassword = 'managed-query-test-password';
 

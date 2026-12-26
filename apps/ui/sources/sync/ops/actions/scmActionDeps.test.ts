@@ -1,3 +1,4 @@
+import { installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createScmCapabilities, ScmPullRequestPrepareWorktreeRequestSchema, buildScmChangeKeys,
     SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, buildScmReviewedMarksKey, buildScmReviewScopeId, type ScmComparison } from '@happier-dev/protocol/scm';
@@ -162,7 +163,7 @@ describe('SCM Action target binding', () => {
                     || actionId === 'scm.diffSummary.draftPullRequest') ? { sessionId: 'selected' } : {}) });
             expect(openExternalActionRequesterAccountContextV1({ authorization: envelope.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: 'machine', installationId: 'installation', serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey, includeInvocation: true })).toMatchObject({
+                installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })).toMatchObject({
                 invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
             });
             return { body: { v: 1, actionId, requestId: envelope.envelope.requestId,

@@ -1,7 +1,8 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import axios, { AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import * as machineTransport from '@/session/transport/rpc/machineRpc';
 import { createApprovalRequestArtifact } from '@happier-dev/protocol/approvals/creation';
@@ -22,6 +23,10 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ProjectAccountRowPayloadV1Schema, ProjectAccountRowReadResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
 it('approves exact held remembered consent without re-authoring its origin or issuing a second prepare', async () => {
@@ -121,11 +126,11 @@ it('approves exact held remembered consent without re-authoring its origin or is
         accountEncryptionMode: 'plain', machineId: 'machine', installationId: 'installation', actionId: 'action.operations.get',
         requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         requesterOperationRead: true,
-      }, requesterOperationReadInstallationPublicKey: Buffer.from(keys.publicKey).toString('base64url') }));
+      }, installationRecipient: installationRecipientAnswerFixture(keys) }));
     if (url.endsWith('/v1/actions/action.operations.get')) {
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(request.executionAuthorization);
       const material = openManagedControllerActionCodecV1({ authorization, machineId: 'machine', installationId: 'installation',
-        serverIdentityId: homeId, installationPrivateKey: keys.secretKey });
+        serverIdentityId: homeId, installationXWing: installationXWingFixture(keys.secretKey) });
       if (!material) throw new Error('Requester operation codec unavailable');
       const encrypted = ExternalActionRequestEnvelopeV2Schema.parse(envelope);
       const binding = projectExternalActionEncryptionBindingV2(authorization.binding);

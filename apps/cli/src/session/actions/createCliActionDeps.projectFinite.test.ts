@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -19,6 +20,10 @@ import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actio
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
@@ -39,7 +44,7 @@ function signedContext(actionId: string, input: unknown, context: ActionExecutor
   const target = context.externalActionTarget ?? { kind: 'machine' as const, machineId };
   const actionRequestId = context.actionRequestId ?? 'signed-finite-request';
   return { ...context, actionRequestId, externalActionTarget: target,
-    externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-origin', binding: {
+    externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-origin', installationRecipient: installationRecipientAnswerFixture(installation, 'target-installation'), binding: {
       accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'srv_finite_home',
       machineId, installationId: 'target-installation', actionId, requestId: actionRequestId,
       target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: actionRequestId, target, input })),
@@ -91,7 +96,7 @@ describe('Project finite Actions through exact Machine transport', () => {
       const actionId = url.includes('projects.worktree.ports.reassign') ? 'projects.worktree.ports.reassign' : 'projects.inspect';
       expect(envelope).toMatchObject({ target: { kind: 'machine', machineId: checkout.machineId }, input: { workspace: checkout } });
       if (url === `https://home.test${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`) return reply(
-        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-ports', binding: {
+        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-ports', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId!), binding: {
           accountId: 'ports-member', custodianAccountId: 'ports-owner', authentication: { kind: 'account', tokenEpoch: 1 },
           serverIdentityId: 'srv_finite_home', machineId: machine.id, installationId: machine.installationId,
           accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target: envelope.target,
@@ -102,7 +107,7 @@ describe('Project finite Actions through exact Machine transport', () => {
       if (actionId === 'projects.worktree.ports.reassign') {
         portsRequestId = envelope.requestId;
         portsRequesterContext = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization!,
-          installationPrivateKey: installation.secretKey, purpose: { kind: 'external_action' }, machineId: machine.id,
+          installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' }, machineId: machine.id,
           installationId, serverIdentityId: 'srv_finite_home', includeInvocation: true });
       }
       return reply(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: envelope.requestId,
@@ -179,7 +184,7 @@ describe('Project finite Actions through exact Machine transport', () => {
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
       expect(envelope).toMatchObject({ target: { kind: 'machine', machineId: machine.id }, input });
       if (url === `https://home.test${bindExternalActionExecutionAuthorizationHttpPathV1('projects.script.run')}`) return reply(
-        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-authorization', binding: {
+        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-authorization', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId!), binding: {
           accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'terminal', tokenEpoch: 1 },
           serverIdentityId: 'srv_finite_home', machineId: machine.id, installationId: machine.installationId,
           accountEncryptionMode: 'plain', actionId: 'projects.script.run', requestId: envelope.requestId, target: request.envelope.target,
@@ -190,7 +195,7 @@ describe('Project finite Actions through exact Machine transport', () => {
       expect(url).toBe('https://home.test/v1/actions/projects.script.run');
       invocations.push(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization!,
         purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId!,
-        installationPrivateKey: installation.secretKey, serverIdentityId: 'srv_finite_home', includeInvocation: true })?.invocation);
+        installationXWing: installationXWingFixture(installation.secretKey), serverIdentityId: 'srv_finite_home', includeInvocation: true })?.invocation);
       return reply(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.script.run', requestId: envelope.requestId,
         execution: { ok: true, result: pending } }));
     });
@@ -407,7 +412,7 @@ describe('Project finite Actions through exact Machine transport', () => {
       if (actionId === 'projects.script.run') expect(envelope.requestId).toBe(context.actionRequestId);
       const sync = projectWorkspaceSyncAdmissionInputV1(actionId, envelope.input);
       if (url === `https://home.test${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`) return reply(
-        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-finite-authorization', binding: {
+        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-finite-authorization', installationRecipient: installationRecipientAnswerFixture(installation, target.installationId!), binding: {
           accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'terminal', tokenEpoch: tokenEpochCurrent ? 1 : 2 },
           serverIdentityId: 'srv_finite_home', machineId: target.id, installationId: target.installationId,
           accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,
@@ -435,7 +440,7 @@ describe('Project finite Actions through exact Machine transport', () => {
       if (actionId === 'projects.script.run') {
         const opened = openExternalActionRequesterAccountContextV1({
           authorization: request.executionAuthorization, purpose: { kind: 'external_action' }, machineId: target.id,
-          installationId: target.installationId!, installationPrivateKey: installation.secretKey,
+          installationId: target.installationId!, installationXWing: installationXWingFixture(installation.secretKey),
           serverIdentityId: 'srv_finite_home', includeInvocation: true,
         });
         finiteInvocation = opened?.invocation;

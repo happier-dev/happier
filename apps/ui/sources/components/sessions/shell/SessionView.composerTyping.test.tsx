@@ -53,6 +53,7 @@ import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionComposerModel, SessionComposerRenderer } from '@/components/sessions/composer/sessionComposerModel';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 /**
  * Typing stays local to the mounted input while the real draft persists and restores.
@@ -929,8 +930,8 @@ describe('SessionView composer typing', () => {
   it('shows that a Send to an online computer is unconfirmed after its acknowledgement is lost and lets the person send again', async () => {
     const text = 'message to my computer';
     const installationId = 'test-installation';
-    const machine = { ...storage.getState().machines.m1!, installationId,
-      installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey) };
+    const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const machine = { ...storage.getState().machines.m1!, installationId, installationPublicKey: encodeBase64(installationKeys.publicKey) };
     storage.getState().applySessions([{ ...storage.getState().sessions.s1!, encryptionMode: 'plain' }]);
     storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
     const scope = runtime.accountScope;
@@ -938,7 +939,7 @@ describe('SessionView composer typing', () => {
     await publishMachineInventoryForTest(scope, [machine]);
     authorizeSend = body => {
       const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-      return Response.json({ v: 1, token: 'send-token', binding: {
+      return Response.json({ v: 1, token: 'send-token', installationRecipient: installationRecipientAnswerFixture(installationKeys, installationId), binding: {
         accountId: scope.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
         serverIdentityId: runtime.serverIdentityId, machineId: machine.id, installationId, custodianAccountId: scope.accountId,
         accountEncryptionMode: 'plain', actionId: 'session.message.send', requestId: envelope.requestId,

@@ -1,7 +1,8 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -77,7 +78,8 @@ describe('human requester handoff transport', () => {
             if (path.includes('/execution-authorization')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 admissions.push(request.envelope);
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed', binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed',
+                    installationRecipient: installationRecipientAnswerFixture({ publicKey: decodeBase64(installationPublicKey, 'base64') }, 'source-install'), binding: {
                     serverIdentityId: homeId, accountId: 'bob', accountEncryptionMode: mode,
                     authentication: { kind: 'account', tokenEpoch: 1 }, machineId: 'source', custodianAccountId: ownSource ? 'bob' : 'alice',
                     installationId: 'source-install', actionId: 'session.handoff', requestId: request.envelope.requestId,
@@ -93,7 +95,7 @@ describe('human requester handoff transport', () => {
                     if (!('input' in request.envelope)) throw new Error('Expected a readable hand-off request');
                     const invocation = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                         purpose: { kind: 'external_action' }, machineId: 'source', installationId: 'source-install', serverIdentityId: homeId,
-                        installationPrivateKey: installation.secretKey, includeInvocation: true })?.invocation
+                        installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })?.invocation
                         // The receiving computer reads a request without one as the person's own press.
                         ?? { surface: 'ui' as const, authority: 'present_user' as const, caller: { kind: 'host' as const }, presentUserConfirmation: undefined };
                     const execution = await otherComputer.execute('session.handoff', request.envelope.input, {

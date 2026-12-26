@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -24,7 +25,7 @@ export async function enrollMachineForSocket(machineId: string): Promise<Record<
     const keys = tweetnacl.sign.keyPair();
     const installationId = `installation-${machineId}`;
     await db.machine.update({ where: { id: machineId }, data: {
-        installationId, installationPublicKey: new Uint8Array(keys.publicKey), updatedAt,
+        installationId, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), updatedAt,
     } });
     return { ...buildMachineScopedSocketAuth({
         token, machineId, installationId, installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),

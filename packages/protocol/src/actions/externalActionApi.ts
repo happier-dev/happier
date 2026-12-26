@@ -32,7 +32,7 @@ import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, readSessionOrganizationWor
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { MachineInstallationIdentifierSchema, MachineInstallationPublicIdentityV1Schema } from '../machines/identity/installationKeySchemas.js';
+import { MachineInstallationIdentifierSchema, MachineInstallationProofV1Schema, MachineInstallationPublicIdentityV1Schema, MachineInstallationPublicKeySchema, MachineInstallationRecipientPublicationV1Schema, MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
@@ -117,13 +117,12 @@ import type { ProjectAccountWorkspaceRefV1, ProjectRequestRowsV1 } from '../proj
 import type { SourceArtifactRefV1 } from '../projects/sources/projectSourceAttachmentAdmissionV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
-import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
-import { MachineInstallationBindingV2Schema, MachineInstallationStoredBindingSchema, MachineInstallationRecipientPublicationV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
+import { MachineInstallationBindingV2Schema, MachineInstallationStoredBindingSchema } from '../machines/identity/machineInstallationBindingV1.js';
 import { EnrolledWorkflowRunStepV1Schema, startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
-import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1, InstallationKeyPinV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
+import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1, InstallationKeyPinV1, InstallationRecipientV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { ProjectTrustContentV1, ProjectTrustValueV1, ProjectWorkflowTrustContentV1, ProjectWorkflowTrustValueV1, QualifiedProjectTrustProjectV1 } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import type { MachinePublishedRowV1 } from '../machines/machineContentKeyTransitionV1.js';
 import type { AuthoringMemoryContentV1, AuthoringMemoryValueV1 } from '../account/authoringMemory.js';
@@ -2349,7 +2348,6 @@ export const ExternalActionTokenSessionInvocationRecipientV1Schema = lazyZodSche
   z.strictObject({ kind: z.literal('account') }),
   z.strictObject({
     kind: z.literal('installation'), authorization: ExternalActionExecutionAuthorizationV1Schema,
-    installationPublicKey: MachineInstallationPublicKeySchema,
     machineMetadata: z.nullable(z.string()), machineDataEncryptionKey: z.nullable(z.string()),
     sessionDataEncryptionKey: z.nullable(z.string()),
   }),
@@ -2425,20 +2423,20 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     providerDescribeCodec: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     invocationTransportKey: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
-    requesterOperationReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
-    sessionSpawnInstallation: z.ZodMiniOptional<z.ZodMiniObject<{
+    installationRecipient: z.ZodMiniOptional<z.ZodMiniObject<{
         installationId: typeof ExternalActionTargetIdV1Schema;
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
         installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
+        installationXWingKeySignature: z.ZodMiniOptional<typeof MachineInstallationXWingKeySignatureV1Schema>;
         accessClass: z.ZodMiniOptional<typeof MachineAccessClassV1Schema>;
         installationBinding: z.ZodMiniOptional<z.ZodMiniUnion<readonly [typeof MachineInstallationStoredBindingSchema, typeof MachineInstallationBindingV2Schema]>>;
         custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
     }, z.core.$strict>>;
-    telemetryReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
-    deploymentReadCarrierInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     managedFiniteWake: z.ZodMiniOptional<z.ZodMiniObject<{
         target: typeof ManagedWakeTargetV1Schema;
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
+        installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
+        installationXWingKeySignature: z.ZodMiniOptional<typeof MachineInstallationXWingKeySignatureV1Schema>;
         requesterCredentialDisclosure: z.ZodMiniOptional<typeof MachineCustodianV1Schema>;
         requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     }, z.core.$strict>>;
@@ -2457,46 +2455,35 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   providerDescribeCodec: z.optional(z.literal(true)),
   /** Credential-free key for reopening this exact envelope on its signed installation. */
   invocationTransportKey: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
-  /** Public recipient key for the invocation codec. Never a Machine content key. */
-  requesterOperationReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
-  sessionSpawnInstallation: z.optional(z.strictObject({
+  /** The installation this work is sealed to. The sender takes it out before it passes the authorization on. */
+  installationRecipient: z.optional(z.strictObject({
     installationId: ExternalActionTargetIdV1Schema,
     installationPublicKey: MachineInstallationPublicKeySchema,
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+    installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
     /** The installation's own class, not the requester's: only a Full one may lack the signed binding. */
     accessClass: z.optional(MachineAccessClassV1Schema),
     /** Signed binding of these keys, or a cold computer's from the arm that enrolled it; the sealer verifies it before sealing. */
     installationBinding: z.optional(z.union([MachineInstallationStoredBindingSchema, MachineInstallationBindingV2Schema])),
     custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
   })),
-  telemetryReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
-  deploymentReadCarrierInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   /** Home-proved finite placement hint and private custody; neither retargets the root. */
   managedFiniteWake: z.optional(z.strictObject({
     target: ManagedWakeTargetV1Schema,
     installationPublicKey: MachineInstallationPublicKeySchema,
+    installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+    installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
     /** Home selects an additional person receiving credentials beyond the guest recipient. */
     requesterCredentialDisclosure: z.optional(MachineCustodianV1Schema),
     requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   })),
 }).check(z.superRefine((value, context) => {
-  if (value.sessionSpawnInstallation && ((!value.binding.restrictedReviewStartCodec && !value.binding.fullRequesterStart
-    && value.binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) || value.sessionSpawnInstallation.installationId !== value.binding.installationId)) {
-    context.addIssue({ code: 'custom', path: ['sessionSpawnInstallation'], message: 'Expected the admitted Session spawn installation' });
+  if (value.installationRecipient && value.installationRecipient.installationId !== value.binding.installationId) {
+    context.addIssue({ code: 'custom', path: ['installationRecipient'], message: 'Expected the admitted installation' });
   }
   if (value.providerDescribeCodec && (!isForeignProviderDescribeBindingV1(value.binding)
     || value.requesterAccountContext?.installationId !== value.binding.installationId || value.invocationTransportKey)) {
     context.addIssue({ code: 'custom', path: ['providerDescribeCodec'], message: 'Expected the exact foreign Provider Describe carrier' });
-  }
-  if (value.requesterOperationReadInstallationPublicKey && !value.binding.requesterOperationRead) {
-    context.addIssue({ code: 'custom', path: ['requesterOperationReadInstallationPublicKey'], message: 'Expected the requester operation carrier' });
-  }
-  if (value.telemetryReadInstallationPublicKey && (!value.binding.telemetryCollectorCodec || (!value.binding.deploymentTelemetryRead
-    && (!value.binding.deploymentReadAdmission || !('savedHealthWatcher' in value.binding.deploymentReadAdmission))))) {
-    context.addIssue({ code: 'custom', path: ['telemetryReadInstallationPublicKey'], message: 'Expected the admitted telemetry collector carrier' });
-  }
-  if (value.deploymentReadCarrierInstallationPublicKey && !isDeploymentReadCarrierAdmissionV1(value.binding.deploymentReadAdmission)) {
-    context.addIssue({ code: 'custom', path: ['deploymentReadCarrierInstallationPublicKey'], message: 'Expected the admitted deployment read carrier' });
   }
   const wake = value.managedFiniteWake;
   if (!wake) return;
@@ -2537,12 +2524,11 @@ export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
     seal(key: string, value: AuthoringMemoryValueV1): Promise<AuthoringMemoryContentV1>;
   }>;
   /** Private caller owner seals genuine custody for the exact installed destination. */
-  sealRequesterAccountContext?(input: Readonly<{
+  sealRequesterAccountContext?(input: InstallationRecipientV1 & Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1;
     purpose: ExternalActionRequesterAccountContextPurposeV1;
     /** What this requester's own computer decided for the call. It is sealed for the destination alone. */
     invocation?: ExternalActionRequesterInvocationV1;
-    installationPublicKey: Uint8Array;
     executorKeyPin?: InstallationKeyPinV1 | null;
     /** Who owns a destination other than the root's own installation, when the Home named them. */
     destinationCustodianAccountId?: string;

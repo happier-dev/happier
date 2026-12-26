@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -74,7 +75,7 @@ describe('a signed Session Action in a protected runner', () => {
       ...(accountId === 'owner' ? { accountProofKeys: { contentKey: new Uint8Array(32).fill(8) } } : {}),
       purpose: { kind: 'machine_rpc', method: SESSION_RPC_METHODS.SESSION_ROLLBACK,
         params: tamper ? { ...params, target: { ...target, userMessageSeq: 1 } } : params },
-      installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+      ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
     callSessionRpc.mockImplementation(async ({ method: called, request }: { method: string; request: unknown }) => (
       await runner.handleRequest({ method: called, params: request, requestId: 'rpc_11111111-1111-4111-8111-111111111111',
         callerAuthority: 'present_user', callerInputAuthorization,

@@ -1,10 +1,11 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { decodeBase64 } from '@/api/encryption';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readFile } from 'node:fs/promises';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -51,6 +52,10 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
 }));
 
 import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetInMemoryAccountSettingsContextForTests(); });
 
@@ -302,7 +307,7 @@ describe('Machine Execution Run owner account snapshot', () => {
         const purpose = { kind: 'external_action' } as const;
         const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
             credentials: { token: f.bootstrap.credentials.token },
-            installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });
+            ...await readOwnInstallationRecipient(f.installation), randomBytes });
         // Home's exact authorization verification and the installed daemon's
         // lifetime are the system boundaries. Keep private custody and Action cleanup real.
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
@@ -435,7 +440,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             credentials: await encodeRequesterCredentials(requester), accountProofKeys: resolveAccountProofKeys(requester), transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
             invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
                 requesterPolicy: { actionId, requestId: root.binding.requestId, approvalRequired: false } },
-            installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });
+            ...await readOwnInstallationRecipient(f.installation), randomBytes });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         let installedCurrent = true;
         const prepared = await prepareRequesterAccountActionContext({ authorization: sealed, purpose,
@@ -489,7 +494,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             const prepared = await prepareRequesterAccountActionContext({
                 authorization: sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
                     credentials: { token: f.bootstrap.credentials.token },
-                    installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes }),
+                    ...await readOwnInstallationRecipient(f.installation), randomBytes }),
                 purpose, machineId: machineAdmission.machineId, installationId: machineAdmission.installationId,
                 installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
                 serverId: 'session-home', serverIdentityId: 'srv_session_home',
@@ -528,7 +533,7 @@ describe('Machine Execution Run owner account snapshot', () => {
                     const sealed = await actionContext?.externalActionExecutionAuthorization?.requesterAccountProjection?.sealRequesterAccountContext?.({
                         authorization: actionContext.externalActionExecutionAuthorization,
                         purpose: { kind: 'machine_rpc', method: RPC_METHODS.SCM_STATUS_SNAPSHOT, params: { cwd: project.cwd } },
-                        installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'),
+                        ...await readOwnInstallationRecipient(f.installation),
                     });
                     expect(sealed?.requesterAccountContext, 'Native reviewer Actions keep the Run custody after ingress settles').toBeDefined();
                     launch = createRunnerAgentProjectLaunchInvocation({ ...captured,

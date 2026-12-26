@@ -2,7 +2,7 @@ import fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import {
   accountSettingsParse,
   FeaturesResponseSchema,
@@ -162,6 +162,10 @@ import {
   TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
   TriageReobserveEntryResultV1Schema,
 } from '../../../../packages/plugins/triage/src/actions/reobserveEntryProtocol';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const filesystem = await importOriginal<typeof import('node:fs/promises')>();

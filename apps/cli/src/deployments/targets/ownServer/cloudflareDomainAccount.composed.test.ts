@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { delimiter, join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
@@ -253,7 +254,7 @@ it.each(['connector grant authorization refused', 'create connector grant author
         return { machine: { id: machineId, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
             storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             installationId: isController ? 'controller-installation' : installation(machineId),
-            installationPublicKey: encodeBase64(isController ? controller.publicKey : machineId === 'receiver-b' ? receiverB.publicKey : targetKeys.publicKey, 'base64') } };
+            ...machineRowKeysFixture(isController ? controller : machineId === 'receiver-b' ? receiverB : targetKeys, isController ? 'controller-installation' : installation(machineId)) } };
     });
     app.get('/v1/deployments/environments/:environmentId', async () => DeploymentEnvironmentGetResultV1Schema.parse({
         ok: true, environment: environment.environment, targetLinks: [link] }));

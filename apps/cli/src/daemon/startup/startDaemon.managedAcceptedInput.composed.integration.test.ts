@@ -1,9 +1,10 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
-import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor, SessionSpawnNewActionResultV1Schema, SessionSpawnNewInputV2Schema,
   projectSessionSpawnNewActionInputV2, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -26,6 +27,12 @@ import { createDaemonManagedMachineActionAdapter } from './managedMachineActionA
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './managedMachinePolicyRuntime';
 import { executeManagedMachinePolicyAction } from './managedMachinePolicyAction';
 import { db } from '../../../../server/sources/storage/db';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+// The daemon registers its key when it starts, so it needs the test seed from then on.
+const useTestXWingSeed = () => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); };
+beforeEach(useTestXWingSeed);
 
 vi.mock('node:fs/promises', async importOriginal => {
   const filesystem = await importOriginal<typeof import('node:fs/promises')>();
@@ -39,6 +46,7 @@ let captures: string;
 let guest: Awaited<ReturnType<typeof startInstalledDaemonFixture>>;
 let stopDaemon: (() => Promise<void>) | undefined;
 beforeAll(async () => {
+  useTestXWingSeed();
   captures = await mkdtemp(join(tmpdir(), 'managed-accepted-input-'));
   // The real SystemTool owner rejects runtime names. This executable stands in
   // for the external native Agent, as in the installed Session host fixture.
@@ -107,7 +115,7 @@ it('recovers the original accepted Pending input at controller startup, approves
   onTestFinished(() => compute.dispose());
   const keys = tweetnacl.sign.keyPair();
   const controller = await db.machine.create({ data: { id: randomUUID(), accountId: guest.home.accountId,
-    installationId: randomUUID(), installationPublicKey: keys.publicKey, active: true,
+    installationId: randomUUID(), installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), active: true,
     metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/controller', happyHomeDir: '/controller/.happier' }) } });
   const launch = { provider: { pluginId: nativeDeclaration.id, localId: 'vm' }, schemaVersion: 1, name: 'Retained guest', choices: {} };

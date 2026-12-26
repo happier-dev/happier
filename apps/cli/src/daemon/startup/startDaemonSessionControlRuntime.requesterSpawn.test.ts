@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,6 +30,10 @@ import { logger } from '@/ui/logger';
 import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // The Home HTTP and physical process/listener are system boundaries. The installed
 // ingress, private Account admission, bootstrap and Session Action owners stay real.
@@ -151,7 +156,7 @@ it.each([
             target,
         } });
         const boxed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
-            installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), credentials: { token: requesterToken },
+            ...await readOwnInstallationRecipient(installation), credentials: { token: requesterToken },
             randomBytes: length => new Uint8Array(randomBytes(length)) });
         if (scenario === 'retained startup') {
             // READY152 admitted this request before startup published apiMachineForSessions.

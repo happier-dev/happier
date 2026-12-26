@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
   applyManagedMachinePresetUpdateFixture,
@@ -4319,7 +4320,8 @@ describe('mounted managed configurator', () => {
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
         const managedAdmission = actionId === 'machines.managed.acquire' ? undefined
           : envelope.v === 1 ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'pairing-authorization', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'pairing-authorization',
+          installationRecipient: installationRecipientAnswerFixture({ publicKey: key }), binding: {
           serverIdentityId: 'srv_add_server', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
           machineId: 'host', installationId: 'installation', custodianAccountId: 'company', accountEncryptionMode: 'plain',
           actionId, requestId: envelope.requestId, target: envelope.target,

@@ -25,7 +25,7 @@ let readFollowBaseline: () => HostResourceFollowPage = () => { throw new Error('
 const follow = createHostResourceFollowSocketBoundary({ readBaseline: () => readFollowBaseline() });
 installDisconnectedServerSocketBoundary(follow.configure);
 const { inspectMachineNetwork, configureMachineNetwork } = await import('./networkActions');
-const { createReceivingExecutorMachineActionBoundary, servedMachineActionRelayInstallationPublicKey } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+const { createReceivingExecutorMachineActionBoundary, servedMachineActionRelayInstallationPublicKey, servedMachineActionRelayInstallationRecipient } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
 const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
 const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
 const { useMachineNetwork } = await import('./useMachineNetwork');
@@ -57,7 +57,7 @@ beforeEach(async () => {
     const path = `/v1/actions/${actionId}`;
     homes.answer(serverId, `${path}/execution-authorization`, { select: body => {
       const envelope = readEnvelope(body);
-      return { body: { v: 1, token: 'network-action-proof', binding: {
+      return { body: { v: 1, token: 'network-action-proof', installationRecipient: servedMachineActionRelayInstallationRecipient('installation-a'), binding: {
         serverIdentityId: 'srv_network_actions', accountId: 'network-owner', authentication: { kind: 'account', tokenEpoch: 0 },
         actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'network-machine' },
         machineId: 'network-machine', installationId: 'installation-a', custodianAccountId: 'network-owner', accountEncryptionMode: 'plain',
@@ -105,7 +105,7 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     const path = `/v1/actions/${actionId}`;
     homes.answer(serverId, `${path}/execution-authorization`, { select: body => {
       const envelope = readEnvelope(body);
-      return { body: { v: 1, token: 'network-services-proof', binding: {
+      return { body: { v: 1, token: 'network-services-proof', installationRecipient: servedMachineActionRelayInstallationRecipient('installation-a'), binding: {
         serverIdentityId: 'srv_network_actions', accountId: 'network-owner', authentication: { kind: 'account', tokenEpoch: 0 },
         actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'network-machine' },
         machineId: 'network-machine', installationId: 'installation-a', custodianAccountId: 'network-owner', accountEncryptionMode: 'plain',

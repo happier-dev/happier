@@ -1,7 +1,8 @@
+import { installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import axios from 'axios';
 import { AccountSettingsSchema, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent, PluginReleaseFactsV1Schema, type ActionExecuteResult } from '@happier-dev/protocol';
@@ -80,6 +81,10 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PLUGIN as BOAT } from '../../../../../packages/plugins/machine-boat/src/manifest';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let database: LightSqliteHarness;
 beforeAll(async () => {
@@ -109,7 +114,7 @@ it('does not create an unused-power operation from the real Home census before g
     const homeId = await getOrCreateServerIdentityId();
     const signing = nacl.sign.keyPair();
     const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
-        installationId: randomUUID(), installationPublicKey: signing.publicKey, metadata: 'fixture', active: true } });
+        installationId: randomUUID(), installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), metadata: 'fixture', active: true } });
     const managed = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id,
         controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
         admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active',
@@ -190,7 +195,7 @@ it.each([
     const homeId = await getOrCreateServerIdentityId();
     const signing = nacl.sign.keyPair();
     const machine = (active: boolean) => db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
-        installationId: randomUUID(), active, installationPublicKey: signing.publicKey,
+        installationId: randomUUID(), active, installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'wake-fixture', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/wake', happyHomeDir: '/home/wake/.happier' }),
         dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
@@ -505,7 +510,7 @@ it.each([
             const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
             const strangerKeys = nacl.sign.keyPair();
             const strangerDaemon = await db.machine.create({ data: { id: randomUUID(), accountId: stranger.id,
-                installationId: randomUUID(), installationPublicKey: strangerKeys.publicKey, metadata: 'fixture', active: true } });
+                installationId: randomUUID(), installationPublicKey: strangerKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(strangerKeys.publicKey), metadata: 'fixture', active: true } });
             const strangerToken = await auth.createToken(stranger.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
             expect(await readManagedMachinePolicyCensus({ homeId, controller: {
                 machineId: strangerDaemon.id, installationId: strangerDaemon.installationId!,
@@ -660,7 +665,7 @@ it('delivers a stored-credential finite CLI entry through real Home admission wi
         const homeId = await getOrCreateServerIdentityId();
         const signing = nacl.sign.keyPair();
         const machine = (active: boolean) => db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
-            installationId: randomUUID(), installationPublicKey: signing.publicKey, active,
+            installationId: randomUUID(), installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), active,
             operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1, operationProtocolCapabilitiesRevision: 1,
             metadata: encodePlainMachineStoredContent({ host: 'wake', platform: 'linux', happyCliVersion: 'test', homeDir: '/tmp' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
@@ -689,7 +694,7 @@ it('delivers a stored-credential finite CLI entry through real Home admission wi
             expect(wake?.target.controller).toEqual({ machineId: controller.id, installationId: controller.installationId });
             if (!authorization || !wake) throw new Error('Expected Home-admitted finite controller');
             expect(openExternalActionRequesterAccountContextV1({ authorization, serverIdentityId: homeId,
-                machineId: controller.id, installationId: controller.installationId!, installationPrivateKey: signing.secretKey,
+                machineId: controller.id, installationId: controller.installationId!, installationXWing: installationXWingFixture(signing.secretKey),
                 purpose: { kind: 'managed_finite_wake', target: wake.target } })).toMatchObject({ token });
             delivered = true;
             // Guest execution is the external boundary; no real compute is started.
@@ -728,7 +733,7 @@ it('settles Stop through the original Action receipt when the controller next ob
         const installationId = randomUUID();
         const controller = { machineId: randomUUID(), installationId };
         await db.machine.create({ data: { id: controller.machineId, accountId: owner.id, installationId,
-            installationPublicKey: keys.publicKey, metadata: encodePlainMachineStoredContent({
+            installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), metadata: encodePlainMachineStoredContent({
                 host: 'controller', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
             }), active: true } });
         let state: 'running' | 'archiving' | 'archived' = 'running';

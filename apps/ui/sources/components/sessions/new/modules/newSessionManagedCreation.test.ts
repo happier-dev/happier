@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1130,7 +1131,7 @@ describe('ordinary managed creation continuation', () => {
                     try {
                     const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
                     const managedAdmission = envelope.v === 1 ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
-                    return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-pool-root', binding: {
+                    return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-pool-root', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6)), controller.installationId), binding: {
                         serverIdentityId: homeId, accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                         machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
                         accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target: envelope.target,
@@ -1216,7 +1217,7 @@ describe('ordinary managed creation continuation', () => {
             homes.answer(serverId, '/v1/actions/action.operations.get/execution-authorization', { select: value => {
                 const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
                 const managedAdmission = envelope.v === 1 ? projectExternalActionManagedAdmissionV1('action.operations.get', envelope.input) : envelope.managedAdmission;
-                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-resource-root', binding: {
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-resource-root', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6)), controller.installationId), binding: {
                     serverIdentityId: homeId, accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                     machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company', accountEncryptionMode: 'plain',
                     actionId: 'action.operations.get', requestId: envelope.requestId, target: envelope.target,

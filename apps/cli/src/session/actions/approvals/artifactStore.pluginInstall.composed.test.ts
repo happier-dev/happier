@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -81,6 +82,10 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCliApprovalsArtifactStore } from './artifactStore';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Only the Account HTTP boundary is replaced; the real Artifact codec, header
 // binding, approval parser, and lifecycle transition owner remain in the path.
@@ -661,6 +666,7 @@ describe('plugin install approval Artifact rejoin', () => {
       contentRoot: deriveAccountContentRootV2(machineKey),
     } : null;
     const installationPublicKey = Buffer.from(installation.publicKey, 'base64url');
+    const installationKeys = machineRowKeysFixture(installation, installation.installationId);
     const machineContentKey = new Uint8Array(32).fill(13);
     const machineContent = {
       metadata: createMachineContentCodec(encryption ? {
@@ -693,6 +699,7 @@ describe('plugin install approval Artifact rejoin', () => {
       // rather than a schema-shaped terminal grant, supplies that authority.
       ...(entry === 'cold-dev' ? {} : { authentication: 'present_user' as const }),
       installationId: installation.installationId, installationPublicKey, machineStoredContent: machineContent,
+      installationXWingKeySignature: installationKeys.installationXWingKeySignature,
       dispatch: async (packet, { signal }) => {
         const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
         expect(request.executionAuthorization?.binding.accountEncryptionMode).toBe(accountMode);
@@ -839,7 +846,7 @@ describe('plugin install approval Artifact rejoin', () => {
           kind: 'persistent', installationId: installation.installationId, access: {
             custodian: { accountId: 'account-1', displayName: 'Fixture owner' }, role: 'manage',
             resourceMode: accountMode, accessState: 'ready',
-          } }), ...machineContent, installationPublicKey: installationPublicKey.toString('base64') },
+          } }), ...machineContent, ...installationKeys },
       } };
       return accountGet(url, ...args);
     });

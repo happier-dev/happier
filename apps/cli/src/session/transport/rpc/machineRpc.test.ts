@@ -1,3 +1,4 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -165,6 +166,10 @@ import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol/deployments/de
 import { createDeploymentCandidatePublicationV1, createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 /** Account content material exactly as the CLI persists it: a box seed plus its own public key. */
 function accountDataKeyCredentials(seedByte: number) {
@@ -298,7 +303,7 @@ describe('callMachineRpc', () => {
       const narrowed = { ...original, emptyAfter: false, items: [selected] };
       const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
       const target = { kind: 'machine' as const, machineId: identity.machineId };
-      const authorization = { v: 1 as const, token: 'home-cleanup-proof', binding: { accountId: 'owner', custodianAccountId: 'owner',
+      const authorization = { v: 1 as const, token: 'home-cleanup-proof', installationRecipient: installationRecipientAnswerFixture(keys, identity.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
         authentication: { kind: 'account' as const, tokenEpoch: 1 }, accountEncryptionMode: 'plain' as const,
         serverIdentityId: 'srv_home', machineId: identity.machineId, installationId: identity.installationId,
         actionId: 'machines.storage.trash.move', requestId: 'cleanup-request', requestEnvelopeDigest: 'a'.repeat(43), target } };
@@ -1218,7 +1223,7 @@ describe('callMachineRpc', () => {
     axiosPost.mockImplementation(async (url, body) => {
       const { ExternalActionExecutionAuthorizationRequestV1Schema, computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions');
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-      if (String(url).endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-proof', binding: {
+      if (String(url).endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture(installation, 'installed-current'), binding: {
         accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, custodianAccountId: 'alice',
         serverIdentityId: 'srv_home', machineId: 'machine-session', installationId: 'installed-current', accountEncryptionMode: 'plain',
         actionId: 'session.spawn_new', requestId: request.envelope.requestId, target: request.envelope.target,
@@ -1229,12 +1234,12 @@ describe('callMachineRpc', () => {
       expect(request.envelope).toMatchObject({ v: 1, input: expectedSpawnInput });
       const { openExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
       expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization, purpose: { kind: 'external_action' },
-        machineId: 'machine-session', installationId: 'installed-current', serverIdentityId: 'srv_home', installationPrivateKey: installation.secretKey }))
+        machineId: 'machine-session', installationId: 'installed-current', serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(installation.secretKey) }))
         .toEqual({ token: createOtherComputerSignInToken('bob', 'machine-session') });
       if (callerKind === 'human') expect(openExternalActionRequesterAccountContextV1({
         authorization: request.executionAuthorization, purpose: { kind: 'external_action' },
         machineId: 'machine-session', installationId: 'installed-current', serverIdentityId: 'srv_home',
-        installationPrivateKey: installation.secretKey, includeInvocation: true,
+        installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true,
       })).toMatchObject({ invocation: { sessionCreationDefaults } });
       expect(JSON.stringify(request)).not.toContain(token);
       if (callerKind === 'human-deferred') return { status: 200, data: { v: 1, actionId: 'session.spawn_new',
@@ -1354,7 +1359,7 @@ describe('callMachineRpc', () => {
     const deploymentCandidatePublication = createDeploymentCandidatePublicationV1({ ...scope, source: { id: 'release-source', revision: 1 } });
     const recovery = createDeploymentRolloutRecoveryPublicationV1({ ...scope, deploymentCandidatePublication }, environmentId);
     if (!recovery) throw new Error('Missing reviewed recovery publication');
-    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-rollout', binding: {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-rollout', installationRecipient: installationRecipientAnswerFixture(keys, installationId), binding: {
       accountId, accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 0 }, custodianAccountId,
       serverIdentityId: serverId, machineId, installationId, actionId: rootAction, requestId: envelope.requestId,
       target, requestEnvelopeDigest, deploymentChildRoot: true, environmentId, deploymentCandidatePublication,
@@ -1363,7 +1368,7 @@ describe('callMachineRpc', () => {
     axiosGet.mockImplementation(async (url: string) => {
       if (url === `${serverUrl}/v1/account/encryption/currentness`) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       expect(url).toBe(`${serverUrl}/v1/machines/${machineId}`);
-      return { data: { machine: { id: machineId, installationId, installationPublicKey: encodeBase64(keys.publicKey),
+      return { data: { machine: { id: machineId, installationId, ...installationKeysAnswerFixture(keys, installationId), installationPublicKey: encodeBase64(keys.publicKey),
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId: custodianAccountId, displayName: '' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
     });
@@ -1381,7 +1386,7 @@ describe('callMachineRpc', () => {
       const content = { mode: 'plain' as const };
       const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
       expect(await openExternalActionRequesterAccountContextV1({ authorization: sealed, machineId, installationId, serverIdentityId: serverId,
-        installationPrivateKey: keys.secretKey, purpose: { kind: 'machine_rpc', method, params: decoded.params, reviewedChild,
+        installationXWing: installationXWingFixture(keys.secretKey), purpose: { kind: 'machine_rpc', method, params: decoded.params, reviewedChild,
           recipient: { machineId, installationId } } }))
         .toMatchObject({ token: custodianAccountId === accountId ? credentials.token : createOtherComputerSignInToken(accountId, machineId) });
       ack({ ok: true, result: await socketRpcCodec.encodeResponse(content, { deployed: 'deploymentId' in job ? job.deploymentId : undefined }, decoded.callId) });
@@ -1414,7 +1419,7 @@ describe('callMachineRpc', () => {
     const origin = { v: 1 as const, requestId: 'agent-session', sourceTurnId: 'turn',
       caller: { kind: 'session' as const, sessionId: 'bob-session-here', starterDepth: 1, turnDepth: 2 },
       callerPermissionMode: 'read-only' as const };
-    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-agent-session', binding: {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-agent-session', installationRecipient: installationRecipientAnswerFixture(receiver, installationId), binding: {
       accountId: 'bob', accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
       machineId, custodianAccountId: 'alice', installationId, actionId, requestId: origin.requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: origin.requestId, target, input }), target,
@@ -1427,7 +1432,7 @@ describe('callMachineRpc', () => {
       expect(url).toBe(`${serverUrl}/v1/machines/${machineId}`);
       // Home answers how this Machine starts Sessions only when the sender asks for the access class.
       const asked = options?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1';
-      return { data: { machine: { id: machineId, installationId, installationPublicKey: encodeBase64(receiver.publicKey),
+      return { data: { machine: { id: machineId, installationId, ...installationKeysAnswerFixture(receiver, installationId), installationPublicKey: encodeBase64(receiver.publicKey),
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, ...(asked ? { accessClass } : {}),
         access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
           ...(asked && sessionStart ? { sessionStart } : {}) } } } };
@@ -1441,7 +1446,7 @@ describe('callMachineRpc', () => {
       const content = { mode: 'plain' as const };
       const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
       opened.push(await openExternalActionRequesterAccountContextV1({ authorization: packet.externalActionExecution.authorization,
-        machineId, installationId, serverIdentityId, installationPrivateKey: receiver.secretKey,
+        machineId, installationId, serverIdentityId, installationXWing: installationXWingFixture(receiver.secretKey),
         purpose: { kind: 'machine_rpc', method, params: decoded.params } }));
       ack({ ok: true, result: await socketRpcCodec.encodeResponse(content, { done: true }, decoded.callId) });
     });
@@ -1474,7 +1479,7 @@ describe('callMachineRpc', () => {
     const origin = { v: 1 as const, requestId: 'managed-root', sourceTurnId: 'turn',
       caller: { kind: 'session' as const, sessionId: 'source-session', starterDepth: 1, turnDepth: 2 },
       callerPermissionMode: 'read-only' as const };
-    const authorization = { v: 1 as const, token: 'managed-home-proof', binding: {
+    const authorization = { v: 1 as const, token: 'managed-home-proof', installationRecipient: installationRecipientAnswerFixture(receiver, 'target-installation'), binding: {
       accountId: 'account', authentication: { kind: 'account' as const, tokenEpoch: 0 }, serverIdentityId: 'srv_home',
       machineId: target.machineId, custodianAccountId: 'account', installationId: 'target-installation',
       actionId, requestId: origin.requestId, requestEnvelopeDigest: 'a'.repeat(43), target,
@@ -1521,7 +1526,7 @@ describe('callMachineRpc', () => {
     const origin = { v: 1 as const, requestId: 'spawn-root', sourceTurnId: 'turn',
       caller: { kind: 'session' as const, sessionId: 'guest-session', starterDepth: 1, turnDepth: 2 },
       callerPermissionMode: 'default' as const };
-    const authorization = { v: 1 as const, token: 'spawn-home-proof', binding: {
+    const authorization = { v: 1 as const, token: 'spawn-home-proof', installationRecipient: installationRecipientAnswerFixture(receiver, 'target-installation'), binding: {
       accountId: 'guest', authentication: { kind: 'account' as const, tokenEpoch: 0 }, serverIdentityId: 'srv_home',
       machineId: target.machineId, custodianAccountId: 'owner', installationId: 'target-installation',
       actionId, requestId: origin.requestId, requestEnvelopeDigest: 'a'.repeat(43), target,
@@ -1603,7 +1608,7 @@ describe('callMachineRpc', () => {
     const source = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
     const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30));
     const target = { kind: 'machine' as const, machineId: 'machine-target' };
-    const authorization = { v: 1 as const, token: 'home-pat-handoff-child', binding: { accountId: 'bob', principalId: 'bob',
+    const authorization = { v: 1 as const, token: 'home-pat-handoff-child', installationRecipient: installationRecipientAnswerFixture(receiver, 'target-installation'), binding: { accountId: 'bob', principalId: 'bob',
       credentialId: '11111111-1111-4111-8111-111111111111', grant: API_TOKEN_FULL_GRANT_V1, serverIdentityId: 'srv_home',
       machineId: target.machineId, custodianAccountId: 'alice', installationId: 'target-installation',
       actionId: 'session.spawn_new', requestId: 'pat-handoff-root', requestEnvelopeDigest: 'a'.repeat(43), target,

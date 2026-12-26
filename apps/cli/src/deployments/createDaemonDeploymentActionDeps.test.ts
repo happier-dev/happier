@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -32,7 +33,7 @@ import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createServer } from 'node:http';
-import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { encodePlainArtifactStoredContent, decodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -164,6 +165,8 @@ import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/d
 import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Socket.IO is the network boundary; the pending observer and runner stay real.
 const pendingSocket = vi.hoisted(() => {
@@ -530,7 +533,8 @@ describe('installed deployment storage and target composition', () => {
             transportPaths.push(`POST ${new URL(String(url)).pathname}`);
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(request.envelope.target).toEqual({ kind: 'machine', machineId: machine.id });
-            if (String(url).endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-proof', binding: {
+            if (String(url).endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-proof',
+                installationRecipient: installationRecipientAnswerFixture(keys, 'installation-a'), binding: {
                 accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
                 admittedMachineRole: 'manage', environmentId: detail.environment.id,
                 ...(actionId === 'deployments.receipts.observe' ? { deploymentObservationReceiptId: receipt.deployment.id } : {}),
@@ -1115,7 +1119,7 @@ describe('installed deployment storage and target composition', () => {
             } });
             const sealed = sealExternalActionRequesterAccountContextV1({ authorization: signed,
                 purpose: { kind: 'external_action' }, credentials: { token: memberToken },
-                installationPublicKey: receiverKeys.publicKey, randomBytes: length => new Uint8Array(randomBytes(length)),
+                ...installationRecipientFixture(receiverKeys), randomBytes: length => new Uint8Array(randomBytes(length)),
             });
             const admitted = await prepareRequesterAccountActionContext({ authorization: sealed, purpose: { kind: 'external_action' },
                 machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: receiverKeys.secretKey,
@@ -3588,7 +3592,7 @@ describe('installed deployment storage and target composition', () => {
                         environmentId: environment.environment.id, source: { id: environment.environment.projectSourceId, revision: 1 } }) } : {}) } });
                 if (rootSourceForeign || rootApproval) authorization = sealExternalActionRequesterAccountContextV1({ authorization,
                     purpose: { kind: 'external_action' }, credentials: { token: credentials.token },
-                    installationPublicKey: identity.publicKey, randomBytes: length => new Uint8Array(randomBytes(length)) });
+                    ...installationRecipientFixture(identity), randomBytes: length => new Uint8Array(randomBytes(length)) });
                 // The Machine is signed in as its own Account, which is another person's in the foreign case.
                 const installedCredentials: StoredCredentials = rootSourceForeign
                     ? { token: `h.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.s`, encryption: null } : credentials;
@@ -3767,7 +3771,8 @@ describe('installed deployment storage and target composition', () => {
                             rootAdmissions++;
                             observerRoots.set(`observer-root-${rootAdmissions}`, proposal.envelope.requestId!);
                             return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-                                token: `observer-root-${rootAdmissions}`, binding: {
+                                token: `observer-root-${rootAdmissions}`,
+                                installationRecipient: installationRecipientAnswerFixture(identity, 'installation-a'), binding: {
                                     serverIdentityId: 'home', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
                                     admittedMachineRole: 'manage', custodianAccountId: 'owner',
                                     machineId: 'machine-a', installationId: 'installation-a', actionId: 'deployments.receipts.observe',
@@ -6175,7 +6180,7 @@ describe('installed deployment storage and target composition', () => {
                         } });
                         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
                             credentials: { token: credentials.token },
-                            installationPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
+                            ...installationRecipientFixture(keys), randomBytes: tweetnacl.randomBytes });
                         const prepared = await prepareRequesterAccountActionContext({ authorization, purpose,
                             deploymentChildExecution: { method: `${child.machineId}:${purpose.method}`, requestId: 'received-prepare', params: child,
                                 originalActionEnvelope: envelope, externalActionExecution: { v: 1, authorization, effectActionId: child.actionId,
@@ -6224,7 +6229,7 @@ describe('installed deployment storage and target composition', () => {
                     const authorization = teamReceiptHistory ? sealExternalActionRequesterAccountContextV1({
                         authorization: rootAuthorization, purpose: { kind: 'external_action' },
                         credentials: { token: memberToken },
-                        installationPublicKey: keys.publicKey, randomBytes: length => new Uint8Array(randomBytes(length)),
+                        ...installationRecipientFixture(keys), randomBytes: length => new Uint8Array(randomBytes(length)),
                     }) : rootAuthorization;
                     requesterPreparation = await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
                         machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: keys.secretKey,
@@ -6583,7 +6588,7 @@ describe('installed deployment storage and target composition', () => {
                     } });
                     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
                         purpose: { kind: 'external_action' }, credentials: { token },
-                        installationPublicKey: keys.publicKey, randomBytes: length => new Uint8Array(randomBytes(length)) });
+                        ...installationRecipientFixture(keys), randomBytes: length => new Uint8Array(randomBytes(length)) });
                     const prepared = await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
                         machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: keys.secretKey,
                         serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',

@@ -1,3 +1,5 @@
+import { installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -358,7 +360,9 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
             const installationPublicKey = Uint8Array.from(keys.publicKey);
             const readInstallationXWingPublicKey = e2ee && 'readInstallationXWingPublicKey' in e2ee
                 ? e2ee.readInstallationXWingPublicKey : input.readInstallationXWingPublicKey;
-            const installationXWingPublicKey = await readInstallationXWingPublicKey?.(keys);
+            const installationXWingPublicKey = await readInstallationXWingPublicKey?.(keys)
+                // A real installed daemon registers its own X-Wing key when it starts.
+                ?? (installed ? undefined : installationXWingPublicKeyFixture(keys.publicKey));
             const machine = await db.machine.create({ data: { id: machineId, accountId,
                 metadata: contentKey && e2ee ? e2ee.encodeMachine(contentKey, metadata) : encodePlainMachineStoredContent(metadata),
                 dataEncryptionKey: contentKey && contentPublicKey ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
@@ -368,7 +372,9 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
                 installationId, installationPublicKey,
-                ...(installationXWingPublicKey ? { installationXWingPublicKey: Uint8Array.from(installationXWingPublicKey) } : {}),
+                ...(installationXWingPublicKey ? { installationXWingPublicKey: Uint8Array.from(installationXWingPublicKey),
+                    installationXWingKeySignature: Uint8Array.from(decodeBase64(signMachineInstallationXWingKeyV1({ installationId,
+                        installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url') }, keys.secretKey), 'base64url')) } : {}),
                 ...(enrolled && installationXWingPublicKey ? {
                     installationKeySelfBindingV1: Uint8Array.from(decodeBase64(sealMachineInstallationKeySelfBindingV1({
                         contentRoot: enrolled.cliEncryption.contentRoot, randomBytes: tweetnacl.randomBytes,

@@ -1,6 +1,7 @@
+import { installationKeysAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -16,6 +17,10 @@ import { createActionOperationStore } from '@/daemon/actionOperations/actionOper
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createCliMachineActionDeps } from '@/session/actions/cliActionDeps/machine';
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 type PublishedMachineRpcCall = Parameters<ClientToServerEvents[typeof SOCKET_RPC_EVENTS.CALL]>[0];
 
@@ -33,6 +38,7 @@ describe('ordinary signed cancellation Machine RPC publisher', () => {
           replacedByMachineId: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
           access: { custodian: { accountId: 'custodian', displayName: '' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
           installationId: installation.installationId,
+          ...installationKeysAnswerFixture(installation, installation.installationId),
           installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64') } } };
       } });
     installation = fixture.installation;
@@ -72,7 +78,7 @@ describe('ordinary signed cancellation Machine RPC publisher', () => {
       const opened = openExternalActionRequesterAccountContextV1({ authorization: execution.authorization,
         purpose: { kind: 'machine_rpc', method: ACTION_OPERATION_RPC_METHODS_V1.cancel, params: decoded.params },
         machineId: address.machineId, installationId: installation.installationId, serverIdentityId: address.serverId,
-        installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'), includeInvocation: true });
+        installationXWing: installationXWingFixture(Buffer.from(installation.privateKey, 'base64url')), includeInvocation: true });
       expect(opened?.credentials.token === createOtherComputerSignInToken('requester', address.machineId),
         'sender must reseal the requester with the sign-in for this Machine').toBe(true);
       expect(sameStrictJsonValue(call.originalActionEnvelope, fixture.envelope),

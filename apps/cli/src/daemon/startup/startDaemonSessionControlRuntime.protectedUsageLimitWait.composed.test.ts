@@ -1,4 +1,5 @@
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import type { SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
@@ -52,6 +53,10 @@ import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, c
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { logger } from '@/ui/logger';
 import { deterministicStringify } from '@/utils/deterministicJson';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({ control: null as unknown,
   machineRpc: null as null | ((request: { method: string; request: unknown }) => Promise<unknown>) }));
@@ -413,7 +418,7 @@ function createSignedControls({ h }: ProtectedRecoveryHome, sourceTurnId: string
     } });
     signedByHome.set(authorization.token, authorization);
     const carrier = foreign ? sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-      installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'), credentials: { token: outsiderToken },
+      ...await readOwnInstallationRecipient(h.f.installation), credentials: { token: outsiderToken },
       randomBytes: nacl.randomBytes }) : authorization;
     const admitted = await ingress.prepareRequesterAccountContext!({ authorization: carrier });
     if (!admitted) {

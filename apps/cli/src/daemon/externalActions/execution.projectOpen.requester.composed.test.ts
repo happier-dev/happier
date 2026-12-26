@@ -1,6 +1,7 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -40,6 +41,10 @@ import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClie
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { logger } from '@/ui/logger';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The listener and authenticated Home HTTP/socket transports are boundaries.
@@ -241,7 +246,7 @@ it.each([
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), origin: request.sessionActionOrigin } } })).toBe(true);
     roots++;
     }
-    return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'project-agent-root', binding: {
+    return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'project-agent-root', installationRecipient: installationRecipientAnswerFixture(h.f.installation, h.f.installation.installationId), binding: {
       accountId: 'requester', custodianAccountId, serverIdentityId: homeId,
       authentication: { kind: actionId === rootActionId ? 'terminal' : 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
       machineId: 'machine', installationId: h.f.installation.installationId, admittedMachineRole: role,

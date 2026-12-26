@@ -1,10 +1,11 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from 'node:crypto';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -26,6 +27,8 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Account observation retains its real supervisor over a deterministic Socket.IO boundary.
 vi.mock('socket.io-client', async () => {
@@ -129,7 +132,7 @@ describe('existing deployment native restart', () => {
                     deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.restart', envelope.input) } });
                 const sealed = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
                     credentials: await encodeRequesterCredentials({ token: `h.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.s`, encryption: null }),
-                    installationPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
+                    ...installationRecipientFixture(keys), randomBytes: tweetnacl.randomBytes });
                 const requester = await prepareRequesterAccountActionContext({ authorization: sealed, purpose: { kind: 'external_action' },
                     machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: keys.secretKey,
                     serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: host.serverHttpBaseUrl, ownCredentials: credentials,

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, onTestFinished } from 'vitest';
@@ -109,7 +110,7 @@ describe('managed Machine rebuild origination', () => {
                 const envelope = ExternalActionRequestEnvelopeSchema.parse(request.envelope);
                 expect(request.machineId).toBe(selectedController.machineId);
                 mintedEnvelope = envelope;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', installationRecipient: installationRecipientAnswerFixture(installation, selectedController.installationId), binding: {
                     accountId, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: homeId,
                     machineId: selectedController.machineId, installationId: selectedController.installationId,
                     custodianAccountId: 'alice', accountEncryptionMode: accountMode, actionId: approval.actionId,
@@ -126,13 +127,13 @@ describe('managed Machine rebuild origination', () => {
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: selectedController.machineId,
                 installationId: selectedController.installationId, serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey })).toEqual(serializeRequesterAccountCredentials(
+                installationXWing: installationXWingFixture(installation.secretKey) })).toEqual(serializeRequesterAccountCredentials(
                 { token: createOtherComputerSignInTokenForTests(accountId, selectedController.machineId) }, ownAccountXWingPublicKey));
             effects.push(body);
             const envelope = ExternalActionRequestEnvelopeSchema.parse(carried.envelope);
             const material = openExternalActionInvocationTransportKeyV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse(carried.executionAuthorization),
                 machineId: selectedController.machineId, installationId: selectedController.installationId, serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey });
+                installationXWing: installationXWingFixture(installation.secretKey) });
             expect(Boolean(material)).toBe(envelope.v === 2);
             if (envelope.v === 2 && material) expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 envelope, binding, material })?.input).toEqual(input);
@@ -266,7 +267,7 @@ it.each(['admitted', 'voice-admitted', 'unreviewed', 'authored'] as const)(
                 const body = JSON.parse(String(init?.body));
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
                 return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-ordinary-account',
-                    binding: { serverIdentityId: homeId, accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+                    installationRecipient: installationRecipientAnswerFixture(installation, 'author-installation'), binding: { serverIdentityId: homeId, accountId, authentication: { kind: 'account', tokenEpoch: 1 },
                         actionId: 'machines.setup.apply', requestId, target: { kind: 'machine', machineId },
                         machineId, installationId: 'author-installation', custodianAccountId: accountId,
                         deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({
@@ -279,7 +280,7 @@ it.each(['admitted', 'voice-admitted', 'unreviewed', 'authored'] as const)(
             const body = JSON.parse(String(init?.body));
             const opened = openExternalActionRequesterAccountContextV1({ authorization: body.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId: 'author-installation',
-                serverIdentityId: homeId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+                serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
             invocationConfirmation = opened?.invocation?.presentUserConfirmation;
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope ?? body);
             return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1,

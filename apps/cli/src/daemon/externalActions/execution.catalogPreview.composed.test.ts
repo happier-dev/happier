@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ProjectDeploymentDefaultsOutputV1Schema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema,
@@ -15,6 +16,7 @@ afterEach(() => { vi.restoreAllMocks(); resetFilesystemApprovalSocketBoundary();
 it.each(['deployments.templates.instantiate', 'deployments.environments.create'] as const)(
   'rejects an undeclared generator and previews a Catalog App through the public CLI and installed daemon: %s', async actionId => {
     let installationId = '';
+    let installationRecipient: ReturnType<typeof installationRecipientAnswerFixture> | undefined;
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const h = await createHarness(actionId, 'allowed', false, 'srv_n2', { token,
@@ -24,9 +26,11 @@ it.each(['deployments.templates.instantiate', 'deployments.environments.create']
           admittedMachineRole: 'manage', accountEncryptionMode: 'plain', serverIdentityId: 'srv_n2', machineId: 'machine', installationId,
           actionId: requestedActionId, requestId: envelope.requestId, target: envelope.target,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-          deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId: requestedActionId, envelope }) } }),
+          deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId: requestedActionId, envelope }) },
+        installationRecipient }),
     });
     installationId = h.installation.installationId;
+    installationRecipient = installationRecipientAnswerFixture(h.installation, installationId);
     try {
       const passwordKey = 'SERVICE_PASSWORD_TERRARIA';
       const app = DeploymentTemplateV1Schema.parse({ schemaVersion: 1, title: 'Catalog App',

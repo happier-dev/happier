@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -365,7 +366,7 @@ describe('Provider Account source visibility Action', () => {
         for (const id of new Set([actionId, 'providers.connections.describe' as const])) {
             account.home.answer(serverId, `/v1/actions/${id}/execution-authorization`, { select: body => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-root', binding: {
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
                     accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
                     machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'worker-custodian',
                     accountEncryptionMode: 'plain', actionId: id, requestId: request.envelope.requestId,
@@ -376,7 +377,7 @@ describe('Provider Account source visibility Action', () => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: 'foreign-installation',
-                    serverIdentityId, installationPrivateKey: installation.secretKey }))
+                    serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey) }))
                     .toEqual({ token: createOtherComputerSignInTokenForTests(accountId, machine.id) });
                 expect(JSON.stringify(request)).not.toContain(home.token);
                 if (id === 'providers.connections.enabled.set') {
@@ -511,7 +512,7 @@ describe('Provider Account source visibility Action', () => {
         const forwardedEnvelope = { v: 1 as const, requestId: 'remote-refresh-request', target: forwardedTarget, input: refreshInput };
         const automationRefreshContext = { ...receiverContext, authority: 'account_automation',
             originalActionEnvelope: forwardedEnvelope, externalActionTarget: forwardedTarget,
-            externalActionExecutionAuthorization: { v: 1 as const, token: 'requester-root', binding: {
+            externalActionExecutionAuthorization: { v: 1 as const, token: 'requester-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
                 serverIdentityId, accountId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
                 accountEncryptionMode: 'plain' as const, machineId: machine.id, installationId: machine.installationId,
                 custodianAccountId: 'worker-custodian', actionId: 'providers.models.refresh' as const,
@@ -534,7 +535,7 @@ describe('Provider Account source visibility Action', () => {
         for (const actionId of ['providers.models.projection', 'providers.models.refresh'] as const) {
             account.home.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-root', binding: {
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
                     accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
                     machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'worker-custodian',
                     accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId,
@@ -545,7 +546,7 @@ describe('Provider Account source visibility Action', () => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: 'foreign-installation',
-                    serverIdentityId, installationPrivateKey: installation.secretKey }))
+                    serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey) }))
                     .toEqual({ token: createOtherComputerSignInTokenForTests(accountId, machine.id) });
                 expect(JSON.stringify(request)).not.toContain(home.token);
                 return { body: { v: 1, actionId, requestId: request.envelope.requestId,

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -202,7 +203,7 @@ describe('person Add a machine through the source daemon’s carried review', ()
               body: ExternalActionExecutionAuthorizationV1Schema.parse({
                 v: 1,
                 token: 'source-home-root',
-                binding: {
+                installationRecipient: installationRecipientAnswerFixture(installation, source.installationId), binding: {
                   accountId: 'owner',
                   authentication: { kind: 'account', tokenEpoch: 0 },
                   serverIdentityId: homeId,
@@ -238,7 +239,7 @@ describe('person Add a machine through the source daemon’s carried review', ()
             machineId: source.id,
             installationId: source.installationId,
             serverIdentityId: homeId,
-            installationPrivateKey: installation.secretKey,
+            installationXWing: installationXWingFixture(installation.secretKey),
             includeInvocation: true,
           })?.invocation;
           if (!invocation) throw new Error('missing requester invocation');

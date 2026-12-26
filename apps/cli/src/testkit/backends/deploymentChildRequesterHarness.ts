@@ -1,3 +1,4 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { prepareRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -133,7 +134,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
         credentials: await encodeRequesterCredentials(bob),
         ...(options.requesterOwnsReceiver ? { accountProofKeys: resolveAccountProofKeys(bob) } : {}),
-        installationPublicKey: receiver.publicKey, randomBytes: nacl.randomBytes });
+        ...installationRecipientFixture(receiver), randomBytes: nacl.randomBytes });
     const receiverEncryption = encryptionMode === 'plain' ? { encryptionMode: 'plain' as const }
         : { encryptionKey: new Uint8Array(32).fill(76), encryptionVariant: 'dataKey' as const };
     const receiverCodec = createMachineContentCodec(receiverEncryption);

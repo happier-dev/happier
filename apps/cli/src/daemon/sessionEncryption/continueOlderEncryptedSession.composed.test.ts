@@ -1,3 +1,4 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -23,6 +24,10 @@ import { prepareRequesterAccountActionContext, readRequesterAccountActionContext
 // Load the real lazy creation graph during collection, before the test budget.
 import '@/session/services/createSpawnedSession';
 import '@/session/replay/buildReplaySeededSpawnRecipe';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>;
 beforeEach(async () => { channel = await createRequesterCurrentnessSocketHarness(); });
@@ -95,7 +100,7 @@ async function continueOlderSession(input: Readonly<{ sender: StoredCredentials;
   const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
     credentials: await encodeRequesterCredentials({ token: input.sender.token, encryption: null }),
     accountProofKeys: resolveAccountProofKeys(input.sender, 'historical'),
-    installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
+    ...installationRecipientFixture(installation), randomBytes: nacl.randomBytes });
   const prepared = await prepareRequesterAccountActionContext({ authorization, purpose, machineId: 'machine', installationId: 'installation',
     installationPrivateKey: installation.secretKey, serverId: configuration.activeServerId, serverIdentityId: 'srv_continue_older',
     serverHttpBaseUrl: HOME, isCurrent: async () => true, ownCredentials: input.computer,

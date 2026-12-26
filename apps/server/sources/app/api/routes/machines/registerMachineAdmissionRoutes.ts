@@ -1,3 +1,4 @@
+import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { z } from 'zod/mini';
 import { isDeepStrictEqual } from 'node:util';
@@ -39,9 +40,21 @@ const DESTINATION_MACHINE_VERIFY_SELECT = {
     accessClass: true,
     installationId: true,
     installationPublicKey: true,
+    installationXWingPublicKey: true,
+    installationXWingKeySignature: true,
     revokedAt: true,
     replacedByMachineId: true,
 } as const;
+
+/** The admitted destination's one pair of keys: work for that computer is sealed to the X-Wing one. */
+function projectDestinationInstallation(destination: Readonly<{ id: string; installationXWingPublicKey: Uint8Array | null; installationXWingKeySignature: Uint8Array | null }>,
+    installationId: string, installationPublicKey: Uint8Array) {
+    const destinationRecipient = projectMachineInstallationRecipient(destination);
+    return {
+        destinationInstallation: { machineId: destination.id, installationId, installationPublicKey: encodeBase64(installationPublicKey, 'base64url') },
+        ...(destinationRecipient ? { destinationRecipient } : {}),
+    };
+}
 
 /** Rechecks existing installation-signed RPC or requester Session facts; never issues an admission credential. */
 export function registerMachineAdmissionRoutes(app: Fastify): void {
@@ -203,8 +216,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 return reply.code(403).send({ error: 'access_denied' });
             }
             return reply.send({ v: 1, ok: true, ...(receivingMachineAdmission ? { receivingMachineAdmission } : {}),
-                destinationInstallation: { machineId: destination.id,
-                installationId: destination.installationId, installationPublicKey: encodeBase64(destination.installationPublicKey, 'base64url') } });
+                ...projectDestinationInstallation(destination, destination.installationId, destination.installationPublicKey) });
         }
         if (!writerRouting && (workspaceSyncSourceExecution || workspaceSyncSourceRouting?.originalActionEnvelope)) {
             // Only the original Project D packet can attest decrypted Source
@@ -272,8 +284,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 admitted: admitted.receivingMachineAdmission,
                 prefetchedMachines });
             return reply.send({ v: 1, ok: true, ...(receivingMachineAdmission ? { receivingMachineAdmission } : {}),
-                destinationInstallation: { machineId: destination.id,
-                installationId: destination.installationId, installationPublicKey: encodeBase64(destination.installationPublicKey, 'base64url') } });
+                ...projectDestinationInstallation(destination, destination.installationId, destination.installationPublicKey) });
         }
         if (writerRouting) {
             const signedRequesterPhase = isSignedWorkspaceSyncRequesterPhaseV1(writerRouting, callerInputAuthorization);
@@ -328,8 +339,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 if (receiver.id === cleanupAdmitted.writer.machineId
                     && receiver.installationId === cleanupAdmitted.writer.installationId) {
                     const { destination } = cleanupAdmitted;
-                    return reply.send({ v: 1, ok: true, destinationInstallation: { machineId: destination.id,
-                        installationId: destination.installationId, installationPublicKey: encodeBase64(destination.installationPublicKey, 'base64url') } });
+                    return reply.send({ v: 1, ok: true, ...projectDestinationInstallation(destination, destination.installationId, destination.installationPublicKey) });
                 }
                 if (receiver.id !== cleanupAdmitted.destination.id
                     || receiver.installationId !== cleanupAdmitted.destination.installationId) {
@@ -393,8 +403,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                     && !await hasCurrentExternalActionSessionSource(admitted.verified.binding)) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            return reply.send({ v: 1, ok: true, destinationInstallation: { machineId: destination.id,
-                installationId: destination.installationId, installationPublicKey: encodeBase64(destination.installationPublicKey, 'base64url') } });
+            return reply.send({ v: 1, ok: true, ...projectDestinationInstallation(destination, destination.installationId, destination.installationPublicKey) });
         }
         const isRequesterSessionCurrentness = purpose !== undefined;
         const refuse = (stage: 'request_binding' | 'installation_proof' | 'machine_admission' | 'session_binding') => {

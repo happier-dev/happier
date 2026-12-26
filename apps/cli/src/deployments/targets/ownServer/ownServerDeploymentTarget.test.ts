@@ -1,6 +1,7 @@
+import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as secretGrantCrypto from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi, type TestContext } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFailed, onTestFinished, vi, type TestContext } from 'vitest';
 import { executeOwnServerDatabaseOperationForHost } from './databaseConnection';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { randomBytes } from 'node:crypto';
@@ -174,6 +175,8 @@ import type { DeploymentEnvironmentBackupV1 } from '@happier-dev/deployments/con
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { runningDeploymentDigestForEnvironment } from '@/deployments/secrets/environmentSecretAnchor';
 import { environmentSecretMarkFixture, machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let nativeScenarioSettlement: Promise<void> | undefined;
 
@@ -3280,7 +3283,7 @@ describe('own-server target at the Action host boundary', () => {
                                 });
                                 const admitted = await prepareRequester(sealExternalActionRequesterAccountContextV1({
                                     authorization: signedRoot, purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials),
-                                    installationPublicKey, randomBytes,
+                                    ...installationRecipientFixture({ publicKey: installationPublicKey }), randomBytes,
                                 }));
                                 if (!admitted) throw new Error('Expected signed Preview Create custody');
                                 try {

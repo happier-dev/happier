@@ -1,3 +1,6 @@
+// First: it replaces this computer's key storage for every module loaded after it.
+import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -19,7 +22,6 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
 import { createCombinedMachineSetupActionDeps } from './composeMachineSetup';
 
 const homeUrl = 'https://home.test';
@@ -143,12 +145,13 @@ describe('native Setup reviewed child admission', () => {
       if (String(url).endsWith('/execution-authorization')) {
         expect(request.workflowActionOrigin?.reviewedChild).toMatchObject({ actionId: 'machines.setup.apply',
           role: 'setup-1', inputDigest: computeActionInputApprovalDigestV1('machines.setup.apply', input) });
-        return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'reviewed-native-child',
+        return { status: 200, data: JSON.parse(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'reviewed-native-child',
+          installationRecipient: installationRecipientAnswerFixture(fixture.pair, fixture.installation.installationId),
           binding: { ...parent.binding, actionId: 'machines.setup.apply', requestId, machineId: target.machineId,
             installationId: fixture.installation.installationId, target,
             workflowActionOrigin: request.workflowActionOrigin,
             deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1('machines.setup.apply', input),
-            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } }) };
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } }))) };
       }
       expect(String(url)).toBe('https://home.test/v1/actions/machines.setup.apply');
       const authorization = request.executionAuthorization!;

@@ -1,7 +1,8 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -15,6 +16,10 @@ import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { dispatchOriginalAccountAction } from './externalActionExecutionAuthorization';
 import { prepareSessionHandoffRequesterBootstrap } from '@/session/handoff/prepareSessionHandoffRequesterBootstrap';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -131,7 +136,7 @@ it.each([
     requests.push(path);
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
     if (path.endsWith('/execution-authorization')) return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-      token: 'session-root', binding: { ...binding, machineId: controller.machineId, installationId: controller.installationId,
+      token: 'session-root', installationRecipient: installationRecipientAnswerFixture(keys, controller.installationId), binding: { ...binding, machineId: controller.machineId, installationId: controller.installationId,
         custodianAccountId: 'company', accountEncryptionMode: mode,
         ...(request.envelope.sessionSpawnAdmission?.managedPresetAcquisition
           ? { sessionPresetAcquisition: request.envelope.sessionSpawnAdmission.managedPresetAcquisition } : {}),
@@ -144,7 +149,7 @@ it.each([
     expect(request.envelope.v).toBe(mode === 'e2ee' ? 2 : 1);
     const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: controller.machineId, installationId: controller.installationId,
-      serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true });
+      serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true });
     expect(opened).toMatchObject({ credentials: { token: createOtherComputerSignInToken('member', controller.machineId) }, invocation });
     const execution = { ok: true as const, result: { kind: 'approval_request_created', artifactId: 'session-review', actionId: 'session.spawn_new' } };
     if (request.envelope.v === 2) {

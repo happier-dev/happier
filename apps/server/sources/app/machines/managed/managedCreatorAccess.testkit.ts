@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import { createAuthenticatedFakeSocket } from '@/app/api/testkit/socketHarness';
@@ -57,7 +58,8 @@ export async function exerciseManagedEnrollmentInstallationContext() {
     const { homeId, custodian, creator, stranger, controller, row } = await createCreatorFixture();
     const publicKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).publicKey;
     const guest = await db.machine.create({ data: { id: randomUUID(), accountId: creator.id,
-        metadata: '{}', installationId: randomUUID(), installationPublicKey: new Uint8Array(publicKey) } });
+        metadata: '{}', installationId: randomUUID(), installationPublicKey: new Uint8Array(publicKey),
+        installationXWingPublicKey: installationXWingPublicKeyFixture(publicKey) } });
     await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: guest.id } });
     const app = createAuthenticatedTestApp();
     // This fixture supplies verified HTTP authentication; the database/currentness path is real.
@@ -77,8 +79,8 @@ export async function exerciseManagedEnrollmentInstallationContext() {
     try {
         const visible = await read();
         expect(visible.statusCode, visible.body).toBe(200);
-        expect(visible.json().enrollmentInstallation).toEqual({ machineId: guest.id, installationId: guest.installationId,
-            installationPublicKey: encodeBase64(publicKey, 'base64url') });
+        expect(visible.json().enrollmentInstallation).toEqual({ machineId: guest.id,
+            ...installationRecipientAnswerFixture({ publicKey }, guest.installationId!) });
         const native = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/context',
             headers: { 'x-test-user-id': creator.id }, payload: { homeId, managedId: row.id,
                 expectedIntentRevision: 0, controller: { machineId: controller.id, installationId: controller.installationId },

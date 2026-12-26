@@ -1,3 +1,4 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
@@ -22,7 +23,7 @@ import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { enableExternalActionHttpBody } from '../../../../server/sources/app/api/utils/externalActionHttpBody';
 import tweetnacl from 'tweetnacl';
-import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -167,6 +168,9 @@ import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServ
 import { normalizeMaterializationKeyForPath } from '../connectedServices/materialize/normalizeMaterializationKeyForPath';
 import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { resolveRequesterSessionRuntimeDirectories } from './requesterSessionRuntimeDirectories';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const socketBoundary = vi.hoisted(() => ({ connect: undefined as
   ((auth: unknown) => ReturnType<typeof createApiSessionSocketStub>) | undefined }));
@@ -1603,7 +1607,7 @@ describe('requester Session lifecycle custody', () => {
       // A supplied but unopened box must not fall back to retained Session custody.
       const wrongRecipient = sealExternalActionRequesterAccountContextV1({ authorization,
         purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(requesterCredentials), ...(mode === 'e2ee' ? { transportMaterial: material } : {}),
-        installationPublicKey: tweetnacl.sign.keyPair().publicKey, randomBytes: tweetnacl.randomBytes });
+        ...installationRecipientFixture(tweetnacl.sign.keyPair()), randomBytes: tweetnacl.randomBytes });
       await expectRefused({ ...dispatch, executionAuthorization: wrongRecipient });
       host.setAccess(false);
       await expectRefused();
@@ -2506,7 +2510,7 @@ describe('requester Session lifecycle custody', () => {
         credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
         ...(accountMode === 'e2ee' ? { transportMaterial,
           invocation: { caller: { kind: 'host' }, surface: 'ui', authority, requesterPolicy: { actionId, requestId, approvalRequired: false } } } : {}),
-        installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
+        ...installationRecipientFixture(host.keyPair), randomBytes: tweetnacl.randomBytes });
       host.setSessionActionAuthorization(authorization);
       const result = await executeExternalAction({ actionId, envelope, principal: accountPrincipal,
         currentMachineId: 'machine', currentServerId: attribution.serverId, currentInstallationId: 'installation',
@@ -3186,7 +3190,7 @@ describe('requester Session lifecycle custody', () => {
         actionId: 'session.fork', requestId: envelope.requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
       credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
-      installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(host.keyPair), randomBytes: tweetnacl.randomBytes });
     host.setSessionActionAuthorization(authorization);
     const result = await executeExternalAction({ actionId: 'session.fork', envelope, principal,
       currentMachineId: machineId, currentAccountId: 'alice', currentServerId: attribution.serverId,

@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 
@@ -16,6 +17,10 @@ import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessio
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, MachineSessionTerminalCaptureRequestV1Schema, MachineSessionTerminalFinalizeRequestV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const listener = vi.hoisted(() => ({ input: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The control listener is an OS boundary. Home/controller HTTP and the existing
@@ -110,7 +115,7 @@ for (const kind of ['normal', 'respawn-terminal'] as const) {
         expect(authorization.binding.accountId).toBe('requester');
         expect(authorization.binding.nativeCredentialSpawnChild).toBeUndefined();
         expect(openManagedControllerActionCodecV1({ authorization, machineId: 'controller', installationId: 'controller-installation',
-          serverIdentityId: homeId, installationPrivateKey: controllerKeys.secretKey })).not.toBeNull();
+          serverIdentityId: homeId, installationXWing: installationXWingFixture(controllerKeys.secretKey) })).not.toBeNull();
         if (carrier.envelope.v !== 1) throw new Error('Plain lifetime must not fabricate Account encryption');
         expect(carrier.envelope.input).toMatchObject({ sessionId: h.sessionId, bindingKey: nativeDelivery.bindingKey, operation: 'release' });
         await removal;
@@ -124,7 +129,7 @@ for (const kind of ['normal', 'respawn-terminal'] as const) {
         const envelope = ExternalActionRequestEnvelopeSchema.parse(Reflect.get(body as object, 'envelope'));
         if (envelope.v !== 1) throw new Error('Expected plain lifetime envelope');
         expect(body).not.toHaveProperty('nativeCredentialSpawnChild');
-        return { status: 200, data: { v: 1, token: 'native-lifetime', binding: {
+        return { status: 200, data: { v: 1, token: 'native-lifetime', installationRecipient: installationRecipientAnswerFixture(controllerKeys, 'controller-installation'), binding: {
           serverIdentityId: homeId, accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 2 },
           actionId: 'machines.managed.credentials.install', requestId: envelope.requestId,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), machineId: 'controller',

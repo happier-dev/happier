@@ -1,3 +1,4 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
@@ -40,7 +41,7 @@ import { resolveActionSessionTargets } from '@happier-dev/protocol/actions/execu
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
 import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedCaptureSourceResolution";
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
@@ -233,6 +234,10 @@ import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/p
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/database-workbench/src/actionIdsSavedQueries';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const EXTERNAL_ACTION_ENCRYPTION_KEY = new Uint8Array(32).fill(7);
 
@@ -1087,7 +1092,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     app.get('/v1/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
     app.get('/v1/machines/machine-local', async () => ({ machine: { id: 'machine-local', active: true,
       kind: 'persistent', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-      revokedAt: null, replacedByMachineId: null, installationId,
+      revokedAt: null, replacedByMachineId: null, installationId, ...installationKeysAnswerFixture(keyPair, installationId),
       installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64'),
       access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'account-1', displayName: 'Owner' },
         role: 'manage', resourceMode: 'plain', accessState: 'ready' }) } }));
@@ -1116,7 +1121,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       expect(machineId).toBe('machine-local');
       if (envelope.v !== 1 || !envelope.target) throw new Error('Expected plain Machine decision');
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-        token: `approval-${envelope.requestId}`, binding: {
+        token: `approval-${envelope.requestId}`, installationRecipient: installationRecipientAnswerFixture(keyPair, installationId), binding: {
           serverIdentityId: 'srv_fx45', accountId: 'account-1', custodianAccountId: 'account-1',
           authentication: { kind: 'account', tokenEpoch: 7 }, accountEncryptionMode: 'plain',
           machineId, installationId, actionId: 'approval.request.decide', requestId: envelope.requestId,

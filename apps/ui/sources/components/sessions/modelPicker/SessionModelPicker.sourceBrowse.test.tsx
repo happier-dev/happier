@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -482,8 +483,9 @@ describe('SessionModelPicker source browsing', () => {
     const connectionId = ProviderConnectionIdSchema.parse('pc_guest_restricted');
     const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
       name: 'Guest models', baseUrl: 'https://models.example/v1', requiresApiKey: false });
+    const guestMachineKeys = nacl.sign.keyPair();
     const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), installationId: 'restricted-installation',
-      ...somebodyElsesMachine() });
+      ...somebodyElsesMachine(), installationPublicKey: encodeBase64(guestMachineKeys.publicKey) });
     rpc.state.machines.splice(0, rpc.state.machines.length, machine);
     const serverIdentityId = 'srv_provider_restricted_picker';
     const guest = await account.restore({ accountId: 'picker-guest', currentAccount: true, serverIdentityId,
@@ -495,7 +497,8 @@ describe('SessionModelPicker source browsing', () => {
     for (const actionId of actionIds) {
       account.home.answer(guest.serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'restricted-root', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'restricted-root',
+          installationRecipient: installationRecipientAnswerFixture(guestMachineKeys, 'restricted-installation'), binding: {
           accountId: guest.accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
           machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'picker-owner', restrictedTarget: true,
           accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,

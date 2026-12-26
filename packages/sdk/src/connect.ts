@@ -1370,12 +1370,18 @@ function createClient(
               }
               const [{ readExecutorKeyPinFromMachineContentV1, sealExternalActionApiTokenInvocationV1 },
                 { StoredMachinePublishedMetadataV1Schema }, { createSessionContentEncryption, openSessionDataKey, openSharedMachineDataKey },
-                { decodeBase64 }] = await Promise.all([
+                { readAuthorizationRecipientV1 }] = await Promise.all([
                 import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1'),
                 import('@happier-dev/protocol/machines/machinePublishedContentV1'),
                 import('./live/openSessionDataKey.js'),
-                import('@happier-dev/protocol/crypto/base64'),
+                import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1'),
               ]);
+              const installation = await readAuthorizationRecipientV1(recipient.authorization);
+              if (!installation) {
+                throw new HappierTransportError('The Home returned an invalid installation selection.', {
+                  code: 'invalid_encrypted_envelope', requestId,
+                });
+              }
               const machineKey = recipient.machineDataEncryptionKey && recipient.machineMetadata
                 ? await openSharedMachineDataKey(recipient.machineDataEncryptionKey, material.contentRoot, options.signal) : null;
               let sessionDataKey: Uint8Array | undefined;
@@ -1396,7 +1402,7 @@ function createClient(
                 }
                 const authorization = sealExternalActionApiTokenInvocationV1({
                   authorization: recipient.authorization, executorKeyPin,
-                  installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'),
+                  ...installation,
                   invocationSecret, ...(sessionDataKey ? { sessionDataKey } : {}), randomBytes,
                 });
                 protectedInvocation = { material: invocationMaterial, binding, request, authorization };

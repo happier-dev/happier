@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -137,7 +138,7 @@ describe('original Account finite Project admission', () => {
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as Readonly<{ envelope: unknown }>).envelope);
                 expect(envelope).toEqual({ v: 1, requestId: 'foreign-finite-request', target: { kind: 'machine', machineId: 'alice-guest' }, input });
                 originalEnvelope = envelope;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-origin', binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-origin', installationRecipient: installationRecipientAnswerFixture(installation, 'alice-installation'), binding: {
                     accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: homeId,
                     machineId: 'alice-guest', installationId: 'alice-installation', custodianAccountId: 'alice', accountEncryptionMode: 'plain',
                     actionId: 'projects.prepare', requestId: envelope.requestId, target: envelope.target,
@@ -149,7 +150,7 @@ describe('original Account finite Project admission', () => {
             expect(JSON.stringify(body)).not.toContain(token);
             expect(openExternalActionRequesterAccountContextV1({ authorization: (body as Readonly<{ executionAuthorization: unknown }>).executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: 'alice-guest', installationId: 'alice-installation',
-                serverIdentityId: homeId, installationPrivateKey: installation.secretKey }))
+                serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey) }))
                 .toEqual({ token: createOtherComputerSignInTokenForTests('bob', 'alice-guest') });
             return Response.json({ v: 1, actionId: 'projects.prepare', requestId: 'foreign-finite-request', execution: { ok: true, result } });
         });
@@ -256,7 +257,8 @@ describe('original Account finite Project admission', () => {
                     expect(request.executionAuthorization).toBeUndefined();
                     const response = await boundary.handle(parsedUrl, init);
                     if (!response) throw new Error('Expected finite authorization response');
-                    minted = ExternalActionExecutionAuthorizationV1Schema.parse(await response.clone().json());
+                    const { installationRecipient: _recipient, ...signed } = ExternalActionExecutionAuthorizationV1Schema.parse(await response.clone().json());
+                    minted = signed;
                     return response;
                 }
                 expect(parsedUrl.pathname).toBe(actionPath);

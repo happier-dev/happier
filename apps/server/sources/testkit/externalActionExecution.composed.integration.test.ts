@@ -1,3 +1,4 @@
+import { installationRecipientFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -78,7 +79,7 @@ describe.each([
             ]) expect((await home.request('POST', path, body, denied)).status).toBe(401);
             expect((await home.request('POST', mintPath, { v: 1, machineId, envelope }, { authorization: 'Bearer invalid' })).status).toBe(401);
             const sealed = sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: home.token },
-                purpose: { kind: 'external_action' }, invocation, installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes });
+                purpose: { kind: 'external_action' }, invocation, ...installationRecipientFixture(keys), randomBytes: nacl.randomBytes });
             const relayedResponse = await home.request('POST', `/v1/actions/${actionId}`,
                 { v: 1, machineId, envelope, executionAuthorization: sealed }, headers);
             expect(relayedResponse.status).toBe(200);
@@ -92,7 +93,7 @@ describe.each([
             expect(request.executionAuthorization?.token === authorization.token).toBe(true);
             const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: 'srv_external_action_home',
-                installationPrivateKey: keys.secretKey, includeInvocation: true });
+                installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true });
             expect(opened?.invocation).toEqual(invocation);
             expect(opened?.credentials.token === home.token).toBe(true);
             expect(opened?.credentials.secret ?? opened?.credentials.encryption ?? null).toBeNull();

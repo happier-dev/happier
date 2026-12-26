@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
@@ -303,7 +304,7 @@ describe('daemon Account Action Session caller context', () => {
       expect(url).toBe(`${serverApiUrl}/v1/machines/${target.machineId}`);
       return { status: 200, data: { machine: { id: target.machineId, active: true, managedMachineRef: null,
         revokedAt: null, replacedByMachineId: null, kind: 'persistent', installationId,
-        installationPublicKey: Buffer.from(keys.publicKey).toString('base64') } } };
+        ...machineRowKeysFixture(keys, installationId) } } };
     });
     onTestFinished(() => { get.mockRestore(); });
     const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });

@@ -150,16 +150,19 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
   const metadata = MachinePublishedMetadataV1Schema.parse({ ...initialMachineMetadata, ...input.initialMachineMetadata,
     ...(input.machineDisplayName ? { displayName: input.machineDisplayName } : {}) });
   if (verified.kind === 'restricted-plain') {
-    const { installationPublicKey, installationProof } = buildInstallationProofForMachine({ identity, machineId, token,
+    const { installationPublicKey, installationProof, installationXWingKeySignature } = buildInstallationProofForMachine({ identity, machineId, token,
       installationXWingPublicKey: installationXWingPk });
     await axios.post(url, { id: machineId, metadata: encodePlainMachineStoredContent(metadata), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-      installationId, installationPublicKey, installationXWingPublicKey: installationXWingPk, installationProof, managedEnrollment: enrollment },
+      installationId, installationPublicKey, installationXWingPublicKey: installationXWingPk, installationXWingKeySignature,
+      installationProof, managedEnrollment: enrollment },
     { headers, timeout: input.timeoutMs(), signal });
   } else if (verified.kind === 'hosted') {
     // The existing registration endpoint confirms the exact retained Home binding.
-    // Metadata and its installation DEK were committed by Home during provisioning.
-    const { installationProof } = buildInstallationProofForMachine({ identity, machineId, token, installationXWingPublicKey: installationXWingPk });
-    await axios.post(url, { id: machineId, installationId, installationBinding: verified.registration.installationBinding, installationProof, managedEnrollment: enrollment },
+    // Metadata and its installation DEK were committed by Home during provisioning; only the
+    // computer itself can add the signature that names its X-Wing key.
+    const { installationProof, installationXWingKeySignature } = buildInstallationProofForMachine({ identity, machineId, token, installationXWingPublicKey: installationXWingPk });
+    await axios.post(url, { id: machineId, installationId, installationBinding: verified.registration.installationBinding, installationProof,
+      installationXWingKeySignature, managedEnrollment: enrollment },
       { headers, timeout: input.timeoutMs(), signal });
   } else {
     const { accountRecipient } = verified;
@@ -178,7 +181,7 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
         id: machineId, metadata: encodeBase64(encrypt(dataKey, 'dataKey', metadata)),
         dataEncryptionKey: encodeBase64(dataEncryptionKey), installationDataEncryptionKey: encodeBase64(installationKey),
         installationId, installationPublicKey: proof.installationPublicKey, installationXWingPublicKey: installationXWingPk,
-        installationProof: proof.installationProof, contentPublicKeyFingerprint: proof.contentPublicKeyFingerprint,
+        installationXWingKeySignature: proof.installationXWingKeySignature, installationProof: proof.installationProof, contentPublicKeyFingerprint: proof.contentPublicKeyFingerprint,
         installationBinding, managedEnrollment: enrollment,
       }, { headers, timeout: input.timeoutMs(), signal });
     } finally {

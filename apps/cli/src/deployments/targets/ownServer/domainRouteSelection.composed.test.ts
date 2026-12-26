@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { Resolver } from 'node:dns/promises';
 import * as nativeFs from 'node:fs/promises';
@@ -901,7 +902,7 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                     daemonUid: 1000, daemonUsername: 'happier', daemonPrimaryGroup: 'happier', daemonIdentity: 'nonRoot',
                     rootEquivalentGroups: [], passwordlessSudoToRoot: 'allowed', managedDropIn: 'valid',
                     tailscaledOperator: { authorization: 'unknown' } } }),
-                installationId: `installed-${machineId}`, installationPublicKey: Buffer.from(identity.publicKey).toString('base64') }) } };
+                installationId: `installed-${machineId}`, ...machineRowKeysFixture(identity, `installed-${machineId}`) }) } };
         }
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };

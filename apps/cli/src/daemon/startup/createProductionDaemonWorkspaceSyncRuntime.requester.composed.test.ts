@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -287,7 +288,7 @@ it.skipIf(process.platform !== 'linux').each(['requester', 'installed', 'deleted
     // authorization or invoking a bare handler exercises a different owner.
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: wire,
       purpose: { kind: 'machine_rpc', method, params }, credentials: await encodeRequesterCredentials(setup.credentials), accountProofKeys: resolveAccountProofKeys(setup.credentials),
-      installationPublicKey: Buffer.from(setup.installed.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
+      ...await readOwnInstallationRecipient(setup.installed.installation), randomBytes: tweetnacl.randomBytes });
     return setup.rpc.handleRequest({ method: `${setup.installed.machineId}:${method}`, params,
       callerAuthority: 'present_user', callerInputAuthorization: authorization, machineAdmission: admission });
   };
@@ -1629,7 +1630,7 @@ it.skipIf(process.platform !== 'linux').each([true, false])(
   const authorization = sealExternalActionRequesterAccountContextV1({ authorization: retirement,
     purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(setup.credentials), accountProofKeys: resolveAccountProofKeys(setup.credentials),
     invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
-    installationPublicKey: Buffer.from(setup.installed.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
+    ...await readOwnInstallationRecipient(setup.installed.installation), randomBytes: tweetnacl.randomBytes });
   const prepared = await prepareRequesterAccountContext({ authorization });
   if (!prepared) throw new Error('Requester retirement ingress refused');
   onTestFinished(() => prepared.dispose());

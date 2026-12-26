@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
@@ -54,6 +55,10 @@ import { createSessionMessageFromPending } from '../../../../server/sources/app/
 import { applySessionTurnMutation } from '../../../../server/sources/app/session/sessionWriteService';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
@@ -165,7 +170,7 @@ async function assertNativeMessagingWithRealHome(scenario: 'self-Send' | 'cross-
       }) }),
     });
     await db.machine.create({ data: { id: 'machine', accountId: account.id, signInId: authenticated.signIn.id,
-      installationId: h.f.installation.installationId, installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'),
+      installationId: h.f.installation.installationId, installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(h.f.installation.publicKey, 'base64url')),
       metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
       active: true, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },

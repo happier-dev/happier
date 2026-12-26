@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import sodium from '@/encryption/libsodium.lib';
@@ -37,14 +38,12 @@ import {
     type ExternalActionTargetV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentReadOnlyCarrierAdmissionV1, usesManagedControllerExternalActionCodecV1, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
     type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
@@ -337,20 +336,11 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                     : params.deploymentSource && native && (!deploymentNativeAdmission || ('kind' in deploymentNativeAdmission && deploymentNativeAdmission.kind === 'promote'))
                     ? createDeploymentCandidatePublicationV1({ ...params, requestId: envelope.requestId!, requestEnvelopeDigest,
                         environmentId: native.environmentId, source: params.deploymentSource }) : undefined;
-                // A Restricted foreign Machine seals the new Session to its installation: Home names that
-                // installation's keys beside the root, and stamps the restricted custody class on the binding.
                 // As Home does, every root for another person's Restricted Machine carries the restricted custody class.
                 const restrictedForeignCustody = params.accessClass === 'restricted'
                     && params.custodian !== undefined && params.custodian.accountId !== params.accountId;
-                const restrictedForeignSpawn = restrictedForeignCustody && params.actionId === 'session.spawn_new';
-                const spawnInstallationXWing = restrictedForeignSpawn || encryptedForeignWorkflow
-                    ? await createXWingDraft11Recipient(new Uint8Array(32).fill(73)) : null;
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
                     v: 1, token: `test-external-action-authorization:${envelope.requestId}`,
-                    ...(requesterOperationRead ? { requesterOperationReadInstallationPublicKey: encodeBase64(installation.publicKey, 'base64url') } : {}),
-                    ...(plainDeploymentRead || isExactDeploymentBuildLogCarrierAdmissionV1(deploymentReadAdmission, machine.id)
-                        && deploymentReadAdmission.installationId === machine.installationId
-                        ? { deploymentReadCarrierInstallationPublicKey: encodeBase64(installation.publicKey, 'base64url') } : {}),
                     binding: {
                         accountId: params.accountId, authentication: { kind: 'account', tokenEpoch: params.tokenEpoch },
                         serverIdentityId: params.serverIdentityId, machineId: machine.id,
@@ -379,10 +369,8 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         ...(encryptedForeignWorkflow ? { fullRequesterStart: true as const, workflowRequesterConfirmation: request.workflowRequesterConfirmation } : {}),
                         requestEnvelopeDigest,
                     },
-                    ...(spawnInstallationXWing ? { sessionSpawnInstallation: { installationId: machine.installationId,
-                        ...(encryptedForeignWorkflow ? { accessClass: 'full' as const } : {}),
-                        installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
-                        installationXWingPublicKey: encodeBase64(spawnInstallationXWing.publicKey, 'base64url') } } : {}),
+                    installationRecipient: { ...installationRecipientAnswerFixture({ publicKey: installation.publicKey, secretKey: installation.privateKey },
+                        machine.installationId!), ...(encryptedForeignWorkflow ? { accessClass: 'full' as const } : {}) },
                 });
                 roots.set(authorization.token, authorization);
                 return Response.json(authorization);
@@ -398,13 +386,13 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             const controllerCodec = usesControllerCodec
                 ? openManagedControllerActionCodecV1({ authorization: request?.executionAuthorization,
                     machineId: machine.id, installationId: machine.installationId!, serverIdentityId: params.serverIdentityId,
-                    installationPrivateKey: installation.privateKey, includeInvocation: true })
+                    installationXWing: installationXWingFixture(installation.privateKey), includeInvocation: true })
                 : null;
             const material = usesControllerCodec ? controllerCodec?.material
                 // An encrypted guest seals its request under a one-request key only this installation can open.
                 : request?.executionAuthorization?.invocationTransportKey ? openExternalActionInvocationTransportKeyV1({
                     authorization: request.executionAuthorization, machineId: machine.id, installationId: machine.installationId!,
-                    serverIdentityId: params.serverIdentityId, installationPrivateKey: installation.privateKey })
+                    serverIdentityId: params.serverIdentityId, installationXWing: installationXWingFixture(installation.privateKey) })
                 : params.encryption ? { type: 'dataKey' as const, machineKey: params.encryption.getContentPrivateKey() } : null;
             const openedRequest = envelope.v === 2 && material
                 ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: { ...binding, requestId: envelope.requestId }, material }) : null;
@@ -429,9 +417,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 if (!request?.executionAuthorization) throw new Error('Expected an authorized private requester Account carrier');
                 const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId!,
-                    serverIdentityId: params.serverIdentityId, installationPrivateKey: installation.privateKey, includeInvocation: true,
-                    ...(encryptedForeignWorkflow ? { installationXWing: { recipient: await createXWingDraft11Recipient(new Uint8Array(32).fill(73)),
-                        kem: await loadXWingDraft11() } } : {}) });
+                    serverIdentityId: params.serverIdentityId, installationXWing: installationXWingFixture(installation.privateKey), includeInvocation: true });
                 if (!opened) throw new Error('Invalid private requester Account carrier');
                 const invocation = opened.invocation && openedRequest?.invocationContent
                     ? joinExternalActionInvocationContentV1(opened.invocation, openedRequest.invocationContent) : opened.invocation;
@@ -599,6 +585,12 @@ export async function createReceivingExecutorMachineActionBoundary(params: Reado
 export async function servedMachineActionRelayInstallationPublicKey(): Promise<string> {
     await sodium.ready;
     return encodeBase64(readFixtureInstallationKeyPair().publicKey, 'base64');
+}
+
+/** The same installation's keys, as a Home names them beside an authorization. */
+export function servedMachineActionRelayInstallationRecipient(installationId: string) {
+    const { publicKey, privateKey } = readFixtureInstallationKeyPair();
+    return installationRecipientAnswerFixture({ publicKey, secretKey: privateKey }, installationId);
 }
 
 function readFixtureInstallationKeyPair() {

@@ -102,6 +102,14 @@ export const MachineInstallationXWingPublicKeySchema = lazyZodSchema(() => z.str
     value => decodeCanonicalBase64UrlFixedLength(value, XWING_DRAFT11_PUBLIC_KEY_BYTES) !== null,
     { message: 'Expected the canonical installation X-Wing public key' },
 )));
+export const MachineInstallationXWingKeySignatureV1Schema = lazyZodSchema(() => canonicalMachineInstallationKeySchema(ED25519_SIGNATURE_BYTES));
+
+/** What a Home hands out beside a computer's Ed25519 key, for whoever seals to that computer. */
+export const MachineInstallationRecipientPublicationV1Schema = lazyZodSchema(() => z.strictObject({
+    installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+    installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
+    installationBinding: z.optional(MachineInstallationStoredBindingSchema),
+}));
 
 export const MachineInstallationPublicIdentityV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1)),

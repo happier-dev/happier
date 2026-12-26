@@ -1,3 +1,4 @@
+import { machineRowKeysFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -26,7 +27,7 @@ const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
   sessionActionOrigin, sessionActionSource: { machineId: 'requester-machine', installationId: 'requester-installation' },
   sessionPluginChild: clientActionBinding,
 } });
-const installationPublicKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).publicKey;
+const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
 const credentials = { token: 'requester-token', encryption: null };
 
 let restore: (() => void) | undefined;
@@ -39,7 +40,7 @@ async function home(installed: Readonly<{ installationId: string; custodianAccou
   app.get('/v1/machines/:machineId', async () => ({ machine: {
     id: target.machineId, installationId: installed.installationId, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
     managedMachineRef: null, active: true, runnerClaim: null, runnerContentKeyBinding: null, dataEncryptionKey: null,
-    installationPublicKey: Buffer.from(installationPublicKey).toString('base64'),
+    ...machineRowKeysFixture(installationKeys, installed.installationId),
     access: { custodian: { accountId: installed.custodianAccountId, displayName: 'Owner' }, role: 'use', resourceMode: 'plain',
       accessState: 'ready' },
   } }));
@@ -59,7 +60,7 @@ describe('deliverAdmittedExternalActionRoot for a Session plugin child', () => {
         projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain' }),
         isCurrent: async () => true, readArtifact: async () => null,
         sealRequesterAccountContext: async (input) => {
-          sealed.push(input.installationPublicKey);
+          sealed.push(input.installationXWing.publicKey);
           const { binding } = input.authorization;
           if (!('installationId' in binding) || !binding.installationId) throw new Error('Expected an installation-bound root');
           return { ...input.authorization, requesterAccountContext: { kind: 'installation_sealed_v1',
@@ -86,7 +87,7 @@ describe('deliverAdmittedExternalActionRoot for a Session plugin child', () => {
     // The exact installed receiver: the relayed root carries the requester context sealed to its key.
     const relay = await home({ installationId: 'owner-installation', custodianAccountId: 'owner' });
     await deliver(true);
-    expect(sealed).toEqual([installationPublicKey]);
+    expect(sealed).toEqual([installationXWingPublicKeyFixture(installationKeys.publicKey)]);
     expect(relay).toHaveLength(1);
     expect(relay[0]).toMatchObject({ executionAuthorization: { binding: { sessionPluginChild: clientActionBinding },
       requesterAccountContext: { kind: 'installation_sealed_v1', installationId: 'owner-installation' } } });

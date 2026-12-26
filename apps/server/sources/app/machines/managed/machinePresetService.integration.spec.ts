@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -1180,9 +1181,12 @@ describe("Machine preset relational owner", () => {
         const member = 'preset-child-codec-requester';
         await db.account.createMany({ data: [owner, member].map(id => ({ id, publicKey: null, encryptionMode: 'plain' })) });
         const controller = await seedCurrentProvisioner(owner, homeId);
-        const publicKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).publicKey;
+        const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const recipient = installationRecipientAnswerFixture(keys, 'preset-child-codec-installation');
         const guest = await db.machine.create({ data: { id: 'preset-child-codec-guest', accountId: member,
-            metadata: '{}', installationId: 'preset-child-codec-installation', installationPublicKey: new Uint8Array(publicKey) } });
+            metadata: '{}', installationId: 'preset-child-codec-installation', installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+            installationXWingKeySignature: Uint8Array.from(decodeBase64(recipient.installationXWingKeySignature!, 'base64url')) } });
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner,
             controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
             admittedActionRequestId: 'preset-child-codec-request', admittedInput: { enrollmentAccountId: member },
@@ -1207,8 +1211,7 @@ describe("Machine preset relational owner", () => {
         try {
             const visible = await read();
             expect(visible.statusCode, visible.body).toBe(200);
-            expect(visible.json().enrollmentInstallation).toEqual({ machineId: guest.id, installationId: guest.installationId,
-                installationPublicKey: encodeBase64(publicKey, 'base64url') });
+            expect(visible.json().enrollmentInstallation).toEqual({ machineId: guest.id, ...recipient });
             expect((await read(false)).json()).not.toHaveProperty('enrollmentInstallation');
             const inspected = await read(true, true);
             expect(inspected.statusCode, inspected.body).toBe(200);
@@ -1222,7 +1225,7 @@ describe("Machine preset relational owner", () => {
                     expect(denied.json()).not.toHaveProperty('enrollmentInstallation');
                 }
                 await db.machine.update({ where: { id: guest.id }, data: { accountId: member, revokedAt: null,
-                    installationPublicKey: new Uint8Array(publicKey) } });
+                    installationPublicKey: new Uint8Array(keys.publicKey) } });
             }
             await db.managedMachine.update({ where: { id: row.id }, data: { intentRevision: 1 } });
             expect((await read()).statusCode).toBe(409);

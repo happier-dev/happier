@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -24,6 +25,9 @@ import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps
 import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent, type MachineRpcAdmissionBoundary } from './machineRpcAuthorization';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('signed Session Agent readiness receiver', () => {
   it.each([
@@ -71,7 +75,7 @@ describe('signed Session Agent readiness receiver', () => {
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root,
       purpose: { kind: 'machine_rpc', method: scenario.method, params: scenario.request },
       credentials: encodeStoredCredentials({ token: 'requester-account', credentialProvenance: 'stored_session', encryption: null }),
-      installationPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(keys), randomBytes: tweetnacl.randomBytes });
     const method = `${admission.machineId}:${scenario.method}`;
     const requestId = '0123456789abcdef0123456789abcdef';
     const childInput = getActionSpec(scenario.child.action).inputSchema.parse({ machineId: admission.machineId,

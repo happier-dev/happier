@@ -1,6 +1,7 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { beforeEach, afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -30,6 +31,10 @@ import { setEligibleMachineAccessGrantInTx } from '../../../../server/sources/te
 import { prepareCurrentE2eeAccountApiTokenLabel } from '../../../../server/sources/testkit/privateLabelFixture';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let harness: LightSqliteHarness;
 beforeAll(async () => {
@@ -46,7 +51,7 @@ it('retains the encrypted scoped requester through Home issuance and refuses to 
   const installation = nacl.sign.keyPair();
   const installationId = randomUUID();
   const machine = await db.machine.create({ data: {
-    id: randomUUID(), accountId: installed.id, installationId, installationPublicKey: new Uint8Array(installation.publicKey),
+    id: randomUUID(), accountId: installed.id, installationId, installationPublicKey: new Uint8Array(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installation.publicKey)),
     metadata: encodePlainMachineStoredContent({ host: 'installed', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/home/installed', happyHomeDir: '/home/installed/.happier' }),
     dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), active: true,

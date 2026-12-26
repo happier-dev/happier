@@ -1,10 +1,9 @@
-import { createHash } from 'node:crypto';
 import { get } from 'node:https';
 import { spawn } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { hasRemoteHomeApplicationCarrier } from '@happier-dev/cli-common/homeEnrollment';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { db } from '../storage/db';
 
 import { createDeploymentSocketHome, type DeploymentSocketHomeFixture } from './deploymentSocketHome.testkit.mjs';
@@ -48,13 +47,6 @@ describe('deployment journey Home transport', () => {
             where: { id: home.machineId },
             select: { installationXWingPublicKey: true },
         });
-        const signingSeed = home.keys.secretKey.subarray(0, 32);
-        const xWingSeed = new Uint8Array(createHash('sha256')
-            .update('happier-test:machine-secret-grant:xwing')
-            .update(signingSeed)
-            .digest());
-        const expected = await createXWingDraft11Recipient(xWingSeed);
-        expected.secretKey.fill(0);
-        expect(machine?.installationXWingPublicKey).toEqual(new Uint8Array(expected.publicKey));
+        expect(machine?.installationXWingPublicKey).toEqual(installationXWingPublicKeyFixture(home.keys.publicKey));
     });
 });

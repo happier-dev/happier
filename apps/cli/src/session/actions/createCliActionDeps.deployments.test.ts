@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import axios from 'axios';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -242,7 +243,8 @@ it.each([
       expect(request.envelope).toMatchObject({ target, input: canonicalInput });
       if (new URL(url).pathname.endsWith('/execution-authorization')) {
         expect(request).toMatchObject({ machineId: 'workflow-publisher', installationProof: expect.anything(), workflowActionOrigin });
-        return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+        return { status: 200, data: JSON.parse(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof',
+            installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, input.installationId), binding: {
           accountId: 'deployment-account', custodianAccountId: 'deployment-account',
           authentication: { kind: 'terminal', tokenEpoch: 7 }, accountEncryptionMode: 'plain',
           serverIdentityId: 'srv_deployment_home', machineId: input.machineId, installationId: input.installationId,
@@ -250,7 +252,7 @@ it.each([
           deploymentNativeAdmission: projectDeploymentNativeAdmissionV1(actionId, canonicalInput),
           deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, canonicalInput),
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
-        } }) };
+        } }))) };
       }
       expect(new URL(url).pathname).toBe(`/v1/actions/${actionId}`);
       expect(request).toMatchObject({ machineId: input.machineId, executionAuthorization: {
@@ -902,7 +904,8 @@ describe('Deployment Actions through the default CLI Account front door', () => 
       relayedTargets.push(request.envelope.target);
       expect(request.envelope).toMatchObject({ input: original });
       if (String(url).endsWith('/execution-authorization')) return { status: 200,
-        data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+        data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof',
+            installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, machine.installationId), binding: {
           accountId: 'deployment-account', authentication: { kind: 'account', tokenEpoch: 7 }, accountEncryptionMode: 'plain',
           serverIdentityId: 'srv_deployment_home', custodianAccountId: 'deployment-account', machineId: machine.id,
           installationId: machine.installationId, actionId: 'deployments.deploy', requestId: 'controller-request', target: request.envelope.target,
@@ -1004,7 +1007,8 @@ describe('Deployment Actions through the default CLI Account front door', () => 
         expect(prepared.envelope).toEqual({ v: 1, requestId: 'relay-request', target: { kind: 'machine', machineId: controller.id }, input });
         if (String(url).endsWith('/execution-authorization')) {
           events.push('authorize');
-          return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+          return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof',
+            installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, controller.installationId), binding: {
             accountId: 'deployment-account', authentication: { kind: 'account', tokenEpoch: 7 }, accountEncryptionMode: 'plain',
             serverIdentityId: 'srv_deployment_home', custodianAccountId: 'deployment-account', machineId: controller.id,
             installationId: controller.installationId, actionId, requestId: 'relay-request', target: prepared.envelope.target,
@@ -1149,6 +1153,7 @@ describe('Deployment Actions through the default CLI Account front door', () => 
           data: ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'telemetry-home-proof',
+            installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerKey }, controller.installationId),
             binding: {
               accountId: 'deployment-account',
               authentication: { kind: 'account', tokenEpoch: 7 },

@@ -1,4 +1,5 @@
-import { expect, it, vi } from 'vitest';
+import { installationRecipientFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -25,6 +26,10 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 it('does not prescribe redeploy while original masking waits for generation proof', async () => {
     const lease = createProviderRedactionLease({ values: [] });
@@ -158,7 +163,7 @@ it.each([
             } });
             const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: { token },
                 invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-                purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey,
+                purpose: { kind: 'external_action' }, ...installationRecipientFixture(installation),
                 randomBytes: tweetnacl.randomBytes });
             // Home's verifier is the network boundary. The public receiver must
             // validate the envelope and produce its own retained requester proof.

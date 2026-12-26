@@ -1,3 +1,4 @@
+import { installationRecipientFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { expect, it, vi } from 'vitest';
 import { Server } from 'socket.io';
@@ -439,9 +440,9 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                             collectorMints++;
                             const child = await send(mintPath, 'POST', ACTION_INVOKE_ACTION_ID_V1, request);
                             if (child.statusCode !== 200) return homeRefusal(child.json());
-                            const { telemetryReadInstallationPublicKey: _key, ...issued } = ExternalActionExecutionAuthorizationV1Schema.parse(child.json());
+                            const issued = ExternalActionExecutionAuthorizationV1Schema.parse(child.json());
                             const executionAuthorization = sealManagedControllerActionCodecV1({ authorization: issued, material,
-                                installationPublicKey: new Uint8Array(f.keyPair.publicKey), randomBytes });
+                                ...installationRecipientFixture(f.keyPair), randomBytes });
                             const relayPath = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${ACTION_INVOKE_ACTION_ID_V1}`;
                             const priorDispatches = f.dispatchPrincipals.length;
                             const relayed = await send(relayPath, 'POST', ACTION_INVOKE_ACTION_ID_V1, { ...request, executionAuthorization });
@@ -543,15 +544,15 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                 expect(child.statusCode, child.body).toBe(200);
                 // The parent Machine still signs the request. The collector already selected its carrier.
                 expect(repeatedReads).toBe(1);
-                const { telemetryReadInstallationPublicKey, ...issued } = ExternalActionExecutionAuthorizationV1Schema.parse(child.json());
+                const { installationRecipient, ...issued } = ExternalActionExecutionAuthorizationV1Schema.parse(child.json());
                 expect(issued.binding).toMatchObject({
                     credentialId, principalId: authorization.binding.principalId, grant,
                     usageCollectorParent: { requestId: authorization.binding.requestId,
                         requestEnvelopeDigest: authorization.binding.requestEnvelopeDigest },
                 });
-                expect(telemetryReadInstallationPublicKey).toBe(Buffer.from(f.keyPair.publicKey).toString('base64url'));
+                expect(installationRecipient?.installationPublicKey).toBe(Buffer.from(f.keyPair.publicKey).toString('base64url'));
                 const executionAuthorization = sealManagedControllerActionCodecV1({ authorization: issued, material,
-                    installationPublicKey: new Uint8Array(f.keyPair.publicKey), randomBytes });
+                    ...installationRecipientFixture(f.keyPair), randomBytes });
                 const relayPath = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${ACTION_INVOKE_ACTION_ID_V1}`;
                 const priorDispatches = f.dispatchPrincipals.length;
                 await send(relayPath, 'POST', ACTION_INVOKE_ACTION_ID_V1, { ...request, executionAuthorization });
@@ -620,14 +621,14 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                     const request = collectorRequest(environmentId);
                     const child = await send(mintPath, 'POST', ACTION_INVOKE_ACTION_ID_V1, request);
                     expect(child.statusCode, child.body).toBe(200);
-                    const { telemetryReadInstallationPublicKey: _key, ...issued } = ExternalActionExecutionAuthorizationV1Schema.parse(child.json());
+                    const issued = ExternalActionExecutionAuthorizationV1Schema.parse(child.json());
                     const { binding } = issued;
                     expect(binding).toMatchObject({ credentialId, principalId: root.binding.principalId, grant: accountGrant,
                         usageCollectorParent: { requestId: root.binding.requestId, requestEnvelopeDigest: root.binding.requestEnvelopeDigest },
                         deploymentTelemetryRead: [{ environmentId }],
                     });
                     const executionAuthorization = sealManagedControllerActionCodecV1({ authorization: issued, material,
-                        installationPublicKey: new Uint8Array(f.keyPair.publicKey), randomBytes });
+                        ...installationRecipientFixture(f.keyPair), randomBytes });
                     const priorDispatches = f.dispatchPrincipals.length;
                     await send(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${ACTION_INVOKE_ACTION_ID_V1}`, 'POST',
                         ACTION_INVOKE_ACTION_ID_V1, { ...request, executionAuthorization });

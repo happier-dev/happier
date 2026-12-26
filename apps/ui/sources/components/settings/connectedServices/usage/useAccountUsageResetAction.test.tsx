@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -160,7 +161,7 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
         const target = machines.find(candidate => candidate.id === request.machineId);
         if (!target) throw new Error('Unknown Machine in the Connected Account reset request');
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'connected-reset-root', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'connected-reset-root', installationRecipient: installationRecipientAnswerFixture(installation, target.installationId), binding: {
             accountId: 'reset-account', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_reset_approval',
             machineId: target.id, installationId: target.installationId, custodianAccountId: 'reset-account', accountEncryptionMode: 'plain',
             actionId: CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -184,7 +185,7 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
         if (!installationId || !relay.executionAuthorization) throw new Error('Missing Connected Account reset authorization');
         const invocation = openExternalActionRequesterAccountContextV1({ authorization: relay.executionAuthorization,
             purpose: { kind: 'external_action' }, machineId: relay.machineId, installationId, serverIdentityId: 'srv_reset_approval',
-            installationPrivateKey: installation.secretKey, includeInvocation: true })?.invocation;
+            installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })?.invocation;
         if (!invocation) throw new Error('Missing Connected Account reset invocation');
         const review = { actionArgs: request.input, preview: { summary: 'Use a Connected Account reset' } };
         const reviewDigest = computeActionReviewDigestV1(CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, review);

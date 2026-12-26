@@ -1,8 +1,9 @@
+import { machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse, createActionExecutor, FeaturesResponseSchema, QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
@@ -30,6 +31,10 @@ import * as cloudflare from '../../../../packages/plugins/deploy-cloudflare/src/
 import * as railway from '../../../../packages/plugins/deploy-railway/src/index';
 import { PLUGIN_MANIFEST as railwayAccountManifest } from '../../../../packages/plugins/machine-railway/src/manifest';
 import { PLUGIN_MANIFEST as accountManifest } from '../../../../packages/plugins/machine-vercel/src/manifest';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Genuine HTTP boundary: Node's plugin adapter uses Undici's Fetch entry point.
 // Keep its real Agent/TLS exports and route both Fetch APIs to the fixture handler.
@@ -399,7 +404,7 @@ it('resolves signed Railway Options from the original CLI as a Team member and r
     app.get('/v1/features/authenticated', async () => qualifiedFeatures);
     app.get(`/v1/machines/${machineId}`, async () => ({ machine: {
         id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-        installationId: installation.installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+        installationId: installation.installationId, ...machineRowKeysFixture(keys, installation.installationId),
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         metadata: JSON.stringify({ host: 'fixture', platform: 'linux', happyCliVersion: '0.3',
             homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier', installationPublicKey: installation.publicKey }),

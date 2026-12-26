@@ -1,10 +1,11 @@
+import { installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, beforeEach, vi } from 'vitest';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, ExternalActionHttpErrorSchema, createExternalActionDaemonDispatchResponse, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -39,6 +40,10 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, MachineConnectorSecretGrantInputV1Schema, type MachineConnectorSecretGrantBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { encodeEnvironmentMachineSecretGrantEnvelope, machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createCloudflareConnectorSetupSteps } from '@happier-dev/cli-common/machineSetup';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let server: Awaited<ReturnType<typeof startWorkflowSharedMachineServer>>;
 beforeAll(async () => { server = await startWorkflowSharedMachineServer(); }, 120_000);
@@ -234,7 +239,7 @@ it.each([
                 deliveries++;
                 const recipient = { authorization: packet.executionAuthorization,
                     machineId: receiver.id, installationId: receiver.installationId,
-                    serverIdentityId: server.homeId, installationPrivateKey: receiver.keys.secretKey };
+                    serverIdentityId: server.homeId, installationXWing: installationXWingFixture(receiver.keys.secretKey) };
                 const codec = openManagedControllerActionCodecV1(recipient);
                 invocationCodec = codec !== null;
                 expect(openExternalActionRequesterAccountContextV1({ ...recipient,

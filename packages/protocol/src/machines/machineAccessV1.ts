@@ -1,3 +1,4 @@
+import { MachineInstallationPublicIdentityV1Schema, MachineInstallationRecipientPublicationV1Schema } from './identity/installationKeySchemas.js';
 import type { MachineReachDenialDetailsV1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { MachinePresenceTransitionsV1Schema } from './machinePresenceTransitionsV1.js';
@@ -9,7 +10,6 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TeamGroupNameProjectionV1Schema } from '../teams/groupLabel.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
-import { MachineInstallationPublicIdentityV1Schema } from './identity/installationKeySchemas.js';
 import { SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1, SessionDataKeyEnvelopeBytesV1Schema, DataKeyEnvelopePageQueryV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { ResourceRecipientCensusRowV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_INVOCATION_KINDS_V1 } from '../plugins/actions/daemonInvocationKindsV1.js';
@@ -270,6 +270,8 @@ export type SocketRpcMachineAdmissionContextV1 = Readonly<z.infer<typeof SocketR
 export const MachineAdmissionVerifyResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), ok: z.literal(true),
   destinationInstallation: z.optional(MachineInstallationPublicIdentityV1Schema),
+  /** The destination's X-Wing key, for what is sealed to that computer. */
+  destinationRecipient: z.optional(MachineInstallationRecipientPublicationV1Schema),
   receivingMachineAdmission: z.optional(SocketRpcMachineAdmissionContextV1Schema),
 }));
 

@@ -1,3 +1,5 @@
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { executeExternalAction } from '../../../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -19,7 +21,7 @@ import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server, Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { createPersistentTokenGenerator, decodeBase64 } from 'privacy-kit';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { symbols, type DestinationStream } from 'pino';
 import { logger } from '@/utils/logging/log';
 import {
@@ -116,6 +118,10 @@ import { readManagedCredentialDeliveryAuthorityInTx } from '@/app/machines/manag
 import { registerTeamCredentialResourceRoutes } from '@/app/teams/credentials/registerTeamCredentialResourceRoutes';
 import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 async function completeAppliedNativeDelivery(input: Parameters<typeof completeSessionTeamCredentialNativeDeliveryInTx>[1]) {
     const selected = await inTx(tx => readSessionTeamCredentialNativeSelectionInTx(tx, input));
@@ -133,6 +139,8 @@ const mountedPluginInvocation = (machineId: string) => ({ kind: 'mountedPluginSu
     pluginId: 'happier.inspector', contributionLocalId: 'inspector-page', occurrenceId: 'chosen-by-the-sender',
     sourceCustody: { kind: 'development' as const, registeredRootId: 'inspector-root' }, materializationRef: { machineId, pluginId: 'happier.inspector',
         materializationId: 'installed-inspector' } } });
+
+const kem = await loadXWingDraft11();
 
 describe('ordinary Account managed Action origination', () => {
     const homeId = `srv_${'a'.repeat(32)}`;
@@ -169,7 +177,7 @@ describe('ordinary Account managed Action origination', () => {
             metadata: mode === 'e2ee' ? 'retained-machine-ciphertext' : encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             active: online, pluginMaterializationRevision: BigInt(1),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         expect(await resolveMachineAccess({ actorAccountId: account.id, machineId: controller.machineId }),
@@ -617,7 +625,7 @@ describe('ordinary Account managed Action origination', () => {
             expect(current.statusCode, current.body).toBe(200);
             expect(current.json()).toMatchObject({ execution: { ok: true, result: { controller: selected.controller, provisioners: [] } } });
             await db.machine.update({ where: { id: selected.controller.machineId }, data: { installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
             const retired = await relay();
             expect(retired.statusCode, retired.body).toBe(403);
             expect(retired.json()).toMatchObject({ error: 'credential_scope_denied' });
@@ -687,7 +695,7 @@ describe('ordinary Account managed Action origination', () => {
             const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             if (!admitted.executionAuthorization || admitted.envelope.v !== 2) throw new Error('Missing sealed Describe');
             const material = openManagedControllerActionCodecV1({ authorization: admitted.executionAuthorization,
-                ...selected.controller, installationPrivateKey: selected.keys.secretKey, serverIdentityId: homeId });
+                ...selected.controller, installationXWing: installationXWingFixture(selected.keys.secretKey), serverIdentityId: homeId });
             if (!material) throw new Error('Selected Machine could not open the Describe codec');
             return { ok: true, result: createExternalActionDaemonDispatchResponse(prepareExternalActionResponseV2({
                 binding, request: admitted.envelope, executedMachineId: machineId, material, randomBytes: tweetnacl.randomBytes,
@@ -707,7 +715,7 @@ describe('ordinary Account managed Action origination', () => {
                     requesterPolicy: { actionId, requestId: requester.requestId, approvalRequired: false,
                         providerDescribe: { connectionId: input.connectionId, rows: [{ connectionId: input.connectionId }] } },
                 }),
-                installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes,
+                ...installationRecipientFixture(selected.keys), randomBytes: tweetnacl.randomBytes,
             });
             const response = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers,
                 payload: { v: 1, machineId, envelope, executionAuthorization } });
@@ -896,7 +904,7 @@ describe('ordinary Account managed Action origination', () => {
             await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: selected.account.id,
                 machineId: selected.controller.machineId, sessionId: session.id, data: 'opaque-access-key' }));
             await db.machine.update({ where: { id: selected.controller.machineId }, data: { installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
             expect((await relay()).statusCode).toBe(403);
         } finally { await instance.close(); }
     });
@@ -1017,7 +1025,7 @@ describe('ordinary Account managed Action origination', () => {
             expect(current.statusCode, current.body).toBe(200);
             expect(current.json()).toMatchObject({ execution: { ok: true, result } });
             await db.machine.update({ where: { id: selected.controller.machineId }, data: { installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
             const records: Record<string, unknown>[] = [];
             const stream = (logger as unknown as { [symbols.streamSym]: DestinationStream })[symbols.streamSym];
             const capture = vi.spyOn(stream, 'write').mockImplementation(message => { records.push(JSON.parse(message)); return true; });
@@ -1322,7 +1330,7 @@ describe('ordinary Account managed Action origination', () => {
         const f = await createNativeSessionTeamCredentialFixture();
         const keys = tweetnacl.sign.keyPair();
         for (const machine of [f.controller, f.guest]) await db.machine.update({ where: { id: machine.id }, data: {
-            active: true, installationPublicKey: new Uint8Array(keys.publicKey),
+            active: true, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'native-direct', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/native', happyHomeDir: '/home/native/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -1372,7 +1380,7 @@ describe('ordinary Account managed Action origination', () => {
                 metadata: encodePlainMachineStoredContent({ host: 'native', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/native', happyHomeDir: '/home/native/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
                 operationProtocolCapabilities: capabilities, operationProtocolCapabilitiesRevision: 1 } });
         }
         await db.session.update({ where: { id: f.session.id }, data: { active: true } });
@@ -1635,7 +1643,7 @@ describe('ordinary Account managed Action origination', () => {
         const f = await createNativeSessionTeamCredentialFixture();
         const keys = tweetnacl.sign.keyPair();
         for (const machine of [f.controller, f.guest]) await db.machine.update({ where: { id: machine.id }, data: {
-            active: true, installationPublicKey: new Uint8Array(keys.publicKey),
+            active: true, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'native-release', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/native', happyHomeDir: '/home/native/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -1934,7 +1942,7 @@ describe('ordinary Account managed Action origination', () => {
                     metadata: encodePlainMachineStoredContent({ host: 'outside', platform: 'linux', happyCliVersion: 'test',
                         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
                     dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-                    installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(controller.keys.publicKey),
+                    installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(controller.keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controller.keys.publicKey),
                     active: true, pluginMaterializationRevision: BigInt(1),
                     operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
                 const installed = await db.pluginMachineMaterialization.findFirstOrThrow({ where: {
@@ -2042,7 +2050,7 @@ describe('ordinary Account managed Action origination', () => {
             if (minted.statusCode !== 200) return minted;
             return instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload: { ...body,
                 executionAuthorization: sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()),
-                    material, installationPublicKey: controller.keys.publicKey, randomBytes: length => new Uint8Array(length).fill(5) }) } });
+                    material, ...installationRecipientFixture(controller.keys), randomBytes: length => new Uint8Array(length).fill(5) }) } });
         };
         try {
             expect((await send('stop')).statusCode).toBe(409);
@@ -2157,7 +2165,7 @@ describe('ordinary Account managed Action origination', () => {
                     executionAuthorization: sealManagedControllerActionCodecV1({
                         authorization: ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()),
                         material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
-                        installationPublicKey: controller.keys.publicKey, randomBytes: length => new Uint8Array(length).fill(5) }) } });
+                        ...installationRecipientFixture(controller.keys), randomBytes: length => new Uint8Array(length).fill(5) }) } });
             expect(relayed.body).not.toContain('requester_account_material_unavailable');
             expect(forwarded, relayed.body).toHaveLength(1);
             expect(forwarded[0]?.receivingMachineAdmission ?? forwarded[0]?.machineAdmission).toMatchObject({
@@ -2570,7 +2578,7 @@ describe('ordinary Account managed Action origination', () => {
             metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }) : 'guest-ciphertext',
             dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') : null,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey),
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         const seal = (actionId: string, machineId: string, requestId: string, value: unknown) => mode === 'plain'
             ? { v: 1 as const, requestId, target: { kind: 'machine' as const, machineId }, input: value }
@@ -2925,7 +2933,7 @@ describe('ordinary Account managed Action origination', () => {
         const guestKeys = tweetnacl.sign.keyPair();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: selected.account.id,
             active: true, metadata: 'encrypted-guest-metadata', installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(guestKeys.publicKey), operationProtocolCapabilitiesRevision: 1,
+            installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: capabilities } });
         const instance = await app(async () => { throw new Error('Mint and Session rejoin do not deliver an Action'); });
         const agentStart = { directory: { kind: 'path' as const, path: '/repo' },
@@ -3166,7 +3174,7 @@ describe('ordinary Account managed Action origination', () => {
             active: true, metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey),
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.account.id, machineId: guest.id,
             principal: { kind: 'account', accountId: actor.account.id }, level: 'admin' }));
@@ -3247,7 +3255,7 @@ describe('ordinary Account managed Action origination', () => {
             metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey) } });
         let delivered: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse> | undefined;
         const instance = await app(async request => {
             delivered = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
@@ -3325,7 +3333,7 @@ describe('ordinary Account managed Action origination', () => {
             active: true, metadata: mode === 'e2ee' ? 'guest-ciphertext' : encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey),
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         const instance = await app(async () => { throw new Error('Authority minting cannot execute setup'); });
         try {
@@ -3662,8 +3670,9 @@ describe('ordinary Account managed Action origination', () => {
                 payload: { id: guestId, metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' }) : 'guest-ciphertext',
                     ...(guestContent ?? { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }),
-                    installationId: guestInstallationId, installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url'),
+                    ...installationRecipientAnswerFixture(guestKeys, guestInstallationId),
                     installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: guestId,
+                        installationXWingPublicKey: installationRecipientAnswerFixture(guestKeys).installationXWingPublicKey,
                         installationId: guestInstallationId, accountId: requester.account.id,
                         ...(guestContent ? { contentPublicKeyFingerprint: guestContent.contentPublicKeyFingerprint } : {}) }, privateKey: guestKeys.secretKey }), managedEnrollment: correlation } });
             expect(registered.statusCode, registered.body).toBe(200);
@@ -3679,14 +3688,13 @@ describe('ordinary Account managed Action origination', () => {
             if (phase === 'child' || phase === 'declined') {
                 const actionId = 'machines.setup.adminAccess.set';
                 const path = `/v1/actions/${actionId}`;
-                const makeChild = (recipient = { machineId: guestId, installationId: guestInstallationId,
-                    installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') }) => {
+                const makeChild = (recipient = { machineId: guestId, ...installationRecipientAnswerFixture(guestKeys, guestInstallationId) }) => {
                     const base = seal(actionId, recipient.machineId, { serverId: homeId, machineId: recipient.machineId,
                         expectedMetadataVersion: 0, expectedAdminAccess: policy, adminAccess: policy, comparison: 'field' });
                     const envelope = sealManagedCreationActionCodecV1({ authorization: root, actionId,
                         continuation: { managedId: row.id, creationRequestId: selected.requestId, expectedIntentRevision: 0 }, envelope: base,
                         recipient, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-                        randomBytes: tweetnacl.randomBytes });
+                        kem, randomBytes: tweetnacl.randomBytes });
                     return { v: 1, machineId: recipient.machineId, envelope,
                         managedContinuation: { managedId: row.id, creationRequestId: selected.requestId, expectedIntentRevision: 0 } };
                 };
@@ -3703,7 +3711,7 @@ describe('ordinary Account managed Action origination', () => {
                 if (phase === 'declined') expect(child.json()).toMatchObject({ execution: { ok: false, errorCode: 'approval_canceled' } });
                 if (delegatedMember) {
                     const wrongGuest = makeChild({ ...requester.controller,
-                        installationPublicKey: Buffer.from(requester.keys.publicKey).toString('base64url') });
+                        ...installationRecipientAnswerFixture(requester.keys, requester.controller.installationId) });
                     expect((await send(wrongGuest)).statusCode).toBe(403);
                     const unrelated = await fixture(true);
                     const unrelatedChild = await instance.inject({ method: 'POST', url: path, payload: body,
@@ -3828,7 +3836,7 @@ describe('ordinary Account managed Action origination', () => {
             metadata: mode === 'e2ee' ? 'guest-ciphertext' : encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' }),
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey),
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         const deliveries: unknown[] = [];
         const instance = await app(async request => {
@@ -3902,7 +3910,7 @@ describe('ordinary Account managed Action origination', () => {
                 const baseEnvelope = seal(actionId, value.machineId, value, root.binding.requestId);
                 const envelope = recipient && value.machineId === recipient.machineId
                     ? sealManagedCreationActionCodecV1({ authorization: root, actionId, continuation, envelope: baseEnvelope,
-                        recipient, randomBytes: tweetnacl.randomBytes,
+                        recipient, kem, randomBytes: tweetnacl.randomBytes,
                         invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' } }) : baseEnvelope;
                 childEnvelope = envelope;
                 const body = { v: 1, machineId: value.machineId, envelope, managedContinuation: continuation };
@@ -4097,8 +4105,8 @@ describe('ordinary Account managed Action origination', () => {
                 const retained = ManagedControllerContextOutputV1Schema.parse(context.json());
                 expect(retained.requestId).toBe(selected.requestId);
                 recipient = retained.enrollmentInstallation;
-                expect(recipient).toEqual({ machineId: guest.id, installationId: guest.installationId,
-                    installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') });
+                expect(recipient).toEqual({ machineId: guest.id,
+                    ...installationRecipientAnswerFixture({ publicKey: guestKeys.publicKey }, guest.installationId!) });
                 const completed = await mint();
                 expect(completed.statusCode, completed.body).toBe(200);
                 const completedChild = ExternalActionExecutionAuthorizationV1Schema.parse(completed.json());
@@ -4108,7 +4116,7 @@ describe('ordinary Account managed Action origination', () => {
                 if (!childEnvelope) throw new Error('Missing admitted isolation child');
                 const opened = openManagedCreationActionCodecV1({ authorization: completedChild, envelope: childEnvelope,
                     machineId: guest.id, installationId: guest.installationId!, serverIdentityId: homeId,
-                    installationPrivateKey: guestKeys.secretKey, includeInvocation: true });
+                    installationXWing: installationXWingFixture(guestKeys.secretKey), includeInvocation: true });
                 expect(opened?.invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
                 expect((await mint({ ...input, machineId: selected.controller.machineId })).statusCode).not.toBe(200);
                 if (mode === 'plain') expect((await mint({ ...input, enabled: false })).statusCode).not.toBe(200);
@@ -4189,7 +4197,7 @@ describe('ordinary Account managed Action origination', () => {
             metadata: retainedRequester ? 'retained-guest-ciphertext' : encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: retainedRequester ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey) } });
         if (retainedRequester) expect(await resolveMachineAccess({ actorAccountId: requester.account.id, machineId: guest.id }))
             .toMatchObject({ owned: true, role: 'manage', encryptionMode: 'e2ee', accessState: 'ready' });
         let deliveredChild: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse> | undefined;
@@ -4249,8 +4257,8 @@ describe('ordinary Account managed Action origination', () => {
                         method: 'POST', path, body, privateKey: selected.keys.secretKey }) } });
                 expect(context.statusCode, context.body).toBe(200);
                 recipient = ManagedControllerContextOutputV1Schema.parse(context.json()).enrollmentInstallation;
-                expect(recipient).toEqual({ machineId: guest.id, installationId: guest.installationId,
-                    installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') });
+                expect(recipient).toEqual({ machineId: guest.id,
+                    ...installationRecipientAnswerFixture({ publicKey: guestKeys.publicKey }, guest.installationId!) });
             }
             const privateText = 'Only the exact guest opens this original continuation';
             const spawnInput = { executionTarget: { serverId: homeId, machineId: guest.id },
@@ -4266,7 +4274,7 @@ describe('ordinary Account managed Action origination', () => {
                 sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(spawnInput) };
             const envelope = recipient ? sealManagedCreationActionCodecV1({ authorization: root, actionId: 'session.spawn_new',
                 continuation: { managedId: row.id, creationRequestId: selected.requestId, expectedIntentRevision: 0 },
-                envelope: baseEnvelope, recipient, material: childMaterial, randomBytes: tweetnacl.randomBytes,
+                envelope: baseEnvelope, recipient, kem, material: childMaterial, randomBytes: tweetnacl.randomBytes,
                 invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' } }) : baseEnvelope;
             const path = bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new');
             const body = { v: 1, machineId: guest.id, envelope,
@@ -4386,7 +4394,7 @@ describe('ordinary Account managed Action origination', () => {
                 expect(childAuthorization.binding.requestEnvelopeDigest).toBe(computeExternalActionRequestEnvelopeDigestV1(envelope));
                 const open = (candidate = childEnvelope) => openManagedCreationActionCodecV1({
                     authorization: childAuthorization, envelope: candidate, machineId: guest.id,
-                    installationId: guest.installationId!, serverIdentityId: homeId, installationPrivateKey: guestKeys.secretKey });
+                    installationId: guest.installationId!, serverIdentityId: homeId, installationXWing: installationXWingFixture(guestKeys.secretKey) });
                 expect(open()).toEqual(childMaterial);
                 expect(childMaterial.machineKey).not.toEqual(rootMaterial.machineKey);
                 expect(open({ ...childEnvelope, payload: { t: 'encrypted', c: `${childEnvelope.payload.c}changed` } })).toBeNull();

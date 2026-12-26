@@ -1,4 +1,6 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import nacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -117,7 +119,7 @@ describe('composed UI Action front-door adapters', () => {
             if (disposition === 'blocked') return { status: 409, body: {
                 error: 'invalid_request', code: 'target_unavailable', requestId: request.envelope.requestId, failureCause,
             } };
-            return { body: { v: 1, token: 'send-wake-proof', binding: {
+            return { body: { v: 1, token: 'send-wake-proof', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), row.installationId!), binding: {
                 serverIdentityId, accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
                 actionId: 'session.spawn_new', requestId: request.envelope.requestId,
                 target: request.envelope.target, machineId: row.id, installationId: row.installationId,

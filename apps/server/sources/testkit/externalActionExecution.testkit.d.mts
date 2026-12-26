@@ -10,6 +10,8 @@ export interface ExternalActionHomeForTestsOptions {
     readonly machineId: string;
     readonly installationId: string;
     readonly installationPublicKey: Uint8Array;
+    /** The computer's signature of its X-Wing key, needed where the caller knows this computer's own key. */
+    readonly installationXWingKeySignature?: string;
     readonly authentication?: 'present_user';
     /** The canonical mode persisted on the primary Account row. */
     readonly accountEncryptionMode?: 'plain' | 'e2ee';

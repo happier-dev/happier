@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -8,7 +9,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { API_TOKEN_FULL_GRANT_V1, AutomationStoredWorkflowDefinitionRecipeV2Schema, WorkflowDefinitionV1Schema, createActionExecutor, signAccountContentKeyBindingV1, type ApiTokenGrantV1 } from '@happier-dev/protocol';
 import { connect as connectSdk } from '@happier-dev/sdk';
@@ -124,6 +125,9 @@ import { projectInstalledAccountEncryption } from './installedAccountEncryption'
 import { createSignedRootActionApprovalAcknowledgement } from './signedRootActionApproval';
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationIdentity, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const MESSAGE_CANARY = 'canary-session-message-7c2e';
 const TITLE_CANARY = 'canary-session-title-91fa';
@@ -283,7 +287,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     const installationRecord = { version: 1 as const, installationId, createdAt: 1,
       publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') };
     await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
-      installationPublicKey: Buffer.from(installation.publicKey), metadata: 'opaque', active: true,
+      installationPublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(installation.publicKey)), metadata: 'opaque', active: true,
       operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
         sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } } } });
@@ -654,6 +658,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         const signInId = (await auth.verifyToken(installed.token))!.signIn!.id;
         await db.machine.update({ where: { id: machineId }, data: { signInId,
           contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId: account.id, machineId, installationId, installation, signInId,
+            installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey),
             currentRecipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(account.encryption.contentRoot)) }) } });
       },
       mountSessionRunner: async options => {

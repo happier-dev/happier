@@ -1,9 +1,11 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readHomeRequestArtifactReference } from '../homeRequestBody.testkit';
 import { delimiter, join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorContext, DeploymentTemplateInstantiateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema,
     DeploymentActionInputSchemasV1, DeploymentDomainHeaderV1Schema, DeploymentDomainMachineTopologyV1Schema,
     DeploymentChildRpcV1Schema, ProjectDeploymentDefaultsOutputV1Schema, HomeConnectionDescriptorV1Schema,
@@ -52,6 +54,10 @@ import { createOwnServerDeploymentRuntimeForHost } from '../targets/ownServer/ow
 import { createOwnServerDockerBoundary } from '../targets/ownServer/ownServerDeployment.testkit';
 import { readEnvironmentSecretLaunchAdmissionForHost } from '../secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
@@ -109,6 +115,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
         };
         const machine = { id: machineId, kind: 'persistent', active: true, installationId: identity.installationId,
             revokedAt: null, replacedByMachineId: null,
+            ...installationKeysAnswerFixture(identity, identity.installationId),
             installationPublicKey: Buffer.from(identity.publicKey, 'base64url').toString('base64'),
             dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
@@ -302,7 +309,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
             const target = { kind: 'machine' as const, machineId };
             const envelope = { v: 1 as const, requestId: 'template-domain-root', target, input };
             const deploymentPreparationAdmission = projectDeploymentPreparationAdmissionV1(actionId, input);
-            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-template-root', binding: {
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-template-root', installationRecipient: installationRecipientAnswerFixture(identity, identity.installationId), binding: {
                 accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
                 serverIdentityId: serverId, machineId, installationId: identity.installationId, admittedMachineRole: 'manage', target,
                 actionId, requestId: envelope.requestId,
@@ -319,7 +326,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
             };
             requester = await prepareRequesterAccountActionContext({ authorization: sealExternalActionRequesterAccountContextV1({ authorization,
                 purpose: { kind: 'external_action' }, credentials: { token: credentials.token },
-                installationPublicKey: Buffer.from(identity.publicKey, 'base64url'), randomBytes: size => new Uint8Array(size).fill(31) }),
+                ...await readOwnInstallationRecipient(identity), randomBytes: size => new Uint8Array(size).fill(31) }),
                 purpose: { kind: 'external_action' }, machineId, installationId: identity.installationId,
                 installationPrivateKey: Buffer.from(identity.privateKey, 'base64url'), serverId, serverIdentityId: serverId,
                 serverHttpBaseUrl: origin, ownCredentials: credentials, isCurrent: async () => true, createExecutor: admitted => {

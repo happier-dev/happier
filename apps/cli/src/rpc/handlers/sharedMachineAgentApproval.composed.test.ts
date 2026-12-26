@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -26,6 +27,8 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const homeIdentityId = 'srv_shared_machine_home';
 const serverHttpBaseUrl = 'https://shared-machine-approval.test';
@@ -104,7 +107,7 @@ async function runBobsAgentAction(options: Readonly<{
     const callerInputAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
         purpose: { kind: 'machine_rpc', method: RPC_METHODS.MACHINES_PROCESSES_CHECK, params },
         credentials: await encodeRequesterCredentials(bob), accountProofKeys: resolveAccountProofKeys(bob),
-        installationPublicKey: receiver.publicKey, randomBytes: nacl.randomBytes, ...(invocation ? { invocation } : {}) });
+        ...installationRecipientFixture(receiver), randomBytes: nacl.randomBytes, ...(invocation ? { invocation } : {}) });
 
     const asks: ApprovalRequest[] = [];
     let runs = 0;

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
@@ -195,13 +196,13 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
       if (!envelope.requestId) throw new Error('Missing root request identity');
       rootRequestIds.set(actionId, envelope.requestId);
-      return { status: 200, data: { v: 1, token: 'alert-home-proof', binding: {
+      return { status: 200, data: JSON.parse(JSON.stringify({ v: 1, token: 'alert-home-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'alert-installation'), binding: {
         serverIdentityId: 'srv_alert', accountId: 'alert-account', custodianAccountId: 'alert-account',
         authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', machineId,
         installationId: 'alert-installation', actionId, requestId: envelope.requestId, target: envelope.target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource,
-      } } };
+      } })) };
     }
     expect([`Bearer ${credentials.token}`, `Bearer ${decidingCredentials.token}`]).toContain(config?.headers?.Authorization);
     expect(url).toBe(`${serverUrl}/v2/account/settings`);

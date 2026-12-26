@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -14,7 +15,7 @@ import axios, { AxiosHeaders } from 'axios';
 import tweetnacl from 'tweetnacl';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { beforeEach, afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import type { RegistryHttpV1, RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -42,6 +43,10 @@ import { auth } from '../../../server/sources/app/auth/auth';
 import { enableAuthentication } from '../../../server/sources/app/api/utils/enableAuthentication';
 import { registerExternalActionRoutes } from '../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import { initializeServerIdentityCache } from '../../../server/sources/app/serverIdentity/serverIdentity';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Native network boundaries; preserve the production npm client and profile service.
 vi.mock('node:fs/promises', async importOriginal => {
@@ -129,7 +134,7 @@ it.each(['happier-npm', 'happier-catalog'] as const)('admits private %s template
   const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
   const keys = tweetnacl.sign.keyPair();
   const machine = await db.machine.create({ data: { id: `template-${custodian.id}`, accountId: custodian.id,
-    installationId: 'installation', installationPublicKey: keys.publicKey, active: true,
+    installationId: 'installation', installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), active: true,
     metadata: encodePlainMachineStoredContent({ host: 'template-host', platform: 'linux', happyCliVersion: 'test', homeDir: home, happyHomeDir: home }),
     daemonState: encodePlainMachineStoredContent({ status: 'running' }),
     dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });

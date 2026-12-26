@@ -1,7 +1,8 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, FeaturesResponseSchema, HomeConnectionDescriptorV1Schema, ScmDiffSummaryGenerateOutputSchema, createActionExecutor } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -21,6 +22,10 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createTestRpcManager } from '@/scm/rpc/__tests__/testRpcHarness';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -121,7 +126,7 @@ describe('original terminal saved-result custody', () => {
             const envelope = ExternalActionRequestEnvelopeSchema.parse(raw.envelope);
             const actionId = path.split('/').at(-2)!;
             return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
-              v: 1, token: 'fixture-proof', binding: { serverIdentityId: 'srv_custody', accountId: 'owner', custodianAccountId: 'owner',
+              v: 1, token: 'fixture-proof', installationRecipient: installationRecipientAnswerFixture(installation, 'installation'), binding: { serverIdentityId: 'srv_custody', accountId: 'owner', custodianAccountId: 'owner',
                 authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', machineId: 'machine',
                 installationId: 'installation', actionId, requestId: envelope.requestId, target: envelope.target,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },

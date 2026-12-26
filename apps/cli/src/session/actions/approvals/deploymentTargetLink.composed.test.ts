@@ -1,5 +1,6 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import fastify from 'fastify';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ApprovalRequestV2Schema, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent,
@@ -29,6 +30,10 @@ import { createMachineApprovalReplayPreparer, registerAccountHomeHttp, registerP
 import { PLUGIN_MANIFEST as cloudflareManifest } from '../../../../../../packages/plugins/deploy-cloudflare/src/manifest';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -175,7 +180,7 @@ it.each(['ready', 'cloudflare-existing-content', 'partial-inventory', 'invalid-i
         let admittedLink: ExternalActionExecutionAuthorizationV1 | undefined;
         app.post('/v1/actions/deployments.targets.link/execution-authorization', async request => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
-            admittedLink = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+            admittedLink = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture(installationKeys, machine.installationId), binding: {
                 accountId, authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
                 serverIdentityId: homeId, custodianAccountId: accountId, machineId, installationId: machine.installationId,
                 actionId: 'deployments.targets.link', requestId: envelope.requestId, target: envelope.target,

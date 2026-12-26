@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { installationRecipientFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
 import nacl from 'tweetnacl';
@@ -111,6 +112,9 @@ import { createPluginRuntimeOccurrenceId } from '../../../../../../cli/src/plugi
 import type { LoadedPlugin } from '../../../../../../cli/src/plugins/discovery/load/installed';
 import { PLUGIN_MANIFEST as githubManifest } from '../../../../../../../packages/plugins/scm-github/src/manifest';
 import { PLUGIN_MANIFEST as machineServicesManifest } from '../../../../../../../packages/plugins/machine-services/src/manifest';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('public roots through real reviewed-child packet producers', () => {
     let harness: LightSqliteHarness;
@@ -2157,7 +2161,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                 inputDigest: computeActionInputApprovalDigestV1(child.action, params) };
             const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
                 credentials: encodeStoredCredentials({ token: f.presentUserToken, encryption: null }),
-                installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes,
+                ...installationRecipientFixture(keys), randomBytes: nacl.randomBytes,
                 purpose: { kind: 'machine_rpc', method: child.action, params, reviewedChild,
                     recipient: { machineId: receiver.id, installationId: receiver.installationId! } } });
             const signed = { effectActionId: child.action, target: root.binding.target,

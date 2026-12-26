@@ -1,7 +1,8 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { logger } from '@/ui/logger';
 import { encodeStoredCredentials } from '@/persistence';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import axios from '@/api/client/credentialAxios';
 import { ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -83,6 +84,10 @@ import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1 } from '@happier-dev/protocol
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const trustBoundary = vi.hoisted(() => ({ stopScan: false }));
 vi.mock('node:child_process', async original => {
@@ -494,7 +499,7 @@ describe('Session-target authority for managed provider channel roles', () => {
             const requester = detaches ? await prepareRequesterAccountActionContext({ ...base,
                 authorization: sealExternalActionRequesterAccountContextV1({ authorization: source,
                     credentials: encodeStoredCredentials(credentials), purpose: { kind: 'external_action' }, invocation: parentInvocation,
-                    installationPublicKey: installationKeys.publicKey, randomBytes: nacl.randomBytes }),
+                    ...installationRecipientFixture(installationKeys), randomBytes: nacl.randomBytes }),
                 purpose: { kind: 'external_action' }, ownCredentials: credentials, ...machine.controller!,
                 installationPrivateKey: installationKeys.secretKey, isRetainedCustodyCurrent: async () => true,
                 createExecutor: () => createActionExecutor({}),

@@ -1,7 +1,8 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import axios from 'axios';
 import type { Socket } from 'socket.io';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -27,6 +28,10 @@ import { inTx } from '../../../../server/sources/storage/inTx';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
 import { preparePlainAccountApiTokenLabel } from '../../../../server/sources/testkit/privateLabelFixture';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The private OS listener is the boundary; the installed ingress and executor factory stay real.
@@ -81,7 +86,7 @@ async function fixture(encrypted: Readonly<{ owner?: true; guest?: true }> = {})
     metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
     dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), operationProtocolCapabilitiesRevision: 1,
-    installationId: h.f.installation.installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'),
+    installationId: h.f.installation.installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(h.f.installation.publicKey, 'base64url')),
     operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
   for (const [accountId, level] of [['requester', 'admin'], ['can-use', 'view']] as const) {
     expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: 'machine-owner', machineId: 'machine',

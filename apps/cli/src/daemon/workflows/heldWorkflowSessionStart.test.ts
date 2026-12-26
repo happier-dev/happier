@@ -3,7 +3,7 @@ import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
-import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveWorkflowQuestionDataKeyV1, deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -90,6 +90,10 @@ import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator }
 import { enqueueWorkflowSessionInput } from './stepExecution';
 import type { WorkflowJsonValue } from './input';
 import { deriveWorkflowSessionCreationTag, runObservedWorkflowSessionStartup } from './workflowSessionStartup';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 type LaunchOptions = Parameters<typeof commitDaemonLaunchSession>[0]['options'];
 /** The fields of a Session birth that the stand-in Home keeps. */
@@ -156,7 +160,7 @@ async function createFixture(homeNames: keyof typeof secrets,
         installationId: installed.installationId, requestId: body.envelope.requestId, target: { kind: 'machine', machineId },
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
         restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
-      }, sessionSpawnInstallation: { installationId: installed.installationId, installationPublicKey: installed.installationEd25519Pk,
+      }, installationRecipient: { installationId: installed.installationId, installationPublicKey: installed.installationEd25519Pk,
         installationXWingPublicKey: home.installationXWingPk, accessClass: 'full' } }) };
     }
     if (path === '/v1/sessions') {

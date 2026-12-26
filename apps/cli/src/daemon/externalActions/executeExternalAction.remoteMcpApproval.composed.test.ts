@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fastify from 'fastify';
@@ -6,7 +7,7 @@ import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -39,6 +40,9 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalExecutionAuthorization';
 import { executeExternalAction } from './executeExternalAction';
 import { projectInstalledAccountEncryption } from './installedAccountEncryption';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationIdentity, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const CANARY = 'canary-held-document-4d1b';
 
@@ -67,7 +71,7 @@ it.each(['approved', 'consent withdrawn'] as const)('holds an assistant write as
     const installationId = randomUUID();
     const installation = tweetnacl.sign.keyPair();
     await db.machine.create({ data: { id: machineId, accountId, installationId,
-      installationPublicKey: Buffer.from(installation.publicKey), metadata: 'opaque', active: true,
+      installationPublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(installation.publicKey)), metadata: 'opaque', active: true,
       operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId,

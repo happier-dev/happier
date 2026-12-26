@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fastify from 'fastify';
@@ -5,7 +6,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ExternalActionDaemonDispatchRequestSchema, openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -62,6 +63,10 @@ import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
 import { executeExternalAction } from './executeExternalAction';
 import { projectInstalledAccountEncryption } from './installedAccountEncryption';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Captured PARITY-DESIGN shape: action.invoke -> work/read({artifactId}) -> artifact.get.
 // Only the installed plugin and Artifact HTTP transport are fixtures. OAuth,
@@ -89,7 +94,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     const installationId = randomUUID();
     const installation = tweetnacl.sign.keyPair();
     await db.machine.create({ data: { id: machineId, accountId, installationId,
-      installationPublicKey: Buffer.from(installation.publicKey),
+      installationPublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(installation.publicKey)),
       metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'mcp-fixture', platform: 'linux', happyCliVersion: 'test' }) : 'opaque',
       ...(mode === 'plain' ? { dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } : {}), active: true,
       operationProtocolCapabilitiesRevision: 1,

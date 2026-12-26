@@ -1,4 +1,3 @@
-import { decodeBase64 } from '../../crypto/base64.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { parseActionExecuteFailure, readActionFailureCauseV1, type ActionExecuteFailure, type ActionExecuteResult } from '../actionExecutionResult.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from '../actionSpecs.js';
@@ -10,6 +9,7 @@ import {
 import { isExternalActionAuthorizationBoundToEnvelope } from '../externalActionExecutionAuthorization.js';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '../externalActionEncryption.js';
 import { projectExternalActionRequesterInvocationV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1 } from '../../sessions/creation/sessionRequesterBootstrapV1.js';
+import { readAuthorizationRecipientV1 } from '../../sessions/creation/sessionCreationAuthorizationV1.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from './actionIdsV1.js';
 import { ActionOperationAddressV1Schema } from './addressV1.js';
@@ -97,15 +97,16 @@ export async function executeRequesterActionOperationV1(params: RequesterOperati
     const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(minted.value);
     if (!authorization.success) return unavailable;
     const root = authorization.data.binding;
-    const key = authorization.data.requesterOperationReadInstallationPublicKey;
-    if (!root.requesterOperationRead || !key || root.accountId !== params.accountId || root.serverIdentityId !== params.serverIdentityId
+    const { installationRecipient: _recipient, ...signed } = authorization.data;
+    if (!root.requesterOperationRead || root.accountId !== params.accountId || root.serverIdentityId !== params.serverIdentityId
       || root.accountEncryptionMode !== params.accountEncryptionMode
       || !('authentication' in root) || root.authentication.kind !== authentication.kind
       || root.authentication.tokenEpoch !== authentication.tokenEpoch
       || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId, machineId: target.machineId, envelope })) return unavailable;
-    // The installation public key is needed only by the caller. The receiver
-    // opens this message with its private key and verifies the signed binding.
-    const { requesterOperationReadInstallationPublicKey: _key, ...signed } = authorization.data;
+    // The caller needs the installation's public keys; the receiver opens this
+    // message with its own and verifies the signed binding.
+    const recipient = await readAuthorizationRecipientV1(authorization.data);
+    if (!recipient) return unavailable;
     let executionAuthorization: typeof signed;
     try {
       const executorKeyPin = root.accountEncryptionMode === 'e2ee' ? await params.readExecutorKeyPin?.(target.machineId) : undefined;
@@ -115,7 +116,7 @@ export async function executeRequesterActionOperationV1(params: RequesterOperati
           account: { accountId: params.accountId, serverId: params.serverIdentityId } })
         : null;
       executionAuthorization = sealManagedControllerActionCodecV1({ authorization: signed, material,
-        installationPublicKey: decodeBase64(key, 'base64url'), randomBytes: params.randomBytes,
+        ...recipient, randomBytes: params.randomBytes,
         ...(invocation?.presentUserConfirmation ? { invocation } : {}),
         ...(executorKeyPin !== undefined ? { executorKeyPin } : {}) });
     } catch (error) {

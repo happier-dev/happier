@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -168,7 +169,7 @@ it.each(['signed-reader', 'startup', 'foreign-startup'] as const)('recovers exac
     machineId: 'machine', installationId: h.f.installation.installationId, target,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
   const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: encodeStoredCredentials(credentials),
-    purpose: { kind: 'external_action' }, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'),
+    purpose: { kind: 'external_action' }, ...await readOwnInstallationRecipient(h.f.installation),
     randomBytes: length => new Uint8Array(length).fill(23), invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } });
   const nativeReads: Array<{ code?: string; status?: string; matchedInput?: boolean }> = [];
   const invoke = h.machine.invokeLocalMachineAction.bind(h.machine);

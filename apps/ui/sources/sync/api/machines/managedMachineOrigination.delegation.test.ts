@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindManagedPresetAcquireOriginV1 } from '@happier-dev/cli-common/machines/managed';
 import nacl from 'tweetnacl';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -82,14 +83,14 @@ describe('delegated managed guest command origination', () => {
                 const managedAdmission = { actionId, input: { homeId, managedId: machine.id } };
                 expect(envelope.managedAdmission).toEqual(managedAdmission);
                 if (path === `${route}/execution-authorization`) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
-                    v: 1, token: 'home-signed-exec-authorization', binding: { ...binding, ...controller, custodianAccountId,
+                    v: 1, token: 'home-signed-exec-authorization', installationRecipient: installationRecipientAnswerFixture(keys, controller.installationId), binding: { ...binding, ...controller, custodianAccountId,
                         // Home signs the sleeping-computer demand the caller declared beside its sealed input.
                         ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
                         accountEncryptionMode: 'e2ee', managedAdmission, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 }));
                 if (!executionAuthorization) throw new Error('Expected signed installation carrier');
                 const material = openManagedControllerActionCodecV1({ authorization: executionAuthorization, serverIdentityId: homeId,
-                    ...controller, installationPrivateKey: keys.secretKey });
+                    ...controller, installationXWing: installationXWingFixture(keys.secretKey) });
                 if (!material) throw new Error('Expected exact installation to open the invocation codec');
                 delivered = openExternalActionRequestV2({ envelope, binding, material,
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
@@ -160,12 +161,12 @@ describe('a Start by somebody who may only use the computer', () => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
             if (envelope.v !== 2) throw new Error('Expected a sealed request');
             if (path === `${route}/execution-authorization`) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
-                v: 1, token: 'home-signed-start', binding: { ...binding, ...controller, custodianAccountId, restrictedTarget: true,
+                v: 1, token: 'home-signed-start', installationRecipient: installationRecipientAnswerFixture(keys, controller.installationId), binding: { ...binding, ...controller, custodianAccountId, restrictedTarget: true,
                     ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
                     accountEncryptionMode: 'e2ee', managedAdmission: envelope.managedAdmission,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } }));
             const opened = openManagedControllerActionCodecV1({ authorization: executionAuthorization!, serverIdentityId: homeId,
-                ...controller, installationPrivateKey: keys.secretKey, includeInvocation: true });
+                ...controller, installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true });
             if (!opened) throw new Error('Expected the managing computer to open the request');
             expect(Object.keys(opened).sort()).toEqual(['invocation', 'material']);
             delivered = openExternalActionRequestV2({ envelope, binding, material: opened.material,
@@ -326,7 +327,7 @@ describe('delegated managed preset origination', () => {
                 }
                 if (path === `${route}/execution-authorization`) {
                     const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-team-preset-authorization',
+                    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-team-preset-authorization', installationRecipient: installationRecipientAnswerFixture(keys, controller.installationId),
                         binding: { ...binding, ...controller, custodianAccountId, accountEncryptionMode: 'e2ee',
                             managedAcquireDelegation: true, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } }));
                 }
@@ -337,7 +338,7 @@ describe('delegated managed preset origination', () => {
                         const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                         if (envelope.v !== 2 || !executionAuthorization) throw new Error('Expected a signed encrypted controller request');
                         const material = openManagedControllerActionCodecV1({ authorization: executionAuthorization, serverIdentityId: homeId,
-                            ...controller, installationPrivateKey: keys.secretKey });
+                            ...controller, installationXWing: installationXWingFixture(keys.secretKey) });
                         if (!material) throw new Error('Expected the exact installation to open the invocation codec');
                         expect(material.machineKey).not.toEqual(encryption.getContentPrivateKey());
                         envelopes.push(envelope);
@@ -463,7 +464,7 @@ describe('delegated managed preset origination', () => {
                 authorizations += 1;
                 const request = body as Readonly<{ envelope: unknown }>;
                 const envelope = ExternalActionRequestEnvelopeSchema.parse(request.envelope);
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', installationRecipient: installationRecipientAnswerFixture({ publicKey: new Uint8Array(32).fill(3) }, controller.installationId), binding: {
                     serverIdentityId: homeId, accountId, authentication: { kind: 'account', tokenEpoch: 0 },
                     actionId: 'machines.managed.delete', requestId, target: { kind: 'machine', machineId: controller.machineId },
                     machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',

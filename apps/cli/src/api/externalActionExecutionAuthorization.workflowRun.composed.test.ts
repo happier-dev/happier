@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -62,6 +63,10 @@ import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedSer
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { sealHistoricalPresetFixture } from '../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit';
 import { fixture as nativeFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const runId = '82111111-1111-4111-8111-111111111111';
 const target = { kind: 'machine' as const, machineId: 'guest', project: { machineId: 'guest', directory: '/guest/repo' } };
@@ -364,8 +369,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
           return { status: 403, data: { error: 'permission_denied' } };
         }
         return { status: 200, data: { requestId: runId,
-          enrollmentInstallation: { machineId: 'guest', installationId: 'guest-installation',
-            installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } } };
+          enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(keys, 'guest-installation') } } };
       }
       if (url === 'https://home.example/v1/actions/workflow.run.start' && managedReceiver) {
         if (transport === 'managed-relay-disconnected') {
@@ -411,7 +415,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
         ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target, input: start })
         : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding, input: start, material: machineMaterial, randomBytes });
-      const rootAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-workflow-admission', binding: {
+      const rootAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-workflow-admission', installationRecipient: installationRecipientAnswerFixture(keys, 'guest-installation'), binding: {
         ...binding, machineId: 'guest', custodianAccountId: signedSaved ? 'machine-owner' : 'account', installationId: 'guest-installation',
         ...(signedSaved ? { workflowRequesterConfirmation: { runId,
           inputDigest: computeActionInputApprovalDigestV1(binding.actionId, start),
@@ -435,7 +439,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
       const authorization = sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
         purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
         invocation,
-        installationPublicKey: keys.publicKey, randomBytes });
+        ...installationRecipientFixture(keys), randomBytes });
       const receive = async (envelope: ExternalActionRequestEnvelope, authorization: ExternalActionExecutionAuthorizationV1,
         machine: 'guest' | 'controller' = 'guest') => {
       const currentExecutor = machine === 'guest' ? executor : controllerExecutor;
@@ -480,14 +484,14 @@ describe('guest Workflow Run through public external Action ingress', () => {
             input: parentStart, workflowPreparation })
           : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: parentBinding, input: parentStart, workflowPreparation, material: machineMaterial, randomBytes });
-        const parentRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-controller-root', binding: {
+        const parentRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-controller-root', installationRecipient: installationRecipientAnswerFixture(keys, managedCreation.controller.installationId), binding: {
           ...rootAuthorization.binding, machineId: 'controller', installationId: managedCreation.controller.installationId, target: controllerTarget,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(parentEnvelope),
         } });
         const parent = sealExternalActionRequesterAccountContextV1({ authorization: parentRoot,
           purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
           invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user', callerPermissionMode: 'default' },
-          installationPublicKey: controllerKeys.publicKey, randomBytes });
+          ...installationRecipientFixture(controllerKeys), randomBytes });
         managedReceiver = async body => {
           guestRequests += 1;
           const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -498,7 +502,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
               controller: managedCreation.controller, acquireRequestEnvelopeDigest: parent.binding.requestEnvelopeDigest },
           } });
           const opened = openManagedCreationActionCodecV1({ authorization: child, envelope: carrier.envelope, includeInvocation: true,
-            machineId: 'guest', installationId: 'guest-installation', serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey });
+            machineId: 'guest', installationId: 'guest-installation', serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey) });
           boundaryTrace.push(JSON.stringify({ decodedParent: opened?.reviewedParent?.actionId,
             decodedParentRunId: opened?.reviewedParent?.input && typeof opened.reviewedParent.input === 'object'
               ? Reflect.get(opened.reviewedParent.input, 'runId') : undefined,

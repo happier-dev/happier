@@ -122,7 +122,7 @@ it.each([
             workflowRequesterConfirmation: { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
                 requesterDisclosure: { custodianAccountId: server.accountId, effectiveAccessClass: 'full' } } },
         { headers: { Authorization: `Bearer ${account.token}` } });
-        const { sessionSpawnInstallation: _installation, ...authorization } = ExternalActionExecutionAuthorizationV1Schema.parse(minted.data);
+        const { installationRecipient: _installation, ...authorization } = ExternalActionExecutionAuthorizationV1Schema.parse(minted.data);
         startStorage = makeStorage(({ method, path, body }) => {
             const signed = resolveExternalActionServerRequestHeaders({ context: { surface: 'cli', authority: 'present_user',
                 externalActionExecutionAuthorization: authorization, externalActionTarget: target }, effectActionId: actionId,

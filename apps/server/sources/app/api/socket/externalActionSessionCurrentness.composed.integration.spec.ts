@@ -1,8 +1,9 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { randomUUID } from 'node:crypto';
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { symbols, type DestinationStream } from 'pino';
 import { logger } from '@/utils/logging/log';
 import nacl from 'tweetnacl';
@@ -70,6 +71,10 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import * as installationStore from '../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('original external Session Action currentness composition', () => {
     let harness: LightSqliteHarness;
@@ -109,7 +114,7 @@ describe('original external Session Action currentness composition', () => {
         const installationId = randomUUID();
         const machineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
-            installationPublicKey: installation.publicKey,
+            installationPublicKey: installation.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey),
             metadata: accountMode === 'plain' ? encodePlainMachineStoredContent({ host: 'qa8', platform: 'linux', happyCliVersion: 'test' }) : 'opaque',
             ...(accountMode === 'plain' ? { dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } : {}), active: true,
             lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,

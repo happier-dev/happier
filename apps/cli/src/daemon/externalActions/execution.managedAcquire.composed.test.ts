@@ -1,9 +1,11 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -42,6 +44,8 @@ import { ACTION_OPERATION_RPC_METHODS_V2, ACTION_OPERATION_REVISION_EPHEMERAL_EV
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The private listener is an OS boundary; the installed ingress/factory and
@@ -225,14 +229,14 @@ it.each([false, true])('continues normal UI Create confirmation without a review
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
   const target = { kind: 'machine' as const, machineId: 'machine' };
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'confirmed-acquire', target, input: acquisition });
-  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'native-acquire-root', binding: {
+  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'native-acquire-root', installationRecipient: installationRecipientAnswerFixture(guestKeys, h.f.installation.installationId), binding: {
     serverIdentityId: homeId, accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
     accountEncryptionMode: 'plain', actionId: 'machines.managed.acquire', requestId: envelope.requestId,
     machineId: 'machine', installationId: h.f.installation.installationId, target,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
   } });
   const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: encodeStoredCredentials(credentials),
-    purpose: { kind: 'external_action' }, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
+    purpose: { kind: 'external_action' }, ...await readOwnInstallationRecipient(h.f.installation), randomBytes: nacl.randomBytes,
     invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, presentUserConfirmation: {
       actionId: 'machines.managed.acquire', requestId: envelope.requestId, accountId: 'requester', serverId: homeId, target,
       inputDigest: computeActionInputApprovalDigestV1('machines.managed.acquire', acquisition),
@@ -269,8 +273,7 @@ it.each([false, true])('continues normal UI Create confirmation without a review
     if (path === '/v1/machines/managed/controller/admit') return { status: 200, data: { machine: enrolled, ...custody, replayed: true } };
     if (path === '/v1/machines/managed/controller/current') return { status: 200, data: { machine: enrolled } };
     if (path === '/v1/machines/managed/controller/context') return { status: 200, data: { ...(withSetup ? { machine: enrolled } : {}), ...custody, requestId: envelope.requestId,
-      enrollmentInstallation: { machineId: 'guest', installationId: 'guest-installation',
-        installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') } } };
+      enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(guestKeys, 'guest-installation') } } };
     if (path === '/v1/machines/setup/resolve') {
       const creation = { managedId: enrolled.id, preset: { id: 'preset', revision: 1 } };
       const requested = MachineSetupResolveInputV1Schema.parse(args[1]);
@@ -294,7 +297,7 @@ it.each([false, true])('continues normal UI Create confirmation without a review
       // Home answers JSON, so an absent projection is absent rather than undefined.
       const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({
         actionId: childAction, envelope: request.envelope });
-      const child = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-child', binding: { ...root.binding,
+      const child = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-child', installationRecipient: installationRecipientAnswerFixture(guestKeys, 'guest-installation'), binding: { ...root.binding,
         actionId: childAction, target: request.envelope.target, machineId: 'guest', installationId: 'guest-installation',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         ...(deploymentPreparationAdmission ? { deploymentPreparationAdmission } : {}),
@@ -446,7 +449,7 @@ it.each([[false, false], [true, false], [true, true]])('keeps delegated Session 
   } });
   const authorization = sealManagedControllerActionCodecV1({ authorization: root,
     material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(41) },
-    installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+    ...await readOwnInstallationRecipient(h.f.installation), randomBytes: nacl.randomBytes });
   const writeHome = vi.mocked(axios.post).getMockImplementation();
   if (!writeHome) throw new Error('Missing canonical Home HTTP boundary');
   const homePaths: string[] = [];
@@ -489,7 +492,7 @@ it.each([[false, false], [true, false], [true, true]])('keeps delegated Session 
   const { managedAcquireDelegation: _delegation, ...ordinaryBinding } = root.binding;
   const ordinary = sealManagedControllerActionCodecV1({ authorization: { ...root, binding: ordinaryBinding },
     material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(41) },
-    installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+    ...await readOwnInstallationRecipient(h.f.installation), randomBytes: nacl.randomBytes });
   expect(await invoke(principal, ordinary)).toMatchObject({ kind: 'response', response: { execution: {
     ok: false, errorCode: 'approval_context_unavailable',
   } } });

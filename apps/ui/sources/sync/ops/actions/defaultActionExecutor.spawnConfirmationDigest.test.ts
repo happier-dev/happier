@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -84,7 +85,7 @@ describe('confirmed session.spawn_new presentUserConfirmation.inputDigest', () =
                 capturedAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
                     v: 1,
                     token: 'home-root',
-                    binding: {
+                    installationRecipient: installationRecipientAnswerFixture(installation, 'inst-spawn-confirm'), binding: {
                         accountId,
                         authentication: { kind: 'account', tokenEpoch: 0 },
                         custodianAccountId: accountId,
@@ -109,7 +110,7 @@ describe('confirmed session.spawn_new presentUserConfirmation.inputDigest', () =
                     machineId,
                     installationId: 'inst-spawn-confirm',
                     serverIdentityId: homeId,
-                    installationPrivateKey: installation.secretKey,
+                    installationXWing: installationXWingFixture(installation.secretKey),
                     includeInvocation: true,
                 });
                 sealedWireInput = request.envelope.input;

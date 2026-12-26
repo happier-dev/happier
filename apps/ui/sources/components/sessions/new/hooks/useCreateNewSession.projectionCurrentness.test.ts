@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createUnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
@@ -1530,7 +1531,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 const managedAdmission = envelope.v === 1
                     ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-resource-root', binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-resource-root', installationRecipient: installationRecipientAnswerFixture(installationKeys, controller.installationId), binding: {
                     serverIdentityId: row.homeId, accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 },
                     machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
                     accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,

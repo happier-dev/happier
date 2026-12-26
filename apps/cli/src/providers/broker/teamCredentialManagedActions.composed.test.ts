@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { plainShare, plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -6,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
 import { Server } from 'socket.io';
-import { beforeAll, describe, expect, it, onTestFinished, vi, type TestContext } from 'vitest';
+import { beforeEach, beforeAll, describe, expect, it, onTestFinished, vi, type TestContext } from 'vitest';
 import { decodeBase64, encodeBase64, ExternalActionExecutionAuthorizationV1Schema, sealEncryptedDataKeyEnvelopeV1,
   type ActionExecutorContext } from '@happier-dev/protocol';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -107,6 +108,10 @@ import { changesRoutes } from '../../../../server/sources/app/api/routes/changes
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { registerAuthPingRoute } from '../../../../server/sources/app/api/routes/auth/registerAuthPingRoute';
 import { createExternalActionDaemonDispatcher } from '../../../../server/sources/app/api/socket/externalActionDispatcher';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 installApprovalCommonModuleMocks({
   text: async () => vi.importActual('../../../../ui/sources/text'),
@@ -261,21 +266,21 @@ describe('two-Account Team provisioner managed entry point', () => {
       encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentKey.publicKey),
     } });
     await db.machine.update({ where: { id: shared.machine.id }, data: { accountId: owner.id,
-      installationId, installationPublicKey: signing.publicKey,
+      installationId, installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
       ...(contentKey ? { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: machineKey,
         encryptionVariant: 'dataKey' }).encodeStored({ host: 'Hetzner controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/fixture', happyHomeDir: '/fixture', installationPublicKey: encodeBase64(signing.publicKey, 'base64url') }),
         dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
           recipientPublicKey: contentKey.publicKey, randomBytes }) } : {}),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
-    await db.machine.update({ where: { id: broker.id }, data: { installationId: brokerInstallationId, installationPublicKey: brokerKeys.publicKey } });
+    await db.machine.update({ where: { id: broker.id }, data: { installationId: brokerInstallationId, installationPublicKey: brokerKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(brokerKeys.publicKey) } });
     if (!ownedE2ee) await db.machineGrant.create({ data: { principalKind: 'account', machineId: shared.machine.id,
       accountId: shared.recipient.id, accessLevel: 'admin', createdByAccountId: shared.custodian.id } });
     const session = await db.session.create({ data: { accountId: shared.recipient.id, tag: crypto.randomUUID(),
       encryptionMode: 'plain', metadata: '{}' } });
     const source = await db.machine.create({ data: { accountId: shared.recipient.id, active: true,
       metadata: shared.machine.metadata, dataEncryptionKey: shared.machine.dataEncryptionKey,
-      installationId: crypto.randomUUID(), installationPublicKey: brokerKeys.publicKey, id: crypto.randomUUID() } });
+      installationId: crypto.randomUUID(), installationPublicKey: brokerKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(brokerKeys.publicKey), id: crypto.randomUUID() } });
     await db.accessKey.create({ data: { accountId: shared.recipient.id, machineId: source.id,
       sessionId: session.id, data: 'fixture-session-source' } });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -517,7 +522,7 @@ describe('two-Account Team provisioner managed entry point', () => {
           machines: [{ machineId: shared.machine.id, machineInstallationId: installationId, declaration }] } } });
     }
     await db.machine.update({ where: { id: shared.machine.id }, data: { accountId: controllerOwner.id, installationId,
-      installationPublicKey: signing.publicKey, operationProtocolCapabilitiesRevision: 1, pluginMaterializationRevision: BigInt(1),
+      installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), operationProtocolCapabilitiesRevision: 1, pluginMaterializationRevision: BigInt(1),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     await db.pluginMachineMaterialization.create({ data: { accountId: controllerOwner.id, serverIdentityId: homeId,
       machineId: shared.machine.id, materializationId: installationId, pluginId: manifest.id, version: manifest.version,
@@ -691,7 +696,7 @@ describe('two-Account Team provisioner managed entry point', () => {
         await db.machine.update({ where: { id: shared.machine.id }, data: {
           operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] }, irohMachineEndpoint: { protocolVersions: [1], ...source.endpoint } } } });
         await db.machine.update({ where: { id: brokerMachine.id }, data: { installationId: custodianInstallationId,
-          installationPublicKey: custodianKeys.publicKey, operationProtocolCapabilitiesRevision: 1,
+          installationPublicKey: custodianKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(custodianKeys.publicKey), operationProtocolCapabilitiesRevision: 1,
           operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 3] }, irohMachineEndpoint: { protocolVersions: [1], ...target.endpoint } } } });
         await presence.connect({ baseUrl: serverUrl, accountId: controllerOwner.id,
           machineId: shared.machine.id, installationId, keys: signing });

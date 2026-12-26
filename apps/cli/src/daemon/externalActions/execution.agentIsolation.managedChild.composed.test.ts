@@ -1,7 +1,8 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { createInstalledMachineRpcDatabaseBoundary } from '@/daemon/testkit/installedMachineRpcRelay.testkit';
@@ -37,6 +38,10 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The control listener, Home transport and native OS are boundaries. The
@@ -131,7 +136,8 @@ it.each([
                 authentication: { kind: 'terminal', tokenEpoch: 0 }, actionId, requestId: body.envelope.requestId,
                 machineId: 'machine', installationId: target.installationId, admittedMachineRole: 'manage',
                 target: body.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope) } });
-            roots.set(root.token, root); return { status: 200, data: root };
+            roots.set(root.token, root);
+            return { status: 200, data: { ...root, installationRecipient: installationRecipientAnswerFixture(h.f.installation, target.installationId) } };
         }
         if (path.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
         if (path === '/v1/actions/machines.agentIsolation.set' || path === '/v1/actions/machines.roles.set') {
@@ -266,7 +272,7 @@ it.each([true, false])('preserves Home Manage and signed enrollment input for fi
     vi.mocked(axios.post).mockImplementation(async (...args) => {
         const url = String(args[0]);
         if (url.endsWith('/v1/machines/managed/controller/context')) return { status: 200, data: { requestId: 'creation',
-            enrollmentInstallation: { machineId: 'machine', installationId: h.f.installation.installationId, installationPublicKey: h.f.installation.publicKey } } };
+            enrollmentInstallation: { machineId: 'machine', ...installationRecipientAnswerFixture(h.f.installation, h.f.installation.installationId) } } };
         if (url.endsWith('/verify')) return { status: 200, data: { ok: true } };
         if (url.endsWith('/v1/machines/managed/actions/get')) return { status: 200, data: managed };
         if (url.endsWith(`/v1/actions/${actionId}`)) {

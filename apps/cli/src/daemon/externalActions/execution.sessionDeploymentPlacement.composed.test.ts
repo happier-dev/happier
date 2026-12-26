@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import axios from 'axios';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -234,7 +235,7 @@ async function runSessionDomainAdd(scenario: Scenario = {}) {
       return { status: 200, data: { machine: { id: controllerMachineId, kind: 'persistent', managedMachineRef: null, active: true,
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: 'controller-installation',
         revokedAt: null, replacedByMachineId: null,
-        installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64'),
+        ...machineRowKeysFixture(h.f.installation, 'controller-installation'),
         access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage',
           resourceMode: 'plain', accessState: 'ready' } } } };
     }

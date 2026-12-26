@@ -1,5 +1,6 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { AccountSettingsSchema, ApprovalRequestV2Schema, FeaturesResponseSchema,
   buildApprovalRequestArtifactHeaderV1, createActionExecutor, type ApprovalRequest } from '@happier-dev/protocol';
@@ -52,6 +53,10 @@ import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createCliArtifactActions } from '../artifactActions';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Replace network transport only. The credentialed deciding factory, Artifact
 // codecs/CAS, registered daemon replay and Session Action executor stay real.
@@ -669,7 +674,8 @@ describe('remote person approval through credentialed CLI and registered daemon 
           expect(request.machineId).toBe('origin-machine');
           if (request.envelope.v !== 1 || !request.envelope.target) throw new Error('Expected plain decision envelope');
           const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-            token: `approval-admission-${++signedAdmissions}`, binding: {
+            token: `approval-admission-${++signedAdmissions}`,
+            installationRecipient: installationRecipientAnswerFixture({ publicKey, secretKey: privateKey }, installation.installationId), binding: {
               serverIdentityId: 'srv_home', accountId: requesterAccountId, custodianAccountId: 'owner',
               authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
               machineId: 'origin-machine', installationId: installation.installationId,
@@ -679,7 +685,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
               approvalDecisionAdmission: projectExternalActionApprovalDecisionAdmissionV1(request.envelope.input),
             } });
           issuedAuthorizations.set(authorization.token, authorization);
-          return { status: 200, data: authorization };
+          return { status: 200, data: JSON.parse(JSON.stringify(authorization)) };
         }
         if (path === '/v1/actions/approval.request.decide/execution-authorization/verify') {
           const authorization = issuedAuthorizations.get(String(config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]));

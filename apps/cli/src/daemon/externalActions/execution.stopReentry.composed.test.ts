@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
@@ -119,7 +120,7 @@ it.each(['explicit_stop', 'lifecycle_control'] as const)('settles one requester 
   const purpose = { kind: 'external_action' as const };
   const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
     credentials: encodeStoredCredentials(credentials), invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-    installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+    ...await readOwnInstallationRecipient(h.f.installation), randomBytes: nacl.randomBytes });
   const lifetime = new AbortController();
   let ownerEntries = 0;
   let factoryEntries = 0;

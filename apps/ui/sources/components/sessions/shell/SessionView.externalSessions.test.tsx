@@ -1,6 +1,8 @@
+import { installationXWingPublicKeyAnswer } from '@/dev/testkit/fixtures/machineFixtures';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import nacl from 'tweetnacl';
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -736,6 +738,7 @@ let shellCredentials: import('@/auth/storage/tokenStorage').AuthCredentials | nu
 let wireSession: ReturnType<typeof SessionCurrentProjectionRecordV1Schema.parse> | null = null;
 const wireMachines = new Map<string, FetchedMachineRow>();
 const resetActionId = CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1;
+const resetInstallationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
 const resetHomeIdentity = 'srv_external_session_home';
 const resetMintPath = bindExternalActionExecutionAuthorizationHttpPathV1(resetActionId);
 const resetDispatchPath = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${resetActionId}`;
@@ -771,7 +774,8 @@ function syncShellStorageStore() {
   for (const machine of machines) {
     wireMachines.set(machine.id, {
       ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-canonical' }),
-      ...(machine.installationPublicKey ? { installationPublicKey: machine.installationPublicKey } : {}),
+      ...(machine.installationPublicKey ? { installationPublicKey: machine.installationPublicKey,
+        ...installationXWingPublicKeyAnswer(machine.installationPublicKey) } : {}),
       seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
       active: machine.active, activeAt: machine.activeAt,
       metadata: encodePlainMachineStoredContent(machine.metadata), metadataVersion: machine.metadataVersion,
@@ -851,7 +855,7 @@ describe('SessionView (direct sessions)', () => {
     const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId });
     storageState.machines[machine.id] = createMachineFixture({
       id: machine.id, storageMode: 'plain', activeAt: Date.now(), access: machine.access, installationId: machine.installationId,
-      installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey),
+      installationPublicKey: encodeBase64(resetInstallationKeys.publicKey),
     });
   }
 
@@ -871,7 +875,8 @@ describe('SessionView (direct sessions)', () => {
           requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         },
       });
-      return Response.json(resetAuthorization);
+      return Response.json({ ...resetAuthorization,
+        installationRecipient: installationRecipientAnswerFixture(resetInstallationKeys, machine.installationId) });
     }
     if (!resetAuthorization) throw new Error('The reset must be admitted by its Home before dispatch');
     expect(executionAuthorization).toMatchObject(resetAuthorization);

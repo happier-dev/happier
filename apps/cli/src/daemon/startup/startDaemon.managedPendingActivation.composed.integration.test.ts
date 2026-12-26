@@ -1,9 +1,10 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
-import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { SessionSpawnNewActionResultV1Schema, SessionSpawnNewInputV2Schema,
   projectSessionSpawnNewActionInputV2, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -16,6 +17,12 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { db } from '../../../../server/sources/storage/db';
 import { forwardRpcCall } from '../../../../server/sources/app/api/socket/rpc/forwardRpcCall';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+// The daemon registers its key when it starts, so it needs the test seed from then on.
+const useTestXWingSeed = () => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); };
+beforeEach(useTestXWingSeed);
 
 // The installed-daemon journey runs on an ordinary host outside the finite jobs slice.
 vi.mock('node:fs/promises', async importOriginal => {
@@ -33,6 +40,7 @@ let wakeCount = 0;
 let resumeGuestNetwork: (() => Promise<void>) | undefined;
 
 beforeAll(async () => {
+  useTestXWingSeed();
   captureDirectory = await mkdtemp(join(tmpdir(), 'managed-pending-native-'));
   capturePath = join(captureDirectory, 'native-inputs.jsonl');
   // The SystemTool owner rejects runtime names. This copy is the fixture's
@@ -102,7 +110,7 @@ it('takes a stored-credential CLI Send-now through managed wake, real Pending an
     .toMatchObject({ active: false }));
   const controllerKeys = tweetnacl.sign.keyPair();
   const controller = await db.machine.create({ data: { id: randomUUID(), accountId: fixture.home.accountId,
-    installationId: randomUUID(), installationPublicKey: controllerKeys.publicKey, active: true,
+    installationId: randomUUID(), installationPublicKey: controllerKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey), active: true,
     dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
     metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/controller', happyHomeDir: '/controller/.happier' }) } });

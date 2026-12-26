@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import Fastify, { type FastifyRequest } from 'fastify';
@@ -291,7 +292,7 @@ export function discussionAttachmentContracts(): void {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
             metadata: encodePlainMachineStoredContent({ host: 'agent-upload-host', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(signing.publicKey) } });
+            installationId: randomUUID(), installationPublicKey: new Uint8Array(signing.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey) } });
         await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
         const homeId = await getOrCreateServerIdentityId();
         let tokenKind: FastifyRequest['authTokenKind'] = credentialKind;
@@ -356,7 +357,7 @@ export function discussionAttachmentContracts(): void {
             const otherSigning = tweetnacl.sign.keyPair();
             const otherMachine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
                 metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
-                installationId: randomUUID(), installationPublicKey: new Uint8Array(otherSigning.publicKey) } });
+                installationId: randomUUID(), installationPublicKey: new Uint8Array(otherSigning.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(otherSigning.publicKey) } });
             const otherCarrier = structuredClone(create);
             if (!otherCarrier.agent) throw new Error('Expected agent publication');
             otherCarrier.agent.machineId = otherMachine.id;

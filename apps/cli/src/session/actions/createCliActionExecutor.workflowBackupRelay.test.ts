@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -48,6 +49,10 @@ import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/back
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { assertDeploymentContentAuthorityForHost } from '@/deployments/deploymentDefinitionAdmission';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // The installation identity file is the receiving Machine's filesystem boundary; the replay preparer reads it.
 const installationFile = vi.hoisted(() => ({ identity: null as null | { installationId: string; publicKey: string; privateKey: string } }));
@@ -357,6 +362,7 @@ function harness(
     return ExternalActionExecutionAuthorizationV1Schema.parse({
           v: 1,
           token: 'home-proof',
+          installationRecipient: installationRecipientAnswerFixture(receiverKey, targetFields.installationId),
           binding: {
             accountId: 'deployment-account',
             custodianAccountId: 'deployment-account',

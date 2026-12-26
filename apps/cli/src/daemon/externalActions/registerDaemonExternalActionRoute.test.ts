@@ -1,9 +1,10 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { Buffer } from 'node:buffer';
 
 import fastify from 'fastify';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
 import { API_TOKEN_FULL_GRANT_V1, ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol';
 
@@ -46,6 +47,10 @@ import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/session
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const PAT = `hap_v1_2c67deea-5ae7-4706-9ad6-b5b992df1cba_${'A'.repeat(43)}`;
 
@@ -191,7 +196,7 @@ describe('registerDaemonExternalActionRoute', () => {
       actionId, requestId: envelope.requestId, target, machineId: target.machineId, installationId: 'installation-1',
       accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } }, credentials: { token: 'private-requester-token' }, purpose: { kind: 'external_action' },
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     const actionExecutor = createActionExecutor(createUnavailableActionTransportDeps());
     const failureCause = { phase: 'execution_authorization', errorClass: 'Error' as const,
       errorCode: code, httpStatus: status };
@@ -246,7 +251,7 @@ describe('registerDaemonExternalActionRoute', () => {
       actionId, requestId: envelope.requestId, target, machineId: target.machineId, installationId: 'installation-1',
       accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } }, credentials: { token: 'private-requester-token' }, purpose: { kind: 'external_action' },
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     const actionExecutor = createActionExecutor(createUnavailableActionTransportDeps());
     // Only the HTTP transport is substituted; requester admission and phase projection remain real.
     const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { id: null } });

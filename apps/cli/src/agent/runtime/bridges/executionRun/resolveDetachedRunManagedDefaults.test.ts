@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { randomBytes } from 'node:crypto';
@@ -166,7 +167,7 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
   const prepared = await prepareRequesterAccountActionContext({
     authorization: sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
       credentials: { token: f.bootstrap.credentials.token },
-      installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes }),
+      ...await readOwnInstallationRecipient(f.installation), randomBytes }),
     purpose, machineId: 'machine', installationId: f.installation.installationId,
     installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
     serverId: 'requester-home', serverIdentityId: 'srv_requester_home', serverHttpBaseUrl: requesterHome,

@@ -1,12 +1,12 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
-import { expect, it, vi } from 'vitest';
+import { expect, it, vi, beforeEach } from 'vitest';
 import nacl from 'tweetnacl';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { executeDeploymentAction } from '@happier-dev/protocol/actions/executor/deploymentAction';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { DeploymentActionInputSchemasV1, DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -56,6 +56,10 @@ import { createHealthCheckSourceAdapter } from '../../../../../packages/plugins/
 import { createRotatedE2eeAccount, type RotatedE2eeAccountFixture } from '@/testkit/rotatedAccount';
 
 import { seedSavedChecksEnvironment } from './savedHealthEnvironment.testkit';
+import * as installationStore from '../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -110,10 +114,10 @@ async ({ mode, checkSessionIsolation }) => {
         const machineId = author.controller.id;
         const installationId = author.controller.installationId;
         if (!installationId) throw new Error('Expected installed watcher');
-        const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
-        await db.machine.update({ where: { id: machineId }, data: { installationPublicKey: installation.publicKey,
+        const installationXWingPublicKey = installationXWingPublicKeyFixture(installation.publicKey);
+        await db.machine.update({ where: { id: machineId }, data: { installationPublicKey: installation.publicKey, installationXWingPublicKey,
             // The author's own daemon confirms its key with the Account's current root.
-            ...(authorAccount ? { installationXWingPublicKey: new Uint8Array(installationXWingPublicKey),
+            ...(authorAccount ? {
                 installationKeySelfBindingV1: new Uint8Array(Buffer.from(sealMachineInstallationKeySelfBindingV1({
                     contentRoot: authorAccount.rotatedRoot, randomBytes: nacl.randomBytes, target: { homeId: serverId, accountId: author.owner.id,
                         machineId, installationId, installationPublicKey: installation.publicKey, installationXWingPublicKey } }), 'base64')) } : {}),

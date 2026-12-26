@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import nacl from 'tweetnacl';
@@ -146,7 +147,7 @@ describe('private Account Action origination', () => {
             installationId: 'signed-review-installation', installationPublicKey: encodeBase64(installation.publicKey),
             revokedAt: null, replacedByMachineId: null };
         const target = { kind: 'machine' as const, machineId: machine.id };
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-notification-root', binding: {
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-notification-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
             accountId: account.accountId, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId,
             machineId: machine.id, installationId: machine.installationId, custodianAccountId: account.accountId,
             accountEncryptionMode: 'plain', actionId, requestId, target,
@@ -180,7 +181,7 @@ describe('private Account Action origination', () => {
             expect(path).toBe(`/v1/actions/${actionId}`);
             const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId,
-                serverIdentityId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+                serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
             if (!opened?.invocation) throw new Error('Expected private invocation');
             expect(opened.invocation).toMatchObject({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' } });
             const admitted = admitPresentUserConfirmationV1(actionId, request.envelope.input, {
@@ -260,7 +261,7 @@ describe('private Account Action origination', () => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
             if (request.envelope.v !== 1) throw new Error('Expected plain Account invocation');
             if (path.endsWith('/execution-authorization')) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
-                v: 1, token: 'reviewed-root', binding: { accountId: account.accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+                v: 1, token: 'reviewed-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: { accountId: account.accountId, authentication: { kind: 'account', tokenEpoch: 1 },
                     serverIdentityId, machineId: machine.id, installationId: machine.installationId, custodianAccountId: account.accountId,
                     accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId, target: request.envelope.target,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) },
@@ -270,7 +271,7 @@ describe('private Account Action origination', () => {
             // the receiving review owner; no internal admission helper is mocked.
             const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId,
-                serverIdentityId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+                serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
             if (!opened?.invocation) throw new Error('Expected private invocation');
             const admitted = admitPresentUserConfirmationV1(actionId, request.envelope.input, {
                 surface: opened.invocation.surface, authority: opened.invocation.authority, actionCaller: opened.invocation.caller,
@@ -402,7 +403,7 @@ describe('private Account Action origination', () => {
                     return Response.json(responseKind === 'malformed' ? { ...refusal.payload, privateDiagnostic: 'not-public' } : refusal.payload,
                         { status: refusal.statusCode });
                 }
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
                     accountId: account.accountId, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId,
                     machineId: machine.id, installationId: machine.installationId, custodianAccountId: account.accountId,
                     accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -412,7 +413,7 @@ describe('private Account Action origination', () => {
             expect(path).toBe(`/v1/actions/${actionId}`);
             expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId,
-                serverIdentityId, installationPrivateKey: installation.secretKey, includeInvocation: true }))
+                serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true }))
                 .toEqual({ credentials: { token: account.credentials.token }, invocation, provenRequest: expect.any(Object) });
             actionRequests += 1;
             return Response.json({ v: 1, actionId, requestId: request.envelope.requestId, execution: { ok: true, result: nativeResult } });
@@ -485,7 +486,7 @@ describe('private Account Action origination', () => {
             expect(request.envelope.input).toEqual(input);
             expect(request.envelope.target).toEqual({ kind: 'machine', machineId: 'machine', project: { machineId: 'machine', directory: '/repo' } });
             if (path.endsWith('/execution-authorization')) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
-                v: 1, token: 'home-root', binding: { accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
+                v: 1, token: 'home-root', installationRecipient: installationRecipientAnswerFixture(installation, 'installation'), binding: { accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
                     serverIdentityId: serverId, machineId: 'machine', installationId: 'installation', custodianAccountId,
                     accountEncryptionMode: 'plain', actionId: 'session.agent.transition', requestId: request.envelope.requestId,
                     target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } }));
@@ -494,7 +495,7 @@ describe('private Account Action origination', () => {
             expect(JSON.stringify(request)).not.toContain('callerPermissionMode');
             expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: 'machine', installationId: 'installation', serverIdentityId: serverId,
-                installationPrivateKey: installation.secretKey, includeInvocation: true })).toEqual({
+                installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })).toEqual({
                 // Another person's computer gets the sign-in made for it, never the person's own.
                 credentials: { token: custodianAccountId === 'requester' ? token : createOtherComputerSignInTokenForTests('requester', 'machine') },
                 invocation, provenRequest: expect.any(Object) });

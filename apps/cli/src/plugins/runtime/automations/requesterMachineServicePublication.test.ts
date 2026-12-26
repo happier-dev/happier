@@ -1,5 +1,6 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterAll, expect, it, onTestFinished, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -69,6 +70,10 @@ import { createRunnerDaemonPluginServicesHost } from '@/daemon/agentRuntime/runn
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { decodeRunnerDaemonPluginServiceWireValueV1, RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import type { publishRequesterMachineServiceObservation as PublishRequesterMachineServiceObservation } from './requesterMachineServicePublication';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Keep the receiver's optional native publisher cold: its first demand import
 // must not borrow custody from a caller that has already returned and disposed.
@@ -341,7 +346,7 @@ it.each([
             // Real sealed foreign requester ingress produces retainForOperation; no synthetic private facet.
             const sealed = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
                 credentials: await encodeRequesterCredentials(requesterCredentials),
-                installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+                ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
             requester = await prepareRequesterAccountActionContext({ authorization: sealed, purpose: { kind: 'external_action' },
                 machineId: 'machine', installationId, installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'),
                 serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin, isCurrent: async () => true,

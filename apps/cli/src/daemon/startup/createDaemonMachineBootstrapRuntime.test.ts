@@ -1,3 +1,5 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
@@ -23,7 +25,7 @@ import { commitDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
 import type { WorkflowSessionStartup } from '../workflows/sessionStepExecutor';
 import { logger } from '@/ui/logger';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
 import axios from 'axios';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
@@ -142,6 +144,10 @@ import { AutomationTriggerIdSchema, AutomationV3WorkerClaimResponseSchema, DEFAU
 import { createProductionWorkflowRunCoordinator } from '../workflows/production';
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const custodyRenameBarrier = vi.hoisted(() => ({
   beforeRename: undefined as ((source: string, target: string) => Promise<void>) | undefined,
@@ -291,9 +297,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       const authorization = mode === 'plain' ? admittedAuthorization : sealManagedControllerActionCodecV1({
         authorization: admittedAuthorization, material, invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
         restrictedSessionBirth: birth,
-        installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
-        installationXWing: { publicKey: Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url'),
-          kem: await loadXWingDraft11() }, randomBytes,
+        ...await readOwnInstallationRecipient(installation), randomBytes,
       });
       let admitted: Parameters<WorkflowSessionStartup>[0]['actionAdmission'];
       // Home admission and delivery are boundaries. The codec opener and carrier
@@ -889,7 +893,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
             workspaceId: source.id, machineId: source.machineId, rootPath: root } } });
         if (url.endsWith(bindExternalActionExecutionAuthorizationHttpPathV1('projects.inspect'))) {
           return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-            token: 'source-home-authorization', binding: { accountId, custodianAccountId: accountId,
+            token: 'source-home-authorization', installationRecipient: installationRecipientAnswerFixture(installation, installation.installationId), binding: { accountId, custodianAccountId: accountId,
               authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
               serverIdentityId: homeId, machineId: source.machineId, installationId: installation.installationId,
               actionId: 'projects.inspect', requestId: envelope.requestId, target: envelope.target,

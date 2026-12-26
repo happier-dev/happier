@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import * as externalActionApi from './externalActionApi.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
@@ -363,10 +364,11 @@ it('carries finite controller custody beside the unchanged guest root and keeps 
     machineId: target.enrolledMachineId, custodianAccountId: 'Alice', installationId: 'guest-installation',
     actionId: 'projects.script.run', requestId: target.origin.actionRequestId, requestEnvelopeDigest: 'a'.repeat(43),
     target: { kind: 'machine', machineId: target.enrolledMachineId } };
+  const { installationId: _named, ...wakeKeys } = installationRecipientAnswerFixture({
+    publicKey: Buffer.from('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', 'hex') });
   const authorization = { v: 1, token: 'original-home-root', binding,
     requesterAccountContext: { kind: 'installation_sealed_v1', installationId: binding.installationId, ciphertext: 'guest-box' },
-    managedFiniteWake: { target,
-      installationPublicKey: Buffer.from('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', 'hex').toString('base64url'),
+    managedFiniteWake: { target, ...wakeKeys,
       requesterAccountContext: { kind: 'installation_sealed_v1', installationId: target.controller.installationId, ciphertext: 'controller-box' } } };
   expect(externalActionApi.ExternalActionExecutionAuthorizationV1Schema.parse(authorization)).toEqual(authorization);
   const parse = (managedFiniteWake: unknown) => externalActionApi.ExternalActionExecutionAuthorizationV1Schema.safeParse({

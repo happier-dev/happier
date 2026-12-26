@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -212,6 +213,7 @@ describe('standalone non-PAT MCP deployment controller dispatch', () => {
             response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({
               v: 1,
               token: 'native-home-proof',
+              installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(21)) }, expectedMachine.installationId),
               binding: {
                 accountId: 'deployment-owner',
                 authentication: { kind: 'account', tokenEpoch: 1 },

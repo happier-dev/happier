@@ -1,9 +1,10 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { spawn as observedSpawn } from 'node:child_process';
 import type { Socket as ServerSocket } from 'socket.io';
 import { io } from 'socket.io-client';
-import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -38,6 +39,10 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { authorizeResolvedAgentNativeExecLaunchForHost, issueAgentNativeLaunchQualifierForHost, spawnAuthorizedHostExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { runSessionAgentTransition } from './sessionAgentTransitionCoordinator';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({
     control: null as Parameters<typeof startDaemonControlServer>[0] | null,
@@ -296,7 +301,7 @@ describe('Agent transition requester identity through target native activation',
                     target, requestEnvelopeDigest: 'a'.repeat(43),
                 } }), credentials: encodeStoredCredentials(credentials), purpose,
                 invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-                installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes,
+                ...await readOwnInstallationRecipient(h.f.installation), randomBytes: tweetnacl.randomBytes,
             });
             const admitted = await h.daemon.externalActionIngressOwner?.prepareRequesterAccountContext?.({ authorization, purpose });
             expect(admitted, JSON.stringify(diagnostics.mock.calls.filter(([tag]) => tag === '[external-action-phase]'))).toBeTruthy();

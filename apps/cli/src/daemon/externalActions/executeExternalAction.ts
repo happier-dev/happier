@@ -3,7 +3,7 @@ import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCr
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isHomeKeptRunStartV1, isApiTokenSessionInputInvocationCoveredV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
-import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { openInstalledControllerCodec, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readReviewRunKeyRefusal } from './reviewRunKeyRefusal';
@@ -515,12 +515,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         target: authorization.binding.target, ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
     if (current?.ok && input.signal?.aborted) return cancelledBeforeOpen();
     const opened = authorization && current && current.ok && current.value
-      ? openManagedCreationActionCodecV1({ authorization, envelope: envelope.data, includeInvocation: true,
-        machineId: input.currentMachineId, installationId: input.currentInstallationId!,
-        serverIdentityId: authorization.binding.serverIdentityId,
+      ? await withInstallationXWing({ installationId: input.currentInstallationId!,
         installationPrivateKey: typeof input.externalActionMachineRequestPrivateKey === 'string'
           ? decodeBase64(input.externalActionMachineRequestPrivateKey, 'base64url') : input.externalActionMachineRequestPrivateKey!,
-      }) : null;
+      }, installationXWing => openManagedCreationActionCodecV1({ authorization, envelope: envelope.data, includeInvocation: true,
+        machineId: input.currentMachineId, installationId: input.currentInstallationId!,
+        serverIdentityId: authorization.binding.serverIdentityId, installationXWing })) : null;
     envelopeCodecMaterial = opened?.material ?? null;
     controllerInvocation = opened?.invocation;
     if (!opened || managedControllerCodec) return current && !current.ok && current.executionFailure

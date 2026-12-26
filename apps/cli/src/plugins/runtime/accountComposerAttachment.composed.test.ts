@@ -1,8 +1,9 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import fastify from 'fastify';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { buildQualifiedPluginContributionKey, MACHINE_PLAIN_DATA_KEY_MARKER, projectSessionAccessCapabilitiesV1, ComposerAttachmentInputV1Schema, type SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -30,6 +31,10 @@ import { activate, manifest } from './accountComposerAttachment.testkit';
 import { resolveAccountExecutionRuntime } from './accountExecutionRuntime';
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
 import { executeContributedAction } from './invocation/actions/executeContributedAction';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 it('settles Account Action sends across the Home relay and the daemon Machine admission socket', async () => {
     const accountId = 'composer-owner';
@@ -90,7 +95,7 @@ it('settles Account Action sends across the Home relay and the daemon Machine ad
         expect(request.headers[AUTHORITY_CEILING_HEADER_V1.toLowerCase()]).toBe('account_automation');
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
         if (!authorizationAvailable) return reply.code(404).send({ error: 'invalid_request', code: 'target_unavailable' });
-        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-send-root', binding: {
+        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-send-root', installationRecipient: installationRecipientAnswerFixture({ publicKey: new Uint8Array([...seed, ...installationPublicKey]).slice(32), secretKey: new Uint8Array([...seed, ...installationPublicKey]) }, installationId), binding: {
             accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 1 },
             accountEncryptionMode: 'plain', serverIdentityId: serverId, installationId, machineId, actionId: sendActionId,
             requestId: envelope.requestId, target: { kind: 'machine', machineId },
@@ -104,7 +109,7 @@ it('settles Account Action sends across the Home relay and the daemon Machine ad
         expect(executionAuthorization?.binding.target).toEqual({ kind: 'machine', machineId });
         const opened = executionAuthorization && openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
             includeInvocation: true, machineId, installationId, serverIdentityId: serverId, purpose: { kind: 'external_action' },
-            installationPrivateKey: new Uint8Array([...seed, ...installationPublicKey]) });
+            installationXWing: installationXWingFixture(new Uint8Array([...seed, ...installationPublicKey])) });
         expect(opened?.invocation).toMatchObject({ surface: 'plugin', authority: 'account_automation',
             caller: { kind: 'plugin', pluginId: manifest.id, contributionLocalId: 'send' } });
         if (opened?.invocation?.caller.kind !== 'plugin' || envelope.v !== 1) throw new Error('Missing plugin Send invocation');

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../externalActionExecutionAuthorization.js';
@@ -11,7 +12,7 @@ import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1
 const executor = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
 const substitute = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
 
-function mintResponse(actionId: string, body: ExternalActionExecutionAuthorizationRequestV1, deliveredKey: Uint8Array, mintedMode: 'plain' | 'e2ee' = 'e2ee') {
+function mintResponse(actionId: string, body: ExternalActionExecutionAuthorizationRequestV1, delivered: typeof executor, mintedMode: 'plain' | 'e2ee' = 'e2ee', named = {}) {
   return {
     status: 200,
     value: {
@@ -33,8 +34,7 @@ function mintResponse(actionId: string, body: ExternalActionExecutionAuthorizati
         ),
         requesterOperationRead: true,
       },
-      requesterOperationReadInstallationPublicKey:
-        Buffer.from(deliveredKey).toString('base64url'),
+      installationRecipient: { ...installationRecipientAnswerFixture(delivered), ...named },
     },
   };
 }
@@ -45,7 +45,7 @@ function sealFoundResponse(body: ExternalActionExecutionAuthorizationRequestV1 &
     machineId: 'executor',
     installationId: 'installation',
     serverIdentityId: 'srv_home',
-    installationPrivateKey: executor.secretKey,
+    installationXWing: installationXWingFixture(executor.secretKey),
   });
   if (!opened || body.envelope.v !== 2) throw new Error('Failed to open test codec');
   return prepareExternalActionResponseV2({
@@ -66,7 +66,7 @@ function sealFoundResponse(body: ExternalActionExecutionAuthorizationRequestV1 &
 }
 
 // Home is the genuine boundary: it mints the signed root and delivers a key it chooses.
-function readWith(deliveredKey: Uint8Array, pinnedKey: Uint8Array, mintedMode: 'plain' | 'e2ee' = 'e2ee') {
+function readWith(delivered: typeof executor, pinnedKey: Uint8Array, mintedMode: 'plain' | 'e2ee' = 'e2ee', named = {}) {
   const requests: string[] = [];
   const result = readRequesterActionOperationV1({
     input: readRequesterOperationAddressV1(ACTION_OPERATION_GET_ACTION_ID_V1,
@@ -84,7 +84,7 @@ function readWith(deliveredKey: Uint8Array, pinnedKey: Uint8Array, mintedMode: '
       requests.push(path);
       if (!path.endsWith('/execution-authorization'))
         return { status: 200, value: {} };
-      return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, deliveredKey, mintedMode);
+      return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, delivered, mintedMode, named);
     },
     readExecutorKeyPin: async (machineId) => ({
       machineId,
@@ -98,7 +98,7 @@ function readWith(deliveredKey: Uint8Array, pinnedKey: Uint8Array, mintedMode: '
 describe('requester operation read executor key', () => {
   it('refuses a Home-substituted executor key before anything is sealed or sent', async () => {
     const { result, requests } = readWith(
-      substitute.publicKey,
+      substitute,
       executor.publicKey,
     );
     await expect(result).resolves.toMatchObject({
@@ -110,9 +110,16 @@ describe('requester operation read executor key', () => {
     ]);
   });
 
+  it('refuses another X-Wing key beside the right executor key before anything is sealed or sent', async () => {
+    const { result, requests } = readWith(executor, executor.publicKey, 'e2ee',
+      { installationXWingPublicKey: installationRecipientAnswerFixture(substitute).installationXWingPublicKey });
+    await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'installation_key_mismatch' });
+    expect(requests).toEqual(['/v1/actions/action.operations.get/execution-authorization']);
+  });
+
   it('sends the sealed read when the delivered key matches the executor content', async () => {
     const { result, requests } = readWith(
-      executor.publicKey,
+      executor,
       executor.publicKey,
     );
     await result;
@@ -123,7 +130,7 @@ describe('requester operation read executor key', () => {
   });
 
   it('refuses a root Home minted in a mode other than the reader\'s own, so the executor pin cannot be skipped', async () => {
-    const { result, requests } = readWith(substitute.publicKey, executor.publicKey, 'plain');
+    const { result, requests } = readWith(substitute, executor.publicKey, 'plain');
     await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
     expect(requests).toEqual(['/v1/actions/action.operations.get/execution-authorization']);
   });
@@ -146,7 +153,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
       request: async (path, body) => {
         requests.push(path);
         if (path.endsWith('/execution-authorization')) {
-          return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, executor.publicKey);
+          return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, executor);
         }
         deliveries += 1;
         if (deliveries === 1) {
@@ -184,7 +191,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
         requests.push(path);
         if (path.endsWith('/execution-authorization')) {
           mints += 1;
-          if (mints === 1) return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, executor.publicKey);
+          if (mints === 1) return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, executor);
           return { status: 401, value: { error: 'invalid_token' } };
         }
         return { status: 524, value: '<html>524</html>' };
@@ -216,7 +223,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
       request: async (path, body) => {
         requests.push(path);
         if (path.endsWith('/execution-authorization')) {
-          return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, executor.publicKey);
+          return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, executor);
         }
         return { status: 524, value: '<html>524</html>' };
       },
@@ -256,7 +263,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
       request: async (path, body) => {
         requests.push(path);
         if (path.endsWith('/execution-authorization')) {
-          return mintResponse(ACTION_OPERATION_CANCEL_ACTION_ID_V1, body, executor.publicKey);
+          return mintResponse(ACTION_OPERATION_CANCEL_ACTION_ID_V1, body, executor);
         }
         return { status: 504, value: '<html>504 Gateway Time-out</html>' };
       },
@@ -299,7 +306,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
         request: async (path, body) => {
           requests.push(path);
           if (path.endsWith('/execution-authorization')) {
-            return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, executor.publicKey);
+            return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, executor);
           }
           return { status, value };
         },
@@ -370,7 +377,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
       request: async (path, body) => {
         requests.push(path);
         if (path.endsWith('/execution-authorization')) {
-          return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, executor.publicKey);
+          return mintResponse(ACTION_OPERATION_GET_ACTION_ID_V1, body, executor);
         }
         controller.abort();
         return { status: 524, value: '<html>524</html>' };

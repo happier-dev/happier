@@ -1,10 +1,12 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { Server } from 'socket.io';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { ed25519 } from '@noble/curves/ed25519';
+import nacl from 'tweetnacl';
 import { z } from 'zod/mini';
 import { ACTION_IDS, accountSettingsParse, getActionSpec, isApprovalRequiredByActionsSettings, normalizeActionsSettingsV1, RPC_METHODS, SOCKET_RPC_EVENTS, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
 import { createExternalMcpServer } from './createExternalMcpServer';
@@ -26,6 +28,10 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent,
   encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { SIGNED_ROOT_ACTION_EXECUTE_PATH, SignedRootActionExecuteRequestSchema } from '@/daemon/externalActions/signedRootActionControl';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // test-policy-boundary: authenticated local-daemon HTTP is the Computer effect boundary. MCP admission,
 // policy, runtime dispatch and control-envelope validation stay real.
@@ -157,6 +163,7 @@ describe('standalone MCP machine placement', () => {
       if (request.url === '/v1/machines/addressed-machine') {
         response.end(JSON.stringify({ machine: { id: 'addressed-machine', kind: 'persistent', active: true,
           installationId: 'addressed-installation',
+          ...installationKeysAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21)), 'addressed-installation'),
           installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(21))).toString('base64'),
           storageMode: 'plain',
           dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null,
@@ -191,6 +198,7 @@ describe('standalone MCP machine placement', () => {
         response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({
           v: 1,
           token: 'stop-managed-home-proof',
+          installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21)), 'addressed-installation'),
           binding: {
             accountId: 'owner',
             authentication: { kind: 'account', tokenEpoch: 1 },
@@ -441,7 +449,6 @@ describe('standalone MCP machine placement', () => {
   it.each([false, true])('sends Cursor Cloud Browse from standalone MCP through signed requester custody (foreign receiver: %s)', async (foreign) => {
     const { encodePlainMachineStoredContent } = await import('@happier-dev/protocol/machines/machineStoredContent');
     const { openExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
-    const nacl = (await import('tweetnacl')).default;
     const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
     const machineId = 'cloud-reader';
     const custodianAccountId = foreign ? 'installed' : 'requester';
@@ -459,6 +466,7 @@ describe('standalone MCP machine placement', () => {
       const path = request.url;
       if (path === `/v1/machines/${machineId}`) {
         response.end(JSON.stringify({ machine: { id: machineId, kind: 'persistent', active: true, installationId,
+          ...installationKeysAnswerFixture(keyPair, installationId),
           installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64'), storageMode: 'plain', managedMachineRef: null,
           metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test' }),
           metadataVersion: 1, daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
@@ -478,7 +486,7 @@ describe('standalone MCP machine placement', () => {
           authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', admittedMachineRole: 'use',
           actionId, requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) };
         if (path.endsWith('/execution-authorization')) {
-          response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-signed', binding })));
+          response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-signed', installationRecipient: installationRecipientAnswerFixture(keyPair, installationId), binding })));
         } else {
           received = executionAuthorization;
           response.end(JSON.stringify({ v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: receipt } }));
@@ -518,7 +526,7 @@ describe('standalone MCP machine placement', () => {
       expect(posts).toEqual([`/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]);
       if (!received) throw new Error('Standalone MCP did not forward requester custody');
       expect(openExternalActionRequesterAccountContextV1({ authorization: received, purpose: { kind: 'external_action' },
-        includeInvocation: true, machineId, installationId, serverIdentityId: homeId, installationPrivateKey: keyPair.secretKey,
+        includeInvocation: true, machineId, installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(keyPair.secretKey),
       })).toMatchObject({ credentials: { token }, invocation: { surface: 'mcp', caller: { kind: 'host' } } });
     } finally {
       await client.close(); await mcp.close();

@@ -24,6 +24,10 @@ import { reachabilityConnectorSubject } from '@/machines/reachability/prepareRea
 import * as terminalInput from '@/terminal/prompts/promptInput';
 import { inspectMachineReachability } from './machineReachabilityHost';
 import { prepareReachabilityReviewedChildrenForHost } from './reachabilityProviderHost';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 vi.mock('node:os', async importOriginal => {
   const os = await importOriginal<typeof import('node:os')>();

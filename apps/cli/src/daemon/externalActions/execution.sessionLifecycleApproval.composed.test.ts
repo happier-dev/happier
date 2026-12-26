@@ -1,8 +1,9 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios, { AxiosHeaders } from 'axios';
 import Fastify from 'fastify';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { setActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -48,6 +49,10 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // Replace only the private listener and Home's network peers. The Session
@@ -276,7 +281,7 @@ it.each([
     const decision = requestedAction === 'approval.request.decide';
     const accountId = accountForBearer(args[2]?.headers?.Authorization);
     rootActions.push({ actionId: requestedAction, accountId });
-    const minted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `${requestedAction}-root`, binding: {
+    const minted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `${requestedAction}-root`, installationRecipient: installationRecipientAnswerFixture(h.f.installation, h.f.installation.installationId), binding: {
       accountId, custodianAccountId: custodianId, serverIdentityId: homeId,
       authentication: { kind: decision ? 'account' : 'terminal', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
       machineId: 'machine', installationId: h.f.installation.installationId, admittedMachineRole: role,

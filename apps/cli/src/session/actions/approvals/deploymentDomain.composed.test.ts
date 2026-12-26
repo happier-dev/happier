@@ -1,5 +1,5 @@
 import fastify from 'fastify';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ApprovalRequestV2Schema, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
@@ -27,6 +27,10 @@ import { createCliActionExecutorFromCredentials } from '../createCliActionExecut
 import { createCliActionExecutorHarness } from '../createCliActionExecutorHarness';
 import { createMachineApprovalReplayPreparer, registerAccountHomeHttp, registerPlainArtifactRoutes,
     registerMachineApprovalDecisionHomeHttp } from '../widgetApproval.testkit';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 

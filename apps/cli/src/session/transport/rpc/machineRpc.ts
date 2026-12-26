@@ -1,4 +1,6 @@
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { MachineTargetNotCurrentReasonV1 } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
@@ -445,6 +447,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
         installationId?: string | null;
         installationPublicKey?: unknown;
         installationXWingPublicKey?: unknown;
+        installationXWingKeySignature?: unknown;
         installationKeySelfBindingV1?: unknown;
         operationProtocolCapabilities?: unknown;
         operationProtocolCapabilitiesRevision?: unknown;
@@ -520,6 +523,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
   });
   return { codec, access, accessClass, kind: actualMachineKind, installationId: raw?.installationId,
     installationPublicKey: raw?.installationPublicKey, installationXWingPublicKey: raw?.installationXWingPublicKey,
+    installationXWingKeySignature: raw?.installationXWingKeySignature,
     installationKeySelfBindingV1: raw?.installationKeySelfBindingV1,
     machineRpcAuthorization: requesterHeaders?.ok ? requesterHeaders.machineRpcAuthorization : undefined,
     endpoint: readMachineIrohEndpointAuthorityV1({ capabilities: raw?.operationProtocolCapabilities,
@@ -995,6 +999,11 @@ export async function callExactMachineRpc(call: Readonly<{
             if (!machineTarget.installationId || typeof encodedKey !== 'string') throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_unavailable');
             const publicKey = decodeBase64(encodedKey, 'base64');
             if (encodeBase64(publicKey, 'base64') !== encodedKey) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_invalid');
+            const xWingKey = MachineInstallationXWingPublicKeySchema.safeParse(machineTarget.installationXWingPublicKey);
+            if (!xWingKey.success) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_unavailable');
+            const keySignature = MachineInstallationXWingKeySignatureV1Schema.safeParse(machineTarget.installationXWingKeySignature);
+            const recipient = await loadInstallationKeysV1({ installationPublicKey: encodeBase64(publicKey, 'base64url'),
+              installationXWingPublicKey: xWingKey.data, installationXWingKeySignature: keySignature.success ? keySignature.data : undefined });
             const custodian = machineTarget.access?.custodian;
             const sealed = await seal({ authorization: transportAuthorization,
               ...(custodian ? { destinationCustodianAccountId: custodian.accountId } : {}),
@@ -1002,7 +1011,7 @@ export async function callExactMachineRpc(call: Readonly<{
               purpose: { kind: 'machine_rpc', method: params.method, params: request,
                 ...((deploymentChild || creationChild || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source'
                   || childFamily === 'session_workspace_return_capture') && reviewedChild ? { reviewedChild } : {}),
-                ...(moveChild && !readinessChild ? { recipient: { machineId, installationId: machineTarget.installationId } } : {}) }, installationPublicKey: publicKey });
+                ...(moveChild && !readinessChild ? { recipient: { machineId, installationId: machineTarget.installationId } } : {}) }, ...recipient });
             if (!sealed || !sealed.requesterAccountContext) throw new Error('Requester Account custody unavailable');
             foreignCustodian = Boolean(requester && custodian && custodian.accountId !== sealed.binding.accountId);
             transportAuthorization = sealed;

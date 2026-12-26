@@ -1,6 +1,7 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/protocol';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import axios from 'axios';
@@ -26,6 +27,9 @@ import * as installationStore from '@/daemon/identity/store';
 import { logger } from '@/ui/logger';
 import { executeExternalAction } from './executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const enrollmentIdentity = ManagedMachineEnrollmentIdentityV1Schema.parse({
   kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
@@ -76,7 +80,7 @@ describe('managed controller invocation codec', () => {
       ...(actionId !== 'machines.managed.acquire' ? { managedAdmission: projectExternalActionManagedAdmissionV1(actionId, actionInput) } : {}),
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } }), material, invocation: pressed,
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     // This codec-only harness has no native creation-review adapter. Keep its
     // demanded child policy explicit, so the root still exercises its UI default.
     const rawSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
@@ -161,9 +165,9 @@ describe('managed controller invocation codec', () => {
       if (actionId !== 'machines.managed.inspect') {
         const cli = sealManagedControllerActionCodecV1({ authorization, material,
           invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
-          installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+          ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
         const absent = sealManagedControllerActionCodecV1({ authorization, material,
-          installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+          ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
         const otherToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'other-company' })).toString('base64url')}.signature`;
         // A signed origin can reach approval creation. This computer has no sign-in of the requester,
         // so it saves no Ask and says that they must sign in themselves.
@@ -198,7 +202,7 @@ describe('managed controller invocation codec', () => {
       const crossedAuthorization = sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
         ...root, binding: { ...root.binding, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(crossed) } }),
       material, invocation: pressed,
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
       const crossedResult = await run(true, crossedAuthorization, 'ui', true, executor, crossed);
       if (accountEncryptionMode === 'e2ee') {
         expect(crossedResult).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_envelope' });
@@ -251,7 +255,7 @@ describe('managed controller invocation codec', () => {
         deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1('machines.setup.apply', actionInput),
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } }),
       material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
-      installationPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(keys), randomBytes: tweetnacl.randomBytes });
     const seen: ('member' | 'other' | null)[] = [];
     const executor = { execute: async (_actionId: string, _input: unknown, context?: import('@happier-dev/protocol').ActionExecutorContext) => {
       const credentials = readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization)?.credentials;

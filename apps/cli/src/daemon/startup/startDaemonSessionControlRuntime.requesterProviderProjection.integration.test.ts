@@ -1,4 +1,6 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { join } from 'node:path';
@@ -58,6 +60,10 @@ import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/bui
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { executeExternalAction } from '../externalActions/executeExternalAction';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Only the daemon's OS listener is substituted. The installed requester opener,
 // credentialed Action factory, provider projector and external plugin stay real.
@@ -595,7 +601,7 @@ it.each([
         if (!invocation || 'ok' in invocation) throw new Error(`Could not project Agent Session ${actionId}`);
         expect(invocation.requesterPolicy).toMatchObject({ approvalRequired: profileAsk });
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
-          installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes,
+          ...await readOwnInstallationRecipient(installation), randomBytes,
           credentials: requesterCredentials,
           invocation: operation === 'load' ? { ...invocation, selectedProviderConnection } : invocation,
           transportMaterial: transport.material,
@@ -758,8 +764,8 @@ it.each([
       });
       if (!invocation || 'ok' in invocation) throw new Error('Requester could not project the Machine describe decision');
       if (explicitDescribeAsk) expect(invocation.requesterPolicy?.approvalRequired).toBe(true);
-      const recipient = { authorization: root,
-        installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes };
+      const recipient = { authorization: root, ...installationRecipientFixture({ publicKey: decodeBase64(installation.publicKey, 'base64url'),
+        secretKey: decodeBase64(installation.privateKey, 'base64url') }, installation.installationId), randomBytes };
       const operand = savedProviderDescribeTargetV1({ actionId, target, input: requesterPolicy.input });
       if (scopedDescribe && (!operand || !transport)) throw new Error('Expected scoped saved Describe');
       const authorization = scopedDescribe && operand && transport
@@ -864,7 +870,7 @@ it.each([
           sessionActionSource: { machineId: sessionCaller.machineId, installationId: 'requester-source-installation' } } : {}),
       } });
       const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
-        installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), credentials: { token: requesterToken },
+        ...await readOwnInstallationRecipient(installation), credentials: { token: requesterToken },
         randomBytes: length => new Uint8Array(randomBytes(length)) });
       authorizationAccepted = false;
       await expect(prepare({ authorization })).rejects.toMatchObject({

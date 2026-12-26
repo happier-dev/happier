@@ -50,8 +50,6 @@ describe('own Machine installation self-binding', () => {
         const currentTarget = { ...target, installationXWingPublicKey };
         const binding = sealMachineInstallationKeySelfBindingV1({ target: currentTarget, contentRoot, randomBytes: fixedRandom });
         expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: currentTarget, contentRoot })).toBe(true);
-        expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: target, contentRoot,
-            publishedInstallationXWingPublicKey: installationXWingPublicKey })).toBe(true);
 
         const { publicKey: otherRecipient } = await createXWingDraft11Recipient(new Uint8Array(32).fill(9));
         const otherTarget = { ...currentTarget, installationXWingPublicKey: otherRecipient };

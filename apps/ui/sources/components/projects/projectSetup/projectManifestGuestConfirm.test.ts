@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
   afterEach,
   beforeEach,
@@ -109,7 +110,7 @@ function installOwnerMachine(custodian: 'owner' | 'guest' = 'owner') {
         body: ExternalActionExecutionAuthorizationV1Schema.parse({
           v: 1,
           token: 'guest-home-root',
-          binding: {
+          installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
             accountId: 'guest',
             authentication: { kind: 'account', tokenEpoch: 0 },
             serverIdentityId: homeId,
@@ -165,7 +166,7 @@ function installOwnerMachine(custodian: 'owner' | 'guest' = 'owner') {
         machineId: machine.id,
         installationId: machine.installationId,
         serverIdentityId: homeId,
-        installationPrivateKey: installation.secretKey,
+        installationXWing: installationXWingFixture(installation.secretKey),
         includeInvocation: true,
       });
       if (!opened) throw new Error('missing requester context');

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { isManagedOpaquePresetReadV1, ManagedAcquireInputV1Schema, ManagedControlAdmissionInputV1Schema,
@@ -457,7 +458,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 if (refusedRoles && actionId === 'machines.roles.set') {
                     return Response.json({ code: 'permission_denied' }, { status: 403 });
                 }
-                return Response.json({ v: 1, token: 'guest-creation-proof', binding: {
+                return Response.json({ v: 1, token: 'guest-creation-proof',
+                    installationRecipient: installationRecipientAnswerFixture({ publicKey: installationPublicKey }, guest.installationId!), binding: {
                     serverIdentityId: homeId, accountId, authentication: { kind: 'account', tokenEpoch: 0 },
                     actionId, requestId: body.envelope.requestId, target: { kind: 'machine', machineId: 'joined' },
                     machineId: 'joined', installationId: guest.installationId, custodianAccountId: accountId,
@@ -596,7 +598,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 ...(exportedHomePayload ? { guestCli: { ...homeFeatures.capabilities.guestCli!, payloads: [homeRetryArchive] } } : {}),
                 ...(opaquePreset && admittedPresetContent ? { presetContent: admittedPresetContent,
                     ...(presetContentOverride === undefined ? {} : { presetContentOverride }) } : {}),
-                requestId: 'native-managed-create', enrollmentInstallation: { machineId: 'joined', installationId: guest.installationId, installationPublicKey } });
+                requestId: 'native-managed-create', enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture({ publicKey: installationPublicKey }, guest.installationId!) } });
             if (path === '/v1/auth/response') {
                 approvals++;
                 managed = ManagedMachineV1Schema.parse({ ...managed, enrolledMachineId: 'joined' });

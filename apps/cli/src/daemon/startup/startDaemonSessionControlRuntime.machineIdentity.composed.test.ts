@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -5,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2, openExternalActionResponseV2, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -26,6 +27,10 @@ import { logger } from '@/ui/logger';
 import { createLocalServicesDaemonRuntime } from '../local/services/runtime';
 import { createLocalServiceEndpointEnricher } from '../local/services/inventory/endpoint';
 import { LocalServicePreviewResourceV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Only the private listener, Home HTTP and Socket.IO are replaced.
 vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async () => ({ port: 44324, stop: async () => {} }) }));
@@ -139,7 +144,7 @@ it('preserves a live Machine identity through Session-control runtime creation a
         custodianAccountId: 'owner', admittedMachineRole: 'manage', accountEncryptionMode: 'e2ee',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       } }), credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
-      installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
+      ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes,
     });
     const dispatch = () => executeExternalAction({ actionId, envelope,
       principal: { accountId: 'owner', authentication: actionBinding.authentication,

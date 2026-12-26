@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -123,7 +124,8 @@ it.each([{ query: 'fix' }, { query: 'fix', limit: 3 }])('uses contributed page d
         }
         if (request.path === '/v1/actions/action.invoke/execution-authorization') {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
-            return Response.json({ v: 1, token: 'picker-action-proof', binding: { serverIdentityId, accountId: 'author',
+            return Response.json({ v: 1, token: 'picker-action-proof',
+                installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: { serverIdentityId, accountId: 'author',
                 authentication: { kind: 'account', tokenEpoch: 0 }, actionId: 'action.invoke',
                 contributedActionId: formatQualifiedPluginActionId(action), requestId: envelope.requestId,
                 target: envelope.target, machineId, installationId: machine.installationId, custodianAccountId: 'author',

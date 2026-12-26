@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import * as React from 'react';
@@ -247,7 +248,7 @@ function managedControllerAuthorization(machine: ManagedMachineReadSnapshotV1, u
     const controller = controllers.find(value => value.machineId === request.machineId);
     if (!controller) throw new Error('Unknown controller at fixture issuer');
     const actionId = ActionIdSchema.parse(url.pathname.slice('/v1/actions/'.length, -'/execution-authorization'.length));
-    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-native-authorization', binding: {
+    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-native-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
         accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: machine.homeId,
         machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: machine.custodianAccountId,
         accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -2146,7 +2147,7 @@ describe('managed Machine detail', () => {
                 const actionId = 'machines.managed.retention.update';
                 const envelope = readNativeControllerRequest(init);
                 if (envelope.target?.kind !== 'machine') throw new Error('Expected the native controller');
-                const authorization = { v: 1 as const, token: 'native-policy-authorization', binding: {
+                const authorization = { v: 1 as const, token: 'native-policy-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
                     accountId: 'owner', authentication, serverIdentityId: machine.homeId, machineId: controller.machineId,
                     custodianAccountId: 'owner', installationId: controller.installationId, actionId, requestId: envelope.requestId,
                     target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } };
@@ -2359,7 +2360,7 @@ describe('managed Machine detail', () => {
                 if (request.envelope.target?.kind !== 'machine') throw new Error('Expected a native controller');
                 const machineId = request.envelope.target.machineId;
                 const row = rows.find(row => row.id === machineId)!;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'shared-native-authorization', binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'shared-native-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, row.installationId), binding: {
                     accountId: 'manager', authentication, serverIdentityId: machine.homeId, machineId: row.id,
                     custodianAccountId: row.access!.custodian.accountId, installationId: row.installationId, accountEncryptionMode: 'plain',
                     actionId: mintAction, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -2568,7 +2569,7 @@ describe('managed Machine detail', () => {
                 if (actionId === approvedAction) {
                     // This genuine daemon HTTP boundary publishes the current ordinary UI origin.
                     // Admission and Home-token verification stay outside the mounted UI process.
-                    const authorization = { v: 1 as const, token: 'native-daemon-authorization', binding: {
+                    const authorization = { v: 1 as const, token: 'native-daemon-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
                         accountId: 'owner', authentication, serverIdentityId: machine.homeId,
                         machineId: controller.machineId, custodianAccountId: 'owner', installationId: controller.installationId,
                         actionId: approvedAction, requestId: envelope.requestId, target: envelope.target,
@@ -3379,7 +3380,7 @@ describe('managed Machine detail', () => {
                     ? projectExternalActionManagedAdmissionV1('machines.managed.delete', request.envelope.input)
                     : request.envelope.managedAdmission;
                 if (managedAdmission?.actionId !== 'machines.managed.delete') throw new Error('Expected managed Delete admission');
-                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'test-native-issuer-authorization', binding: {
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'test-native-issuer-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
                     accountId: 'owner', authentication, serverIdentityId: machine.homeId,
                     machineId: controller.machineId, custodianAccountId: 'foreign-owner', installationId: controller.installationId,
                     accountEncryptionMode: 'plain', actionId: 'machines.managed.delete', requestId: request.envelope.requestId,
@@ -3402,7 +3403,7 @@ describe('managed Machine detail', () => {
                             path: '/v1/machines/managed/controller/submit-intent', category: 'status', status: 409, code: 'intent_changed' } } });
                 if (envelope.v !== 1 || envelope.target?.kind !== 'machine') throw new Error('Expected the plain controller request');
                 const context = { authorization: request.executionAuthorization, machineId: controller.machineId,
-                    installationId: controller.installationId, serverIdentityId: machine.homeId, installationPrivateKey: installation.privateKey };
+                    installationId: controller.installationId, serverIdentityId: machine.homeId, installationXWing: installationXWingFixture(installation.privateKey) };
                 const codec = openManagedControllerActionCodecV1({ ...context, includeInvocation: true });
                 expect(codec?.material.machineKey).toHaveLength(32);
                 expect(openExternalActionRequesterAccountContextV1({ ...context, purpose: { kind: 'external_action' } })).toBeNull();
@@ -4087,7 +4088,7 @@ describe('managed Machine detail', () => {
                 const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 const actionId = path.slice('/v1/actions/'.length, -'/execution-authorization'.length);
                 const managedAdmission = envelope.v === 1 ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-resource-root', binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-resource-root', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
                     serverIdentityId: homeId, accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
                     machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
                     accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target: envelope.target,
@@ -4210,7 +4211,7 @@ describe('managed Machine detail', () => {
                 const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 const actionId = path.slice('/v1/actions/'.length, -'/execution-authorization'.length);
                 const managedAdmission = envelope.v === 1 ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-resource-root', binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-resource-root', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
                     serverIdentityId: homeId, accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
                     machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
                     accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target: envelope.target,
@@ -5720,7 +5721,7 @@ describe('managed Machine detail', () => {
                     confirmations.push(carrier.success && openExternalActionRequesterAccountContextV1({
                         authorization: carrier.data.executionAuthorization,
                         machineId: machine.enrolledMachineId!, installationId: 'joined-installation', serverIdentityId: homeId,
-                        installationPrivateKey: controllerInstallationKeys.privateKey, purpose: { kind: 'external_action' }, includeInvocation: true,
+                        installationXWing: installationXWingFixture(controllerInstallationKeys.privateKey), purpose: { kind: 'external_action' }, includeInvocation: true,
                     })?.invocation?.presentUserConfirmation);
                     if (outcome === 'runtime-unavailable') return Response.json({ v: 1, requestId: request.requestId, actionId,
                         execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',

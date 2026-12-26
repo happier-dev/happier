@@ -1,3 +1,4 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
@@ -41,6 +42,10 @@ import { createActionOperationStore } from '@/daemon/actionOperations/actionOper
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { createMachineInstallationIdentityFixture } from '../../../../../packages/tests/src/testkit/machineIdentity';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const {
   createCliActionExecutor,
@@ -182,6 +187,7 @@ function installSignedMachineHomeFixture(params: Readonly<{
   const installation = createMachineInstallationIdentityFixture();
   const publication = { id: target.machineId, kind: 'persistent', active: true, installationId: installation.installationId,
     revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
+    ...installationKeysAnswerFixture({ publicKey: installation.publicKeyBase64, privateKey: installation.privateKeyBase64 }, installation.installationId),
     installationPublicKey: Buffer.from(installation.publicKeyBase64, 'base64url').toString('base64'),
     access: { custodian: { accountId: target.accountId, displayName: 'Owner' },
       role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
@@ -201,7 +207,8 @@ function installSignedMachineHomeFixture(params: Readonly<{
     expect(request.machineId).toBe(target.machineId);
     expect(envelope.target).toEqual({ kind: 'machine', machineId: target.machineId });
     if (url.pathname === mintPath) {
-      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-proof', binding: {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-proof',
+        installationRecipient: installationRecipientAnswerFixture({ publicKey: installation.publicKeyBase64, privateKey: installation.privateKeyBase64 }, installation.installationId), binding: {
         accountId: target.accountId, authentication: { kind: 'account', tokenEpoch: 7 },
         serverIdentityId, machineId: target.machineId, custodianAccountId: target.accountId,
         installationId: installation.installationId, actionId, requestId: envelope.requestId, target: envelope.target,
@@ -212,7 +219,10 @@ function installSignedMachineHomeFixture(params: Readonly<{
     }
     const authorization = authorizations.get(envelope.requestId);
     expect(authorization).toBeDefined();
-    expect(request.executionAuthorization).toMatchObject(authorization!);
+    // The named keys stay with the sender; the request carries the signed authorization alone.
+    const { installationRecipient: _named, ...signed } = authorization!;
+    expect(request.executionAuthorization).toMatchObject(signed);
+    expect(request.executionAuthorization).not.toHaveProperty('installationRecipient');
     return { statusCode: 200, body: { v: 1, actionId, requestId: envelope.requestId, execution: await params.execute(envelope) } };
   });
 }

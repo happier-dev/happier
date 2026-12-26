@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -47,6 +48,7 @@ export function createInstalledMachineRpcDatabaseBoundary(input: Readonly<{
     const machine = { id: input.machineId, kind: 'persistent', accountId: input.ownerAccountId,
         account, installationId: input.installation?.installationId ?? null,
         installationPublicKey: input.installation ? Buffer.from(input.installation.publicKey, 'base64url') : null,
+        installationXWingPublicKey: input.installation ? installationXWingPublicKeyFixture(Buffer.from(input.installation.publicKey, 'base64url')) : null,
         metadata: encodePlainMachineStoredContent(input.metadata ?? {}), metadataVersion: 0,
         daemonState: null, daemonStateVersion: 0,
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),

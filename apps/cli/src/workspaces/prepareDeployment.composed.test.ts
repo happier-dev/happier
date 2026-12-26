@@ -1,3 +1,4 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -10,7 +11,7 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor, listActionSpecsForSurface, DeploymentPrepareResultV1Schema, FeaturesResponseSchema, type ActionExecutorContext, type DeploymentPrepareInputV1, type ScmActionId } from '@happier-dev/protocol';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -93,6 +94,8 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { logger } from '@/ui/logger';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => {
   vi.restoreAllMocks(); syncBuiltinESMExports(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
@@ -334,7 +337,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     const machine = { id: workspace.machineId, kind: 'persistent', active: true,
-      installationId: 'workspace-installation', installationPublicKey: publicKey,
+      installationId: 'workspace-installation', ...installationKeysAnswerFixture(installationKeys, 'workspace-installation'), installationPublicKey: publicKey,
       revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
       access: { custodian: { accountId: machineCustodianAccountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     if (String(url).endsWith('/v1/machines')) return { status: 200, data: [machine,
@@ -400,7 +403,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
     }
     const actionId = 'deployments.prepare';
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-    if (String(url).endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'session-proof', binding: {
+    if (String(url).endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'session-proof', installationRecipient: installationRecipientAnswerFixture(installationKeys, 'workspace-installation'), binding: {
       accountId: 'prepare-account', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
       serverIdentityId: 'prepare-home', custodianAccountId: 'prepare-account', machineId: workspace.machineId,
       installationId: 'workspace-installation', actionId, requestId: 'prepare-request',
@@ -410,7 +413,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
     prepareDispatches.push(request.envelope);
     prepareInvocations.push(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: workspace.machineId, installationId: 'workspace-installation',
-      serverIdentityId: workspace.serverId, installationPrivateKey: installationKeys.secretKey, includeInvocation: true })?.invocation);
+      serverIdentityId: workspace.serverId, installationXWing: installationXWingFixture(installationKeys.secretKey), includeInvocation: true })?.invocation);
     return { status: 200, data: { v: 1, actionId, requestId: 'prepare-request', execution: { ok: true,
       result: { kind: 'handedOff', sessionRef: { serverId: workspace.serverId, sessionId: 'prepared-session' } } } } };
   });
@@ -470,7 +473,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
       let current = true;
       const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'prepare-request',
         target: { kind: 'machine', machineId: workspace.machineId }, input: next });
-      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'prepare-proof', binding: {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'prepare-proof', installationRecipient: installationRecipientAnswerFixture(installationKeys, 'workspace-installation'), binding: {
         accountId: 'prepare-account', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
         serverIdentityId: workspace.serverId, custodianAccountId: machineCustodianAccountId, machineId: workspace.machineId,
         installationId: 'workspace-installation', actionId: 'deployments.prepare', requestId: 'prepare-request',
@@ -1343,6 +1346,7 @@ describe('Prepare Session source through the canonical SCM PR owner', () => {
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       const machine = { id: machineId, kind: 'persistent', active: true, installationId: 'prepare-pr-installation',
+        ...installationKeysAnswerFixture(installation, 'prepare-pr-installation'),
         installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), revokedAt: null, replacedByMachineId: null,
         storageMode: 'plain', access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
       if (path === '/v1/machines') return { status: 200, data: [machine] };

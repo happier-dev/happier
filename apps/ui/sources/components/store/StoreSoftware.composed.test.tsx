@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import sodium from 'libsodium-wrappers';
@@ -680,7 +681,7 @@ it('prepares one full-target review then submits one public Apply without execut
         const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
         if (!authentication || envelope.target?.kind !== 'machine') throw new Error('Expected an authenticated Account Machine invocation');
         const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope });
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'software-test-authorization', binding: {
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'software-test-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: installationKey.privateKey.slice(32), secretKey: installationKey.privateKey }, 'test-installation'), binding: {
             accountId: 'alice', authentication, serverIdentityId: target.machine.serverIdentityId,
             machineId: target.machine.machineId, custodianAccountId: 'alice', installationId: 'test-installation',
             accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target: envelope.target,
@@ -704,7 +705,7 @@ it('prepares one full-target review then submits one public Apply without execut
             const authorization = request.success ? request.data.executionAuthorization! : authorize(envelope);
             const requester = openExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
                 machineId: target.machine.machineId, installationId: 'test-installation', serverIdentityId: target.machine.serverIdentityId,
-                installationPrivateKey: installationKey.privateKey, includeInvocation: true });
+                installationXWing: installationXWingFixture(installationKey.privateKey), includeInvocation: true });
             confirmation ??= requester?.invocation?.presentUserConfirmation;
             const execution = await receiver.execute(actionId, envelope.input, { surface: 'ui', authority: 'present_user',
                 serverId: homeId, serverIdentityId: target.machine.serverIdentityId, runtimeAccountId: target.scope.accountId,

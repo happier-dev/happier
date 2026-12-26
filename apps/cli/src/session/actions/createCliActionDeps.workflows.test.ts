@@ -1,3 +1,4 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -163,6 +164,10 @@ import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/r
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { createEncryptedWorkflowRunKeyCensusFixture } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 afterAll(async () => {
@@ -774,7 +779,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const control = await vi.importActual<typeof import('@/daemon/externalActions/signedRootActionClient')>('@/daemon/externalActions/signedRootActionClient');
     signedRootAction.mockImplementation(control.requestDaemonSignedRootActionExecution);
     const machine = { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-      installationId: identity.installationId, installationPublicKey: Buffer.from(identity.publicKeyBase64, 'base64url').toString('base64'),
+      installationId: identity.installationId, ...installationKeysAnswerFixture({ publicKey: identity.publicKeyBase64, privateKey: identity.privateKeyBase64 }, identity.installationId), installationPublicKey: Buffer.from(identity.publicKeyBase64, 'base64url').toString('base64'),
       access: { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     // Home answers each bearer with its own view of machine-1.
     const readsAsRequester = (options?: { headers?: Record<string, string> }) => cliCredentials !== credentials
@@ -893,7 +898,8 @@ describe('createCliActionDeps workflow boundary', () => {
         // The Home issues no Start on another person's Machine without the review that person confirmed.
         if (requesterAccountId !== 'account-1') return { status: 409, data: { error: 'invalid_request',
           code: 'workflow_requester_confirmation_required' } };
-        return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-cli-start', binding: {
+        return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-cli-start',
+          installationRecipient: installationRecipientAnswerFixture({ publicKey: identity.publicKeyBase64, privateKey: identity.privateKeyBase64 }, identity.installationId), binding: {
           accountId: requesterAccountId, custodianAccountId: 'account-1', authentication: { kind: authenticationKind, tokenEpoch: 0 },
           accountEncryptionMode: 'plain', serverIdentityId: 'srv_cli_person', machineId: 'machine-1', installationId: identity.installationId,
           actionId: 'workflow.run.start', requestId: request.envelope.requestId, target: request.envelope.target,

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
@@ -683,7 +684,7 @@ describe('UI machine Agent inventory Action transport', () => {
         for (const actionId of ['machines.agents.install.status', 'machines.agents.install.cancel'] as const) {
             harness.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-install-job', binding: {
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-install-job', installationRecipient: installationRecipientAnswerFixture(installation, 'installation'), binding: {
                     accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
                     machineId: 'machine-1', installationId: 'installation', custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
                     actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -693,7 +694,7 @@ describe('UI machine Agent inventory Action transport', () => {
             harness.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 const codecTarget = { authorization: request.executionAuthorization, machineId: 'machine-1',
-                    installationId: 'installation', serverIdentityId: homeId, installationPrivateKey: installation.secretKey };
+                    installationId: 'installation', serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey) };
                 const codec = openManagedControllerActionCodecV1({ ...codecTarget, includeInvocation: true });
                 expect(codec?.material).toMatchObject({ type: 'dataKey', machineKey: expect.any(Uint8Array) });
                 expect(openExternalActionRequesterAccountContextV1({ ...codecTarget,

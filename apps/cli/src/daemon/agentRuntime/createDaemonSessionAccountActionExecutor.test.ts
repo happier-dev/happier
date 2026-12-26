@@ -1,9 +1,10 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -109,6 +110,9 @@ import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { VoiceRunActionDispatchRequestV1Schema, voiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import type { SessionCreationCorrespondenceV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const processIdentityBoundary = vi.hoisted(() => vi.fn());
 // Process inspection is the OS boundary. Tests that do not configure the
@@ -2347,7 +2351,7 @@ describe('daemon Session Account authority', () => {
         const root = ExternalActionExecutionAuthorizationV1Schema.parse(JSON.parse(JSON.stringify(authorization)));
         const wireAuthorization = delivery === 'foreign-custodian-rpc' ? sealExternalActionRequesterAccountContextV1({
           authorization: root, credentials: { token: credentials.token }, purpose: { kind: 'machine_rpc', method: actionId, params },
-          installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes }) : root;
+          ...installationRecipientFixture(keys), randomBytes: nacl.randomBytes }) : root;
         const result = await rpc.handleRequest({ method: `${controller.machineId}:${actionId}`,
           params,
           requestId: 'home-relay-correlation', callerAuthority: 'account_automation',

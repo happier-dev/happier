@@ -1,10 +1,11 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import nacl from 'tweetnacl';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createHostReviewedChildPortV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
@@ -21,6 +22,10 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { PLUGIN_MANIFEST as COLD_PLUGIN_MANIFEST } from '../../../../../packages/plugins/scm-github/src/manifest';
 import { GITHUB_HOSTING_OPERATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/actions/hostingActionIds';
 import { GITHUB_CONNECTED_ACCOUNT_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -99,7 +104,7 @@ it('lets the recipient list and create pull requests using the custodian DIRECT 
     const signing = nacl.sign.keyPair();
     const installationId = crypto.randomUUID();
     await db.machine.update({ where: { id: selected.machine.id }, data: {
-        installationId, installationPublicKey: signing.publicKey, operationProtocolCapabilitiesRevision: 1,
+        installationId, installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), operationProtocolCapabilitiesRevision: 1,
         pluginMaterializationRevision: BigInt(1),
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
     } });

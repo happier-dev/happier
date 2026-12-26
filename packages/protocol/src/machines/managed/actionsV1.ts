@@ -32,7 +32,7 @@ export { MANAGED_CONTROL_ACTION_IDS_V1, type ManagedControlActionIdV1 } from './
 import { ManagedConfigurationFactsV1Schema, ManagedOneOffSelectionV1Schema, ManagedPresetSelectionV1Schema } from './managedConfigurationV1.js';
 import { ManagedMachinePresetOpenedContentV1Schema } from './managedMachinePresetV1.js';
 import { DevcontainerRebuildIntentV1Schema, ManagedIntentInputSchema, ManagedIntentResultSchema, ManagedActivityReadRequestV1Schema } from './managedIntentV1.js';
-import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema } from '../identity/installationKeySchemas.js';
+import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '../identity/installationKeySchemas.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machineAccessV1.js';
 import { MachineProvisionerDestroyResultV1Schema, MachineProvisionerPowerResultV1Schema, MachineProvisionerRebuildResultV1Schema } from '../../plugins/contributions/machineProvisioners.js';
 import { MachineReferenceCensusV1Schema } from '../machineReferenceCensusV1.js';
@@ -1029,6 +1029,8 @@ export const ManagedControllerContextInputV1Schema = lazyZodSchema(() => z.stric
 /** The admitted creation's exact enrolled installation, never guest Account content. */
 export const ManagedEnrollmentInstallationV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: id(), installationId: id(), installationPublicKey: MachineInstallationPublicKeySchema,
+  installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+  installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
 }));
 const managedControllerContextOutputFields = () => ({
   requestId: id(),

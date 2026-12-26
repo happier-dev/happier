@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -203,7 +204,7 @@ it('reads Browser bridge status on the explicit remote Machine through the frien
     const target = { kind: 'machine', machineId } as const;
     const { default: nacl } = await import('tweetnacl');
     const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-      installationId, installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64'), storageMode: 'plain', dataEncryptionKey: null, runnerContentKeyBinding: null,
+      installationId, ...machineRowKeysFixture(nacl.sign.keyPair(), installationId), storageMode: 'plain', dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const get = vi.mocked(axios.get).getMockImplementation()!;
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -282,8 +283,9 @@ it('returns a signed-in terminal its approved Provider refresh while keeping the
         executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
           accountId, serverId, serverIdentityId, target, machineId, actionId, requestId },
       }) });
+      const installationKeys = nacl.sign.keyPair();
       const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-        installationId, installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64'), storageMode: 'plain',
+        installationId, ...machineRowKeysFixture(installationKeys, installationId), storageMode: 'plain',
         access: { custodian: { accountId, displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
       const get = vi.mocked(axios.get).getMockImplementation()!;
       vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -298,7 +300,8 @@ it('returns a signed-in terminal its approved Provider refresh while keeping the
         const path = new URL(url).pathname;
         if (path === bindExternalActionExecutionAuthorizationHttpPathV1(actionId)) {
           const envelope = ExternalActionRequestEnvelopeSchema.parse(z.looseObject({ envelope: z.unknown() }).parse(body).envelope);
-          return { status: 200, data: { v: 1, token: 'provider-refresh-proof', binding: {
+          return { status: 200, data: { v: 1, token: 'provider-refresh-proof',
+            installationRecipient: installationRecipientAnswerFixture(installationKeys, installationId), binding: {
             accountId, custodianAccountId: accountId, authentication: { kind: 'terminal', tokenEpoch: 0 },
             serverIdentityId, machineId, installationId, accountEncryptionMode: 'plain', actionId,
             requestId: envelope.requestId, target: envelope.target,
@@ -392,7 +395,7 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
       const installation = nacl.sign.keyPair();
       const machine = { id: 'worker-1', kind: 'persistent', active: true, activeAt: Date.now(), metadata: null, metadataVersion: 1,
         daemonState: null, daemonStateVersion: 0, seq: 1, createdAt: 1, updatedAt: 1, revokedAt: null, replacedByMachineId: null,
-        installationId: 'inst-1', installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), storageMode: 'plain',
+        installationId: 'inst-1', ...machineRowKeysFixture(installation, 'inst-1'), storageMode: 'plain',
         access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
 
       const prevGet = vi.mocked(axios.get).getMockImplementation()!;
@@ -426,7 +429,7 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
             const env = ExternalActionRequestEnvelopeSchema.parse(req.envelope);
             if (!env.requestId) throw new Error('Expected the admitted request id');
             return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
-              v: 1, token: 'auth-tok', binding: {
+              v: 1, token: 'auth-tok', installationRecipient: installationRecipientAnswerFixture(installation, 'inst-1'), binding: {
                 accountId: 'alice', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
                 serverIdentityId, machineId: machine.id, installationId: machine.installationId,
                 accountEncryptionMode: accountMode, actionId, requestId: env.requestId,

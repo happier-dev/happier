@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { installationRecipientFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { definePlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -23,6 +24,10 @@ import type { PluginRuntimeOccurrenceId } from '../runtimeSlots';
 import { createTargetActionInvocationRegistry } from './targetActionRegistry';
 import { createStablePluginConnectedAccountsHost } from './services/connectedAccounts';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('Resource read admission through an external authored Action', () => {
     it('admits each distinct Session once and gives the external handler only admitted reads', async () => {
@@ -95,11 +100,11 @@ describe('Resource read admission through an external authored Action', () => {
                 } });
                 const sealed = sealExternalActionRequesterAccountContextV1({
                     authorization, purpose, invocation, credentials: { token: 'fixture-requester' },
-                    installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes,
+                    ...installationRecipientFixture(installation), randomBytes: nacl.randomBytes,
                 });
                 const received = openExternalActionRequesterAccountContextV1({
                     authorization: sealed, purpose, machineId: 'worker', installationId: 'installation', serverIdentityId: 'home',
-                    installationPrivateKey: installation.secretKey, includeInvocation: true,
+                    installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true,
                 })?.invocation;
                 if (!received) throw new Error('Expected the receiver to open the requester invocation');
                 const result = await registry.invoke({ pluginId: plugin.manifest.id, localId: 'read', surface: 'plugin', input,

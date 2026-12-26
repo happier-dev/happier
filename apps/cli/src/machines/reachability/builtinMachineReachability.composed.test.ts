@@ -14,6 +14,10 @@ import { MachineReachabilityPostureV1Schema } from '@happier-dev/protocol/machin
 import { MachineReachabilityInspectInputV1Schema, MachineReachabilityConfigureResultV1Schema, type MachineReachabilityInspectInputV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const builtin = (withKey: boolean): AccessProviderSelectionV1 => ({
   provider: { kind: 'builtin', id: 'tailscale' }, config: {}, credentialRefs: withKey ? selection.credentialRefs : [],

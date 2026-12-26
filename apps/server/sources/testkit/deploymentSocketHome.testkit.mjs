@@ -22,6 +22,7 @@ import { registerPluginAvailabilityRoutes } from '../app/plugins/availability/ro
 import { createSignedAccountContentBinding } from './accountEncryption.ts';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -102,10 +103,8 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         const signInId = (await auth.verifyToken(daemonToken))?.signIn?.id;
         if (!signInId) throw new Error('The deployment fixture requires a terminal sign-in for its controller Machine');
         const keys = nacl.sign.keyPair();
-        const xWingSeed = new Uint8Array(createHash('sha256')
-            .update('happier-test:machine-secret-grant:xwing')
-            .update(keys.secretKey.subarray(0, 32))
-            .digest());
+        // As `installationXWingSeedFixture` makes it for every other test installation.
+        const xWingSeed = new Uint8Array(createHash('sha256').update(keys.publicKey).digest());
         const xWingRecipient = await createXWingDraft11Recipient(xWingSeed);
         xWingRecipient.secretKey.fill(0);
         const installationId = randomUUID();
@@ -126,6 +125,8 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
             id: machineId, accountId: account.id, signInId, active: true, installationId,
             installationPublicKey: new Uint8Array(keys.publicKey),
             installationXWingPublicKey: new Uint8Array(xWingRecipient.publicKey),
+            installationXWingKeySignature: Uint8Array.from(Buffer.from(signMachineInstallationXWingKeyV1({ installationId,
+                installationXWingPublicKey: Buffer.from(xWingRecipient.publicKey).toString('base64url') }, keys.secretKey), 'base64url')),
             ...(contentRoot ? { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: nacl.randomBytes,
                 target: { homeId: serverId, accountId: account.id, machineId, installationId,
                     installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: new Uint8Array(xWingRecipient.publicKey) } }), 'base64')) } : {}),

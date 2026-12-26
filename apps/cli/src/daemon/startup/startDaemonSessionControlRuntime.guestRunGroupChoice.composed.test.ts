@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,7 +6,7 @@ import { join } from 'node:path';
 
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema,
   QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 
@@ -36,6 +37,10 @@ import { prepareInstalledRequesterAccountActionContext } from '../sessionEncrypt
 import { prepareRequesterSessionBootstrap, type AdmittedRequesterSessionBootstrap, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 type Routes = Parameters<typeof startDaemonControlServer>[0];
 const listener = vi.hoisted(() => ({ routes: null as unknown }));
@@ -74,9 +79,8 @@ async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
       requestId, requestEnvelopeDigest: 'a'.repeat(43), target, fullRequesterStart: true } }),
     runSignIns: WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{ account: { service, accountId: 'work' },
       content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: revision, payload: { v: 1, values: { accessToken: 'lent' } } } }] }),
-    installationXWing: { publicKey: xWing.publicKey, kem: await loadXWingDraft11() },
     transportMaterial: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
-    installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+    ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
   const opened = await prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose, machineId, serverId, requesterSessionCustodyServerId: serverId,
     serverHttpBaseUrl: homeUrl, ownCredentials: signIn('owner'),
     resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: 'fixture-home' }),

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import sodium from 'libsodium-wrappers';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -115,7 +116,7 @@ function answerExec(
   ) => ({
     v: 1,
     token: 'service-command-proof',
-    binding: {
+    installationRecipient: installationRecipientAnswerFixture({ publicKey: installationKey.privateKey.slice(32), secretKey: installationKey.privateKey }, 'installation'), binding: {
       serverIdentityId: 'srv_service_command',
       accountId: 'account',
       authentication,
@@ -150,7 +151,7 @@ function answerExec(
             machineId: 'machine',
             installationId: 'installation',
             serverIdentityId: 'srv_service_command',
-            installationPrivateKey: installationKey.privateKey,
+            installationXWing: installationXWingFixture(installationKey.privateKey),
             includeInvocation: true,
           })
         : null;

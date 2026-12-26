@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createRequesterHopAccount, createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
@@ -151,7 +152,7 @@ it.each([
         credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
         ...(transportMaterial ? { transportMaterial } : {}),
         ...(invocation && !('ok' in invocation) ? { invocation } : {}),
-        installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+        ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
       if (sealed) workflowRequester = await runWithServerHttpBaseUrl(endpoint, () => admitRequesterAccountActionContext({
         authorization: carried, credentials, purpose: { kind: 'external_action' },
         ...(invocation && !('ok' in invocation) ? { invocation } : {}),
@@ -295,7 +296,7 @@ it.each([
               authorization: root, purpose: { kind: 'external_action' },
               credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
               transportMaterial, invocation,
-              installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
+              ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes,
             });
             const received = await prepareRequesterAccountActionContext({
               authorization: sealedBinding, purpose: { kind: 'external_action' }, machineId, installationId: installation.installationId,

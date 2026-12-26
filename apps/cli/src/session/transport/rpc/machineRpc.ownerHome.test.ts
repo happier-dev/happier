@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { z } from 'zod';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -35,7 +36,7 @@ import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/m
 const homes: Array<Readonly<{ close(): Promise<void> }>> = [];
 afterEach(async () => { await Promise.all(homes.splice(0).map(home => home.close())); });
 
-async function createHome(ownerToken: string | null, installationPublicKey?: string, secret?: Uint8Array, peerCustodian?: string,
+async function createHome(ownerToken: string | null, keys?: Readonly<{ publicKey: Uint8Array; secretKey: Uint8Array }>, secret?: Uint8Array, peerCustodian?: string,
   /** Home admits the reviewed receiver read; its credential is the server tests' concern (7ca17357b47). */ reviewedPeerRead = false) {
   const accountMode = secret ? 'e2ee' : 'plain';
   const codec = secret ? createMachineContentCodec({ encryptionKey: secret, encryptionVariant: 'legacy' }) : null;
@@ -50,7 +51,7 @@ async function createHome(ownerToken: string | null, installationPublicKey?: str
     response.setHeader('Content-Type', 'application/json');
     const signedReviewedRead = reviewedPeerRead && request.url === '/v1/machines/peer';
     if (signedReviewedRead) {
-      response.end(JSON.stringify({ machine: { id: 'peer', installationId: 'peer-installation', installationPublicKey,
+      response.end(JSON.stringify({ machine: { id: 'peer', installationId: 'peer-installation', ...(keys ? machineRowKeysFixture(keys, 'peer-installation') : {}),
         access: { custodian: { accountId: peerCustodian, displayName: '' }, role: 'manage', resourceMode: accountMode, accessState: 'ready' },
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } }));
     } else if (ownerToken === null || request.headers.authorization !== `Bearer ${ownerToken}`) {
@@ -69,11 +70,11 @@ async function createHome(ownerToken: string | null, installationPublicKey?: str
       response.end(JSON.stringify([{ id: 'old', replacedByMachineId: 'current' }, { id: 'current' }]));
     } else if (request.url === '/v1/machines/old' || request.url === '/v1/machines/current') {
       response.end(JSON.stringify({ machine: { id: request.url.endsWith('/old') ? 'old' : 'current',
-        ...(installationPublicKey ? { installationId: 'installation', installationPublicKey } : {}),
+        ...(keys ? { installationId: 'installation', ...machineRowKeysFixture(keys, 'installation') } : {}),
         access: { custodian: { accountId: 'session-account', displayName: '' }, role: 'manage', resourceMode: accountMode, accessState: 'ready' },
         ...(secret ? { dataEncryptionKey: null } : { storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }) } }));
-    } else if (request.url === '/v1/machines/peer' && peerCustodian && installationPublicKey) {
-      response.end(JSON.stringify({ machine: { id: 'peer', installationId: 'peer-installation', installationPublicKey,
+    } else if (request.url === '/v1/machines/peer' && peerCustodian && keys) {
+      response.end(JSON.stringify({ machine: { id: 'peer', installationId: 'peer-installation', ...(keys ? machineRowKeysFixture(keys, 'peer-installation') : {}),
         access: { custodian: { accountId: peerCustodian, displayName: '' }, role: 'manage', resourceMode: accountMode, accessState: 'ready' },
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } }));
     } else { response.writeHead(404).end('{}'); }
@@ -106,7 +107,7 @@ describe('Machine RPC replacement Home custody', () => {
   it('keeps an Apply nested opaque-preset Plan on the captured requester Home', async () => {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`, encryption: null } as const;
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-    const owner = await createHome(credentials.token, Buffer.from(keys.publicKey).toString('base64'));
+    const owner = await createHome(credentials.token, keys);
     const focused = await createHome(null);
     // The same authenticated HTTP/socket boundary accepts this Account first.
     expect(await callMachineRpc({ credentials, serverUrl: owner.url, machineId: 'current', method: 'status', request: {} }))
@@ -150,7 +151,7 @@ describe('Machine RPC replacement Home custody', () => {
   it.each([['own', 'session-account'], ['foreign', 'bob']] as const)('seals a Setup Plan child to its reviewed target Machine whoever holds it (%s peer)', async (_case, peerCustodian) => {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`, encryption: null } as const;
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-    const owner = await createHome(credentials.token, Buffer.from(keys.publicKey).toString('base64'), undefined, peerCustodian);
+    const owner = await createHome(credentials.token, keys, undefined, peerCustodian);
     const target = { kind: 'machine' as const, machineId: 'current' };
     const setup = (machineId: string) => ({ homeId: 'srv_setup_home', machineId, desiredRevision: 1, recipePlans: [], exclusions: [],
       sources: [{ kind: 'direct' as const, setup: {} }] });
@@ -184,7 +185,7 @@ describe('Machine RPC replacement Home custody', () => {
   it.each([['named', 'peer'], ['not named', 'elsewhere']] as const)('seals a Backup receiver Setup Plan child only to the receiver its review named (%s)', async (_case, receiverMachineId) => {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`, encryption: null } as const;
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-    const owner = await createHome(credentials.token, Buffer.from(keys.publicKey).toString('base64'), undefined, 'bob', true);
+    const owner = await createHome(credentials.token, keys, undefined, 'bob', true);
     const homeId = 'srv_backup_home';
     const target = { kind: 'machine' as const, machineId: 'current' };
     const rootInput = { serverId: homeId, environmentId: 'environment', expectedRevision: 3, intent: 'test' as const,
@@ -236,7 +237,7 @@ describe('Machine RPC replacement Home custody', () => {
     const secret = new Uint8Array(32).fill(43);
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`, encryption: accountMode === 'plain' ? null : { type: 'legacy' as const, secret } };
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-    const owner = await createHome(credentials.token, Buffer.from(keys.publicKey).toString('base64'), accountMode === 'e2ee' ? secret : undefined);
+    const owner = await createHome(credentials.token, keys, accountMode === 'e2ee' ? secret : undefined);
     // Same real loopback path supplies a known-good ordinary control first.
     expect(await callMachineRpc({ credentials, serverUrl: owner.url, machineId: 'current', method: 'status', request: {} }))
       .toEqual({ status: 'running' });

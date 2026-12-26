@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -29,6 +30,10 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { buildActionExecutorContextForRpc } from '../_actionDispatchAdapter';
 import { registerExecutionRunActionRpcHandlers } from './actionRpcRegistration';
 import { createExecutionRunRpcActionExecutor } from './dispatchExecutionRunRpcAction';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // COORD-PROVE-RAW-SEND-RESUME-CUSTODY-2-1125 (SEC-COORD-OPUS-1125D P1-1).
 // Real: the Machine-scope execution-run executor, requester scoping, retained Run storage
@@ -303,7 +308,7 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
     const credentials = home.bootstrap.credentials;
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: binding, purpose,
       credentials: await encodeRequesterCredentials(credentials),
-      installationPublicKey: Buffer.from(home.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+      ...await readOwnInstallationRecipient(home.installation), randomBytes: nacl.randomBytes });
     const ingress = new AbortController();
     const current = async () => home.isHomeCurrent();
     const requester = await prepareRequesterAccountActionContext({ authorization, purpose,

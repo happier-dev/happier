@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
@@ -112,7 +113,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
         };
     }
 
-    it('returns deploymentReadCarrierInstallationPublicKey at mint for a Link-only Guest, refuses unauthorized callers opaquely, and marks redacted Environments', async () => {
+    it('returns the keys of the computer at mint for a Link-only Guest, refuses unauthorized callers opaquely, and marks redacted Environments', async () => {
         const owner = await e2eeAccount();
         const { accountId: guestId, tokenEpoch, retiredContent } = await createRotatedE2eeAccount();
         const guest = { id: guestId, tokenEpoch, secretKey: retiredContent.secretKey };
@@ -148,6 +149,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
                 metadata: 'meta',
                 installationId,
                 installationPublicKey: privacyKit.encodeBase64(machineKeyPair.publicKey),
+                installationXWingPublicKey: installationXWingPublicKeyFixture(machineKeyPair.publicKey),
                 active: true,
                 lastActiveAt: new Date(),
             },
@@ -289,7 +291,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
             });
             expect(guestMintRes.statusCode, guestMintRes.body).toBe(200);
             const parsedMint = ExternalActionExecutionAuthorizationV1Schema.parse(guestMintRes.json());
-            expect(parsedMint.deploymentReadCarrierInstallationPublicKey).toBe(
+            expect(parsedMint.installationRecipient?.installationPublicKey).toBe(
                 Buffer.from(machineKeyPair.publicKey).toString('base64url'),
             );
             expect(parsedMint.binding.machineId).toBe(machineId);
@@ -380,7 +382,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
             });
             expect(outsiderMintRes.statusCode).toBe(409);
             expect(outsiderMintRes.json()).toMatchObject({ code: 'target_unavailable' });
-            expect(outsiderMintRes.body).not.toContain('deploymentReadCarrierInstallationPublicKey');
+            expect(outsiderMintRes.body).not.toContain('installationRecipient');
 
             // Gap B: listDeploymentEnvironmentsInTx with projectSourceId & readDeploymentEnvironmentInTx
             const guestListWithSource = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {

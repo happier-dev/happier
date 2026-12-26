@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -47,7 +48,7 @@ function accountHttpFixture(url: string | undefined) {
 
 function publishedMachineFixture(id: string) {
   return MachinePublishedRowV1Schema.parse({ id, kind: 'persistent', installationId: `${id}-installation`, active: true,
-    installationPublicKey: Buffer.from(installationKey.publicKey).toString('base64'),
+    ...machineRowKeysFixture(installationKey, `${id}-installation`),
     metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: id, platform: process.platform,
       happyCliVersion: '1.0.0', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' })),
     metadataVersion: 1, daemonState: null, daemonStateVersion: 1, storageMode: 'plain',
@@ -174,6 +175,7 @@ describe('worker pool placement through the real target admission', () => {
         const { requestId } = request.envelope;
         if (!requestId) throw new Error('Expected the finite request id');
         return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-finite-authorization',
+          installationRecipient: installationRecipientAnswerFixture(installationKey, installed.installationId),
           binding: { accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId,
             machineId: installed.id, custodianAccountId: 'owner', installationId: installed.installationId,
             accountEncryptionMode: 'plain', actionId: authorizedAction, requestId: request.envelope.requestId,
@@ -369,6 +371,7 @@ describe('worker pool placement through the real target admission', () => {
       if (url === `https://home.invalid${bindExternalActionExecutionAuthorizationHttpPathV1('projects.worker.status')}`) {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-status-authorization',
+          installationRecipient: installationRecipientAnswerFixture(installationKey, 'target-installation'),
           binding: { accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId,
             machineId: 'target', custodianAccountId: 'owner', installationId: 'target-installation',
             accountEncryptionMode: 'plain', actionId: 'projects.worker.status', requestId: request.envelope.requestId,

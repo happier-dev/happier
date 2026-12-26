@@ -1,10 +1,11 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import * as undici from 'undici';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 import {
     QualifiedConnectedAccountCredentialSnapshotV4Schema,
@@ -39,6 +40,10 @@ import {
     createCommittedContributedActionDefinitionLister,
     createCommittedInputTypeDeps,
 } from './invocation/actions/createCommittedContributedActionDeps';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 vi.mock('undici', async importOriginal => ({
     ...await importOriginal<typeof import('undici')>(), fetch: vi.fn(),
@@ -178,7 +183,7 @@ it('lists a guest’s Cloud environments through their admitted credential and r
                 const purpose = { kind: 'external_action' } as const;
                 const sealed = sealExternalActionRequesterAccountContextV1({
                     authorization: root, purpose, credentials: await encodeRequesterCredentials(credentials),
-                    installationPublicKey: installationKeys.publicKey, randomBytes: nacl.randomBytes,
+                    ...installationRecipientFixture(installationKeys), randomBytes: nacl.randomBytes,
                 });
                 const admitted = await prepareRequesterAccountActionContext({
                     authorization: sealed, purpose, machineId, installationId,

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -52,7 +53,7 @@ async function addHome(accountEncryptionMode: 'plain' | 'e2ee' = 'plain') {
     for (const actionId of ['notifications.notify_me', 'action.options.resolve'] as const) {
         harness.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: { v: 1, token: 'notification-root', binding: { accountId: 'account-a',
+            return { body: { v: 1, token: 'notification-root', installationRecipient: installationRecipientAnswerFixture(installation, 'notification-installation'), binding: { accountId: 'account-a',
                 authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_notifications', machineId: machine.id,
                 installationId: 'notification-installation', custodianAccountId: 'account-a', accountEncryptionMode: 'plain', actionId,
                 requestId: request.envelope.requestId, target: request.envelope.target,
@@ -62,7 +63,7 @@ async function addHome(accountEncryptionMode: 'plain' | 'e2ee' = 'plain') {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization, purpose: { kind: 'external_action' },
                 machineId: machine.id, installationId: 'notification-installation', serverIdentityId: 'srv_notifications',
-                installationPrivateKey: installation.secretKey, includeInvocation: true });
+                installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
             expect(opened).toMatchObject({ invocation: {
                     caller: { kind: 'host' }, authority: actionId === 'notifications.notify_me' ? 'account_automation' : 'present_user',
                     surface: actionId === 'notifications.notify_me' ? 'voice' : 'ui' } });

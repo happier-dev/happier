@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { installationXWingSeedFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createDeploymentSocketHome } from '@/testkit/deploymentSocketHome.testkit.mjs';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -49,7 +50,8 @@ it('materializes a CLI Saved Secret binding through its own Account without daem
             await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
             await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, createdAt: 1,
                 installationId: home.installationId, publicKey: Buffer.from(home.keys.publicKey).toString('base64url'),
-                privateKey: Buffer.from(home.keys.secretKey).toString('base64url') }), { mode: 0o600 });
+                privateKey: Buffer.from(home.keys.secretKey).toString('base64url'),
+                xWingSeed: Buffer.from(installationXWingSeedFixture(home.keys.publicKey)).toString('base64url') }), { mode: 0o600 });
             const identity = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => home.serverId,
                 resolveHostIdentity: async () => ({ custodianAccountId: home.accountId, machineId: home.machineId,
                     installationId: home.installationId }) });

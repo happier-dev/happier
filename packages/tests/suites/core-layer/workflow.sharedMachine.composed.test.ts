@@ -447,7 +447,7 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain', laterBlocks: WorkflowDe
                 inputDigest: computeActionInputApprovalDigestV1(actionId, input),
                 requesterDisclosure: { custodianAccountId: server.accountId, effectiveAccessClass: 'full' } } },
         { headers: { Authorization: `Bearer ${server.guest.token}` } });
-        const { sessionSpawnInstallation, ...authorization } = ExternalActionExecutionAuthorizationV1Schema.parse(minted.data);
+        const { installationRecipient, ...authorization } = ExternalActionExecutionAuthorizationV1Schema.parse(minted.data);
         let guestToken = credentials.token;
         const scopedGuestStorage = (token: string) => createWorkflowRunStorageClient({ token, machineId: machine.id, serverHttpBaseUrl: server.baseUrl,
             createPublisherHeader: async ({ path, body }) => server.publisherHeader({ machineId: machine.id, path, body }),
@@ -470,7 +470,7 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain', laterBlocks: WorkflowDe
         if (sourceRunId) {
             const contentRoot = server.guest.encryption?.contentRoot;
             const seed = server.installationXWingSeeds.get(machine.id);
-            if (!contentRoot || !seed || !sessionSpawnInstallation?.installationXWingPublicKey || !guestEncryption.heldRun)
+            if (!contentRoot || !seed || !installationRecipient?.installationXWingPublicKey || !guestEncryption.heldRun)
                 throw new Error('guest_rerun_installation_unavailable');
             const workflowReplaySourceKey = await prepareOwnedWorkflowReplaySourceKeyV1({
                 accountId: server.guest.accountId, runId: sourceRunId, targetMachineId: authorization.binding.machineId, storage, encryption,
@@ -482,7 +482,7 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain', laterBlocks: WorkflowDe
                     accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot)) },
                 workflowRunBirth: guestEncryption.heldRun.birth, workflowReplaySourceKey,
                 installationPublicKey: machine.keys.publicKey, installationXWing: {
-                    publicKey: decodeBase64(sessionSpawnInstallation.installationXWingPublicKey, 'base64url'), kem: await loadXWingDraft11(),
+                    publicKey: decodeBase64(installationRecipient.installationXWingPublicKey, 'base64url'), kem: await loadXWingDraft11(),
                 }, randomBytes: tweetnacl.randomBytes,
             });
             await prepareDaemonHome({ directory, machine }, seed);

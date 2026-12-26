@@ -1,3 +1,4 @@
+import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -132,7 +133,7 @@ it('dispatches installed Session action.operations.get across Team Machines via 
             storageMode: 'plain',
             dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             installationId: destination.installationId,
-            installationPublicKey: Buffer.from(destination.key.publicKey).toString('base64'),
+            ...machineRowKeysFixture(destination.key, destination.installationId),
             access: {
               custodian: { accountId: 'remote-custodian', displayName: 'Controller' },
               role: 'use',

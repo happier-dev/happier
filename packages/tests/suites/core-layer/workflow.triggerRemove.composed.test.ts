@@ -19,6 +19,7 @@ import { prepareRequesterAccountActionContext } from '../../../../apps/cli/src/d
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver }
     from '../../../../apps/cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import * as installationStore from '../../../../apps/cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../apps/cli/src/deployments/secrets/machineSecretGrant.testkit';
 
 // Socket delivery and the installation key file are the OS/network boundaries;
 // requester admission, approval, Automation transport and persistence stay real.
@@ -180,6 +181,7 @@ it('lets the owning Account pause and remove triggers after Environment deletion
         expect(refusedEdit, JSON.stringify(refusedEdit)).toMatchObject({ ok: false, effectAttempted: false,
             errorCode: 'workflow_http_error', details: { status: 400 } });
         const machine = home.machines[0]!;
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
             installationId: machine.installationId, publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') });

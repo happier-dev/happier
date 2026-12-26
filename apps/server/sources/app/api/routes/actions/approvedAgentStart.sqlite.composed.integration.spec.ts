@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { randomUUID } from 'node:crypto';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import nacl from 'tweetnacl';
-import { expect, it } from 'vitest';
+import { expect, it, beforeEach, vi } from 'vitest';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, SessionAgentSpawnPolicyV1Schema,
     signMachineInstallationProof } from '@happier-dev/protocol';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -53,6 +54,10 @@ import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../../cli/
 import { callExactMachineRpc } from '../../../../../../cli/src/session/transport/rpc/machineRpc';
 import { bootstrapAccountSettingsContext } from '../../../../../../cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createTestMetadata } from '../../../../../../cli/src/testkit/backends/sessionMetadata';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
 const preflight = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
@@ -76,7 +81,7 @@ it.each(['their own computer', "another person's computer"] as const)('starts th
         const machineMetadata = { host: 'agent-host', platform: 'linux', happyCliVersion: 'test', homeDir: directory, happyHomeDir: join(directory, '.happier') };
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true, lastActiveAt: new Date(),
             metadata: encodePlainMachineStoredContent(machineMetadata),
-            metadataVersion: 1, daemonStateVersion: 0, installationId, installationPublicKey: keys.publicKey,
+            metadataVersion: 1, daemonStateVersion: 0, installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), } });
         if (owner !== person) {
             expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,

@@ -1,5 +1,7 @@
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 import { AccessibleMachineAccessV1Schema, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineKeyBasisV1Schema, MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -21,6 +23,12 @@ export function createAnsweredMachineFixture(overrides: Parameters<typeof create
     const machine = createMachineFixture({ presenceProtocolVersion: 1, ...overrides });
     publishMachineActivity(machine, { active: machine.active, activeAt: machine.activeAt }, []);
     return machine;
+}
+
+/** The X-Wing key a Home names beside this computer's Ed25519 key. */
+export function installationXWingPublicKeyAnswer(installationPublicKey: string | null | undefined) {
+    const key = readMachineInstallationPublicKey(installationPublicKey);
+    return key ? { installationXWingPublicKey: encodeBase64(installationXWingPublicKeyFixture(key), 'base64url') } : {};
 }
 
 /** The published row of the person's own computer, whose keys their Account confirmed. */
@@ -173,7 +181,8 @@ export function createPlainMachineRowFixture(input: Readonly<{ id: string; accou
             ? { operationProtocolCapabilitiesRevision: machine.operationProtocolCapabilitiesRevision } : {}),
         revokedAt: null, replacedByMachineId: null,
         installationId: machine.installationId === undefined ? 'test-installation' : machine.installationId,
-        ...(machine.installationPublicKey === undefined ? {} : { installationPublicKey: machine.installationPublicKey }),
+        ...(machine.installationPublicKey === undefined ? {} : { installationPublicKey: machine.installationPublicKey,
+            ...installationXWingPublicKeyAnswer(machine.installationPublicKey) }),
         ...(machine.accessClass === undefined ? {} : { accessClass: machine.accessClass }),
         access: AccessibleMachineAccessV1Schema.parse(machine.access ?? { custodian: { accountId: input.accountId, displayName: 'Test Account' },
             role: 'manage', resourceMode: 'plain', accessState: 'ready' }),

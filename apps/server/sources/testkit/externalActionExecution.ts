@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import {
@@ -76,6 +77,9 @@ export async function createExternalActionHomeForTests(options: ExternalActionHo
         await db.account.create({ data: { id: options.accountId, encryptionMode: accountEncryptionMode } });
         await db.machine.create({ data: { id: options.machineId, accountId: options.accountId,
             installationId: options.installationId, installationPublicKey: new Uint8Array(options.installationPublicKey),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(options.installationPublicKey),
+            ...(options.installationXWingKeySignature
+                ? { installationXWingKeySignature: decodeBase64(options.installationXWingKeySignature, 'base64url') } : {}),
             metadata: machineStoredContent.metadata, dataEncryptionKey: decodeBase64(machineStoredContent.dataEncryptionKey),
             active: true, lastActiveAt: new Date(),
             operationProtocolCapabilitiesRevision: 1,
@@ -107,6 +111,7 @@ export async function createExternalActionHomeForTests(options: ExternalActionHo
             await db.account.create({ data: { id: target.accountId, encryptionMode: 'plain' } });
             await db.machine.create({ data: { id: target.machineId, accountId: target.accountId,
                 installationId: target.installationId, installationPublicKey: new Uint8Array(target.installationPublicKey),
+                installationXWingPublicKey: installationXWingPublicKeyFixture(target.installationPublicKey),
                 metadata: encodePlainMachineStoredContent({ host: 'Sync target', platform: 'linux', happyCliVersion: 'test',
                     homeDir: sqlite.baseDir, happyHomeDir: sqlite.baseDir }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), active: true, lastActiveAt: new Date(),

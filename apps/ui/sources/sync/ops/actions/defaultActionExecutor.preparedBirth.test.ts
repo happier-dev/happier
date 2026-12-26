@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1,
     ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema, openProfileRecordContentV1,
     type ProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -747,7 +748,6 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     } });
     const automations = createWorkflowAutomationHttpBoundary();
     const startRequests: unknown[] = [];
-    const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(24));
     if (scopedAccess) {
         for (const path of ['/v3/automations', '/v3/automations/query']) homes.answer(serverId, `POST ${path}`, { select: async (_raw, http) => {
             const response = await automations.handle(new URL(http.url), http.init);
@@ -774,10 +774,8 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
                 ...(scopedCustodian === 'recipient' ? { restrictedTarget: true as const } : {}),
                 ...(actionId === 'action.operations.get' ? { requesterOperationRead: true as const } : {}),
                 target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
-            }, ...(actionId === 'session.spawn_new' ? { sessionSpawnInstallation: { installationId: 'asleep-installation', accessClass: 'restricted',
-                installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64url'),
-                installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') } }
-                : { requesterOperationReadInstallationPublicKey: encodeBase64(installationKeys.publicKey, 'base64url') }) }) };
+            }, installationRecipient: { ...installationRecipientAnswerFixture(installationKeys, 'asleep-installation'),
+                ...(actionId === 'session.spawn_new' ? { accessClass: 'restricted' } : {}) } }) };
         } });
         homes.answer(serverId, 'POST /v1/sessions/browser-template-bot/machine-secret-grants', { body: { ok: true, grants: [] } });
         // The computer commits the Session itself and answers with it, as for every start the person makes there.
@@ -802,7 +800,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
                 const { envelope: request, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(read);
                 if (!authorization || request.v !== 2) throw new Error('Expected a read sealed to this computer');
                 const material = openManagedControllerActionCodecV1({ authorization, machineId: operation.machineId, installationId: 'asleep-installation',
-                    serverIdentityId: operation.serverId, installationPrivateKey: installationKeys.secretKey });
+                    serverIdentityId: operation.serverId, installationXWing: installationXWingFixture(installationKeys.secretKey) });
                 if (!material) throw new Error('Expected a read sealed to this computer');
                 return { body: prepareExternalActionResponseV2({ binding: projectExternalActionEncryptionBindingV2(authorization.binding),
                 request, material, randomBytes: tweetnacl.randomBytes, executedMachineId: operation.machineId,

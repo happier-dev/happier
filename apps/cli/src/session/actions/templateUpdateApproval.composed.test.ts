@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -134,7 +135,7 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
     caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'update-turn',
     callerPermissionMode: 'default', causalPermissionAuthority: null, requestId });
   const authentication = { kind: 'account' as const, tokenEpoch: 7 };
-  let wire = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `signed-update-${mode}`, binding: {
+  let wire = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `signed-update-${mode}`, installationRecipient: installationRecipientAnswerFixture(keys, installationId), binding: {
     accountId, authentication, serverIdentityId: homeId,
     machineId, custodianAccountId: accountId, installationId, actionId: 'template.updates.apply', admittedMachineRole: 'manage',
     requestId, target, accountEncryptionMode: mode, sessionActionOrigin,

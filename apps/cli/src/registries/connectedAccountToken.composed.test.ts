@@ -1,9 +1,10 @@
+import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { join } from 'node:path';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealQualifiedConnectedAccountContentEnvelope,
   PluginConnectedAccountDescriptorContributionV2Schema, ScmHostingProviderContributionSchema,
   type QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
@@ -70,6 +71,9 @@ import { accessKeysRoutes } from '../../../server/sources/app/api/routes/accessK
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { mutateQualifiedConnectedServiceCredential } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 it('checks GitHub with the selected Account credential and leaves an unbound inventory anonymous', async () => {
   const service = { pluginId: PLUGIN_MANIFEST.id, localId: 'github-account' };
@@ -180,7 +184,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
       const readsFiles = scenario === 'manage-files';
       const copiesBoard = scenario === 'manage-store-board';
       const hasConnectedAccount = scenario === 'manage-connected' || readsFiles;
-      const machine = await db.machine.create({ data: { id: `registry-${owner.id}`, accountId: owner.id, installationId: 'registry-installation', installationPublicKey: new Uint8Array(installation.publicKey), active: true,
+      const machine = await db.machine.create({ data: { id: `registry-${owner.id}`, accountId: owner.id, installationId: 'registry-installation', installationPublicKey: new Uint8Array(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installation.publicKey)), active: true,
         metadata: encodePlainMachineStoredContent({ host: 'registry-host', platform: 'linux', happyCliVersion: 'test',
           homeDir: plugins.happyHomeDir, happyHomeDir: plugins.happyHomeDir }),
         daemonState: encodePlainMachineStoredContent({ status: 'running' }),
@@ -464,7 +468,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
         const executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
           credentials: encodeStoredCredentials(credentials), purpose: { kind: 'external_action' },
           invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-          installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
+          ...installationRecipientFixture(installation), randomBytes: nacl.randomBytes });
         const execute = (own: typeof credentials, savedSecretOperationContext?: Parameters<typeof createCliActionDeps>[0]['savedSecretOperationContext']) =>
           createCliActionExecutorFromCredentials({ credentials: own, serverId: 'registry-home', serverApiUrl: home,
             serverIdentityId, savedSecretOperationContext, machineId: machine.id,

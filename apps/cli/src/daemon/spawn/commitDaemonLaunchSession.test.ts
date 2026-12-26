@@ -1,3 +1,4 @@
+import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -91,6 +92,10 @@ import {
   commitDaemonLaunchSession,
   withoutFreshSessionCreationFields,
 } from './commitDaemonLaunchSession';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 async function expectScopedCredentialExpiry(input: Readonly<{
   sessionId: string;
@@ -576,8 +581,7 @@ describe('commitDaemonLaunchSession', () => {
             authorization: admittedStart,
             material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth, ...(startValues ? { startValues } : {}),
             invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
-            installationPublicKey: decodeBase64(installed.installationEd25519Pk, 'base64url'),
-            installationXWing: { publicKey: decodeBase64(installed.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() }, randomBytes,
+            ...await loadInstallationKeysV1({ installationPublicKey: installed.installationEd25519Pk, installationXWingPublicKey: installed.installationXWingPk }), randomBytes,
           });
           authorization = { ...authorization, requesterAccountContext };
           retainRestrictedSessionBirthCarrier(authorization, { birth, startValues });

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios, { AxiosError } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -314,7 +315,7 @@ it.each(['account', 'terminal'] as const)(
           if (mintRefusal) return { status: 409, data: { error: 'invalid_request', requestId: envelope.requestId, ...mintRefusal } };
           if (computerOff && computerOff !== 'after the start was signed') return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId,
             diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } };
-          return { status: 200, data: { v: 1, token: 'signed-start', binding: { accountId: 'guest', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
+          return { status: 200, data: { v: 1, token: 'signed-start', installationRecipient: installationRecipientAnswerFixture(key, installationId), binding: { accountId: 'guest', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
             admittedMachineRole: 'use', authentication: { kind: signIn, tokenEpoch: 0 }, serverIdentityId, machineId, installationId, actionId: 'session.open',
             requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         }

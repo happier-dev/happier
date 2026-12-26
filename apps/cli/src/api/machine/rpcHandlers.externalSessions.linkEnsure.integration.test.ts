@@ -1,3 +1,4 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { randomBytes } from 'node:crypto';
@@ -45,6 +46,10 @@ import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { logger } from '@/ui/logger';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const { mockIo, readCredentialsMock } = vi.hoisted(() => ({
   mockIo: vi.fn(),
@@ -582,7 +587,7 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
       const purpose = { kind: 'external_action' } as const;
       const sealed = sealExternalActionRequesterAccountContextV1({
         authorization, purpose, credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
-        installationPublicKey: installation.publicKey, randomBytes,
+        ...installationRecipientFixture(installation), randomBytes,
       });
       // The fixture supplies the preceding Home verification decision. The real opener
       // decrypts and admits the sealed requester, then loads that Account's Settings.

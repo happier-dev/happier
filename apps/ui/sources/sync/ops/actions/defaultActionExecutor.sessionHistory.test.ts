@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -53,7 +54,7 @@ describe('Session history through the UI Action front door', () => {
             expect(request.signal?.aborted).toBe(false);
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(mint.envelope).toMatchObject({ requestId, target: { kind: 'machine', machineId }, input });
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'history-home-root', binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'history-home-root', installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: {
                 accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
                 machineId, installationId, custodianAccountId: 'alice', accountEncryptionMode: 'plain',
                 actionId: 'session.history.get', requestId, target: mint.envelope.target,
@@ -67,7 +68,7 @@ describe('Session history through the UI Action front door', () => {
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey, includeInvocation: true })).toMatchObject({ credentials: { token }, invocation });
+                installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })).toMatchObject({ credentials: { token }, invocation });
             expect(JSON.stringify(carried)).not.toContain(token);
             if (custody === 'retired') await homes.switchAccount(serverId, 'replacement');
             if (custody === 'cancelled') {

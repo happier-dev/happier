@@ -1,3 +1,6 @@
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -324,6 +327,10 @@ import {
     readPluginRegistryCommitRecord,
     replacePluginRegistryCommitRecord,
 } from '@/plugins/store/registry/commitRecord';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const providerAccountUsageV4ServerFeatures = {
     status: 'ready',
@@ -2463,7 +2470,7 @@ describe('startDaemonSessionControlRuntime', () => {
             } });
             const opened = openManagedCreationActionCodecV1({ authorization: childAuthorization, envelope: request.envelope,
                 machineId: 'private-guest', installationId: 'guest-installation', serverIdentityId: homeId,
-                installationPrivateKey: creationGuest.secretKey, includeInvocation: true });
+                installationXWing: installationXWingFixture(creationGuest.secretKey), includeInvocation: true });
             expect(opened?.invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
             if (!opened?.material) throw new Error('The guest could not open its installed E2EE child codec');
             expect(opened.material.machineKey).not.toEqual(material?.machineKey);
@@ -2500,8 +2507,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (path.endsWith('/execution-authorization/verify')) return { status: 200,
                 data: { ok: path.includes('/approval.request.decide/') ? reviewerCurrent : requesterCurrent } };
             if (keyFreeCreation && path === '/v1/machines/managed/controller/context') return { status: 200, data: {
-                requestId: 'private-acquire', enrollmentInstallation: { machineId: 'private-guest', installationId: 'guest-installation',
-                    installationPublicKey: encodeBase64(creationGuest.publicKey, 'base64url') },
+                requestId: 'private-acquire', enrollmentInstallation: { machineId: 'private-guest', ...installationRecipientAnswerFixture(creationGuest, 'guest-installation') },
             } };
             if (automaticSetup && path === '/v1/machines/presets/get') {
                 expect(body).toEqual({ homeId, id: 'admitted-preset' });
@@ -2762,9 +2768,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 } }), material: codecMaterial, ...(cause !== 'missing'
                     ? { invocation: { caller: { kind: 'host' as const }, surface: cause, authority: 'present_user' as const } } : {}),
-                    installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
+                    ...await readOwnInstallationRecipient(installation), randomBytes: tweetnacl.randomBytes });
                 expect(openManagedControllerActionCodecV1({ authorization, machineId, installationId: installation.installationId,
-                    serverIdentityId: homeId, installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') })).toEqual(codecMaterial);
+                    serverIdentityId: homeId, installationXWing: installationXWingFixture(decodeBase64(installation.privateKey, 'base64url')) })).toEqual(codecMaterial);
                 if (keyFreeCreation && actionId === 'machines.managed.acquire') {
                     creationAuthorization = authorization;
                     creationCodecMaterial = codecMaterial;
@@ -2840,14 +2846,15 @@ describe('startDaemonSessionControlRuntime', () => {
                 requestId: 'private-finite', target: { kind: 'machine', machineId: 'private-guest' },
                 requestEnvelopeDigest: 'a'.repeat(43), admittedMachineRole: 'manage',
                 ...(sealedSend ? { machineRuntimeDemand: 'required' } : {}),
-            }, managedFiniteWake: { target: wakeTarget, installationPublicKey: installation.publicKey } });
+            }, managedFiniteWake: { target: wakeTarget, installationPublicKey: installation.publicKey,
+                installationXWingPublicKey: await readInstallationXWingPublicKey(installation) } });
             const guestCarrier = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: await encodeRequesterCredentials(bob), accountProofKeys: resolveAccountProofKeys(bob),
-                purpose: { kind: 'external_action' }, installationPublicKey: guest.publicKey, randomBytes: tweetnacl.randomBytes,
+                purpose: { kind: 'external_action' }, ...installationRecipientFixture(guest), randomBytes: tweetnacl.randomBytes,
                 // The guest is Alice's computer: it opens Bob's encrypted request with that one request's key only.
                 ...(requesterMode === 'e2ee' ? { transportMaterial: { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) } } : {}) });
             const controllerCarrier = sealExternalActionRequesterAccountContextV1({ authorization: guestCarrier, credentials: await encodeRequesterCredentials(bob), accountProofKeys: resolveAccountProofKeys(bob),
                 purpose: { kind: 'managed_finite_wake', target: wakeTarget },
-                installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
+                ...await readOwnInstallationRecipient(installation), randomBytes: tweetnacl.randomBytes });
             if (finiteRpc) {
                 apiMachine!.registerManagedFiniteWake({ readCurrent: async () => policyCarrier(enrolled).machine,
                     executePolicy: runtime.managedMachinePolicyAdapter.executePolicy,
@@ -2934,7 +2941,7 @@ describe('startDaemonSessionControlRuntime', () => {
                                 installationId: installation.installationId, actionId: 'approval.request.decide',
                                 requestId: 'bob-wake-answer', target: { kind: 'machine', machineId }, requestEnvelopeDigest: 'c'.repeat(43),
                             } }, credentials: await encodeRequesterCredentials(bob), accountProofKeys: resolveAccountProofKeys(bob), purpose: { kind: 'external_action' },
-                            installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes }) })
+                            ...await readOwnInstallationRecipient(installation), randomBytes: tweetnacl.randomBytes }) })
                         : null;
                     if (finiteRpc === 'reviewer-retired-after-ask' && !reviewer) throw new Error('Missing admitted reviewer invocation');
                     const human = reviewer ?? createCliActionExecutorHarness({ token: bob.token, credentials: { ...bob, encryption: null }, sessionId: '', mode: 'plain', ctx: null,

@@ -1,3 +1,4 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -117,6 +118,8 @@ import { ManagedMachineControllerError } from '@/machines/managed/controllerErro
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { machineSecretGrantTestKeys, publishedMachineInstallationRow, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationIdentity, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let currentnessChannel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>;
 beforeEach(async () => { currentnessChannel = await createRequesterCurrentnessSocketHarness(); });
@@ -1063,7 +1066,7 @@ describe('executeExternalAction', () => {
       approvalDecisionAdmission: envelope.approvalDecisionAdmission,
     } }), credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
       invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
     const service = { pluginId: 'example.accounts', localId: 'service' };
     const output = getActionSpec('connectedServices.authentication.beginConnect').outputSchema!.parse({
@@ -1188,7 +1191,7 @@ describe('executeExternalAction', () => {
       ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: 'alice', machineId: target.machineId,
       installationId: 'alice-installation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } }, credentials: await encodeRequesterCredentials(credentials), invocation, transportMaterial: material, purpose: { kind: 'external_action' },
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     let effects = 0;
     let servedContext: ActionExecutorContext | undefined;
     const nativeInventory = vi.fn(async () => { throw new Error('Home owns managed inventory'); });
@@ -1300,7 +1303,7 @@ describe('executeExternalAction', () => {
       deploymentReadAdmission: envelope.deploymentReadAdmission,
       deploymentTelemetryRead: [{ environmentId: environment.id, revision: environment.revision,
         capabilities: { events: true }, environmentContent: reference }],
-    } }, material, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
+    } }, material, ...installationRecipientFixture(installation, 'funnel-installation'), randomBytes: tweetnacl.randomBytes,
       collectorKeyPins: [{ environmentId: environment.id, collector: { machineId: target.machineId,
         installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) },
         environmentContent: { reference, contentKey: resource.dataKey } }],
@@ -1442,7 +1445,7 @@ describe('executeExternalAction', () => {
       machineId: target.machineId, installationId: 'owner-installation',
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } }, credentials: await encodeRequesterCredentials({ token, encryption: null, credentialProvenance: 'stored_session' }), invocation,
-      purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      purpose: { kind: 'external_action' }, ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
@@ -1500,7 +1503,7 @@ describe('executeExternalAction', () => {
       ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: 'alice', machineId: target.machineId,
       installationId: 'alice-installation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } }, credentials: await encodeRequesterCredentials(credentials), invocation, transportMaterial: material, purpose: { kind: 'external_action' },
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
@@ -1572,7 +1575,7 @@ describe('executeExternalAction', () => {
         environmentId: projectExternalActionDeploymentMetadataEnvironmentIdV1(actionId, input),
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
     }, credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), invocation, purpose: { kind: 'external_action' },
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('Expected encrypted Account Artifact fixture');
     const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey));
@@ -1729,7 +1732,7 @@ describe('executeExternalAction', () => {
       accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: target.machineId, installationId: 'installation',
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } }, credentials: { token }, ...(invocation ? { invocation } : {}), purpose: { kind: 'external_action' },
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     let featureReads = 0;
     resetServerFeaturesClientForTests();
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
@@ -1854,7 +1857,7 @@ describe('executeExternalAction', () => {
             serverIdentityId: session.serverId, machineId: target.machineId, installationId: receiverId, actionId,
             requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
           } }, credentials: { token }, invocation, purpose: { kind: 'external_action' },
-          installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+          ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
           const dispatched = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
             principal: { accountId, authentication, authority: 'account_automation' }, currentMachineId: target.machineId,
             currentServerId: session.serverId, currentServerHttpBaseUrl: home, currentInstallationId: receiverId,
@@ -1995,7 +1998,7 @@ describe('executeExternalAction', () => {
         accountId, authentication: principal.authentication, accountEncryptionMode: 'plain', serverIdentityId: 'srv_home',
         machineId: target.machineId, custodianAccountId, installationId: 'alice-installation',
         actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-      } }), credentials: { token }, purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey,
+      } }), credentials: { token }, purpose: { kind: 'external_action' }, ...installationRecipientFixture(installation),
       randomBytes: tweetnacl.randomBytes,
     });
     if (custody === 'foreign') {
@@ -2206,7 +2209,7 @@ describe('executeExternalAction', () => {
       const authorization = requiresRequester ? sealExternalActionRequesterAccountContextV1({
         authorization: root,
         credentials: { token: credentials.token }, purpose: { kind: 'external_action' },
-        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
+        ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes,
       }) : root;
       return executeExternalAction({ actionId, envelope, principal, surface: 'ui', currentMachineId: target.machineId,
         currentServerId: 'profile', currentAccountId: 'alice', currentInstallationId: 'installation',
@@ -2258,7 +2261,7 @@ describe('executeExternalAction', () => {
         authentication: accountPrincipal.authentication, accountEncryptionMode: 'plain', serverIdentityId: 'home',
         machineId: target.machineId, installationId: 'installation', actionId, requestId: envelope.requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
-      credentials: { token: bob.token }, purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey,
+      credentials: { token: bob.token }, purpose: { kind: 'external_action' }, ...installationRecipientFixture(installation),
       randomBytes: tweetnacl.randomBytes,
     });
     let homeCurrent = true;
@@ -2485,7 +2488,7 @@ describe('executeExternalAction', () => {
       ...(recoveryAdmission ? { managedAdmission: recoveryAdmission } : {}),
     } };
     const authorization = custody === 'admitted requester' ? sealManagedControllerActionCodecV1({
-      authorization: rawAuthorization, material, installationPublicKey: keyPair.publicKey,
+      authorization: rawAuthorization, material, ...installationRecipientFixture(keyPair),
       invocation: { caller: { kind: 'host' }, surface: 'ui', authority }, randomBytes: tweetnacl.randomBytes,
     }) : rawAuthorization;
     const currentness = createDaemonApprovalExecutionOriginCurrentness({ accountId: accountPrincipal.accountId,
@@ -2642,7 +2645,7 @@ describe('executeExternalAction', () => {
       // A controller codec is not an Account credential box: wrong receivers
       // and a changed signed root must remain closed before replay effects.
       const wrongReceiver = sealManagedControllerActionCodecV1({ authorization: rawAuthorization, material,
-        installationPublicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)).publicKey,
+        ...installationRecipientFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24))),
         randomBytes: tweetnacl.randomBytes });
       for (const rejected of [wrongReceiver, { ...authorization,
         binding: { ...authorization.binding, requestId: 'changed-root' } }]) {

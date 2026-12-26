@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { act, createDeferred, createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -254,7 +255,7 @@ it.each([2, 1])('reviews removal of one explicit installed Software Machine (%i 
                 serverIdentityId: captured.serverIdentityId, machineId: envelope.target.machineId, custodianAccountId: scope.accountId,
                 installationId: 'test-installation', accountEncryptionMode: 'plain', actionId,
                 requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-            } }) };
+            }, installationRecipient: installationRecipientAnswerFixture({ publicKey: installationKey.publicKey, secretKey: installationKey.privateKey }, 'test-installation') }) };
         } });
     }
     const removals: unknown[] = [];

@@ -7,7 +7,7 @@ import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server, Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { encodePlainMachineStoredContent, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 } from '@happier-dev/protocol';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
@@ -80,6 +80,10 @@ import { admitHostedPresetSandbox, enrollHostedPresetSandboxInTx, issueHostedPre
 import { projectManagedMachine } from './managedMachineProjection';
 import { reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { createCloudRunPreset } from '@/app/workers/hostedServerProviders.testkit';
+import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 /** What this computer answers when its own daemon asks it over the Home's live connection. */
 const overHome = vi.hoisted(() => ({ answers: {} as Partial<Record<string, unknown>> }));
@@ -273,7 +277,11 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                 const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
                 const metadata = { host: 'guest', platform: 'linux' as const, happyCliVersion: 'test', homeDir, happyHomeDir: homeDir };
                 // The guest daemon's first connection publishes these.
+                const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: enrolled.enrolledMachineId }, select: { installationId: true } });
+                const recipient = installationRecipientFixture(keys, installationId!);
                 const stored = await db.machine.update({ where: { id: enrolled.enrolledMachineId }, data: { active: true, lastActiveAt: new Date(),
+                    installationXWingPublicKey: Uint8Array.from(recipient.installationXWing.publicKey),
+                    installationXWingKeySignature: Uint8Array.from(Buffer.from(recipient.installationXWingKeySignature!, 'base64url')),
                     metadata: encodePlainMachineStoredContent(metadata), operationProtocolCapabilitiesRevision: 1,
                     operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } });
                 const machineId = stored.id;

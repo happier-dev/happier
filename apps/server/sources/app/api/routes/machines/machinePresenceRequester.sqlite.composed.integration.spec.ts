@@ -1,9 +1,10 @@
+import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server as SocketServer } from 'socket.io';
 import tweetnacl from 'tweetnacl';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, beforeEach, vi } from 'vitest';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions';
@@ -31,6 +32,10 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../.
 import { prepareRequesterAccountActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { encodeStoredCredentials } from '../../../../../../cli/src/persistence';
 import { createUnavailableActionTransportDeps } from '../../../../../../cli/src/testkit/actionTransportDeps';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let harness: LightSqliteHarness;
 beforeAll(async () => {
@@ -50,7 +55,7 @@ it.each([
     const keys = tweetnacl.sign.keyPair();
     const installationId = randomUUID();
     const machine = await db.machine.create({ data: {
-        id: randomUUID(), accountId: owner.id, installationId, installationPublicKey: Uint8Array.from(keys.publicKey),
+        id: randomUUID(), accountId: owner.id, installationId, installationPublicKey: Uint8Array.from(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'owner-machine', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), active: true,
@@ -109,7 +114,7 @@ it.each([
             credentials: encodeStoredCredentials({ ...requesterCredentials,
                 token: actor === 'owner' ? requesterToken : await makeOtherComputerSignIn(app, requesterToken, machine.id) }), purpose: { kind: 'external_action' },
             invocation: { caller: { kind: 'host' }, surface: 'cli', authority: kind === 'account' ? 'present_user' : 'account_automation' },
-            installationPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
+            ...installationRecipientFixture(keys), randomBytes: tweetnacl.randomBytes });
         prepared = await prepareRequesterAccountActionContext({ authorization: sealed, purpose: { kind: 'external_action' },
             machineId: machine.id, installationId, installationPrivateKey: keys.secretKey,
             serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin,

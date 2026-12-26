@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -72,7 +73,7 @@ describe('worker Actions through the captured UI Home', () => {
     homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
       if (!hasGrant) return { status: 403, body: { error: 'credential_scope_denied' } };
       const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-      return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'retained-copy-root', binding: {
+      return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'retained-copy-root', installationRecipient: installationRecipientAnswerFixture(keys, machine.installationId!), binding: {
         accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
         machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
         admittedMachineRole: 'manage',
@@ -130,7 +131,7 @@ describe('worker Actions through the captured UI Home', () => {
       let openAcknowledged = false;
       homes.answer(serverId, '/v1/actions/projects.open/execution-authorization', { select: body => {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'source-open-root', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'source-open-root', installationRecipient: installationRecipientAnswerFixture(installation, source.installationId), binding: {
           accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
           machineId: source.id, installationId: source.installationId, custodianAccountId: 'owner', accountEncryptionMode: 'plain',
           actionId: 'projects.open', requestId: request.envelope.requestId, target: request.envelope.target,
@@ -170,7 +171,7 @@ describe('worker Actions through the captured UI Home', () => {
       // A real create enters source admission exactly once after Open, with no user retry.
       homes.answer(serverId, '/v1/actions/workspace.sync.relationship.create/execution-authorization', { select: body => {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'source-home-root', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'source-home-root', installationRecipient: installationRecipientAnswerFixture(installation, 'source-installation'), binding: {
           accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
           machineId: source.id, installationId: 'source-installation', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
           actionId: 'workspace.sync.relationship.create', requestId: request.envelope.requestId, target: request.envelope.target,
@@ -222,7 +223,7 @@ describe('worker Actions through the captured UI Home', () => {
       homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         expect(request.machineId).toBe(sourceId);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'source-home-root', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'source-home-root', installationRecipient: installationRecipientAnswerFixture(installation, source.installationId), binding: {
           accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
           machineId: sourceId, installationId: source.installationId, custodianAccountId: 'owner', accountEncryptionMode: 'plain',
           actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -234,7 +235,7 @@ describe('worker Actions through the captured UI Home', () => {
         expect(request.envelope).toMatchObject({ requestId: 'ui-sync-request', target: { kind: 'machine', machineId: sourceId }, input });
         const invocation = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
           purpose: { kind: 'external_action' }, machineId: sourceId, installationId: source.installationId,
-          serverIdentityId: homeId, installationPrivateKey: installation.secretKey, includeInvocation: true })?.invocation;
+          serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })?.invocation;
         expect(invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
         expect(invocation?.presentUserConfirmation).toEqual(confirmation);
         return { body: { v: 1, actionId, requestId: request.envelope.requestId,

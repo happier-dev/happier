@@ -1,3 +1,6 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { createRequesterHopAccount } from '@/testkit/auth/requesterHop';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -82,7 +85,7 @@ import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/upda
 import { composeBindChildSourcePhaseTestRuntime } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
-import { MachineInstallationProofPayloadV1Schema, MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofPayloadV1Schema, MachineInstallationProofV1Schema, verifyMachineInstallationProof, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RpcRequest, RpcHandlerRegistrar, RpcHandlerContext } from '@/api/rpc/types';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -306,6 +309,14 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     material: targetMaterial, dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(targetMaterial.machineKey).publicKey,
     randomBytes: tweetnacl.randomBytes }) : null;
   const targetKeys = tweetnacl.sign.keyPair();
+  /** The X-Wing key an installation published, signed by that installation. */
+  const xWingRecipientOf = async (installation: MachineInstallationIdentityV1, identityPath?: string) => {
+    const installationXWingPublicKey = await readInstallationXWingPublicKey(installation, identityPath);
+    return { installationXWingPublicKey, installationXWingKeySignature: signMachineInstallationXWingKeyV1(
+      { installationId: installation.installationId, installationXWingPublicKey }, Buffer.from(installation.privateKey, 'base64url')) };
+  };
+  // Read now: later calls can run where the identity path means the other computer.
+  const installedRecipient = await xWingRecipientOf(installed.installation);
   const targetInstallation = { version: 1 as const, createdAt: 1, installationId: 'target-parent-installation',
     publicKey: Buffer.from(targetKeys.publicKey).toString('base64url'), privateKey: Buffer.from(targetKeys.secretKey).toString('base64url') };
   const targetMetadata = { host: 'target', platform: 'linux', homeDir: installed.directory,
@@ -364,6 +375,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const targetPath = join(options.remoteTarget ? installed.directory : selectedRoot, 'target-parent-ref');
   const targetInstallationPath = join(installed.directory, 'target-installation.json');
   if (options.remoteTarget) await writeFile(targetInstallationPath, JSON.stringify(targetInstallation), { mode: 0o600 });
+  const targetRecipient = options.remoteTarget ? await xWingRecipientOf(targetInstallation, targetInstallationPath) : null;
   const withTargetInstallation = <T>(run: () => T): T => requesterWorkspaceSyncTargetInstallationFiles.run({
     path: configuration.installationIdentityFile, backingPath: targetInstallationPath,
   }, run);
@@ -720,7 +732,9 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), origin: session.sessionActionOrigin } } });
             if (!valid) return { status: 403, data: { error: 'access_denied' } };
           }
-          return { status: 200, data: createHomeAuthorization(request.envelope, `member-sync-root-${request.envelope.requestId}`, session, actionId) };
+          const { installationId, publicKey } = installed.installation;
+          return { status: 200, data: { ...createHomeAuthorization(request.envelope, `member-sync-root-${request.envelope.requestId}`, session, actionId),
+            installationRecipient: { installationId, installationPublicKey: publicKey, ...installedRecipient } } };
         }
         const dispatch = ExternalActionDaemonDispatchRequestSchema.parse({ actionId,
           envelope: request.envelope, executionAuthorization: request.executionAuthorization,
@@ -764,12 +778,13 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
           proof: MachineInstallationProofV1Schema.parse(proof), payload: MachineInstallationProofPayloadV1Schema.parse({
             version: 1, accountId: sourceCustodianAccountId, machineId: installed.machineId,
             installationId: installed.installation.installationId, rpcAdmission }) });
+        const destination = 'workspaceSyncSeedRouting' in body || !options.remoteTarget
+          ? { machineId: installed.machineId, installation: installed.installation }
+          : { machineId: 'target-parent', installation: targetInstallation };
         return { status: ok ? 200 : 403, data: ok ? { v: 1, ok: true,
-          destinationInstallation: 'workspaceSyncSeedRouting' in body || !options.remoteTarget
-            ? { machineId: installed.machineId, installationId: installed.installation.installationId,
-              installationPublicKey: installed.installation.publicKey }
-            : { machineId: 'target-parent', installationId: targetInstallation.installationId,
-              installationPublicKey: targetInstallation.publicKey } } : { error: 'access_denied' } };
+          destinationInstallation: { machineId: destination.machineId, installationId: destination.installation.installationId,
+            installationPublicKey: destination.installation.publicKey },
+          destinationRecipient: destination.machineId === 'target-parent' ? targetRecipient : installedRecipient } : { error: 'access_denied' } };
       }
       if (url.endsWith('/v1/machines/machine/admission/verify') && originalHomePost) {
         const response: unknown = await originalHomePost(url, body, config);
@@ -927,7 +942,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     await preparedSync?.settle({ ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false });
     const hostInvocation = { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } as const;
     const recipient = { credentials: await encodeRequesterCredentials(credentials), randomBytes: tweetnacl.randomBytes,
-      installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url') };
+      ...await readOwnInstallationRecipient(installed.installation) };
     const { requesterAccountContext: _actionBox, ...root } = transport && !original ? sealExternalActionRequesterAccountContextV1({ ...recipient,
       authorization: wire, purpose: { kind: 'external_action' }, transportMaterial: transport.material }) : wire;
     const account = await admitRequesterAccountActionContext({ authorization: root, credentials,

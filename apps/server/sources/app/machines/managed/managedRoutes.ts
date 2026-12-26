@@ -1,3 +1,4 @@
+import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
 import type { Prisma } from '@prisma/client';
 import { decodeBase64, encodeHex } from 'privacy-kit';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
@@ -795,12 +796,16 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 if (!current.enrolledMachineId) throw new ManagedMachineError('permission_denied');
                 const guest = await tx.machine.findUnique({ where: { id: current.enrolledMachineId }, select: {
                     id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true,
+                    installationXWingPublicKey: true, installationXWingKeySignature: true,
                     revokedAt: true, replacedByMachineId: true,
                 } });
                 if (!guest?.installationId || guest.accountId !== readManagedEnrollmentAccountId(current)) throw new ManagedMachineError('permission_denied');
                 const access = projectManagedControllerAccess(guest, { installationId: guest.installationId });
-                if (!access) throw new ManagedMachineError('permission_denied');
-                return { machineId: guest.id, installationId: guest.installationId, installationPublicKey: access.installationPublicKey };
+                const recipient = projectMachineInstallationRecipient(guest);
+                if (!access || !recipient) throw new ManagedMachineError('permission_denied');
+                const { installationXWingPublicKey, installationXWingKeySignature } = recipient;
+                return { machineId: guest.id, installationId: guest.installationId, installationPublicKey: access.installationPublicKey,
+                    installationXWingPublicKey, ...(installationXWingKeySignature ? { installationXWingKeySignature } : {}) };
             })() : undefined;
             const native = request.body.includeNativeCredentialBindings ? await (async () => {
                 if (nativeRoot?.actionId !== 'machines.managed.credentials.install') throw new ManagedMachineError('permission_denied');

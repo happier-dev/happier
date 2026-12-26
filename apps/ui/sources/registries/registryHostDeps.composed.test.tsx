@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
@@ -582,13 +583,13 @@ it('opens authenticated Open VSX theme faces through captured requester custody 
         const actionId = request.path.split('/')[3]!;
         expect(actionId).toBe('registries.items.read');
         if (request.path.endsWith('/execution-authorization')) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
-            v: 1, token: 'home-signed-theme-requester', binding: { accountId: request.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+            v: 1, token: 'home-signed-theme-requester', installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: { accountId: request.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
                 serverIdentityId: homeIdentityId, machineId, installationId, custodianAccountId: 'theme-custodian', accountEncryptionMode: 'plain',
                 actionId, requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
         }));
         expect(openExternalActionRequesterAccountContextV1({ authorization: body.executionAuthorization,
             purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: homeIdentityId,
-            installationPrivateKey: installation.secretKey })).toMatchObject({ token: expect.any(String) });
+            installationXWing: installationXWingFixture(installation.secretKey) })).toMatchObject({ token: expect.any(String) });
         const result = await daemonThemeHost.execute('registries.items.read', envelope.input,
             envelope.registryThemeContent ? { themeContent: envelope.registryThemeContent } : undefined);
         return Response.json({ v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result } });
@@ -661,7 +662,7 @@ it.each([
         const actionId = request.path.split('/')[3]!;
         const machineId = envelope.target.kind === 'machine' ? envelope.target.machineId : 'none';
         if (request.path.endsWith('/execution-authorization')) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
-            v: 1, token: 'home-signed-own-computers', binding: { accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+            v: 1, token: 'home-signed-own-computers', installationRecipient: installationRecipientAnswerFixture(friendInstallation, 'friend-installation'), binding: { accountId, authentication: { kind: 'account', tokenEpoch: 0 },
                 serverIdentityId: homeIdentityId, machineId, installationId: 'friend-installation', custodianAccountId: 'friend', accountEncryptionMode: 'plain',
                 ...(role === 'manage' ? { admittedMachineRole: role } : {}),
                 actionId, requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
@@ -670,7 +671,7 @@ it.each([
         if (machineId === 'friend-computer') {
             friendGotSignIn ||= Boolean(openExternalActionRequesterAccountContextV1({ authorization: body.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId: 'friend-installation', serverIdentityId: homeIdentityId,
-                installationPrivateKey: friendInstallation.secretKey })?.token);
+                installationXWing: installationXWingFixture(friendInstallation.secretKey) })?.token);
         }
         const execution = actionId === 'registries.items.list' ? { ok: true, result: { pages: [{ sourceId: 'own-private-git',
             status: { state: 'ok', fetchedAt: 1 }, items: [], nextCursor: null }] } }
@@ -785,7 +786,7 @@ it.each(['anonymous refusal', 'browser transport failure'])('previews a requeste
         expect(envelope.target).toEqual(target);
         if (actionId === 'skills.install') expect(envelope.input).toMatchObject(input);
         if (request.path.endsWith('/execution-authorization')) {
-            return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-registry-preview', binding: {
+            return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-registry-preview', installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: {
                 accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId, machineId, installationId,
                 custodianAccountId: 'registry-preview-custodian', accountEncryptionMode: 'plain', admittedMachineRole: 'manage',
                 actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -793,7 +794,7 @@ it.each(['anonymous refusal', 'browser transport failure'])('previews a requeste
         }
         expect(openExternalActionRequesterAccountContextV1({ authorization: body.executionAuthorization,
             purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId,
-            installationPrivateKey: installation.secretKey })).toMatchObject({ token: expect.any(String) });
+            installationXWing: installationXWingFixture(installation.secretKey) })).toMatchObject({ token: expect.any(String) });
         executions.push(actionId);
         const execution = actionId === 'registries.items.list' ? { ok: true, result: { pages: [{ sourceId: source.id,
             status: { state: 'ok', fetchedAt: 1 }, items: [fixture.item.summary], nextCursor: null }] } }

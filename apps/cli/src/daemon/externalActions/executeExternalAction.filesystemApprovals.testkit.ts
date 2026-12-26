@@ -1,3 +1,5 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -300,13 +302,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   const deploymentRuntime = cliPolicy?.deploymentRuntimeMachine
     ? { machineId: 'remote-runtime', installation: sourceInstallation } : undefined;
   if (worker || deploymentRuntime) vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => rpcInstallation.getStore() ?? installation);
-  if (worker || deploymentRuntime) {
-    // The in-memory source installation has no identity file; its grant seed derives from its own signer.
-    const readInstalledSeed = installationStore.readOrCreateInstallationXWingSeed;
-    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation((expected, path) =>
-      expected.installationId === sourceInstallation.installationId
-        ? readMachineSecretGrantTestSeedForIdentity(sourceInstallation) : readInstalledSeed(expected, path));
-  }
+  // The in-memory source installation has no identity file, so each computer's X-Wing key comes from its own signer here.
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
   const privateKey = Buffer.from(installation.privateKey, 'base64url');
   const publicKey = Buffer.from(installation.publicKey, 'base64url');
   const target = { kind: 'machine' as const, machineId: 'machine' };
@@ -524,6 +521,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     if (deploymentRuntime && path === `/v1/machines/${deploymentRuntime.machineId}`) return { status: 200, data: { machine: {
       id: deploymentRuntime.machineId, kind: 'persistent', active: true, metadata: null, metadataVersion: 0,
       daemonState: null, daemonStateVersion: 0, installationId: sourceInstallation.installationId,
+      ...installationKeysAnswerFixture(sourceInstallation, sourceInstallation.installationId),
       installationPublicKey: Buffer.from(sourceKeys.publicKey).toString('base64'),
       revokedAt: null, replacedByMachineId: null, ...publishedMachineContent('source') } } };
     if (worker && path === '/v1/machines/source-machine') return { status: 200, data: { machine: { id: ref.machineId,
@@ -533,6 +531,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           platform: process.platform, arch: process.arch, happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory }) }),
       metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
       installationId: 'source-installation', revokedAt: null, replacedByMachineId: null,
+      ...installationKeysAnswerFixture(sourceInstallation, sourceInstallation.installationId),
       installationPublicKey: Buffer.from(sourceKeys.publicKey).toString('base64'),
       ...publishedMachineContent('source') } } };
     if (cliPolicy?.machineUnshared && path === '/v1/machines/machine') return { status: 404, data: { error: 'machine_not_found' } };
@@ -541,7 +540,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         : { metadata: protectedMoveCredentials ? null : encodePlainMachineStoredContent({ host: target.machineId,
           platform: process.platform, arch: process.arch, happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory }) }),
       metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-      installationId: installation.installationId, installationPublicKey: publicKey.toString('base64'),
+      installationId: installation.installationId, ...installationKeysAnswerFixture(installation, installation.installationId), installationPublicKey: publicKey.toString('base64'),
       revokedAt: null, replacedByMachineId: null, ...publishedMachineContent('worker') } } };
     if (path === '/v1/machines') return { status: 200, data: [{ id: 'machine', active: true, kind: 'persistent',
       installationId: installation.installationId, revokedAt: null, replacedByMachineId: null, ...publishedMachineContent('worker') },
@@ -618,7 +617,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       const deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1(admissionInput);
       const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1(admissionInput);
       return { status: 200, data: home ? await home.mintAuthorization(requestedActionId, request.envelope, authentication)
-        : ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `${requestedActionId}-home-root`, binding: {
+        : ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `${requestedActionId}-home-root`,
+          installationRecipient: request.machineId === target.machineId ? installationRecipientAnswerFixture(installation, installation.installationId) : installationRecipientAnswerFixture(sourceInstallation, sourceInstallation.installationId), binding: {
           accountId: actorAccountId, custodianAccountId: cliPolicy?.machineCustodianAccountId ?? 'account', authentication,
           admittedMachineRole: cliPolicy?.machineRole ?? 'manage',
           ...mintActionAdmission(requestedActionId, request.envelope),
@@ -652,7 +652,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         const envelope = originalEnvelope.data;
         const authentication = { kind: options?.headers?.Authorization === `Bearer ${token}`
           || options?.headers?.Authorization === `Bearer ${cliToken}` ? 'terminal' : 'account', tokenEpoch: 1 };
-        const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `${requestedActionId}-relay`, binding: {
+        const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `${requestedActionId}-relay`, installationRecipient: installationRecipientAnswerFixture(installation, installation.installationId), binding: {
           accountId: 'account', custodianAccountId: 'account', authentication, accountEncryptionMode: 'plain',
           admittedMachineRole: 'manage',
           serverIdentityId: homeId, machineId: target.machineId, installationId: installation.installationId,
@@ -668,7 +668,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       if (cliPolicy?.machineCustodianAccountId && requestedActionId === actionId) {
         const { accountId, custodianAccountId, admittedMachineRole } = authorization.binding;
         const recipient = { authorization, machineId: target.machineId, installationId: installation.installationId,
-          serverIdentityId: homeId, installationPrivateKey: privateKey };
+          serverIdentityId: homeId, installationXWing: installationXWingFixture(privateKey) };
         rpcOutcomes.push({ phase: 'original.guestAdmission', actionId: requestedActionId,
           accountId, custodianAccountId, admittedMachineRole,
           opensControllerCodec: openManagedControllerActionCodecV1(recipient) !== null,
@@ -702,10 +702,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           installationId: authorization.binding.installationId, ok: result.response.execution.ok,
           requesterContextOpensForSource: openExternalActionRequesterAccountContextV1({ authorization,
             purpose: { kind: 'external_action' }, machineId: ref.machineId, installationId: sourceInstallation.installationId,
-            serverIdentityId: homeId, installationPrivateKey: Buffer.from(sourceInstallation.privateKey, 'base64url') }) !== null,
+            serverIdentityId: homeId, installationXWing: installationXWingFixture(Buffer.from(sourceInstallation.privateKey, 'base64url')) }) !== null,
           requesterContextOpensForWorker: openExternalActionRequesterAccountContextV1({ authorization,
             purpose: { kind: 'external_action' }, machineId: target.machineId, installationId: installation.installationId,
-            serverIdentityId: homeId, installationPrivateKey: privateKey }) !== null,
+            serverIdentityId: homeId, installationXWing: installationXWingFixture(privateKey) }) !== null,
           ...(result.response.execution.ok ? {} : { errorCode: result.response.execution.errorCode }) });
         return { status: 200, data: result.response };
       }
@@ -755,6 +755,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         && path.includes('/machine/') ? { machineId: ref.machineId, installationId: sourceInstallation.installationId,
           installationPublicKey: sourceInstallation.publicKey } : undefined;
       return { status: 200, data: { v: 1, ok: true, ...(destination ? { destinationInstallation: destination,
+        destinationRecipient: (({ installationPublicKey: _named, ...recipient }) => recipient)(
+          installationKeysAnswerFixture(sourceInstallation, sourceInstallation.installationId)),
         receivingMachineAdmission: { actorAccountId: 'account', custodianAccountId: sourceAccountId, machineId: destination.machineId,
           installationId: destination.installationId, role: 'manage', encryptionMode: 'plain' } } : {}) } };
     }
@@ -1119,7 +1121,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         if (execution?.authorization.requesterAccountContext && !remoteDeploymentDelivery) {
           const opensFor = (method: string) => openExternalActionRequesterAccountContextV1({ authorization: execution.authorization,
             purpose: { kind: 'machine_rpc', method, params: packet.params }, machineId: target.machineId,
-            installationId: installation.installationId, serverIdentityId: homeId, installationPrivateKey: privateKey }) !== null;
+            installationId: installation.installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(privateKey) }) !== null;
           // Safe custody discriminator: never retain or print opened credentials.
           const unscopedMethod = packet.method.slice(target.machineId.length + 1);
           rpcOutcomes.push({ method: packet.method, rootActionId: execution.authorization.binding.actionId,
@@ -1854,7 +1856,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         material: options.protectedInput === 'other material' ? { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) }
           : protectedMoveCredentials.encryption, randomBytes: tweetnacl.randomBytes })
         : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
-      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'service-start-home-root', binding: {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'service-start-home-root', installationRecipient: installationRecipientAnswerFixture(installation, installation.installationId), binding: {
         accountId: 'account', custodianAccountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
         accountEncryptionMode: protectedMoveCredentials ? 'e2ee' : 'plain', serverIdentityId: homeId,
         machineId: target.machineId, installationId: installation.installationId, actionId: 'localServices.launcher.start',
@@ -1918,7 +1920,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         authentication: { kind: 'account', tokenEpoch: 1 } }, input, material: options.protectedInput === 'other material'
           ? { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) } : protectedMoveCredentials.encryption,
         randomBytes: tweetnacl.randomBytes }) : { v: 1 as const, requestId: moveRequestId, target: moveTarget, input };
-      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'move-home-root', binding: {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'move-home-root', installationRecipient: installationRecipientAnswerFixture(moveInstallation, moveInstallation.installationId), binding: {
         ...mintSyncAdmission('projects.service.relocate', envelope),
         accountId: 'account', custodianAccountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
         accountEncryptionMode: protectedMoveCredentials ? 'e2ee' : 'plain', serverIdentityId: homeId, machineId: moveTarget.machineId,
@@ -2074,7 +2076,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
                   const confirmation = reviewDigest ? { actionId: 'projects.service.relocate' as const, accountId: 'account',
                     serverId: homeId, requestId, reviewDigest, target: moveTarget,
                     inputDigest: computeActionInputApprovalDigestV1('projects.service.relocate', input) } : undefined;
-                  const minted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'ui-move-home-root', binding: {
+                  const minted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'ui-move-home-root', installationRecipient: installationRecipientAnswerFixture(moveInstallation, moveInstallation.installationId), binding: {
                     accountId: 'account', custodianAccountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
                     admittedMachineRole: cliPolicy?.machineRole ?? 'manage',
                     ...mintActionAdmission('projects.service.relocate', uiEnvelope),
@@ -2086,7 +2088,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
                     invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
                       ...(confirmation ? { presentUserConfirmation: confirmation } : {}) },
                     purpose: { kind: 'external_action' },
-                    installationPublicKey: Buffer.from(moveInstallation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
+                    ...await readOwnInstallationRecipient(moveInstallation), randomBytes: tweetnacl.randomBytes });
                   const response = await originalMoveIngress!(ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
                     machineId: ref.machineId, envelope: uiEnvelope, executionAuthorization }));
                   if (response.kind !== 'response' || response.response.v !== 1) throw new Error('Expected plain SOURCE Move response');
@@ -2194,7 +2196,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
             const purpose = { kind: 'machine_rpc' as const, method: childMethod, params,
               recipient: { machineId: workerRef.machineId, installationId: installation.installationId } };
             const sealed = await projected.requesterAccountProjection!.sealRequesterAccountContext!({ authorization: projected,
-              purpose, installationPublicKey: publicKey, destinationCustodianAccountId: admission.custodianAccountId });
+              purpose, ...installationRecipientFixture({ publicKey, secretKey: privateKey }, installation.installationId), destinationCustodianAccountId: admission.custodianAccountId });
             if (!sealed) throw new Error('Missing destination requester custody');
             const method = `${workerRef.machineId}:${childMethod}`;
             const execution = createExternalActionSourceMachineRpcExecution({ authorization: sealed,
@@ -2342,7 +2344,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           ...(requestedActionId === 'projects.script.run' ? {} : { externalActionTarget: envelope.target }) });
       }
       let authorization: ExternalActionExecutionAuthorizationV1 = home ? await home.mintAuthorization(requestedActionId, envelope, authentication)
-        : ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'synthetic-home-root', binding: { accountId: 'account', custodianAccountId: cliPolicy?.machineCustodianAccountId ?? 'account',
+        : ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'synthetic-home-root', installationRecipient: installationRecipientAnswerFixture(installation, installation.installationId), binding: { accountId: 'account', custodianAccountId: cliPolicy?.machineCustodianAccountId ?? 'account',
         ...mintActionAdmission(requestedActionId, envelope),
         admittedMachineRole: cliPolicy?.machineRole ?? 'manage', authentication, accountEncryptionMode: guestMaterial ? 'e2ee' as const : 'plain' as const, serverIdentityId: homeId, machineId: target.machineId,
         installationId: installation.installationId, actionId: requestedActionId, requestId, target,
@@ -2357,14 +2359,14 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         if (!invocation || 'ok' in invocation) throw new Error(`The guest's App refused: ${JSON.stringify(invocation)}`);
         authorization = sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: uiToken }, transportMaterial,
           accountProofKeys: resolveAccountProofKeys(guestCredentials!), invocation, purpose: { kind: 'external_action' },
-          installationPublicKey: publicKey, randomBytes: tweetnacl.randomBytes });
+          ...await readOwnInstallationRecipient(installation), randomBytes: tweetnacl.randomBytes });
       } else if (surface === 'ui' || reviewDigest || cliPolicy?.machineCustodianAccountId) {
         authorization = sealExternalActionRequesterAccountContextV1({ authorization,
           credentials: { token: surface === 'cli' ? cliToken : uiToken }, accountProofKeys: resolveAccountProofKeys(credentials),
           // UI externalActionAccountTransport seals its native confirmation for the receiving host.
           invocation: { caller: { kind: 'host' }, surface, authority,
             ...(presentUserConfirmation ? { presentUserConfirmation } : {}) }, purpose: { kind: 'external_action' },
-          installationPublicKey: publicKey, randomBytes: tweetnacl.randomBytes });
+          ...await readOwnInstallationRecipient(installation), randomBytes: tweetnacl.randomBytes });
       }
       expect(ExternalActionExecutionAuthorizationV1Schema.safeParse(authorization).success).toBe(true);
       expect(ExternalActionRequestEnvelopeSchema.safeParse(envelope).success).toBe(true);

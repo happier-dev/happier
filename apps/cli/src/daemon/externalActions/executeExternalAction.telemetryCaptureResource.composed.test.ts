@@ -1,8 +1,9 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from 'node:crypto';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
@@ -51,6 +52,9 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationIdentity, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const credentials = vi.hoisted(() => ({ token: `e30.${Buffer.from(JSON.stringify({ sub: 'capture-owner' })).toString('base64url')}.signature`, encryption: null }));
 // Stored credentials are an OS boundary. Action transport, registry and Resource custody run in process.
@@ -211,9 +215,9 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
         const authorization = view === 'queries' ? sealExternalActionRequesterAccountContextV1({
             authorization: admitted, credentials: { token: foreignCredentials.token }, accountProofKeys: resolveAccountProofKeys(foreignCredentials), purpose: { kind: 'external_action' },
-            installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes,
+            ...installationRecipientFixture(installation, installationId), randomBytes: nacl.randomBytes,
         }) : kind === 'worktree' ? admitted : sealManagedControllerActionCodecV1({ authorization: admitted, material,
-            installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes,
+            ...installationRecipientFixture(installation, installationId), randomBytes: nacl.randomBytes,
             collectorKeyPins: environmentIds.map(environmentId => ({ environmentId, collector: { machineId,
                 installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } })) });
         const openExecution = (response: Extract<Awaited<ReturnType<typeof executeExternalAction>>, { kind: 'response' }>['response']) =>

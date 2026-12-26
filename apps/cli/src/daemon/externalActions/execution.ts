@@ -8,7 +8,7 @@ import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machi
 import { readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from "@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2";
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
-import { isManagedControllerCodecRootV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isManagedControllerCodecRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareManagedMachineSetupApplyInput } from '@happier-dev/cli-common/machines/managed';
 import { createRequesterBoundDeploymentActionDeps, needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { carriesNonLocalRequesterAuthority, isCustodianMachineAdmission, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -755,11 +755,10 @@ resolveServerFeaturesSnapshot?: () =>
             || http.accountId !== binding.accountId || http.serverId !== params.serverId
             || http.serverIdentityId !== binding.serverIdentityId
             || http.accountEncryptionMode !== binding.accountEncryptionMode
-            // Scoped starts were opened once, at admission.
+            // Its admission opened the box once; an authorization that never had one for this computer is not admitted here.
             || !(binding.restrictedReviewStartCodec && context?.verifiedExternalActionRequester?.authorization === authorization)
-              && !readRestrictedSessionBirthCarrier(authorization) && !openManagedControllerActionCodecV1({ authorization, machineId: params.machineId,
-              installationId: installation.installationId, serverIdentityId: binding.serverIdentityId,
-              installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') })) return undefined;
+              && !readRestrictedSessionBirthCarrier(authorization)
+              && authorization.requesterAccountContext?.installationId !== installation.installationId) return undefined;
           return { signal: context?.signal ?? new AbortController().signal,
             machineAdmission: { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
               machineId: params.machineId, installationId: installation.installationId,

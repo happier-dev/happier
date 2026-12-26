@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AxiosError } from 'axios';
 
@@ -32,6 +33,10 @@ import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import tweetnacl from 'tweetnacl';
 import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const sockets = vi.hoisted(() => ({ connect: vi.fn(), refuseMachineRpc: false }));
@@ -229,7 +234,7 @@ describe('a message send after Stop', () => {
             return { status: refusal.statusCode, data: refusal.payload };
           }
           return { status: 200, data: { v: 1, token: 'signed-resume',
-            binding: { accountId: 'member', custodianAccountId, accountEncryptionMode: 'plain', admittedMachineRole: role,
+            installationRecipient: installationRecipientAnswerFixture(key, 'installation-1'), binding: { accountId: 'member', custodianAccountId, accountEncryptionMode: 'plain', admittedMachineRole: role,
               authentication: { kind: signIn, tokenEpoch: 0 }, serverIdentityId, machineId: 'machine-1',
               installationId: 'installation-1', actionId: 'session.open', requestId: envelope.requestId, target: envelope.target,
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
@@ -242,7 +247,7 @@ describe('a message send after Stop', () => {
           if (!own) {
             expect(openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization!,
               purpose: { kind: 'external_action' }, machineId: 'machine-1', installationId: 'installation-1',
-              serverIdentityId, installationPrivateKey: key.secretKey, includeInvocation: true })).toMatchObject({
+              serverIdentityId, installationXWing: installationXWingFixture(key.secretKey), includeInvocation: true })).toMatchObject({
                 credentials: { token: createOtherComputerSignInToken('member', 'machine-1') },
               });
           }

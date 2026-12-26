@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -43,6 +44,10 @@ import {
   encodeRequesterCredentials,
   type StoredCredentials,
 } from '@/persistence';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // A second Account (an e2ee Account on a Machine it can use) starts a Session on the owner's
 // Machine with the request the app sends: the one-request installation-sealed frame, the
@@ -263,7 +268,7 @@ it.each(scenarios)(
       const boxed = sealExternalActionRequesterAccountContextV1({
         authorization, purpose: { kind: 'external_action' },
         credentials: await encodeRequesterCredentials(bobCredentials), accountProofKeys: resolveAccountProofKeys(bobCredentials),
-        transportMaterial, invocation, installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
+        transportMaterial, invocation, ...await readOwnInstallationRecipient(installation),
         randomBytes: nacl.randomBytes,
       });
       const outcome = await executeExternalAction({

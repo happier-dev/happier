@@ -2,7 +2,7 @@ import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequeste
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openInstalledControllerCodec } from './openInstalledControllerCodec';
+import { openInstalledControllerCodec, readOwnInstallationRecipient } from './openInstalledControllerCodec';
 import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput } from '@/api/externalActionExecutionAuthorization';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
@@ -145,7 +145,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       if (!installation || installation.installationId !== binding.installationId) return null;
       const sealed = await requester.authorization.requesterAccountProjection?.sealRequesterAccountContext?.({
         authorization, purpose: { kind: 'external_action' },
-        installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
+        ...await readOwnInstallationRecipient(installation),
       });
       if (!sealed) return null;
       authorization = sealed;

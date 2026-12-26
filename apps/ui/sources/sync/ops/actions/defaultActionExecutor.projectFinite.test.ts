@@ -1,3 +1,4 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -131,7 +132,7 @@ function answerOwnMachineActions(homeId: string, accountId: string, serverIdenti
             const sync = projectWorkspaceSyncAdmissionInputV1(actionId, input);
             const source = sync && machines.find(candidate => candidate.id === sync.sourceMachineId);
             if (sync && !source?.installationId) throw new Error('Unknown own finite Source');
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `own-finite-root-${actionId}`, binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `own-finite-root-${actionId}`, installationRecipient: installationRecipientAnswerFixture(ownInstallation(machine.id), machine.installationId!), binding: {
                 accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
                 machineId: machine.id, installationId: machine.installationId, custodianAccountId: accountId,
                 accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -253,7 +254,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             homes.answer(requesterHomeId, 'GET /v1/machines/source', { body: { machine } });
             homes.answer(requesterHomeId, '/v1/actions/projects.open/execution-authorization', { select: body => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'team-open-root', binding: {
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'team-open-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
                     accountId: scope.accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: serverId,
                     machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'custodian',
                     accountEncryptionMode: 'plain', actionId: 'projects.open', requestId: request.envelope.requestId,
@@ -818,7 +819,7 @@ describe('Project finite delivery through the default UI Action host', () => {
         homes.answer(requesterHomeId, 'GET /v1/machines/source', { body: { machine } });
         homes.answer(requesterHomeId, '/v1/actions/projects.open/execution-authorization', { select: body => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-open-root', binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-open-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
                 accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_finite_requester',
                 machineId: machine.id, installationId: machine.installationId, custodianAccountId: machine.access!.custodian.accountId,
                 accountEncryptionMode: 'plain', actionId: 'projects.open', requestId: request.envelope.requestId,
@@ -871,7 +872,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             if (settlement === 'confirmed_opened') {
                 carriedConfirmation = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId,
-                    serverIdentityId: 'srv_finite_requester', installationPrivateKey: installation.secretKey,
+                    serverIdentityId: 'srv_finite_requester', installationXWing: installationXWingFixture(installation.secretKey),
                     includeInvocation: true })?.invocation?.presentUserConfirmation;
                 effects += 1;
                 return { body: { v: 1, actionId: 'projects.open', requestId: request.envelope.requestId,
@@ -1325,7 +1326,8 @@ describe('Project finite delivery through the default UI Action host', () => {
             mintedEnvelope = request.envelope;
             return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-project-root',
                 ...(managedWake ? { managedFiniteWake: { target: wakeTarget, requesterCredentialDisclosure: controller.access.custodian,
-                    installationPublicKey: encodeBase64(controllerInstallation.publicKey, 'base64url') } } : {}), binding: {
+                    ...installationKeysAnswerFixture(controllerInstallation, controller.installationId) } } : {}),
+                installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
                 machineId, installationId: machine.installationId, custodianAccountId: machine.access.custodian.accountId, accountEncryptionMode: 'plain',
                 actionId, requestId, target: request.envelope.target,
@@ -1342,7 +1344,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             expect(JSON.stringify(request)).not.toContain('sessionId');
             expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId: machine.installationId,
-                serverIdentityId: homeId, installationPrivateKey: installation.secretKey })).toEqual(guestOwned ? null
+                serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey) })).toEqual(guestOwned ? null
                 : { token: createOtherComputerSignInTokenForTests('bob', machineId) });
             if (managedWake) {
                 expect(foreignDisclosure).not.toHaveBeenCalled();
@@ -1354,16 +1356,16 @@ describe('Project finite delivery through the default UI Action host', () => {
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'managed_finite_wake', target: wakeTarget }, machineId: controller.id,
                     installationId: controller.installationId, serverIdentityId: homeId,
-                    installationPrivateKey: controllerInstallation.secretKey }))
+                    installationXWing: installationXWingFixture(controllerInstallation.secretKey) }))
                     .toEqual({ token: createOtherComputerSignInTokenForTests('bob', controller.id) });
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'managed_finite_wake', target: wakeTarget }, machineId: controller.id,
                     installationId: controller.installationId, serverIdentityId: homeId,
-                    installationPrivateKey: installation.secretKey })).toBeNull();
+                    installationXWing: installationXWingFixture(installation.secretKey) })).toBeNull();
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'managed_finite_wake', target: wakeTarget }, machineId: controller.id,
                     installationId: controller.installationId, serverIdentityId: homeId,
-                    installationPrivateKey: replacementInstallation.secretKey })).toBeNull();
+                    installationXWing: installationXWingFixture(replacementInstallation.secretKey) })).toBeNull();
             }
             return { body: { v: 1, actionId, requestId, execution: { ok: true, result: approval } } };
         } });

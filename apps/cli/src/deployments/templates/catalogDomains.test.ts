@@ -1,9 +1,11 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
@@ -54,6 +56,10 @@ import { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentTemplateSetI
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -457,7 +463,7 @@ it.each(['active', 'warning', 'failed', 'nativeFailure', 'discoveryFailure', 'op
         sourceReads = 0;
         const target = { kind: 'machine' as const, machineId: 'target' };
         const envelope = { v: 1 as const, requestId: 'catalog-root', target, input: rootInput };
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'boundary-issued-catalog-root', binding: {
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'boundary-issued-catalog-root', installationRecipient: installationRecipientAnswerFixture(identity, identity.installationId), binding: {
             serverIdentityId: 'srv_template_home', accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 7 },
             machineId: 'target', installationId: identity.installationId, actionId: rootAction,
             requestId: envelope.requestId, accountEncryptionMode: 'plain', target,
@@ -465,7 +471,7 @@ it.each(['active', 'warning', 'failed', 'nativeFailure', 'discoveryFailure', 'op
             deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId: rootAction, envelope }) } });
         const requester = await prepareRequesterAccountActionContext({ authorization: sealExternalActionRequesterAccountContextV1({ authorization,
             purpose: { kind: 'external_action' }, credentials: { token: credentials.token },
-            installationPublicKey: Buffer.from(identity.publicKey, 'base64url'), randomBytes: size => new Uint8Array(randomBytes(size)) }),
+            ...await readOwnInstallationRecipient(identity), randomBytes: size => new Uint8Array(randomBytes(size)) }),
             purpose: { kind: 'external_action' }, machineId: 'target', installationId: identity.installationId,
             installationPrivateKey: Buffer.from(identity.privateKey, 'base64url'), serverId: 'srv_template_home', serverIdentityId: 'srv_template_home',
             serverHttpBaseUrl: fixture.origin, ownCredentials: credentials, isCurrent: async () => true, createExecutor: () => executor });
@@ -523,7 +529,7 @@ it.each(['active', 'warning', 'failed', 'nativeFailure', 'discoveryFailure', 'op
                 const retryRequester = await prepareRequesterAccountActionContext({ authorization: sealExternalActionRequesterAccountContextV1({
                     authorization: retryAuthorization, purpose: { kind: 'external_action' },
                     credentials: { token: credentials.token },
-                    installationPublicKey: Buffer.from(identity.publicKey, 'base64url'), randomBytes: size => new Uint8Array(randomBytes(size)) }),
+                    ...await readOwnInstallationRecipient(identity), randomBytes: size => new Uint8Array(randomBytes(size)) }),
                     purpose: { kind: 'external_action' }, machineId: 'target', installationId: identity.installationId,
                     installationPrivateKey: Buffer.from(identity.privateKey, 'base64url'), serverId: 'srv_template_home', serverIdentityId: 'srv_template_home',
                     serverHttpBaseUrl: fixture.origin, ownCredentials: credentials, isCurrent: async () => true, createExecutor: () => executor });

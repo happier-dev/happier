@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
@@ -5,7 +6,7 @@ import { Server as SocketIoServer } from 'socket.io';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestSchema, AutomationV3RunMutationResponseSchema, accountSettingsParse, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -27,6 +28,10 @@ import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedControlControllerTarget } from './externalActions/reconcileExternalActionTarget';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('signed root Action lifetime', () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -74,7 +79,7 @@ describe('signed root Action lifetime', () => {
         if (request.url.endsWith('/execution-authorization')) {
           events.push(`admit:${requestId}`);
           response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `home-proof-${requestId}`,
-            binding: { accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
+            installationRecipient: installationRecipientAnswerFixture(keys, machine.installationId), binding: { accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
               serverIdentityId: 'srv_home', machineId: machine.id, custodianAccountId: 'account',
               installationId: machine.installationId, actionId, requestId, target,
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(carrier.envelope), accountEncryptionMode: 'plain',
@@ -152,7 +157,7 @@ describe('signed root Action lifetime', () => {
         expect(delivered.envelope).toEqual({ v: 1, input, requestId: surface === 'cli' ? actionRequestId : expect.any(String), target });
         expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
           purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId,
-          serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true })).toMatchObject({
+          serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true })).toMatchObject({
           invocation: { caller: { kind: 'host' }, surface, authority: surface === 'mcp' ? 'account_automation' : 'present_user' },
         });
       }

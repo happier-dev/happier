@@ -5,7 +5,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { beforeEach, afterAll, beforeAll, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
@@ -28,6 +28,10 @@ import { putSessionAccessGrantInTx } from '../../../../server/sources/app/sessio
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { fetchSessionInventoryPage } from './sessionInventoryVisibility';
 import { subscribeManagedSessionDirectoryRemoval } from './subscribeManagedSessionDirectoryRemoval';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let database: LightSqliteHarness;
 beforeAll(async () => {

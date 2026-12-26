@@ -1,3 +1,4 @@
+import { installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomBytes } from 'node:crypto';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { vi } from 'vitest';
@@ -34,8 +35,8 @@ async function recipientFromXWingSeed(xWingSeed: Uint8Array): Promise<Uint8Array
 }
 
 /**
- * A fixture installation for an Ed25519 signing seed (random when omitted). The X-Wing seed is derived from the
- * signing seed, so a test holding only the signer (e.g. `keyPair.secretKey.subarray(0, 32)`) reaches the same
+ * A fixture installation for an Ed25519 signing seed (random when omitted). The X-Wing seed is derived from its
+ * public key, so a test holding only the signer (e.g. `keyPair.secretKey.subarray(0, 32)`) reaches the same
  * recipient for sealing and opening.
  */
 export async function machineSecretGrantTestKeys(seed?: Uint8Array): Promise<MachineSecretGrantTestInstallation> {
@@ -46,9 +47,8 @@ export async function machineSecretGrantTestKeys(seed?: Uint8Array): Promise<Mac
     let entry = derived.get(key);
     if (!entry) {
         entry = (async () => {
-            const xWingSeed = new Uint8Array(createHash('sha256').update('happier-test:machine-secret-grant:xwing')
-                .update(signingSeed).digest());
             const publicKey = ed25519.getPublicKey(signingSeed);
+            const xWingSeed = installationXWingSeedFixture(publicKey);
             const xWingPublicKey = await recipientFromXWingSeed(xWingSeed);
             return { publicKey, xWingSeed, xWingPublicKey, wire: { publicKey: encodeBase64(publicKey, 'base64url'),
                 xWingPublicKey: encodeBase64(xWingPublicKey, 'base64url') } };
@@ -71,12 +71,12 @@ export async function machineSecretGrantTestKeysForIdentity(
 
 /**
  * Substitute for the installed identity file's X-Wing seed read when a test supplies the identity in memory:
- * the recipient is derived from that identity's own signing seed, matching `machineSecretGrantTestKeys`.
+ * the recipient is derived from that identity's public key, matching `machineSecretGrantTestKeys`.
  */
 export async function readMachineSecretGrantTestSeedForIdentity(
     identity: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>,
 ): Promise<Uint8Array> {
-    return (await machineSecretGrantTestKeysForIdentity(identity)).xWingSeed;
+    return installationXWingSeedFixture(decodeBase64(identity.publicKey, 'base64url'));
 }
 
 /** The Home's own answer to which Home it is, for a fixture without a saved server profile. */

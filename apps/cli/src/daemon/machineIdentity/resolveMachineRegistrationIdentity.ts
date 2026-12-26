@@ -50,6 +50,7 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
         installationId: proof.installationId,
         installationPublicKey: proof.installationPublicKey,
         installationXWingPublicKey: proof.installationXWingPublicKey,
+        installationXWingKeySignature: proof.installationXWingKeySignature,
         installationProof: proof.installationProof,
         payload: proof.payload,
         ...(proof.replacesMachineId ? { replacesMachineId: proof.replacesMachineId } : null),

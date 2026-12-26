@@ -19,6 +19,7 @@ import { createFilesystemEffectAdmission } from '../../../../../../cli/src/rpc/h
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { resetInMemoryAccountSettingsContextForTests } from '../../../../../../cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
 import { logger } from '../../../../../../cli/src/ui/logger';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/testkit/machineSecretGrantKeys.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetInMemoryAccountSettingsContextForTests(); });
 
@@ -56,6 +57,7 @@ it('publishes approved catalog Create content and generated Secrets only for the
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
                 installationId: home.installationId, publicKey: Buffer.from(home.keys.publicKey).toString('base64url'),
                 privateKey: Buffer.from(home.keys.secretKey).toString('base64url') });
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const simpleApp = DeploymentTemplateV1Schema.parse({ schemaVersion: 1, title: 'PostgreSQL', compose: {
                 document: 'services:\n  postgres:\n    image: postgres:17\n', profiles: [], services: ['postgres'] },
                 variables: [], generatedSecrets: [], domains: [], volumes: [] });

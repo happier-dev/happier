@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -208,7 +209,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     body: {
                         v: 1,
                         token: `describe-proof-${machineId}`,
-                        binding: {
+                        installationRecipient: installationRecipientAnswerFixture(machine.keyPair, machine.installationId), binding: {
                             serverIdentityId,
                             accountId,
                             authentication: { kind: 'account', tokenEpoch: 1 },
@@ -239,7 +240,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     machineId,
                     installationId: machine.installationId,
                     serverIdentityId,
-                    installationPrivateKey: machine.keyPair.secretKey,
+                    installationXWing: installationXWingFixture(machine.keyPair.secretKey),
                     includeInvocation: true,
                 });
                 if (!opened?.material) throw new Error('Expected Describe transport material');
@@ -426,7 +427,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     body: {
                         v: 1,
                         token: 'picker-proof',
-                        binding: {
+                        installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: {
                             serverIdentityId,
                             accountId,
                             authentication: { kind: 'account', tokenEpoch: 1 },
@@ -457,7 +458,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     machineId,
                     installationId,
                     serverIdentityId,
-                    installationPrivateKey: installation.secretKey,
+                    installationXWing: installationXWingFixture(installation.secretKey),
                 });
                 openedSelectedConnectionId = received?.invocation?.selectedProviderConnection?.catalog.connections[0]?.id;
                 const material = openExternalActionInvocationTransportKeyV1({
@@ -465,7 +466,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     machineId,
                     installationId,
                     serverIdentityId,
-                    installationPrivateKey: installation.secretKey,
+                    installationXWing: installationXWingFixture(installation.secretKey),
                 });
                 if (!material) throw new Error('Expected picker transport material');
                 const request = ExternalActionRequestEnvelopeV2Schema.parse(envelope);
@@ -576,13 +577,14 @@ describe('externalActionAccountTransport requester Provider read parallelism and
             return { body: { v: 1, token: 'own-provider-proof', binding: { serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 1 },
                 actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId }, machineId, installationId,
                 custodianAccountId: custodian.accountId, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
-                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+                installationRecipient: installationRecipientAnswerFixture(installation, installationId) } };
         } });
         homes.answer(serverId, SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1, { body: { resources: [] } });
         let received: Readonly<{ credentials: object; invocation?: ExternalActionRequesterInvocationV1 }> | null | undefined;
         homes.answer(serverId, path, { select: (body) => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            const recipient = { authorization: executionAuthorization!, machineId, installationId, serverIdentityId, installationPrivateKey: installation.secretKey };
+            const recipient = { authorization: executionAuthorization!, machineId, installationId, serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey) };
             received = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true, purpose: { kind: 'external_action' } });
             return { body: prepareExternalActionResponseV2({ request: ExternalActionRequestEnvelopeV2Schema.parse(envelope),
                 binding: projectExternalActionEncryptionBindingV2(executionAuthorization!.binding), executedMachineId: machineId,
@@ -644,7 +646,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     body: {
                         v: 1,
                         token: 'describe-parallel-proof',
-                        binding: {
+                        installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: {
                             serverIdentityId,
                             accountId,
                             authentication: { kind: 'account', tokenEpoch: 1 },
@@ -672,7 +674,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     machineId,
                     installationId,
                     serverIdentityId,
-                    installationPrivateKey: installation.secretKey,
+                    installationXWing: installationXWingFixture(installation.secretKey),
                     includeInvocation: true,
                 });
                 if (!opened?.material) throw new Error('Expected Describe material');
@@ -772,7 +774,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     body: {
                         v: 1,
                         token: `proof-${machineId}`,
-                        binding: {
+                        installationRecipient: installationRecipientAnswerFixture(machine.keyPair, machine.installationId), binding: {
                             serverIdentityId,
                             accountId,
                             authentication: { kind: 'account', tokenEpoch: 1 },
@@ -801,7 +803,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     machineId,
                     installationId: machine.installationId,
                     serverIdentityId,
-                    installationPrivateKey: machine.keyPair.secretKey,
+                    installationXWing: installationXWingFixture(machine.keyPair.secretKey),
                     includeInvocation: true,
                 });
                 if (!opened?.material) throw new Error('Expected Describe material');

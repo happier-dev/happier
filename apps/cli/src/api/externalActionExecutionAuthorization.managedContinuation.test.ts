@@ -1,3 +1,4 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
@@ -84,6 +85,9 @@ import { invokeHostReviewedChildV1, readHostAdmittedReviewedChildV1 } from '@hap
 import { BOT_TEMPLATE_SETUP_APPLY_ROLE_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { prepareManagedMachineSetupApplyInput, projectManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { type SocketRpcContent } from '@happier-dev/sync-client';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
 const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
@@ -216,8 +220,8 @@ describe('managed continuation through the ordinary public Action transport', ()
                     requestId: 'creation', accountId: 'account', serverId: 'srv_home', target } } : {}) },
             envelope: ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'creation', target,
                 input: planInput }),
-            recipient: { machineId: 'guest', installationId: 'guest-installation',
-                installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64url') }, randomBytes: nacl.randomBytes });
+            recipient: { machineId: 'guest', ...installationRecipientAnswerFixture(keyPair, 'guest-installation') },
+            kem: installationXWingFixture(keyPair.secretKey).kem, randomBytes: nacl.randomBytes });
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...parent, binding: { ...parent.binding,
             actionId: 'machines.setup.plan', target, machineId: 'guest', installationId: 'guest-installation',
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -413,19 +417,18 @@ describe('managed continuation through the ordinary public Action transport', ()
             if (fixture && url.endsWith('/v1/machines/managed/actions/get')) return { status: 200, data: fixture.publicRead };
             if (fixture && url.endsWith('/controller/current')) return { status: 200, data: { machine: fixture.admission.machine } };
             if (url.endsWith('/controller/context')) return { status: 200, data: { requestId: 'creation',
-                enrollmentInstallation: { machineId: 'guest', installationId: 'guest-installation',
-                    installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64url') } } };
+                enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(keyPair, 'guest-installation') } } };
             expect(url).toBe(`https://home.example/v1/actions/${actionId}`);
             try {
             const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...parent, token: 'home-child-root', binding: {
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...parent, token: 'home-child-root', installationRecipient: installationRecipientAnswerFixture(keyPair, 'guest-installation'), binding: {
                 ...parent.binding, custodianAccountId: 'account', accountEncryptionMode: mode, actionId, machineId: 'guest', installationId: 'guest-installation', target: carrier.envelope.target,
                 requestId: carrier.envelope.requestId,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(carrier.envelope),
                 managedContinuation: { ...continuation, controller: { machineId: 'controller', installationId: 'installation' },
                     acquireRequestEnvelopeDigest: parent.binding.requestEnvelopeDigest } } });
             const codec = openManagedCreationActionCodecV1({ authorization, envelope: carrier.envelope, machineId: 'guest',
-                installationId: 'guest-installation', serverIdentityId: 'srv_home', installationPrivateKey: keyPair.secretKey, includeInvocation: true });
+                installationId: 'guest-installation', serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keyPair.secretKey), includeInvocation: true });
             if (carrier.envelope.managedCreationCodec || !presetSurface) expect(codec).not.toBeNull();
             if (presetSurface) {
                 expect(codec?.reviewedParent?.actionId).toBe(presetSurface === 'ui' ? 'machines.managed.acquire' : undefined);
@@ -605,8 +608,7 @@ describe('managed continuation through the ordinary public Action transport', ()
         let delivered: unknown;
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (url === 'https://home.example/v1/machines/managed/controller/context') return { status: 200, data: {
-                requestId: 'creation', enrollmentInstallation: { machineId: 'guest', installationId: 'guest-installation',
-                    installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64url') },
+                requestId: 'creation', enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(keyPair, 'guest-installation') },
             } };
             delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope;
             return { status: 409, data: { code: 'action_not_admitted', requestId: 'creation' } };
@@ -629,6 +631,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             if (url === 'https://home.example/v1/machines/guest') {
                 expect(config?.headers).toMatchObject({ Authorization: 'Bearer requester-token' });
                 return { status: 200, data: { machine: { id: 'guest', kind: 'persistent', storageMode: 'plain',
+                    ...installationKeysAnswerFixture(keyPair, 'guest-installation'),
                     installationId: 'guest-installation', installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64'),
                     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                     access: { custodian: { accountId: 'guest-owner', displayName: 'Guest owner' }, role,
@@ -793,7 +796,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             // The guest's own Machine got the root with its one-request key.
             const { invocationTransportKey } = mode === 'e2ee' && rootActionId === 'machines.setup.remove'
                 ? sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' }, transportMaterial: rootMaterial,
-                    credentials: { token: credentials.token }, installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes }) : authorization;
+                    credentials: { token: credentials.token }, ...installationRecipientFixture(keys), randomBytes: nacl.randomBytes }) : authorization;
             const received = { ...authorization, ...(invocationTransportKey ? { invocationTransportKey } : {}) };
             const receive = async (params = child, role: 'manage' | 'use' = 'manage') => {
                 const method = `${child.machineId}:${RPC_METHODS.MACHINE_SETUP_PLAN}`;
@@ -801,7 +804,7 @@ describe('managed continuation through the ordinary public Action transport', ()
                     purpose: { kind: 'machine_rpc', method: RPC_METHODS.MACHINE_SETUP_PLAN, params,
                         recipient: { machineId: child.machineId, installationId: installation.installationId } },
                     credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
-                    installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes });
+                    ...installationRecipientFixture(keys), randomBytes: nacl.randomBytes });
                 const execution = createExternalActionMachineRpcExecution({ context: {
                     externalActionExecutionAuthorization: sealed, externalActionTarget: target }, effectActionId: 'machines.setup.plan',
                     installationId: sourceInstallationId, method, requestId: 'native-plan-child', params,
@@ -891,7 +894,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             if (isIsolation && url.endsWith('/execution-authorization')) expect(carrier.managedContinuation).toEqual(continuation);
             else expect(carrier).not.toHaveProperty('managedContinuation');
             expect(carrier.envelope).toMatchObject({ v: 1, requestId: 'creation', target: { kind: 'machine', machineId: 'guest' }, input: localInput });
-            if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'exact-local-setup-root', binding: {
+            if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'exact-local-setup-root', installationRecipient: installationRecipientAnswerFixture(keyPair, 'guest-installation'), binding: {
                 accountId: 'account', custodianAccountId: 'account', authentication: { kind: 'terminal', tokenEpoch: 2 }, accountEncryptionMode: 'plain',
                 serverIdentityId: 'srv_home', machineId: 'guest', installationId: 'guest-installation', actionId,
                 requestId: 'creation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(carrier.envelope), target: carrier.envelope.target,
@@ -969,7 +972,7 @@ describe('managed continuation through the ordinary public Action transport', ()
         const setup = MachineSetupApplyInputV1Schema.parse({ homeId: 'srv_home', machineId: 'guest', targets: [{
             homeId: 'srv_home', machineId: 'guest', sources: [{ kind: 'direct', setup: {} }], desiredRevision: 0, recipePlans: [],
         }] });
-        const templateRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'template-root', binding: {
+        const templateRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'template-root', installationRecipient: installationRecipientAnswerFixture(keyPair, 'guest-installation'), binding: {
             serverIdentityId: 'srv_home', accountId: 'account', custodianAccountId: 'account',
             authentication: { kind: 'terminal', tokenEpoch: 2 }, accountEncryptionMode: 'plain',
             actionId: 'template.instantiate', requestId: 'copy-request', requestEnvelopeDigest: 'a'.repeat(43),
@@ -989,7 +992,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             expect(request.envelope).toMatchObject({ requestId: 'copy-request', target, input: setup });
             if (url.endsWith('/execution-authorization')) {
                 delivered.push('mint');
-                return { status: 200, data: { v: 1, token: 'ordinary-setup-root', binding: {
+                return { status: 200, data: { v: 1, token: 'ordinary-setup-root', installationRecipient: installationRecipientAnswerFixture(keyPair, 'guest-installation'), binding: {
                     serverIdentityId: 'srv_home', accountId: 'account', custodianAccountId: 'account',
                     authentication: { kind: 'terminal', tokenEpoch: 2 }, accountEncryptionMode: 'plain',
                     machineId: 'guest', installationId: 'guest-installation', actionId: 'machines.setup.apply',

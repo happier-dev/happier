@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from 'node:crypto';
 import sodium from 'libsodium-wrappers';
 import { act } from 'react-test-renderer';
@@ -49,6 +50,11 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
   const resourceWatches = new Map<string, SelectResourceWatchFixture>();
   let resourceSocket: ReturnType<typeof installHostResourceWatchSocket> | null = null;
 
+  function installationKeys() {
+    const { publicKey, privateKey } = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(29));
+    return { publicKey, secretKey: privateKey };
+  }
+
   function answerStrictDaemonAction(
     actionId: string,
     execute: (envelope: Envelope) => ActionExecuteResult | Promise<ActionExecuteResult>,
@@ -61,6 +67,7 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
           body: {
             v: 1,
             token: 'strict-daemon-admission',
+            installationRecipient: installationRecipientAnswerFixture(installationKeys(), 'installation-1'),
             binding: {
               serverIdentityId: HOME_IDENTITY_ID,
               accountId: ACCOUNT_ID,
@@ -180,7 +187,6 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
     expect(profileId).not.toBe(HOME_IDENTITY_ID);
 
     await sodium.ready;
-    const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(29));
     const machine = createHydratedPlainMachineFixture({
       id: MACHINE_ID,
       accountId: ACCOUNT_ID,
@@ -188,7 +194,7 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
         activeAt: Date.now(),
         isShared: false,
         installationId: 'installation-1',
-        installationPublicKey: encodeBase64(installationKey.publicKey, 'base64'),
+        installationPublicKey: encodeBase64(installationKeys().publicKey, 'base64'),
       },
     });
     const row = createPlainMachineRowFixture({ id: MACHINE_ID, accountId: ACCOUNT_ID, machine });

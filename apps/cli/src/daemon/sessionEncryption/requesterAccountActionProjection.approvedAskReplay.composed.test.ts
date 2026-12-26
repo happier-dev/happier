@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
@@ -72,7 +73,7 @@ it.each([
     app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
     const carried = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
       credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
-      transportMaterial, installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+      transportMaterial, ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
     let admitted: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> | undefined;
     try {
       const admit = () => runWithServerHttpBaseUrl(endpoint, () => admitRequesterAccountActionContext({

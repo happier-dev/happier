@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import tweetnacl from 'tweetnacl';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
@@ -125,7 +126,7 @@ export function createTelemetryCollectorActionBoundary(
         return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
           v: 1,
           token: 'fixture-telemetry-authorization',
-          telemetryReadInstallationPublicKey: machine.installationPublicKey,
+          installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId),
           binding: {
             serverIdentityId: params.serverIdentityId,
             accountId: params.accountId,
@@ -154,7 +155,7 @@ export function createTelemetryCollectorActionBoundary(
       if (!executionAuthorization) throw new Error('Expected a collector execution authorization');
       const material = openManagedControllerActionCodecV1({ authorization: executionAuthorization,
         machineId: params.machineId, installationId: machine.installationId,
-        serverIdentityId: params.serverIdentityId, installationPrivateKey: installation.secretKey });
+        serverIdentityId: params.serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey) });
       if (!material) throw new Error('Could not open the collector execution codec');
       const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
       const opened = openExternalActionRequestV2({ binding, envelope, material,

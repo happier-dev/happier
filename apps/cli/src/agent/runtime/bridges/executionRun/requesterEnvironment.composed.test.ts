@@ -1,7 +1,8 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
   import('@/plugins/projection/registry/builtIn/locators.testkit')
@@ -22,8 +23,7 @@ import { createActionExecutor, ExecutionRunStartResponseSchema } from '@happier-
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
@@ -58,6 +58,10 @@ import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { isInstalledAccountExecutionRun, isUnnamedOwnerExecutionRun } from './requesterScope';
 import { registerOwnPresets, registerOwnSavedSecrets } from './testkit/presetHome';
 import { runRequesterAttributionCase, withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const SAMPLE_NAMES = ['EXAMPLE_HOST_VALUE', 'OPENAI_API_KEY'] as const;
 
@@ -208,14 +212,13 @@ it.each([
       ...(encrypted ? { fullRequesterStart: true } : {}),
     } });
     const lentToRun = lentTo(buildBackendTargetKeyV2({ kind: 'agent', identity: fixture.agentIdentity }));
-    const xWing = await createXWingDraft11Recipient(await readOrCreateInstallationXWingSeed(installation));
-    const kem = await loadXWingDraft11();
+    const recipient = await readOwnInstallationRecipient(installation);
     const seal = (brought: Partial<Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]>) => sealExternalActionRequesterAccountContextV1({ authorization: signed, purpose, credentials: { token: fixture.credentials.token },
-      ...(encrypted ? { ...brought, installationXWing: { publicKey: xWing.publicKey, kem },
+      ...(encrypted ? { ...brought,
         transportMaterial: { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) },
         invocation: { caller: { kind: 'host' as const }, surface: 'cli' as const, authority: 'present_user' as const, requesterPolicy: {
           actionId: 'execution.run.start' as const, requestId: 'detached-start', approvalRequired: false } } } : {}),
-      installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+      ...recipient, randomBytes: nacl.randomBytes });
     const admit = async (authorization: ReturnType<typeof seal>) => await prepareRequesterAccountActionContext({ authorization, purpose, machineId: requester.machineId,
       installationId: installation.installationId, installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'),
       serverId: requester.serverId, serverIdentityId: 'fixture-home', serverHttpBaseUrl: fixture.serverHttpBaseUrl,

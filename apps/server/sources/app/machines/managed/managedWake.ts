@@ -1,3 +1,4 @@
+import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
 import type { Prisma } from '@prisma/client';
 import {
     ManagedPresetAcquisitionWakeV1Schema,
@@ -97,11 +98,13 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
     if (controller.kind !== 'admitted' || controller.installationId !== controllerBinding.installationId
         || controller.custodianAccountId !== row.custodianAccountId) return null;
     const installed = await tx.machine.findUnique({ where: { id: controllerBinding.machineId }, select: {
-        installationId: true, installationPublicKey: true, accessClass: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
+        installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationXWingKeySignature: true,
+        accessClass: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
     } });
     if (installed?.installationId !== controllerBinding.installationId || !installed.installationPublicKey) return null;
     const publicKey = MachineInstallationPublicKeySchema.safeParse(encodeBase64(installed.installationPublicKey, 'base64url'));
-    if (!publicKey.success) return null;
+    const recipient = projectMachineInstallationRecipient(installed);
+    if (!publicKey.success || !recipient) return null;
     const needsRequesterCustody = controller.custodianAccountId !== binding.accountId;
     const effectiveClass = await resolveEffectiveMachineAccessClassInTx(tx, {
         machineId: controllerBinding.machineId, actorAccountId: binding.accountId,
@@ -111,7 +114,8 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
     }, 'account_credentials');
     // Enrollment may place another person's guest on this managed resource.
     // Guest disclosure covers its custodian once; only a new recipient needs another Ask.
-    return { target, installationPublicKey: publicKey.data,
+    return { target, installationPublicKey: publicKey.data, installationXWingPublicKey: recipient.installationXWingPublicKey,
+        ...(recipient.installationXWingKeySignature ? { installationXWingKeySignature: recipient.installationXWingKeySignature } : {}),
         ...(requesterAccountRefusal ? { requesterAccountRefusal } : {}),
         ...(needsRequesterCustody && controller.custodianAccountId !== binding.custodianAccountId
             ? { requesterCredentialDisclosure: { accountId: controller.custodianAccountId,

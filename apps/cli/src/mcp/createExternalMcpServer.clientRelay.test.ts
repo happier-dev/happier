@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { z } from 'zod';
 import { createSavedWorkflowPlacementProjectionFixture } from '../../../server/sources/app/automations/automationApiProjection.testFixtures';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -85,7 +86,7 @@ describe('standalone MCP client Action admission', () => {
         const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         const requestId = carrier.envelope.requestId!;
         if (path.endsWith('/execution-authorization')) {
-          send(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'image-home-proof', binding: {
+          send(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'image-home-proof', installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, machine.installationId), binding: {
             accountId, authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
             serverIdentityId: 'srv_relay', custodianAccountId: accountId, machineId: machine.id, installationId: machine.installationId,
             actionId, requestId, target: carrier.envelope.target,
@@ -412,7 +413,7 @@ describe('standalone MCP client Action admission', () => {
         const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         const requestId = carrier.envelope.requestId!;
         if (path.endsWith('/execution-authorization')) response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({
-          v: 1, token: 'native-home-proof', binding: { accountId: 'deployment-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+          v: 1, token: 'native-home-proof', installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, controller.installationId), binding: { accountId: 'deployment-owner', authentication: { kind: 'account', tokenEpoch: 1 },
             accountEncryptionMode: 'plain', serverIdentityId: 'srv_relay', custodianAccountId: 'deployment-owner',
             machineId: controller.id, installationId: controller.installationId, actionId: 'deployments.deploy', requestId,
             target: carrier.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(carrier.envelope),

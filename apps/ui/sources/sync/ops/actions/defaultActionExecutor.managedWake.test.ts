@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -252,7 +253,7 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
         if ((mode === 'person-send-now' || sendAfterWake) && request.path.endsWith('/actions/list')) return Response.json({ machines: [] });
         if (deliverSend && request.path === '/v1/actions/session.message.send/execution-authorization') {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
-            return Response.json({ v: 1, token: 'send-root', binding: {
+            return Response.json({ v: 1, token: 'send-root', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)), 'guest-installation'), binding: {
                 accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
                 serverIdentityId: homeId, machineId: 'guest', installationId: 'guest-installation', custodianAccountId: 'owner',
                 accountEncryptionMode: 'plain', actionId: 'session.message.send', requestId: envelope.requestId,

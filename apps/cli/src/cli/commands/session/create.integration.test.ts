@@ -19,6 +19,7 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { clearDaemonStateForTestTeardown, writeDaemonState } from '@/persistence';
 import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 const accountId = 'integration-create-owner';
 const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
@@ -60,7 +61,8 @@ describe('happier session create (integration)', () => {
     const { encodeBase64 } = await import('@/api/encryption');
     const { createMachineContentCodec } = await import('@/api/machine/machineStoredContent');
     const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: machineKeySeed });
-    const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey;
+    const installationKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installationKey = installationKeys.publicKey;
     observedHttpRequests = [];
     observedSpawnBody = null;
     observedTarget = null;
@@ -156,7 +158,8 @@ describe('happier session create (integration)', () => {
           const binding = { accountId, authentication: { kind: 'account' as const, tokenEpoch: 1 },
             serverIdentityId, actionId, requestId: envelope.requestId, target: envelope.target };
           if (url.pathname.endsWith('/execution-authorization')) {
-            res.end(JSON.stringify({ v: 1, token: 'fixture-authorization', binding: { ...binding,
+            res.end(JSON.stringify({ v: 1, token: 'fixture-authorization',
+              installationRecipient: installationRecipientAnswerFixture(installationKeys, installationId), binding: { ...binding,
               machineId, installationId, custodianAccountId: accountId, accountEncryptionMode: 'e2ee',
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
               ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),

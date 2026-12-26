@@ -1,10 +1,11 @@
+import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import axios, { AxiosHeaders } from 'axios';
 import { randomBytes } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { io } from 'socket.io-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createApiSessionSocketStub, respondToExactMachineSessionSpawnRpc } from '@/testkit/backends/apiSessionSocketHarness';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, FeaturesResponseSchema, SessionSpawnNewInputV2Schema, accountSettingsParse } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -42,6 +43,10 @@ import { createSpawnedSession, type CreateSpawnedSessionParams } from '@/session
 import { buildSessionSpawnInitialInputAdmissionForLocalIdV1 } from '@/session/services/sessionInputAdmissionIdentity';
 // Load the real lazy creation graph during collection, before the test budget.
 import '@/session/services/createSpawnedSession';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // HTTP and the remote Machine socket are replaced boundaries: requester scope, Action admission,
 // creation, mode resolution and metadata serialization remain real.
@@ -331,8 +336,7 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
       sealedStart = sealManagedControllerActionCodecV1({ authorization: minted, restrictedSessionBirth: birth,
         material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) },
         invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
-        installationPublicKey: decodeBase64(installed.installationEd25519Pk, 'base64url'),
-        installationXWing: { publicKey: decodeBase64(installed.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() }, randomBytes });
+        ...await loadInstallationKeysV1({ installationPublicKey: installed.installationEd25519Pk, installationXWingPublicKey: installed.installationXWingPk }), randomBytes });
       const recoverySecret = randomBytes(32);
       const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url');
       const recipient = { v: 1 as const, homeId, machineId, installationId, accountId: 'machine-owner',

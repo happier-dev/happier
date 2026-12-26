@@ -1,4 +1,5 @@
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -26,7 +27,8 @@ import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArti
 import type { RpcHandlerConfig } from '@/api/rpc/types';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
@@ -106,7 +108,9 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     await rm(directory, { recursive: true, force: true });
   });
   channel = await createRequesterCurrentnessSocketHarness();
-  const installation = await readOrCreateInstallationIdentity();
+  // This computer opens with the X-Wing key the fixture Home names for it.
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+  const installation = await installationStore.readOrCreateInstallationIdentity();
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 7,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const machineKey = nacl.randomBytes(32);
@@ -241,7 +245,8 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
   const sealRequester = (authorization: typeof root,
     purpose: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['purpose']) => {
     const sender = { credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials),
-      installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes };
+      ...installationRecipientFixture({ publicKey: Buffer.from(installation.publicKey, 'base64url'),
+        secretKey: Buffer.from(installation.privateKey, 'base64url') }, installation.installationId), randomBytes: nacl.randomBytes };
     if (purpose.kind !== 'external_action' && !recipientTransport) {
       return sealExternalActionRequesterAccountContextV1({ ...sender, authorization, purpose });
     }

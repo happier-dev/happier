@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { takeSessionLaunchSecretValues } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import { expectSecretMaskedEverywhere, storeWhatAgentRepeats } from '@/agent/runtime/session/transcripts/repeatedSecret.testkit';
@@ -240,6 +241,10 @@ import { runMemberAgentInstallEffect } from '@/capabilities/installJobs/memberIn
 import { resolveMemberAgentInstallCli } from '@/capabilities/installJobs/memberResolveEffect';
 import { NativeSessionDirectoryCommandSchema, executeNativeSessionDirectoryPreparation } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
 import { SESSION_TRACKING_KEY_ENV, legacyPidSessionTrackingKey, trackedSessionForSingleSessionProcess, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const sessionChanges = createSessionLiveWorkProducer({
   readSessions: () => [],
@@ -2800,7 +2805,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           } }),
           credentials: { token: storage.credentials.token }, accountProofKeys: resolveAccountProofKeys(storage.credentials), purpose,
           invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-          installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes,
+          ...await readOwnInstallationRecipient(installation), randomBytes: tweetnacl.randomBytes,
         });
         const admitted = await daemon.externalActionIngressOwner?.prepareRequesterAccountContext?.({ authorization, purpose });
         expect(admitted, JSON.stringify({ ingress: Boolean(daemon.externalActionIngressOwner), refusals: refusalDiagnostics?.mock.calls })).toBeTruthy();
@@ -3097,7 +3102,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         const authorization = forwarded ? root : sealExternalActionRequesterAccountContextV1({
           authorization: root,
           credentials: { token: managerRequesterCredentials.token }, accountProofKeys: resolveAccountProofKeys(managerRequesterCredentials), purpose: { kind: 'external_action' },
-          installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes,
+          ...await readOwnInstallationRecipient(installation), randomBytes: tweetnacl.randomBytes,
         });
         const admitted = issuedManager ? await issueAuthorization()
           : await control.externalActionIngressOwner?.prepareRequesterAccountContext?.({ authorization });
@@ -5530,8 +5535,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding }),
       material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth,
       invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
-      installationPublicKey: decodeBase64(identity.publicKey, 'base64url'),
-      installationXWing: { publicKey: decodeBase64(installationXWingPk, 'base64url'), kem: await loadXWingDraft11() }, randomBytes });
+      ...await readOwnInstallationRecipient(identity), randomBytes });
     const socketProof = { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'home-signed-spawn',
       [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new', [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'installed-session-signature',
       [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'encoded-machine' };

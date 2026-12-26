@@ -1253,8 +1253,8 @@ export function registerExternalActionRoutes(
                     undefined, undefined, undefined, admission?.diagnostic, failureCause);
             }
             const selectedInstallation = 'selectedInstallationPublicKey' in admission;
-            const { machine, effectiveAccessClass } = await inReadSnapshot(async tx => {
-                const machine = requesterOperationRead || selectedInstallation ? null : await tx.machine.findFirst({
+            const { installed, effectiveAccessClass } = await inReadSnapshot(async tx => {
+                const installed = await tx.machine.findFirst({
                 where: { id: receivingMachineId, accountId: admission.custodianAccountId,
                     installationId: admission.installationId },
                 select: {
@@ -1263,18 +1263,19 @@ export function registerExternalActionRoutes(
                     installationId: true,
                     installationPublicKey: true,
                     accessClass: true,
-                    ...(isScopedStartAction || enrolledWorkflowRunStep || admission.requesterStart?.placement === 'full'
-                        ? { installationXWingPublicKey: true as const, installationBinding: true as const } : {}),
+                    installationXWingPublicKey: true,
+                    installationXWingKeySignature: true,
+                    installationBinding: true,
                 },
                 });
                 const effectiveAccessClass = admission.requesterStart ? admission.requesterStart.effectiveAccessClass
                     : await resolveEffectiveMachineAccessClassInTx(tx, { machineId: receivingMachineId, actorAccountId: principal.accountId });
-                return { machine, effectiveAccessClass };
+                return { installed, effectiveAccessClass };
             });
-            const installationPublicKey = selectedInstallation
-                ? admission.selectedInstallationPublicKey
-                : machine?.installationId && classifyMachineAvailabilityState(machine) === 'available'
-                    ? machine.installationPublicKey : undefined;
+            // A selected carrier only relays this work; nothing below may read a start's placement from its row.
+            const machine = requesterOperationRead || selectedInstallation ? null : installed;
+            const installationPublicKey = installed?.installationId && classifyMachineAvailabilityState(installed) === 'available'
+                ? installed.installationPublicKey : undefined;
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
                 if (actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && requesterMode?.mode === 'e2ee'
@@ -1319,32 +1320,30 @@ export function registerExternalActionRoutes(
                         undefined, undefined, undefined, undefined,
                         projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'daemon_upgrade_required' }));
                 }
-                // Ordinary Review starts use the existing requester dispatch without a Start recipient.
-                const startRecipient = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 || restrictedReviewStartCodec || sealedRunStart;
-                const installationRecipient = machine && startRecipient
-                    ? projectMachineInstallationRecipient(machine) : undefined;
-                const sessionSpawnInstallation = startRecipient && machine?.installationId && installationRecipient ? {
-                        installationId: machine.installationId,
+                const installationKeys = installed && projectMachineInstallationRecipient(installed);
+                // Whoever may send this computer work gets the one pair of keys that work is sealed to.
+                const installationRecipient = installed?.installationId && installationKeys ? {
+                        installationId: installed.installationId,
                         installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
-                        accessClass: machine.accessClass,
-                        ...installationRecipient,
-                        ...(enrolledWorkflowRunStep ? readStoredEnrolledInstallationBinding(machine.installationBinding) : {}),
+                        accessClass: installed.accessClass,
+                        ...installationKeys,
+                        ...(enrolledWorkflowRunStep ? readStoredEnrolledInstallationBinding(installed.installationBinding) : {}),
                     } : undefined;
                 const custodianRecipient = sealsStartKey
                     ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [admission.custodianAccountId])))
                         .get(admission.custodianAccountId)
                     : undefined;
                 // The sender checks the same recipient the same way before it seals anything.
-                if (sealsStartKey && (scopedStartCodec && !scopedPersonStart && !enrolledWorkflowRunStep || !sessionSpawnInstallation
+                if (sealsStartKey && (scopedStartCodec && !scopedPersonStart && !enrolledWorkflowRunStep || !installationRecipient
                     || !await verifyRestrictedSpawnSessionRecipientV1({
                         binding: { actionId: actionId.data, accountEncryptionMode: 'e2ee', accountId: principal.accountId,
                             custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
-                            machineId: receivingMachineId, installationId: sessionSpawnInstallation.installationId,
+                            machineId: receivingMachineId, installationId: installationRecipient.installationId,
                             ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}) },
                         managedId: request.authRestrictedMachine?.managedEnrollment?.managedId,
-                        installation: { ...sessionSpawnInstallation, ...(custodianRecipient ? { custodianRecipient } : {}) } }))) {
+                        installation: { ...installationRecipient, ...(custodianRecipient ? { custodianRecipient } : {}) } }))) {
                     // Signed, and still refused: the keys this Machine registered are not the ones its owner signed.
-                    if (custodianRecipient && (scopedPersonStart || sealedRunStart) && sessionSpawnInstallation?.installationBinding) {
+                    if (custodianRecipient && (scopedPersonStart || sealedRunStart) && installationRecipient?.installationBinding) {
                         return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
                             undefined, undefined, undefined, undefined,
                             projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'machine_key_changed' }));
@@ -1504,8 +1503,9 @@ export function registerExternalActionRoutes(
                             sessionDataEncryptionKey: session ? projectViewerSessionDataKey(session) : null,
                         };
                     });
+                    if (!installationRecipient) return sendExternalActionHttpError(reply, 'target_unavailable', binding.requestId);
                     return reply.send(ExternalActionTokenSessionInvocationRecipientV1Schema.parse({
-                        kind: 'installation', authorization, installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
+                        kind: 'installation', authorization: { ...authorization, installationRecipient },
                         ...recipient,
                     }));
                 }
@@ -1524,29 +1524,20 @@ export function registerExternalActionRoutes(
                     || (principal.authority === 'present_user' && 'authentication' in principal && principal.authentication.kind === 'account'
                         && isExactDeploymentBuildLogCarrierAdmissionV1(readScope, receivingMachineId)
                         && readScope.installationId === authorization.binding.installationId));
-                if (requesterOperationRead || telemetryCollectorCodec && (authorization.binding.deploymentTelemetryRead
-                    || readScope && 'savedHealthWatcher' in readScope)
-                    || deploymentReadCarrier) {
-                    if (!requesterOperationRead && (authorization.binding.installationId !== admission.installationId
+                if (!requesterOperationRead && (telemetryCollectorCodec && (authorization.binding.deploymentTelemetryRead
+                    || readScope && 'savedHealthWatcher' in readScope) || deploymentReadCarrier)
+                    && (authorization.binding.installationId !== admission.installationId
                         || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {
-                        return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
-                    }
-                    const keyField = requesterOperationRead
-                        ? 'requesterOperationReadInstallationPublicKey'
-                        : deploymentReadCarrier
-                            ? 'deploymentReadCarrierInstallationPublicKey'
-                            : 'telemetryReadInstallationPublicKey';
-                    return reply.header('cache-control', 'no-store').send({ ...authorization,
-                        [keyField]: Buffer.from(installationPublicKey).toString('base64url') });
+                    return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
                 }
-                if (sealsStartKey && (authorization.binding.installationId !== sessionSpawnInstallation?.installationId
+                if (sealsStartKey && (authorization.binding.installationId !== installationRecipient?.installationId
                     || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {
                     return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
                 }
                 return reply.header("cache-control", "no-store").send({
                     ...authorization,
                     ...(managedFiniteWake ? { managedFiniteWake } : {}),
-                    ...(sessionSpawnInstallation?.installationId === authorization.binding.installationId ? { sessionSpawnInstallation: { ...sessionSpawnInstallation,
+                    ...(installationRecipient?.installationId === authorization.binding.installationId ? { installationRecipient: { ...installationRecipient,
                         ...(custodianRecipient ? { custodianRecipient: {
                             signedXWingRecipient: custodianRecipient.signedXWingRecipient,
                             recipientEd25519Pk: custodianRecipient.recipientEd25519Pk,

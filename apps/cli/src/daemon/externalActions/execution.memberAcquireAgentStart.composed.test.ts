@@ -1,3 +1,5 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import nacl from 'tweetnacl';
@@ -8,7 +10,7 @@ import { logger } from '@/ui/logger';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
-import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
@@ -79,6 +81,10 @@ import { executeRequesterActionOperationV1 } from '@happier-dev/protocol/actions
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { createCliPayloadFixture } from '../../../../../packages/cli-common/src/systemTasks/testkit/createCliPayloadFixture';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({
   control: null as Parameters<typeof startDaemonControlServer>[0] | null,
@@ -475,7 +481,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(JSON.parse(JSON.stringify({
       actionId, envelope: body.envelope, placement: { machineId: 'guest', target: body.envelope.target },
       principal: { accountId: 'requester', authority: 'account_automation', authentication, sessionActionOrigin: root.sessionActionOrigin },
-      executionAuthorization: { v: 1, token: 'guest-start-root', binding: {
+      executionAuthorization: { v: 1, token: 'guest-start-root', installationRecipient: installationRecipientAnswerFixture(h.f.installation, controller.installationId), binding: {
         accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: homeId, authentication, accountEncryptionMode: 'plain',
         machineId: 'guest', installationId: controller.installationId, admittedMachineRole: 'manage', actionId,
         requestId: body.envelope.requestId, target: body.envelope.target,
@@ -568,6 +574,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       const read = await homeRead(String(args[0]).replace(path, '/v1/machines/machine'), ...args.slice(1));
       // Home publishes the controller Installation's key; the source seals the requester's context to it.
       return { ...read, data: { machine: { ...read.data.machine, id: OWNER_MACHINE_ID,
+        ...installationRecipientAnswerFixture(h.f.installation, controller.installationId),
         installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64') } } };
     }
     if (path.startsWith('/v1/artifacts/')) {
@@ -652,7 +659,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       if (path === '/v1/machines/managed/controller/context') {
         enrollmentReads.push(args[1]);
         return { status: 200, data: { machine: row(true), requestId: mints.at(-1)?.envelope.requestId, presetContent: homeMadeContent,
-          enrollmentInstallation: { machineId: 'guest', installationId: controller.installationId, installationPublicKey: h.f.installation.publicKey.replace(/=+$/u, '') } } };
+          enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(h.f.installation, controller.installationId) } } };
       }
       if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
       if (path === '/v1/actions/session.spawn_new') return await startOnNewComputer(args[1]);
@@ -710,8 +717,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
       if (acquire.computerJoins && step === 'admit') return { status: 200, data: { machine: managed, presetContent: joinedContent, replayed: true } };
       if (acquire.computerJoins && step === 'context') return { status: 200, data: { machine: managed, requestId: mints.at(-1)?.envelope.requestId,
-        presetContent: joinedContent, enrollmentInstallation: { machineId: 'guest', installationId: controller.installationId,
-          installationPublicKey: h.f.installation.publicKey.replace(/=+$/u, '') } } };
+        presetContent: joinedContent, enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(h.f.installation, controller.installationId) } } };
       if (step === 'admit') return { status: 200, data: { machine: managed, presetContent: delegatedPresetContent, replayed: false } };
       if (step === 'current') return { status: 200, data: { machine: managed } };
       if (step === 'enrollment-context') return { status: 200, data: { machine: managed } };
@@ -779,7 +785,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     if (operationActionId && path.endsWith('/execution-authorization')) {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(args[1])));
       return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'member-operation-read',
-        requesterOperationReadInstallationPublicKey: h.f.installation.publicKey.replace(/=+$/u, ''),
+        installationRecipient: installationRecipientAnswerFixture(h.f.installation, controller.installationId),
         binding: { accountId: 'requester', custodianAccountId: 'owner', serverIdentityId: homeId,
           authentication: { kind: 'terminal', tokenEpoch: 0 }, accountEncryptionMode: 'plain', machineId: request.machineId,
           installationId: controller.installationId, requesterOperationRead: true, actionId: operationActionId,
@@ -816,7 +822,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       data: ExternalActionExecutionAuthorizationV1Schema.parse({
         v: 1,
         token: 'member-acquire-root',
-        binding: {
+        installationRecipient: installationRecipientAnswerFixture(h.f.installation, controller.installationId), binding: {
           accountId: 'requester',
           // Home binds the receiver the request names.
           custodianAccountId: request.machineId === 'machine'
@@ -833,8 +839,8 @@ async function runMemberAcquire(acquire: AcquireCase) {
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(
             request.envelope,
           ),
-          sessionActionOrigin: request.sessionActionOrigin,
-          sessionActionSource: request.sessionActionSource,
+          ...(request.sessionActionOrigin ? { sessionActionOrigin: request.sessionActionOrigin } : {}),
+          ...(request.sessionActionSource ? { sessionActionSource: request.sessionActionSource } : {}),
           // Home signs the preset owner's reviewed delegation; callers cannot supply it.
           ...(acquire.delegated ? { managedAcquireDelegation: true } : {}),
           ...(request.envelope.sessionSpawnAdmission?.managedPresetAcquisition ? { sessionPresetAcquisition: {
@@ -977,7 +983,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     const decideInput = { artifactId: String(artifactId), decision: 'approve', serverIdentityId: homeId };
     const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'decide-acquire', target, input: decideInput });
     return await executeExternalAction({ ...owner, actionId: 'approval.request.decide', envelope,
-      executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'decide-root', binding: {
+      executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'decide-root', installationRecipient: installationRecipientAnswerFixture(h.f.installation, h.f.installation.installationId), binding: {
         accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: homeId,
         authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
         machineId: 'machine', installationId: h.f.installation.installationId, admittedMachineRole: 'manage',
@@ -998,7 +1004,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     const role = accountId === 'requester' ? 'use' : 'manage';
     const installationId = h.f.installation.installationId;
     const actionId = APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
-    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `decide-root:${accountId}`, binding: {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `decide-root:${accountId}`, installationRecipient: installationRecipientAnswerFixture(h.f.installation, installationId), binding: {
       accountId, custodianAccountId: 'custodian', serverIdentityId: homeId,
       authentication, accountEncryptionMode: 'plain', machineId: target.machineId, installationId, admittedMachineRole: role,
       actionId, requestId: envelope.requestId, target,
@@ -1008,7 +1014,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     const executionAuthorization = accountId === 'requester'
       ? sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
         credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
-        installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes })
+        ...await readOwnInstallationRecipient(h.f.installation), randomBytes: nacl.randomBytes })
       : root;
     return executeExternalAction({ ...owner, actionId, envelope, executionAuthorization,
       principal: { accountId, authority: 'present_user', authentication },
@@ -1028,7 +1034,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     const input = { homeId, managedId, expectedIntentRevision: 0 };
     const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'retry-sign-in', target, input });
     const authentication = { kind: 'account' as const, tokenEpoch: 0 };
-    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'member-acquire-root', binding: {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'member-acquire-root', installationRecipient: installationRecipientAnswerFixture(h.f.installation, controller.installationId), binding: {
       accountId: 'requester', custodianAccountId: 'owner', serverIdentityId: homeId, authentication, accountEncryptionMode: 'plain',
       machineId: OWNER_MACHINE_ID, installationId: controller.installationId, admittedMachineRole: 'manage', actionId,
       requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),

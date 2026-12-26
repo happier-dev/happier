@@ -1,5 +1,6 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios, { AxiosHeaders } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { computeWorkspaceSyncPolicyDigest, DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1 } from '@happier-dev/protocol';
@@ -61,6 +62,9 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createBeforeShutdownDrain } from '@/daemon/lifecycle/createBeforeShutdownDrain';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('authorizeMachineRpcRequest', () => {
   describe('installed environment preview with daemon placement', () => {
@@ -482,7 +486,7 @@ describe('authorizeMachineRpcRequest', () => {
         purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job,
           recipient: { machineId: context.machineId, installationId: context.installationId } },
         credentials: { token: ({ token: 'requester-account', credentialProvenance: 'stored_session', encryption: null }).token }, accountProofKeys: resolveAccountProofKeys({ token: 'requester-account', credentialProvenance: 'stored_session', encryption: null }),
-        installationPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
+        ...installationRecipientFixture(keys), randomBytes: tweetnacl.randomBytes });
       expectedAuthorization = sealed;
       expectedExecution = { ...workspaceSyncSourceExecution, externalActionExecution: {
         ...workspaceSyncSourceExecution.externalActionExecution, authorization: sealed } };
@@ -590,7 +594,7 @@ describe('authorizeMachineRpcRequest', () => {
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job,
         recipient: { machineId: 'peer-nl3', installationId: 'peer-nl3-installation' } },
       credentials: await encodeRequesterCredentials({ token: requesterToken, encryption }), accountProofKeys: resolveAccountProofKeys({ token: requesterToken, encryption }),
-      installationPublicKey: peerKeys.publicKey, randomBytes: tweetnacl.randomBytes,
+      ...installationRecipientFixture(peerKeys), randomBytes: tweetnacl.randomBytes,
     });
     const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, job, { method, callId: requestId });
     const execution = WorkspaceSyncSourceExecutionV1Schema.parse({

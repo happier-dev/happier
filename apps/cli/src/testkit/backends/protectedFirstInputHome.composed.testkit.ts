@@ -1,3 +1,5 @@
+import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -15,7 +17,7 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { io } from 'socket.io-client';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -87,7 +89,7 @@ type ProtectedSessionStart = (input: Readonly<{
     otherMachineId?: string;
     credentials: StoredCredentials;
     machineCredentials: StoredCredentials;
-    bindMachineSocket(installation: Readonly<{ installationId: string; publicKey: string }>): Promise<ReturnType<typeof createApiSessionSocketStub>>;
+    bindMachineSocket(installation: Readonly<{ installationId: string; publicKey: string; privateKey: string }>): Promise<ReturnType<typeof createApiSessionSocketStub>>;
     registerStartedPublisher(sessionId: string): Promise<void>;
     invokeSignedStart(input: unknown, receive: SignedStartReceiver):
         Promise<ReturnType<typeof readExternalActionResponseExecutionV1>>;
@@ -235,8 +237,13 @@ export async function createProtectedFirstInputHomeHarness() {
                         ...(otherMachineId ? { otherMachineId } : {}),
                         async bindMachineSocket(installation) {
                             pairedMachine.installationId = installation.installationId;
+                            // As the daemon registers it: its own X-Wing key, signed by its installation key.
+                            const { installationXWing } = await readOwnInstallationRecipient(installation);
+                            const signature = signMachineInstallationXWingKeyV1({ installationId: installation.installationId,
+                                installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') }, decodeBase64(installation.privateKey, 'base64url'));
                             await db.machine.update({ where: { id: machineId }, data: { installationId: installation.installationId,
-                                installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
+                                installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: Uint8Array.from(installationXWing.publicKey),
+                                installationXWingKeySignature: Uint8Array.from(decodeBase64(signature, 'base64url')),
                                 ...(machineCodec ? { metadata: machineCodec.encodeStored(MachinePublishedMetadataV1Schema.parse({
                                     host: 'cloud-start-fixture', platform: process.platform, happyCliVersion: '0.3.0',
                                     homeDir: '/fixture', happyHomeDir: '/fixture/.happier', installationPublicKey: installation.publicKey,

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -120,7 +121,7 @@ describe('executePluginSessionMessageAction', () => {
       };
       const target = { kind: 'session' as const, sessionId };
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'metadata-request', target, input });
-      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-proof', binding: {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'installation-1'), binding: {
         ...credential, custodianAccountId: 'account-1', serverIdentityId: 'home-1', machineId: 'machine-1',
         installationId: 'installation-1', actionId: 'session.message.send', requestId: envelope.requestId,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target, accountEncryptionMode: 'plain',

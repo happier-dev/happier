@@ -1,4 +1,8 @@
 import axios from 'axios';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { access, mkdir, readdir, readFile, rmdir, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,6 +48,10 @@ import { createRequesterWorkspaceSyncFixture } from './createRequesterWorkspaceS
 
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
+/** What the computer opens a packet for it with. */
+const readXWingOpener = async (installation: MachineInstallationIdentityV1) => ({
+  recipient: await createXWingDraft11Recipient(await readMachineSecretGrantTestSeedForIdentity(installation)), kem: await loadXWingDraft11() });
+
 const socketIo = vi.hoisted(() => vi.fn());
 const executionBoundary = vi.hoisted(() => ({ member: false }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
@@ -83,6 +91,8 @@ beforeEach(() => {
   native.reset();
   vi.restoreAllMocks();
   executionBoundary.member = false;
+  // Both computers share this process, and the identity path of the test names only one of them.
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
 });
 
 function readApprovalRequestFromArtifact(artifact: Record<string, unknown> | undefined) {
@@ -264,6 +274,7 @@ describe('Workspace Sync relationship controls from a typed command and from MCP
           installationId: setup.installed.installation.installationId,
           serverIdentityId: setup.installed.homeServerIdentityId,
           installationPrivateKey: decodeBase64(setup.installed.installation.privateKey, 'base64url'),
+          installationXWing: await readXWingOpener(setup.installed.installation),
         };
         const openedCodec = openManagedControllerActionCodecV1({ ...opening, includeInvocation: true });
         expect(openedCodec).not.toBeNull();
@@ -372,10 +383,11 @@ async function createEncryptedGuestSync(options: Partial<Parameters<typeof creat
     runScmExecutable(setup.sourcePath, 'git', ['clone', '-q', '.', setup.targetPath]);
   }
   const target = { kind: 'machine' as const, machineId: setup.installed.machineId };
+  const installationXWing = await readXWingOpener(setup.installed.installation);
   const opening = () => ({ authorization: setup.homeActionRequests.at(-1)!.executionAuthorization!,
     machineId: setup.installed.machineId, installationId: setup.installed.installation.installationId,
     serverIdentityId: setup.installed.homeServerIdentityId,
-    installationPrivateKey: decodeBase64(setup.installed.installation.privateKey, 'base64url') });
+    installationPrivateKey: decodeBase64(setup.installed.installation.privateKey, 'base64url'), installationXWing });
   let presses = 0;
   return { setup, opening,
     // Its own link id: other test files look for the records of the fixture's link in the same temporary folder.

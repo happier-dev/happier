@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
@@ -906,7 +907,9 @@ async function answerSetupApplyAuthorization(home: string, token: string) {
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
     if (!authentication || envelope.target?.kind !== 'machine') throw new Error('Expected an Account Machine invocation');
-    return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'combined-setup-authorization', binding: {
+    const { publicKey, privateKey } = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(19));
+    return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'combined-setup-authorization',
+      installationRecipient: installationRecipientAnswerFixture({ publicKey, secretKey: privateKey }, 'test-installation'), binding: {
       accountId: 'owner', authentication, serverIdentityId: 'srv_build', machineId: 'devbox',
       custodianAccountId: 'owner', installationId: 'test-installation', actionId,
       accountEncryptionMode: 'plain', requestId: envelope.requestId, target: envelope.target,
@@ -1686,7 +1689,7 @@ describe('Machine → Setup tab (P-M1)', () => {
     const authorizeApply = (envelope: ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>) => {
         const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
         if (!authentication || envelope.target?.kind !== 'machine') throw new Error('Expected an ordinary Account machine invocation');
-        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'native-environment-authorization', binding: {
+        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'native-environment-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: installationKey.privateKey.slice(32), secretKey: installationKey.privateKey }, 'test-installation'), binding: {
           accountId: 'owner', authentication, serverIdentityId: 'srv_build', machineId: 'devbox',
           custodianAccountId: 'owner', installationId: 'test-installation', actionId: 'machines.setup.apply' as const,
           accountEncryptionMode: 'plain',
@@ -1708,7 +1711,7 @@ describe('Machine → Setup tab (P-M1)', () => {
         const authorization = request.success ? request.data.executionAuthorization! : authorizeApply(envelope);
         const requester = openExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
           machineId: 'devbox', installationId: 'test-installation', serverIdentityId: 'srv_build',
-          installationPrivateKey: installationKey.privateKey, includeInvocation: true });
+          installationXWing: installationXWingFixture(installationKey.privateKey), includeInvocation: true });
         const execution = await nativeExecutor.execute('machines.setup.apply', envelope.input, {
           surface: 'ui', authority: 'present_user', serverId: home, serverIdentityId: 'srv_build', runtimeAccountId: 'owner',
           actionCaller: requester?.invocation?.caller ?? { kind: 'host' },

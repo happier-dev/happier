@@ -1,10 +1,12 @@
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import '../../../../ui/sources/dev/vitestSetup';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createMachineProvisionerSpecializedPreparationAuthorFixture } from '../../../../../packages/plugin-sdk/fixtures/authoring-inference/machineProvisioners';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { AccountProfileSchema, AccountSettingsSchema, createActionExecutor, normalizeActionsSettingsV1, type ActionExecutorContext } from '@happier-dev/protocol';
@@ -59,6 +61,10 @@ import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalAct
 import { executeExternalAction } from '../externalActions/executeExternalAction';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Only the physical listener is substituted; the primary startup constructor remains real.
 vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }) }));
@@ -205,7 +211,8 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
             if (new URL(String(url)).pathname === '/v1/machines/controller') return { status: 200, data: { machine: {
                 id: 'controller', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                 ...(lima ? { kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-                    installationId: controller.installationId, installationPublicKey: Buffer.from(fixture.installation!.publicKey, 'base64url').toString('base64'),
+                    installationId: controller.installationId, ...installationKeysAnswerFixture(fixture.installation!, controller.installationId),
+                    installationPublicKey: Buffer.from(fixture.installation!.publicKey, 'base64url').toString('base64'),
                     access: { custodian: { accountId: 'account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } : {}),
             } } };
             throw new Error(`Unexpected isolation GET ${String(url)}`);
@@ -231,7 +238,8 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 const preparing = path.includes(MACHINE_PRESET_PREPARE_ACTION_ID_V1);
                 const actionId = preparing ? MACHINE_PRESET_PREPARE_ACTION_ID_V1 : 'session.spawn_new';
-                return { status: 200, data: { v: 1, token: preparing ? 'prepare-child-proof' : 'isolation-root-proof', binding: { accountId: 'account', custodianAccountId: 'account',
+                return { status: 200, data: { v: 1, token: preparing ? 'prepare-child-proof' : 'isolation-root-proof',
+                    installationRecipient: installationRecipientAnswerFixture(fixture.installation!, controller.installationId), binding: { accountId: 'account', custodianAccountId: 'account',
                     authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: 'srv_home',
                     ...controller, actionId, requestId: request.envelope.requestId, target: request.envelope.target,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
@@ -524,7 +532,7 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
         const requesterAuthorization = creationDefaults ? sealExternalActionRequesterAccountContextV1({ authorization,
             credentials: encodeStoredCredentials(accountCredentials), purpose: { kind: 'external_action' },
             invocation: { surface: 'cli', authority: 'present_user', caller: { kind: 'host' }, sessionCreationDefaults: creationDefaults },
-            installationPublicKey: Buffer.from(fixture.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes }) : authorization;
+            ...await readOwnInstallationRecipient(fixture.installation), randomBytes: nacl.randomBytes }) : authorization;
         const approvedReplay = nativeSandbox.startsWith('approved-');
         const requester = approvedReplay ? null : await prepareRequesterAccountActionContext({ authorization: requesterAuthorization, purpose: { kind: 'external_action' },
             machineId: 'controller', installationId: controller.installationId, installationPrivateKey: Buffer.from(fixture.installation.privateKey, 'base64url'),

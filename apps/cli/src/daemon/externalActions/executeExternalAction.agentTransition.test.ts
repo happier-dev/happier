@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { installationKeysAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios, { AxiosHeaders } from 'axios';
 import tweetnacl from 'tweetnacl';
 import {
@@ -34,6 +35,10 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { prepareRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const boundary = vi.hoisted(() => ({
   io: vi.fn(),
@@ -108,7 +113,7 @@ async function runAdmittedSwitch(variant: Variant) {
       accountEncryptionMode: 'plain', serverIdentityId: homeId, machineId, installationId,
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } }, credentials: { token }, ...(invocation ? { invocation } : {}), purpose: { kind: 'external_action' },
-      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     if (variant === 'forged' && authorization.requesterAccountContext) {
       const ciphertext = authorization.requesterAccountContext.ciphertext;
       authorization.requesterAccountContext.ciphertext = `${ciphertext.startsWith('A') ? 'B' : 'A'}${ciphertext.slice(1)}`;
@@ -171,7 +176,7 @@ async function runAdmittedSwitch(variant: Variant) {
         } else {
           const opened = openExternalActionRequesterAccountContextV1({ authorization: signed.authorization,
             purpose: { kind: 'machine_rpc', method, params: call.params }, machineId, installationId,
-            serverIdentityId: homeId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+            serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
           try { expect(opened?.invocation, 'native Machine effect must retain private invocation').toEqual(invocation); }
           catch (error) { rejectProof(error instanceof Error ? error.message : 'missing private invocation'); }
         }
@@ -243,7 +248,8 @@ async function runAdmittedSwitch(variant: Variant) {
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row() } };
       if (path === '/v2/sessions/c223456789012345678901234') return { status: 403, data: { error: 'Forbidden' } };
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: {
-        id: machineId, installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+        id: machineId, ...installationKeysAnswerFixture(installation, installationId),
+        installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, storageMode: 'plain' } } };
       if (path === `/v2/sessions/${sessionId}/messages` || path === `/v1/sessions/${sessionId}/messages`) {
         return { status: 200, data: { messages: [], hasMore: false, activity: {

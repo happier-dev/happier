@@ -1,3 +1,4 @@
+import { installationXWingFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -73,7 +74,7 @@ async function isOperationReadTransportKey(message: string, machines: readonly E
   const { xWingSeed, ...identity } = JSON.parse(await readFile(join(recipient.homeDir, 'installation-identity.json'), 'utf8')) as { xWingSeed?: string };
   const installation = MachineInstallationIdentityV1Schema.parse(identity);
   const opened = openManagedControllerActionCodecV1({ authorization: authorization.data, machineId: recipient.target.machineId,
-    installationId: installation.installationId, serverIdentityId, installationPrivateKey: decodeBase64(installation.privateKey, 'base64url'),
+    installationId: installation.installationId, serverIdentityId, installationXWing: installationXWingFixture(decodeBase64(installation.privateKey, 'base64url')),
     includeInvocation: true, ...(xWingSeed ? { installationXWing: {
       recipient: await createXWingDraft11Recipient(decodeBase64(xWingSeed, 'base64url')), kem: await loadXWingDraft11() } } : {}) });
   return opened !== null && !JSON.stringify(opened).includes(signIn);
@@ -791,8 +792,7 @@ await import(${JSON.stringify(pathToFileURL(stubPath).href)});
   const { xWingSeed, ...identity } = stored;
   const installation = MachineInstallationIdentityV1Schema.parse(identity);
   const input = { authorization, machineId: machine.target.machineId, installationId: installation.installationId,
-    serverIdentityId: fixture.serverId, installationPrivateKey: decodeBase64(installation.privateKey, 'base64url'), includeInvocation: true as const };
-  expect(openManagedControllerActionCodecV1(input)).toBeNull();
+    serverIdentityId: fixture.serverId, includeInvocation: true as const };
   const opened = openManagedControllerActionCodecV1({ ...input, installationXWing: {
     recipient: await createXWingDraft11Recipient(decodeBase64(xWingSeed, 'base64url')), kem: await loadXWingDraft11() } });
   expect(opened?.startValues).toMatchObject({ agent: { id: agent.id }, launchProfile: { id: profile.id } });

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import * as machineTransport from '@/session/transport/rpc/machineRpc';
@@ -11,7 +12,6 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import axios, { AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createProjectWorkerAction } from '@/workspaces/execution/projectWorkerAction';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
@@ -47,9 +47,9 @@ function mockOriginalWorkerReadHome(reads: readonly WorkerRead[] = [statusRead])
     if (url === 'https://home.test/v1/machines') return reply(machines);
     const machine = machines.find(candidate => url === `https://home.test/v1/machines/${candidate.id}`);
     expect(machine, url).toBeDefined();
-    return reply({ machine: { ...machine, installationPublicKey } });
+    return reply({ machine: { ...machine, ...machineRowKeysFixture(installation, machine!.installationId) } });
   });
-  const installationPublicKey = encodeBase64(nacl.sign.keyPair().publicKey);
+  const installation = nacl.sign.keyPair();
   const receive = vi.fn<() => ActionExecuteResult>();
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
     expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
@@ -59,7 +59,8 @@ function mockOriginalWorkerReadHome(reads: readonly WorkerRead[] = [statusRead])
     if (!read) throw new Error(`Unexpected Home request ${url}`);
     expect(request.machineId).toBe(read.machineId);
     expect(envelope).toMatchObject({ target: { kind: 'machine', machineId: read.machineId }, input: read.input });
-    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-worker-status', binding: {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-worker-status',
+      installationRecipient: installationRecipientAnswerFixture(installation, `${read.machineId}-installation`), binding: {
       accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'terminal', tokenEpoch: 1 },
       serverIdentityId: admittedParams.serverIdentityId, machineId: read.machineId, installationId: `${read.machineId}-installation`,
       accountEncryptionMode: 'plain', actionId: read.actionId, requestId: envelope.requestId,
@@ -69,7 +70,7 @@ function mockOriginalWorkerReadHome(reads: readonly WorkerRead[] = [statusRead])
       return reply(authorization);
     }
     expect(url).toBe(`https://home.test/v1/actions/${read.actionId}`);
-    expect(request.executionAuthorization).toMatchObject(authorization);
+    expect(request.executionAuthorization).toMatchObject({ token: authorization.token, binding: authorization.binding });
     return reply(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: read.actionId,
       requestId: envelope.requestId, execution: receive() }));
   });

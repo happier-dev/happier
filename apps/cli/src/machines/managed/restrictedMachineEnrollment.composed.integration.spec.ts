@@ -14,6 +14,7 @@ import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from 
 import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1Schema,
   type ManagedBootstrapRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readOwnMachineExecutorKeyPinV1, readOwnMachineRecipientV1, sealMachineInstallationKeySelfBindingV1, signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { verifyMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -246,6 +247,14 @@ async function signInByHand(app: Awaited<ReturnType<typeof openHome>>, { account
   return { paired, started: await read() };
 }
 
+/** A sender whose pin names only the computer's Ed25519 key needs this before it seals anything there. */
+const expectSignedXWingKey = async (machineId: string, { facts }: Setup['guest']) => {
+  const { installationXWingKeySignature } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+  expect(verifyMachineInstallationXWingKeyV1({ installationId: facts.installationId, installationXWingPublicKey: facts.installationXWingPk,
+    installationPublicKey: Buffer.from(facts.installationEd25519Pk, 'base64url'),
+    signature: Buffer.from(installationXWingKeySignature ?? []).toString('base64url') })).toBe(true);
+};
+
 const readRefusalCause = (failure: unknown) => {
   const cause = failure && typeof failure === 'object' && 'failureCause' in failure ? ActionFailureCauseV1Schema.safeParse(failure.failureCause) : undefined;
   return cause?.success && !('kind' in cause.data) ? { code: cause.data.errorCode } : null;
@@ -279,6 +288,7 @@ describe('creating a Restricted computer on an encrypted Account', () => {
     const app = await openHome();
     await expect(registerAndPersistRestrictedBootstrapEnrollment({ verified, runtimeOrigin: 'http://localhost',
       serverId: configuration.activeServerId, timeoutMs: () => 10_000 })).resolves.toEqual({ machineId, encryptionType: 'tokenOnly' });
+    await expectSignedXWingKey(machineId, guest);
     // A restarted computer still finds its signed keys.
     const scope = readRestrictedMachineCredentialScope(registration.token);
     if (!scope) throw new Error('Expected a computer sign-in');
@@ -355,7 +365,7 @@ describe('creating a Restricted computer on a plain Account', () => {
   }
 
   it('needs no signature, starts again after a restart, and gets no keys once the Account is encrypted', async () => {
-    const { accountId, registration, register, start, encryptAccount } = await createPlain();
+    const { accountId, guest, registration, register, start, encryptAccount } = await createPlain();
     const { machineId } = registration;
     for (const wrong of [
       { registration: { ...registration, machineId: 'another-computer' }, enrollment },
@@ -369,6 +379,7 @@ describe('creating a Restricted computer on a plain Account', () => {
     await expect(register()).resolves.toEqual({ machineId, encryptionType: 'tokenOnly' });
     expect(await db.machine.findUniqueOrThrow({ where: { id: machineId } })).toMatchObject({
       accessClass: 'restricted', installationBinding: null, installationDataEncryptionKey: null });
+    await expectSignedXWingKey(machineId, guest);
     const { row, dataKey } = await start();
     expect(dataKey).toBeNull();
     expect(decodePlainMachineStoredContent(row.metadata!)).toMatchObject({ displayName: 'My cloud computer' });

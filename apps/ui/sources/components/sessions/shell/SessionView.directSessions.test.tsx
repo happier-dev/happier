@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
@@ -8931,7 +8932,7 @@ describe('SessionView (direct sessions)', () => {
         for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
           homes.answer(homeServerId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
             const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: { v: 1, token: 'composer-send-root', binding: { accountId: canonicalDraftScope.accountId,
+            return { body: { v: 1, token: 'composer-send-root', installationRecipient: installationRecipientAnswerFixture(installation, 'composer-ask-installation'), binding: { accountId: canonicalDraftScope.accountId,
               authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId, machineId: 'machine-1',
               installationId: 'composer-ask-installation', custodianAccountId: canonicalDraftScope.accountId,
               accountEncryptionMode: 'plain', actionId, requestId: authorized.envelope.requestId,
@@ -9123,7 +9124,7 @@ describe('SessionView (direct sessions)', () => {
     } });
     for (const actionId of ['action.spec.get', 'session.message.send'] as const) homes.answer(homeServerId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
       const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-      return { body: { v: 1, token: 'composer-ask-root', binding: { accountId: canonicalDraftScope.accountId,
+      return { body: { v: 1, token: 'composer-ask-root', installationRecipient: installationRecipientAnswerFixture(installation, 'composer-ask-installation'), binding: { accountId: canonicalDraftScope.accountId,
         authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId, machineId: 'machine-1',
         installationId: 'composer-ask-installation', custodianAccountId: canonicalDraftScope.accountId,
         accountEncryptionMode: 'plain', actionId, requestId: authorized.envelope.requestId,
@@ -9142,7 +9143,7 @@ describe('SessionView (direct sessions)', () => {
       if (authorized.envelope.v !== 1) throw new Error('Expected the plain composer fixture envelope');
       expect(openExternalActionRequesterAccountContextV1({ authorization: authorized.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'machine-1', installationId: 'composer-ask-installation',
-        serverIdentityId: serverIdentityId!, installationPrivateKey: installation.secretKey, includeInvocation: true }))
+        serverIdentityId: serverIdentityId!, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true }))
         .toMatchObject({ invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
           defaultSessionId: 's1' } });
       const leafSessionId = typeof authorized.envelope.input === 'object' && authorized.envelope.input !== null

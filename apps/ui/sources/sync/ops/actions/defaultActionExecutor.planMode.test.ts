@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -1485,7 +1486,7 @@ describe('default Action executor mode and catalog contracts', () => {
     for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
       homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: { v: 1, token: 'receipt-root', binding: { accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
+        return { body: { v: 1, token: 'receipt-root', installationRecipient: installationRecipientAnswerFixture(installation, 'receipt-installation'), binding: { accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
           serverIdentityId: 'srv_mode_home', machineId: 'machine-a', installationId: 'receipt-installation', custodianAccountId: 'alice',
           accountEncryptionMode: 'plain', actionId, requestId: authorized.envelope.requestId,
           target: authorized.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(authorized.envelope) } } };
@@ -1503,7 +1504,7 @@ describe('default Action executor mode and catalog contracts', () => {
         message: expect.stringContaining(artifactId) } });
       expect(openExternalActionRequesterAccountContextV1({ authorization: authorized.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'machine-a', installationId: 'receipt-installation', serverIdentityId: 'srv_mode_home',
-        installationPrivateKey: installation.secretKey, includeInvocation: true })).toMatchObject({ invocation: {
+        installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })).toMatchObject({ invocation: {
           caller: { kind: 'host' }, surface: 'mcp', authority: 'account_automation', actionRequestAttributionV1: attribution } });
       return { body: { v: 1, actionId: 'session.message.send', requestId: authorized.envelope.requestId,
         execution: { ok: true, result: { status: 'accepted', localId: `approval-result:${artifactId}` } } } };
@@ -1591,7 +1592,7 @@ describe('default Action executor mode and catalog contracts', () => {
     }
     for (const actionId of ['action.spec.get', 'session.message.send'] as const) homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
       const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-      return { body: { v: 1, token: 'ask-root', binding: { accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
+      return { body: { v: 1, token: 'ask-root', installationRecipient: installationRecipientAnswerFixture(installation, 'ask-installation'), binding: { accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
         serverIdentityId: 'srv_mode_home', machineId: 'machine-a', installationId: 'ask-installation', custodianAccountId: 'alice',
         accountEncryptionMode: 'plain', actionId, requestId: authorized.envelope.requestId,
         target: authorized.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(authorized.envelope) } } };
@@ -1609,7 +1610,7 @@ describe('default Action executor mode and catalog contracts', () => {
       if (triage) {
         const requester = openExternalActionRequesterAccountContextV1({ authorization: authorized.executionAuthorization,
           purpose: { kind: 'external_action' }, machineId: 'machine-a', installationId: 'ask-installation', serverIdentityId: 'srv_mode_home',
-          installationPrivateKey: installation.secretKey, includeInvocation: true });
+          installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
         expect(requester?.invocation).toMatchObject({ caller: triageCaller, surface: 'plugin', authority: 'account_automation' });
       }
       if (client === 'triage_schema_unavailable') return { body: { v: 1, actionId: 'action.spec.get',
@@ -1652,7 +1653,7 @@ describe('default Action executor mode and catalog contracts', () => {
       } });
       expect(openExternalActionRequesterAccountContextV1({ authorization: authorized.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'machine-a', installationId: 'ask-installation', serverIdentityId: 'srv_mode_home',
-        installationPrivateKey: installation.secretKey, includeInvocation: true })).toMatchObject({ invocation: {
+        installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })).toMatchObject({ invocation: {
           caller: triage ? triageCaller : { kind: 'host' }, surface,
           authority: surface === 'plugin' ? 'account_automation' : 'present_user' } });
       if (retiring && !retrying && sentTo.length === 3) {

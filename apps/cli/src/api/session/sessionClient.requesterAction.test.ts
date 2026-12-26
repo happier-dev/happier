@@ -1,5 +1,6 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockSession } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createSessionScopedSocketConnection } from './sockets';
@@ -11,6 +12,9 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Socket.IO and HTTP are the genuine system boundaries; installed admission and Session input stay real.
 vi.mock('socket.io-client', () => ({ io: vi.fn(() => createApiSessionSocketStub()) }));
@@ -64,7 +68,7 @@ describe('installed Session requester Action ingress', () => {
             invocation: { caller: { kind: 'plugin', pluginId: 'happier.agent.codex', contributionLocalId: 'automation' },
                 surface: 'plugin', authority: 'account_automation', callerInputConstraints: { models: null, permissionModes: ['default'] } },
             purpose: { kind: 'machine_rpc', method: SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, params: payload },
-            installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
+            ...installationRecipientFixture(installation), randomBytes: nacl.randomBytes });
         const packet = { method: `transition-session:${SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND}`, requestId: 'relay',
             params: request, callerAuthority: 'present_user' as const, callerInputAuthorization: seal() };
         expect(await client.rpcHandlerManager.handleRequest(packet)).toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });

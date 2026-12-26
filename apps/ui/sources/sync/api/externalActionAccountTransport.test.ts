@@ -1,5 +1,6 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -31,7 +32,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { bindCallerInput } from '@happier-dev/protocol/actions/executor/callerInput';
-import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey, servedMachineActionRelayInstallationRecipient } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHash } from 'node:crypto';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, projectExternalActionHttpError, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
@@ -601,10 +602,10 @@ it('admits each native stage-log read with the installation key from its Home au
     homes.answer(serverId, `POST ${mintPath}`, { select: async (_body, request) => {
         const response = await boundary.handle(new URL(request.url), request.init);
         if (!response) throw new Error('Expected stage-log mint response');
-        const { deploymentReadCarrierInstallationPublicKey, ...minted } = ExternalActionExecutionAuthorizationV1Schema.parse(await response.json());
+        const { installationRecipient, ...minted } = ExternalActionExecutionAuthorizationV1Schema.parse(await response.json());
         return { status: response.status, body: { ...minted, ...(substituteInstallation
             ? { binding: { ...minted.binding, installationId: 'another-installation' } } : {}),
-            ...(returnInstallationKey ? { deploymentReadCarrierInstallationPublicKey } : {}) } };
+            ...(returnInstallationKey ? { installationRecipient } : {}) } };
     } });
     const read = (requestId: string, reviewed = true) => executeOriginalAccountMachineAction({
         account: captured, requestId, actionId, machineId, input: { serverId: binding.serverIdentityId, ...place, tail: true },
@@ -661,7 +662,7 @@ it.each(['plain', 'e2ee'] as const)('seals the mounted selection and operands wh
     const selection = { carrier, input };
     homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: { v: 1, token: 'signed-home-read', binding: { ...route, machineId: 'machine-1',
+        return { body: { v: 1, token: 'signed-home-read', installationRecipient: installationRecipientAnswerFixture(installation, 'installation-1'), binding: { ...route, machineId: 'machine-1',
             contributedActionId: formatQualifiedPluginActionId(action),
             installationId: 'installation-1', custodianAccountId: route.accountId, accountEncryptionMode: accountMode,
             deploymentReadAdmission: projectDeploymentReadAdmissionV1(route.actionId, { action, input: { target } }),
@@ -693,7 +694,7 @@ it.each(['plain', 'e2ee'] as const)('seals the mounted selection and operands wh
     expect(content ?? request.envelope).toMatchObject({ input: { action, input: { target } } });
     const box = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'machine-1', installationId: 'installation-1',
-        serverIdentityId: binding.serverIdentityId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+        serverIdentityId: binding.serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
     // The computer's published key gets the facts of an own encrypted call; its content stays under the Account key.
     if (accountMode === 'plain') expect(box).toMatchObject({ invocation: { selectedActionInput: selection } });
     else {
@@ -774,7 +775,7 @@ describe('captured Account Action response decoding', () => {
         const installationId = 'installation-1';
         const custodian = { accountId: 'custodian', displayName: 'Custodian' };
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
-        const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(73));
+        const xWing = installationXWingFixture(installation.secretKey).recipient;
         const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
         const actionId = 'session.spawn_new';
         const actionPath = `/v1/actions/${actionId}`;
@@ -800,14 +801,14 @@ describe('captured Account Action response decoding', () => {
                 custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain', machineRuntimeDemand: 'required',
                 ...(accessClass === 'restricted' ? { restrictedTarget: true } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
-                sessionSpawnInstallation: { installationId, installationPublicKey,
+                installationRecipient: { installationId, installationPublicKey,
                     installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') } } };
         } });
         homes.answer(serverId, actionPath, { select: body => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             const opened = openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: binding.serverIdentityId,
-                installationPrivateKey: installation.secretKey });
+                installationXWing: installationXWingFixture(installation.secretKey) });
             if (accessClass === 'restricted') expect(opened).toBeNull();
             else expect(opened).toMatchObject({ token: createOtherComputerSignInTokenForTests(account!.accountId, machineId) });
             return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: accessClass === 'restricted'
@@ -851,7 +852,8 @@ describe('captured Account Action response decoding', () => {
         const path = '/v1/actions/machines.terminal.list';
         homes.answer(serverId, `${path}/execution-authorization`, { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: { v: 1, token: 'home-read-proof', binding: { ...binding, actionId: 'machines.terminal.list',
+            return { body: { v: 1, token: 'home-read-proof',
+                installationRecipient: installationRecipientAnswerFixture(installation, 'installation-1'), binding: { ...binding, actionId: 'machines.terminal.list',
                 requestId: envelope.requestId, target: envelope.target, machineId, installationId: 'installation-1',
                 custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain', restrictedTarget: true,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
@@ -1204,7 +1206,7 @@ describe('captured Account Action response decoding', () => {
                 ...(teamPick || refusedSignIn || fullAccess || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
                 ...(moves ? { movesSession: { sessionId: otherMoved ? 'another-session' : sessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 7 } } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
-                sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey,
+                installationRecipient: { installationId, installationPublicKey, installationXWingPublicKey,
                     ...(withoutCustodianSignature ? { accessClass: 'full' } : { installationBinding, custodianRecipient }) } } };
         } });
         const sessionId = 'accepted-encrypted-birth';
@@ -1225,11 +1227,10 @@ describe('captured Account Action response decoding', () => {
             const { envelope, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!authorization || envelope.v !== 2) throw new Error('Expected the exact encrypted invocation');
             expect(authorization.binding).toMatchObject({ restrictedSpawnBeforeActionSelection: beforeRules });
-            const forInstallation = { authorization, machineId, installationId, serverIdentityId: homeId, installationPrivateKey: installedEd.secretKey };
+            const forInstallation = { authorization, machineId, installationId, serverIdentityId: homeId,
+                installationXWing: { recipient: installedXWing, kem: installedKem } };
             expect(openExternalActionRequesterAccountContextV1({ ...forInstallation, purpose: { kind: 'external_action' } })).toBeNull();
-            expect(openManagedControllerActionCodecV1(forInstallation)).toBeNull();
-            const opened = openManagedControllerActionCodecV1({ ...forInstallation, includeInvocation: true,
-                installationXWing: { recipient: installedXWing, kem: installedKem } });
+            const opened = openManagedControllerActionCodecV1({ ...forInstallation, includeInvocation: true });
             if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-prepared birth');
             sessionDataKey = decodeBase64(opened.restrictedSessionBirth.sessionDataKey);
             if (moves) {
@@ -1468,7 +1469,7 @@ describe('captured Account Action response decoding', () => {
         const custodian = { accountId: whose === 'their own' ? guest.accountId : 'custodian', displayName: 'Custodian' };
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
         const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
-        const sessionSpawnInstallation = { installationId: target.installationId, accessClass: 'restricted' as const,
+        const installationRecipient = { installationId: target.installationId, accessClass: 'restricted' as const,
             installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === target.machineId ? {
@@ -1480,7 +1481,7 @@ describe('captured Account Action response decoding', () => {
         const actionPath = '/v1/actions/session.spawn_new';
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: { v: 1, token: 'home-spawn-proof', sessionSpawnInstallation, binding: { ...binding, ...target, actionId: 'session.spawn_new',
+            return { body: { v: 1, token: 'home-spawn-proof', installationRecipient, binding: { ...binding, ...target, actionId: 'session.spawn_new',
                 requestId: envelope.requestId, target: envelope.target, custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain',
                 machineRuntimeDemand: 'required', restrictedTarget: true, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         } });
@@ -1529,7 +1530,7 @@ describe('captured Account Action response decoding', () => {
         // Before the stopped Session continues, the sign-in the Home says it has is read and lent again.
         const { renewLentConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts');
         homes.answer(serverId, `GET ${grantPath}/lent`, { body: { lent: { homeId: binding.serverIdentityId, custodianAccountId: custodian.accountId,
-            subjects: [subject], installation: sessionSpawnInstallation } } });
+            subjects: [subject], installation: installationRecipient } } });
         await renewLentConnectedAccountsInContext(guest, { sessionId, encryptionMode: 'plain', start: null });
         expect(homes.requestsFor(grantPath).filter(({ method }) => method === 'POST')).toHaveLength(3);
         expect(await lastGrants()).toEqual(lent);
@@ -1555,7 +1556,7 @@ describe('captured Account Action response decoding', () => {
         const { SessionOwnerMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, sessionId, workspace: { machineId: target.machineId, path: '/tmp' } });
         homes.answer(serverId, `GET ${grantPath}/lent`, { body: { lent: { homeId: binding.serverIdentityId, custodianAccountId: custodian.accountId,
-            subjects: [projectSubject], installation: sessionSpawnInstallation } } });
+            subjects: [projectSubject], installation: installationRecipient } } });
         const renewed = await answerOwnProject(target.machineId, '/tmp', { PROJECT_TOKEN: 'changed-project-value' });
         await hearsOfChange();
         const stopped = { sessionId, encryptionMode: 'plain' as const, start: { kind: 'owner' as const, ownerMetadata, ownerMetadataEnvelope: { t: 'plain' as const, v: ownerMetadata } } };
@@ -1625,7 +1626,7 @@ describe('captured Account Action response decoding', () => {
                 } } } } }) } } });
         homes.answer(serverId, `${path}/execution-authorization`, { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: { v: 1, token: 'resume-proof', binding: { ...root, machineId, installationId,
+            return { body: { v: 1, token: 'resume-proof', installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: { ...root, machineId, installationId,
                 custodianAccountId: custodian.accountId, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
@@ -1637,12 +1638,12 @@ describe('captured Account Action response decoding', () => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             const received = openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                 includeInvocation: true, purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: binding.serverIdentityId,
-                installationPrivateKey: installation.secretKey });
+                installationXWing: installationXWingFixture(installation.secretKey) });
             guest.credentials = received?.credentials;
             if (!received || !executionAuthorization) throw new Error('Expected the signed execution authorization');
             const request = ExternalActionRequestEnvelopeV2Schema.parse(envelope);
             const invocationMaterial = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization,
-                machineId, installationId, serverIdentityId: binding.serverIdentityId, installationPrivateKey: installation.secretKey });
+                machineId, installationId, serverIdentityId: binding.serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey) });
             // Upgraded or not, the Account's own key neither travels nor opens the request.
             expect(received.invocation?.requesterPolicy).toEqual({ actionId: root.actionId, requestId: root.requestId,
                 approvalRequired: saved === 'ask',
@@ -1895,7 +1896,7 @@ describe('captured Account Action response decoding', () => {
             mints++;
             return {
                 ...(mints === 1 && releaseCollectionMint ? { respondAfter: releaseCollectionMint.promise } : {}),
-                body: { v: 1, token: 'describe-proof', binding: { ...root, requestId: envelope.requestId, machineId, installationId,
+                body: { v: 1, token: 'describe-proof', installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: { ...root, requestId: envelope.requestId, machineId, installationId,
                     ...(restricted ? { restrictedTarget: true } : {}),
                     custodianAccountId: custodian.accountId, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -1924,7 +1925,7 @@ describe('captured Account Action response decoding', () => {
             const requestBinding = executionAuthorization.binding;
             const encryptionBinding = projectExternalActionEncryptionBindingV2(requestBinding);
             const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId: root.serverIdentityId,
-                installationPrivateKey: installation.secretKey };
+                installationXWing: installationXWingFixture(installation.secretKey) };
             const opened = openManagedControllerActionCodecV1({ ...recipient, includeInvocation: true });
             const material = opened?.material ?? openExternalActionInvocationTransportKeyV1(recipient);
             receivedAuthorization = executionAuthorization;
@@ -1934,7 +1935,7 @@ describe('captured Account Action response decoding', () => {
             expect(openExternalActionRequestV2({ envelope: request, binding: encryptionBinding, material: accountMaterial,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toBeNull();
             const otherInstallation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(98));
-            expect(openManagedControllerActionCodecV1({ ...recipient, installationPrivateKey: otherInstallation.secretKey })).toBeNull();
+            expect(openManagedControllerActionCodecV1({ ...recipient, installationXWing: installationXWingFixture(otherInstallation.secretKey) })).toBeNull();
             if (!material) throw new Error('Expected installed recipient transport');
             openedInput = openExternalActionRequestV2({ envelope: request, binding: encryptionBinding, material,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input;
@@ -2048,7 +2049,7 @@ describe('captured Account Action response decoding', () => {
         expect(received.providerDescribeCodec).toBe(true);
         expect(received.invocationTransportKey).toBeUndefined();
         expect(openExternalActionRequesterAccountContextV1({ authorization: received, machineId, installationId,
-            serverIdentityId: root.serverIdentityId, installationPrivateKey: installation.secretKey,
+            serverIdentityId: root.serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey),
             purpose: { kind: 'external_action' },
         })).toBeNull();
         expect(openedInput).toEqual(input);
@@ -2077,8 +2078,6 @@ describe('captured Account Action response decoding', () => {
             id: machineId, installationId, storageMode: 'e2ee',
             metadata: createMachineMetadataFixture({ installationPublicKey: encodeBase64(installation.publicKey, 'base64url') }),
         })]);
-        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(73));
-        const kem = await loadXWingDraft11();
         const actionId = REVIEW_START_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-encrypted-review' };
         const actionPath = `/v1/actions/${actionId}`;
@@ -2104,9 +2103,7 @@ describe('captured Account Action response decoding', () => {
                     restrictedReviewStartCodec: true, restrictedTarget: true,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
-                sessionSpawnInstallation: { installationId, accessClass: 'full',
-                    installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
-                    installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url') },
+                installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full' },
             } };
         } });
         const result = { reviewId: 'accepted-review', status: 'started' };
@@ -2117,7 +2114,7 @@ describe('captured Account Action response decoding', () => {
             const encryptionBinding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
             const opened = openManagedControllerActionCodecV1({
                 authorization: executionAuthorization, machineId, installationId, serverIdentityId: root.serverIdentityId,
-                installationPrivateKey: installation.secretKey, installationXWing: { recipient, kem }, includeInvocation: true,
+                installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true,
             });
             if (!opened?.restrictedReviewBirth) throw new Error('Expected the Review-specific key');
             received(opened.invocation?.requesterPolicy);
@@ -2239,13 +2236,11 @@ describe('captured Account Action response decoding', () => {
         const installationId = 'guest-review-installation';
         const custodian = { accountId: 'custodian' };
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24));
-        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
-        const kem = await loadXWingDraft11();
         const discussionId = 'the-guests-discussion';
         const discussionKey = new Uint8Array(32).fill(75);
         const contentRoot = deriveAccountContentRootV2(secret);
         const dataEncryptionKey = encodeBase64('sealedByOther' in scenario
-            ? sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'review', dataKey: discussionKey, kem, randomBytes: getRandomBytes,
+            ? sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'review', dataKey: discussionKey, kem: installationXWingFixture(installation.secretKey).kem, randomBytes: getRandomBytes,
                 recipientPublicKey: (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot))).publicKey })
             : sealOwnResourceDataKeyEnvelopeV1({ purpose: 'keyPurpose' in scenario ? scenario.keyPurpose : 'review', contentRoot, dataKey: discussionKey, randomBytes: getRandomBytes }));
         const opened = 'discussion' in scenario ? scenario.discussion : { dataKey: discussionKey, dataEncryptionKey,
@@ -2287,14 +2282,12 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: { v: 1, token: 'home-review-proof',
-                binding: { ...root, machineId, installationId, admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
+                installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: { ...root, machineId, installationId, admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
                     custodianAccountId: custodian.accountId, ...(sealed ? { fullRequesterStart: true } : {}),
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
-                ...(sealed ? { sessionSpawnInstallation: {
-                    installationId: 'installation' in scenario ? scenario.installation : installationId, accessClass: 'full',
-                    installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
-                    installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url') } } : {}),
+                ...(sealed ? { installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full',
+                    ...('installation' in scenario ? { installationId: scenario.installation } : {}) } } : {}),
             } };
         } });
         const received = vi.fn();
@@ -2316,9 +2309,8 @@ describe('captured Account Action response decoding', () => {
         expect(received, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
         expect(openDiscussion).toHaveBeenCalledWith(discussionId, undefined);
         const address = { authorization: received.mock.calls[0]![0], machineId, installationId, serverIdentityId: root.serverIdentityId,
-            installationPrivateKey: installation.secretKey, purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
-        expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
-        const box = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: { recipient, kem } });
+            installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
+        const box = openExternalActionRequesterAccountContextV1(address);
         expect(box?.reviewRunKey).toEqual({ discussionId, reviewDataKey: encodeBase64(discussionKey), dataEncryptionKey });
         if (detached) {
             const environments = box?.runSignIns?.startEnvironments;
@@ -2354,8 +2346,6 @@ describe('captured Account Action response decoding', () => {
         const installationId = 'guest-workflow-installation';
         const custodian = { accountId: 'custodian' };
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(73));
-        const kem = await loadXWingDraft11();
         const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-encrypted-workflow' };
         const savedWorkflowId = '5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c11';
@@ -2543,15 +2533,13 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, authorizationPath, { select: body => {
             const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: { v: 1, token: 'home-workflow-proof',
-                binding: { ...root, machineId, installationId, admittedMachineRole: 'use',
+                installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: { ...root, machineId, installationId, admittedMachineRole: 'use',
                     accountEncryptionMode: variant === 'signed plain' ? 'plain' : 'e2ee', custodianAccountId: custodian.accountId,
                     fullRequesterStart: true, workflowRequesterConfirmation,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
-                ...(variant === 'signed plain' ? {} : { sessionSpawnInstallation: {
-                    installationId: variant === 'other installation key' ? 'another-installation' : installationId, accessClass: 'full',
-                    installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
-                    installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url') } }),
+                ...(variant === 'signed plain' ? {} : { installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full',
+                    ...(variant === 'other installation key' ? { installationId: 'another-installation' } : {}) } }),
             } };
         } });
         const received = vi.fn();
@@ -2597,9 +2585,8 @@ describe('captured Account Action response decoding', () => {
         expect(received, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
         const authorization = received.mock.calls[0]![0];
         const address = { authorization, machineId, installationId, serverIdentityId: root.serverIdentityId,
-            installationPrivateKey: installation.secretKey, purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
-        expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
-        const opened = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: { recipient, kem } });
+            installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
+        const opened = openExternalActionRequesterAccountContextV1(address);
         if (!opened?.workflowRunBirth) throw new Error('Expected the Run key');
         if (authored) {
             const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
@@ -2611,7 +2598,7 @@ describe('captured Account Action response decoding', () => {
             const startSecret = typedSecret ?? (usesSaved ? savedValue : undefined);
             const sealedContent = birth.signIns?.startEnvironments;
             const scope = { homeId: root.serverIdentityId, accountId: root.accountId, runId: input.runId, installationId };
-            const recipientXWingSeed = new Uint8Array(32).fill(73);
+            const recipientXWingSeed = installationXWingSeedFixture(installation.publicKey);
             const environments = typeof sealedContent === 'string'
                 ? await openWorkflowStartEnvironmentsV1({ sealedContent, scope, recipientXWingSeed }) : undefined;
             if (startSecret) {
@@ -2746,8 +2733,6 @@ describe('captured Account Action response decoding', () => {
         const installationId = 'guest-run-installation';
         const custodian = { accountId: 'custodian' };
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(73));
-        const kem = await loadXWingDraft11();
         const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-encrypted-run' };
         const account = { service: ownCodex.service, accountId: 'own-account' };
@@ -2782,8 +2767,7 @@ describe('captured Account Action response decoding', () => {
                 accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId, fullRequesterStart: true,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
-            sessionSpawnInstallation: { installationId, accessClass: 'full', installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
-                installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url') } } };
+            installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full' } } };
         } });
         const received = vi.fn();
         homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
@@ -2808,9 +2792,8 @@ describe('captured Account Action response decoding', () => {
         }
         expect(received, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
         const address = { authorization: received.mock.calls[0]![0], machineId, installationId, serverIdentityId: root.serverIdentityId,
-            installationPrivateKey: installation.secretKey, purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
-        expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
-        const opened = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: { recipient, kem } });
+            installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
+        const opened = openExternalActionRequesterAccountContextV1(address);
         if (!opened) throw new Error('Expected the sign-in for that computer');
         expect(opened.credentials.token === createOtherComputerSignInTokenForTests(captured.accountId, machineId)).toBe(true);
         // The Agent this Run names goes with its key beside it, and nothing of the other one.
@@ -2879,7 +2862,7 @@ describe('captured Account Action response decoding', () => {
             const actionPath = `/v1/actions/${actionId}`;
             homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
                 const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'resume-proof', binding: {
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'resume-proof', installationRecipient: installationRecipientAnswerFixture(installation, row.installationId), binding: {
                     ...binding, actionId, requestId, target: envelope.target, machineId: row.id,
                     installationId: row.installationId, custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
                     admittedMachineRole: 'use', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -3104,7 +3087,7 @@ describe('captured Account Action response decoding', () => {
             const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
             if (!parsed.success) throw parsed.error;
             const request = parsed.data;
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-delete-proof', binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-delete-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'installation-1'), binding: {
                 ...binding, actionId, requestId, machineId: 'machine-1', installationId: 'installation-1',
                 custodianAccountId: 'custodian', accountEncryptionMode: accountMode,
                 managedAdmission: { ...projectExternalActionManagedAdmissionV1(actionId, input),
@@ -3121,7 +3104,7 @@ describe('captured Account Action response decoding', () => {
             const authorization = request.executionAuthorization;
             if (!authorization) throw new Error('Missing admitted managed control');
             const recipient = { authorization, serverIdentityId: binding.serverIdentityId, machineId: 'machine-1',
-                installationId: 'installation-1', installationPrivateKey: keys.secretKey };
+                installationId: 'installation-1', installationXWing: installationXWingFixture(keys.secretKey) };
             const codec = openManagedControllerActionCodecV1(recipient);
             expect(codec).not.toBeNull();
             if (codec && material) expect(codec.machineKey).not.toEqual(material.machineKey);
@@ -3185,8 +3168,7 @@ describe('captured Account Action response decoding', () => {
         if (!account) throw new Error('Expected captured Account');
         const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
         const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
-        const guestSeed = new Uint8Array(32).fill(73);
-        const guestInstallation = await createXWingDraft11Recipient(guestSeed);
+        const guestSeed = installationXWingSeedFixture(guestKeys.publicKey);
         const guest = recipient === 'shared' || recipient === 'shared-unclassified' || recipient === 'full-guest';
         const row = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: guest ? 'custodian' : 'owner' }),
             accessClass: recipient === 'shared' ? 'restricted' as const : recipient === 'shared-unclassified' ? undefined : 'full' as const,
@@ -3235,7 +3217,7 @@ describe('captured Account Action response decoding', () => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             const sync = request.envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(actionId, request.envelope.input)
                 : request.envelope.workspaceSyncAdmission;
-            const minted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-spawn-proof', binding: { ...binding, actionId,
+            const minted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-spawn-proof', installationRecipient: installationRecipientAnswerFixture(guestKeys, row.installationId), binding: { ...binding, actionId,
                 target: request.envelope.target,
                 machineId: row.id, installationId: row.installationId,
                 custodianAccountId: row.access.custodian.accountId, accountEncryptionMode: 'plain',
@@ -3251,12 +3233,9 @@ describe('captured Account Action response decoding', () => {
                     enrolledMachineId: row.id, expectedIntentRevision: 0,
                     controller: { machineId: 'private-controller', installationId: 'controller-installation' },
                     reason: 'admitted-work', origin: { kind: 'finite-command', actionRequestId: binding.requestId } },
-                    installationPublicKey: encodeBase64(controllerKeys.publicKey, 'base64url'),
+                    ...installationKeysAnswerFixture(controllerKeys, 'controller-installation'),
                     ...(!guest ? { requesterCredentialDisclosure: { accountId: 'custodian', displayName: 'Custodian' } } : {}) } } : {}),
-                ...(guest ? { sessionSpawnInstallation: { installationId: row.installationId,
-                    installationPublicKey: encodeBase64(guestKeys.publicKey, 'base64url'),
-                    installationXWingPublicKey: encodeBase64(guestInstallation.publicKey, 'base64url'),
-                } } : {}) });
+            });
             expect(isExternalActionAuthorizationBoundToEnvelope(minted.binding, { actionId, machineId: row.id, envelope: request.envelope }),
                 JSON.stringify({ binding: minted.binding, envelope: request.envelope })).toBe(true);
             return { body: minted };
@@ -3387,9 +3366,9 @@ describe('captured Account Action response decoding', () => {
             }
             if (!authorization.managedFiniteWake) throw new Error('Expected admitted wake custody');
             for (const destination of [
-                { machineId: row.id, installationId: row.installationId, installationPrivateKey: guestKeys.secretKey,
+                { machineId: row.id, installationId: row.installationId, installationXWing: installationXWingFixture(guestKeys.secretKey),
                     purpose: { kind: 'external_action' } as const },
-                { machineId: 'private-controller', installationId: 'controller-installation', installationPrivateKey: controllerKeys.secretKey,
+                { machineId: 'private-controller', installationId: 'controller-installation', installationXWing: installationXWingFixture(controllerKeys.secretKey),
                     purpose: { kind: 'managed_finite_wake', target: authorization.managedFiniteWake.target } as const },
             ].filter(target => target.machineId !== row.id || row.access.custodian.accountId !== 'owner')) {
                 const opened = openExternalActionRequesterAccountContextV1({ authorization, serverIdentityId: binding.serverIdentityId, ...destination });
@@ -3429,7 +3408,7 @@ describe('captured Account Action response decoding', () => {
             actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } } } } } });
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-preset-proof', binding: { ...binding, actionId,
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-preset-proof', installationRecipient: installationRecipientAnswerFixture(controllerKeys, controller.installationId), binding: { ...binding, actionId,
                 target: request.envelope.target, ...controller, custodianAccountId: 'custodian', accountEncryptionMode: 'plain', restrictedTarget: true,
                 sessionPresetAcquisition: { ...acquisition, admission: { delegated: true, presetContent, preset: { id: 'team-preset', homeId, revision: 1,
                     owner: { kind: 'team', teamId: 'team' }, controller, teamAcquireDelegated: true, contentEncryptionMode: 'plain',
@@ -3451,7 +3430,7 @@ describe('captured Account Action response decoding', () => {
         const { executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(effect?.input);
         if (!authorization) throw new Error(`Expected the admitted start: ${JSON.stringify(result)}`);
         const opened = openManagedControllerActionCodecV1({ authorization, serverIdentityId: homeId, ...controller,
-            installationPrivateKey: controllerKeys.secretKey, includeInvocation: true });
+            installationXWing: installationXWingFixture(controllerKeys.secretKey), includeInvocation: true });
         expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId, requestId: binding.requestId, approvalRequired: true,
             // The computer that takes the start decides its later steps by these, too.
             actionChoices: { settings: { actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } }, settingsVersion: 5 } });
@@ -3607,7 +3586,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: async body => {
             if (!checkingAddressedFrontDoor) { heldReads++; await readGate; }
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            return { body: { v: 1, token: 'home-list-loading-proof', binding: { ...binding, actionId, requestId: envelope.requestId,
+            return { body: { v: 1, token: 'home-list-loading-proof', installationRecipient: servedMachineActionRelayInstallationRecipient(row.installationId), binding: { ...binding, actionId, requestId: envelope.requestId,
                 machineId: input.machineId, installationId: row.installationId, custodianAccountId: 'owner', accountEncryptionMode: 'plain',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         } });
@@ -3698,7 +3677,7 @@ describe('captured Account Action response decoding', () => {
         const actionPath = `/v1/actions/${actionId}`;
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            return { body: { v: 1, token: 'home-hook-log-generation', binding: {
+            return { body: { v: 1, token: 'home-hook-log-generation', installationRecipient: servedMachineActionRelayInstallationRecipient(row.installationId), binding: {
                 ...binding, actionId, requestId: envelope.requestId, machineId: input.machineId,
                 installationId: row.installationId, custodianAccountId: 'owner', accountEncryptionMode: 'plain',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -3813,7 +3792,7 @@ describe('captured Account Action response decoding', () => {
         let receivedEnvelope: unknown;
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            return { body: { v: 1, token: 'home-selected-log-generation', binding: {
+            return { body: { v: 1, token: 'home-selected-log-generation', installationRecipient: servedMachineActionRelayInstallationRecipient(row.installationId), binding: {
                 ...binding, actionId, requestId: envelope.requestId, machineId: input.machineId,
                 installationId: row.installationId, custodianAccountId: 'owner', accountEncryptionMode: 'plain',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -3894,7 +3873,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
             mintedEnvelope = envelope;
-            return { body: { v: 1, token: 'home-native-logs-proof', binding: {
+            return { body: { v: 1, token: 'home-native-logs-proof', installationRecipient: installationRecipientAnswerFixture(installation, 'installation-1'), binding: {
                 ...logsBinding, machineId: 'machine-1', installationId: 'installation-1', custodianAccountId: 'owner',
                 accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             } } };
@@ -3922,7 +3901,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
             const demand = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId: appBinding.actionId, envelope });
-            return { body: { v: 1, token: 'home-app-proof', binding: {
+            return { body: { v: 1, token: 'home-app-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'installation-1'), binding: {
                 ...appBinding, machineId: 'machine-1', installationId: 'installation-1', custodianAccountId: 'custodian',
                 accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 ...(variant === 'missing' ? {} : { registryAppUpdateAdmission: variant === 'current' ? demand
@@ -4361,10 +4340,11 @@ describe("a Sync link of an encrypted person on another person's computer", () =
             return { body: { v: 1, token: 'home-sync-proof', binding: { ...root, machineId: 'machine-1', installationId, admittedMachineRole: 'use',
                 accountEncryptionMode: 'e2ee', custodianAccountId: 'custodian',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) } } };
+                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+                installationRecipient: installationRecipientAnswerFixture(installation, installationId) } };
         } });
         const opening = { machineId: 'machine-1', installationId, serverIdentityId: root.serverIdentityId,
-            installationPrivateKey: installation.secretKey, includeInvocation: true as const };
+            installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true as const };
         const readLinks = () => {
             const graph = rows.get(buildProjectAccountRowPhysicalKeyV1(graphKey))!;
             const opened = cipher.open(graphKey, graph.content!);

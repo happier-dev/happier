@@ -1,5 +1,6 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, beforeEach, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
@@ -46,6 +47,10 @@ import { registerSessionCreateOrLoadRoute } from '../session/registerSessionCrea
 import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
 import { registerSessionSecretGrantRoutes } from '../session/registerSessionSecretGrantRoutes';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -63,7 +68,7 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
     const installationId = randomUUID();
     const machineId = randomUUID();
     await db.machine.create({ data: { id: machineId, accountId: owner.id, accessClass, active: true, lastActiveAt: new Date(),
-        installationId, installationPublicKey: keys.publicKey,
+        installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -614,7 +619,7 @@ async function createUnsignedRestrictedJourney(starter: 'guest' | 'owner' = 'gue
     const published: { path: string; status: number }[] = [];
     const publish = (signed: ExternalActionExecutionAuthorizationV1, sessionId: string, dataKey: Uint8Array | undefined,
         selected: Parameters<typeof publishRestrictedSpawnSessionV1>[0]['selected']) => publishRestrictedSpawnSessionV1({
-        authorization: signed, installation: signed.sessionSpawnInstallation!, sessionId, dataKey, selected, randomBytes, checkCurrent: () => {},
+        authorization: signed, installation: signed.installationRecipient!, sessionId, dataKey, selected, randomBytes, checkCurrent: () => {},
         createSessionCipher: createSessionDataKeyCipher,
         request: async (method, path, payload, headers) => {
             const sent = await j.app.inject({ method, url: path, payload: payload as Record<string, unknown>,

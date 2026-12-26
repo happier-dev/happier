@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -107,7 +108,7 @@ function answerAccountKvRows(serverId: string, seeded: readonly Readonly<{ key: 
 function answerDaemonCarriedReview(serverId: string, serverIdentityId: string, actionId: 'session.spawn_new' | 'workflow.run.start'): void {
     harness.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-disclosure-root', binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-disclosure-root', installationRecipient: installationRecipientAnswerFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)), 'alice-installation'), binding: {
             accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
             machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
             accountEncryptionMode: 'plain', actionId, requestId: mint.envelope.requestId,
@@ -272,7 +273,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const nativeEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'original-native-request',
             target: { kind: 'machine', machineId }, input: nativeInput });
         const originalAccount = scenario === 'substituted-origin' ? 'mallory' : 'bob';
-        const nativeRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-native-home-root', binding: {
+        const nativeRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-native-home-root', installationRecipient: installationRecipientAnswerFixture(installation, 'alice-installation'), binding: {
             accountId: originalAccount, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
             machineId, installationId: 'alice-installation', custodianAccountId: 'alice', accountEncryptionMode: 'plain',
             actionId, requestId: nativeEnvelope.requestId, target: nativeEnvelope.target,
@@ -303,7 +304,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             expect(mint.envelope).toMatchObject({ requestId: decisionRequestId, target: { kind: 'machine', machineId },
                 input: expect.objectContaining({ artifactId, decision: 'approve' }) });
             if (scenario === 'retire') await harness.switchAccount(serverId, 'carol');
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fresh-decision-home-root', binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fresh-decision-home-root', installationRecipient: installationRecipientAnswerFixture(installation, 'alice-installation'), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
                 machineId, installationId: 'alice-installation', custodianAccountId: 'alice', accountEncryptionMode: 'plain',
                 actionId: 'approval.request.decide', requestId: decisionRequestId, target: mint.envelope.target,
@@ -324,7 +325,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId: 'alice-installation', serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey })).toEqual({ token: createOtherComputerSignInTokenForTests('bob', machineId) });
+                installationXWing: installationXWingFixture(installation.secretKey) })).toEqual({ token: createOtherComputerSignInTokenForTests('bob', machineId) });
             expect(JSON.stringify(carried)).not.toContain(token);
             const stored = ApprovalRequestSchema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
             // The decision rides to the origin daemon with the Artifact still open; the receiver records the approval.
@@ -510,7 +511,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             // As the Home does, a foreign start without the requester's confirmation is refused before any effect.
             if (!mint.workflowRequesterConfirmation) return { status: 409, body: { error: 'invalid_request', code: 'workflow_requester_confirmation_required' } };
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirmed-root', binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirmed-root', installationRecipient: installationRecipientAnswerFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)), 'alice-installation'), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_workflow_confirmed',
                 machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
                 accountEncryptionMode: 'plain', actionId: 'workflow.run.start', requestId: mint.envelope.requestId,
@@ -765,7 +766,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             minted.push(mint);
             if (outcome === 'refused') return { status: 409, body: { error: 'invalid_request', code: 'approval_stale' } };
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'asked-start-root', binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'asked-start-root', installationRecipient: installationRecipientAnswerFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)), 'alice-installation'), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
                 machineId, installationId: 'alice-installation', custodianAccountId: custodian.accountId,
                 accountEncryptionMode: 'plain', actionId: 'workflow.run.start', requestId: mint.envelope.requestId,
@@ -968,7 +969,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         requesterConsent.mockResolvedValue(false);
         harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-send-root', binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-send-root', installationRecipient: installationRecipientAnswerFixture(installation, 'alice-installation'), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
                 machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
                 accountEncryptionMode: 'plain', actionId: 'session.spawn_new', requestId: mint.envelope.requestId,
@@ -984,7 +985,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-                serverIdentityId: homeId, installationPrivateKey: installation.secretKey }))
+                serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey) }))
                 .toEqual({ token: createOtherComputerSignInTokenForTests('bob', 'alice-machine') });
             expect(JSON.stringify(carried)).not.toContain(home.token);
             reachedRequesterSender = true;
@@ -1080,7 +1081,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             value: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: true }))) }] } });
         harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'teammate-full-root', binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'teammate-full-root', installationRecipient: installationRecipientAnswerFixture(installation, 'alice-installation'), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
                 machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
                 accountEncryptionMode: 'plain', actionId: 'session.spawn_new', requestId: mint.envelope.requestId,
@@ -1547,7 +1548,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         } }) });
         harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirm-root', binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirm-root', installationRecipient: installationRecipientAnswerFixture(installation, 'alice-installation'), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
                 machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
                 accountEncryptionMode: 'plain', actionId: 'session.spawn_new', requestId: mint.envelope.requestId,

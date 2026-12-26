@@ -1,3 +1,4 @@
+import { installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
@@ -5,7 +6,6 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
@@ -179,17 +179,15 @@ describe("another person's Restricted start on this Machine", () => {
     const roles = projectRequesterRolesV1({ roleIds: 'guest-role', overrides: { status: 'ready', overrides: {} }, inventory: { status: 'ready', diagnostics: [],
       entries: [{ ...entry, roleId: 'guest-role', role }, { ...entry, roleId: 'other-role', role: { ...role, name: 'Stays with the guest' } }] } });
     const installation = nacl.sign.keyPair();
-    const recipient = await createXWingDraft11Recipient(nacl.randomBytes(32));
-    const kem = await loadXWingDraft11();
     const [dataKey, contentRoot] = [nacl.randomBytes(32), nacl.randomBytes(32)];
     const sealed = sealManagedControllerActionCodecV1({ authorization, material: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
-      installationPublicKey: installation.publicKey, installationXWing: { publicKey: recipient.publicKey, kem }, randomBytes: nacl.randomBytes, startValues: { roles },
+      ...installationRecipientFixture(installation, installationId), randomBytes: nacl.randomBytes, startValues: { roles },
       restrictedSessionBirth: { sessionId: 'guest-session', sessionDataKey: encodeBase64(dataKey),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,
           writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1, sessionId: 'guest-session' } }),
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot, dataKey, randomBytes: nacl.randomBytes })) } });
     const opened = openManagedControllerActionCodecV1({ authorization: sealed, machineId, installationId, serverIdentityId: homeId,
-      installationPrivateKey: installation.secretKey, includeInvocation: true, installationXWing: { recipient, kem } });
+      includeInvocation: true, installationXWing: installationXWingFixture(installation.secretKey) });
     if (!opened?.restrictedSessionBirth) throw new Error('Expected the opened start');
     expect(JSON.stringify(opened)).not.toContain('Stays with the guest');
     retainRestrictedSessionBirthCarrier(sealed, { birth: opened.restrictedSessionBirth, startValues: opened.startValues });

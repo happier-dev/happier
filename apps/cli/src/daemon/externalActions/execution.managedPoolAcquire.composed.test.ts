@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -129,7 +130,7 @@ it('gives the provider the same-host identity for a member acquisition on the Po
   } });
   const authorization = sealManagedControllerActionCodecV1({ authorization: root,
     material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(41) },
-    installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+    ...await readOwnInstallationRecipient(h.f.installation), randomBytes: nacl.randomBytes });
   const writeHome = vi.mocked(axios.post).getMockImplementation();
   if (!writeHome) throw new Error('Missing canonical Home HTTP boundary');
   const homePaths: string[] = [];

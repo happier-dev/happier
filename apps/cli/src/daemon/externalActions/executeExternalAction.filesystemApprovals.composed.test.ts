@@ -38,7 +38,6 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 
 import { createHarness, resetFilesystemApprovalSocketBoundary } from './executeExternalAction.filesystemApprovals.testkit';
 import { SignedRootActionExecuteRequestSchema } from './signedRootActionControl';
@@ -2446,15 +2445,13 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
   it('refuses finite CLI admission when installation sealing cannot preserve its surface', async () => {
     const h = await createHarness('projects.script.run', 'ask', false, 'srv_n2', undefined, false, false,
       { authentication: 'account', askWithUiWaiver: true });
-    const get = vi.mocked(axios.get).getMockImplementation()!;
-    vi.mocked(axios.get).mockImplementation(async (url, config) => {
-      const response = await get(url, config);
-      if (new URL(String(url)).pathname !== '/v1/machines/machine') return response;
+    const post = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+      const response = await post(url, body, config);
+      if (!new URL(String(url)).pathname.endsWith('/execution-authorization')) return response;
       if (!response || typeof response !== 'object' || !('data' in response)) throw new Error('Expected HTTP response');
-      const data = response.data;
-      if (!data || typeof data !== 'object' || !('machine' in data)) throw new Error('Expected Machine response');
-      const machine = MachinePublishedRowV1Schema.parse(data.machine);
-      return { ...response, data: { ...data, machine: { ...machine, installationPublicKey: null } } };
+      const { installationRecipient: _unnamed, ...authorization } = ExternalActionExecutionAuthorizationV1Schema.parse(response.data);
+      return { ...response, data: authorization };
     });
     try {
       const input = { workspace: { serverId: h.ref.serverId, workspaceId: h.ref.id,

@@ -1,3 +1,4 @@
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -187,7 +188,7 @@ it.each([
   const reviewedChild = { actionId: child.action, role: child.role,
     inputDigest: computeActionInputApprovalDigestV1(child.action, input) };
   const root = apply ? sealExternalActionRequesterAccountContextV1({ authorization: sourceRoot,
-    credentials: encodeStoredCredentials(credentials), installationPublicKey: receiverKeys.publicKey,
+    credentials: encodeStoredCredentials(credentials), ...installationRecipientFixture(receiverKeys),
     randomBytes: nacl.randomBytes,
     purpose: { kind: 'machine_rpc', method: rpcMethod, params: input, reviewedChild,
       recipient: { machineId, installationId: installation.installationId } },

@@ -1,9 +1,10 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -38,6 +39,10 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { retainVerifiedExternalActionRequester, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createCliActionDeps } from '../createCliActionDeps';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -252,7 +257,7 @@ it('sends a linked cloud transcript read with the CLI requester sealed to its ex
     expect(parsed.data.machineId).toBe(machineId);
     expect(envelope).toMatchObject({ v: 1, requestId: 'cloud-read', target, input });
     if (path.endsWith('/execution-authorization')) {
-      const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-signed', binding: {
+      const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-signed', installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: {
         accountId: 'requester', custodianAccountId: 'installed', authentication: { kind: 'account', tokenEpoch: 0 },
         accountEncryptionMode: 'plain', serverIdentityId, actionId, requestId: 'cloud-read', machineId, installationId,
         target, admittedMachineRole: 'use', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -274,7 +279,7 @@ it('sends a linked cloud transcript read with the CLI requester sealed to its ex
   if (!receivedAuthorization) throw new Error('Home did not receive the signed authorization');
   expect(openExternalActionRequesterAccountContextV1({
     authorization: receivedAuthorization, purpose: { kind: 'external_action' }, includeInvocation: true,
-    machineId, installationId, serverIdentityId, installationPrivateKey: installation.secretKey,
+    machineId, installationId, serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey),
   })).toMatchObject({ credentials: { token: createOtherComputerSignInToken('requester', machineId) },
     invocation: { surface: 'cli', caller: { kind: 'host' } } });
   expect(postUrls).toEqual([`/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]);

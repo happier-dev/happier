@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { beforeEach, afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createActionExecutor, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { MACHINE_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -20,6 +20,10 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../s
 import { plainPrivateLabel } from '../../../../server/sources/testkit/privateLabelFixture';
 import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../server/sources/testkit/workflowAcceptedSnapshot';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 let home: LightSqliteHarness;
 beforeAll(async () => {

@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
@@ -1590,7 +1591,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                         reached.resolve();
                         await response.promise;
                     }
-                    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-resume-proof', binding: {
+                    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-resume-proof', installationRecipient: installationRecipientAnswerFixture({ publicKey: key.publicKey, secretKey: key.privateKey }, machine.installationId), binding: {
                         serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 },
                         machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'custodian',
                         accountEncryptionMode: 'plain', admittedMachineRole: 'use', actionId: 'session.open',

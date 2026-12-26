@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes } from 'node:crypto';
 import fastify, { type FastifyRequest } from 'fastify';
 import nacl from 'tweetnacl';
@@ -88,7 +89,7 @@ it.each(['environment', 'account'] as const)('routes a signed %s Usage read from
     const environmentIds = read.telemetryCollector.environmentIds;
     mints.push(...environmentIds);
     return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-child-proof',
-      telemetryReadInstallationPublicKey: Buffer.from(keys.publicKey).toString('base64url'), binding: {
+      installationRecipient: installationRecipientAnswerFixture(keys, 'collector-installation'), binding: {
         ...parent.binding, actionId: ACTION_INVOKE_ACTION_ID_V1,
         contributedActionId: formatQualifiedPluginActionId(read.action),
         requestId: envelope.requestId,
@@ -101,7 +102,7 @@ it.each(['environment', 'account'] as const)('routes a signed %s Usage read from
   app.post(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${ACTION_INVOKE_ACTION_ID_V1}`, async (request, reply) => {
     const { envelope, executionAuthorization: child } = collectorBody(request);
     if (envelope.v !== 2 || !child) return reply.code(400).send({ error: 'invalid_envelope' });
-    const material = openManagedControllerActionCodecV1({ authorization: child, installationPrivateKey: keys.secretKey,
+    const material = openManagedControllerActionCodecV1({ authorization: child, installationXWing: installationXWingFixture(keys.secretKey),
       machineId: target.machineId, installationId, serverIdentityId: serverId });
     if (!material) return reply.code(400).send({ error: 'invalid_envelope' });
     if ('authentication' in child.binding) return reply.code(400).send({ error: 'invalid_envelope' });

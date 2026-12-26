@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
@@ -246,7 +247,7 @@ describe('default Action original Home selection', () => {
                 });
                 if (url.pathname === `/v1/actions/${actionId}/execution-authorization`) {
                     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
-                    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
+                    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', installationRecipient: installationRecipientAnswerFixture(installation, 'alice-installation'), binding: {
                         accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, custodianAccountId: 'alice',
                         serverIdentityId: homeId, machineId: 'alice-machine', installationId: 'alice-installation', accountEncryptionMode: 'plain',
                         actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -257,7 +258,7 @@ describe('default Action original Home selection', () => {
                     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                     expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                         purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-                        serverIdentityId: homeId, installationPrivateKey: installation.secretKey }))
+                        serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey) }))
                         .toEqual({ token: createOtherComputerSignInTokenForTests('bob', 'alice-machine') });
                     expect(JSON.stringify(request)).not.toContain(token);
                     if (request.envelope.v !== 1) throw new Error('Expected Plain Account Action');
@@ -278,13 +279,13 @@ describe('default Action original Home selection', () => {
                     if (operation === 'spawn Voice') {
                         const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                             purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-                            serverIdentityId: homeId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+                            serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
                         expect(opened?.invocation).toMatchObject({ surface: 'voice', caller: { kind: 'host' } });
                     }
                     if (operation === 'spawn confirmation') {
                         const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                             purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-                            serverIdentityId: homeId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+                            serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
                         if (!opened?.invocation?.presentUserConfirmation) return Response.json({ v: 1, actionId, requestId: request.envelope.requestId,
                             execution: { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
                                 details: { reviewDigest: 'a'.repeat(43), review: { actionArgs: bindApiSessionSpawnNewInput(request.envelope.input, {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import tweetnacl from 'tweetnacl';
-import { expect, it, vi } from 'vitest';
+import { expect, it, vi, beforeEach } from 'vitest';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { ExternalActionDaemonDispatchRequestSchema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MANAGED_FINITE_WAKE_RPC_METHOD, ManagedFiniteWakeRequestV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -31,6 +31,10 @@ import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarnes
 import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { hasManagedWakeAuthority } from '@/app/machines/managed/managedWakeBinding';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 it('starts a computer for the message, terminal or Run of somebody with Use only while its owner lets it, never for another command', () => {
     expect(hasManagedWakeAuthority('use', true, 'finite-command', 'session.message.send')).toBe(true);

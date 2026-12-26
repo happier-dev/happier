@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { Prisma } from '@prisma/client';
 import { createDeferred } from '@/testkit/createDeferred';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -126,6 +127,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const machine = (active: boolean) => db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, installationId: randomUUID(), active,
             installationPublicKey: new Uint8Array(active ? controllerKeys.publicKey : guestKeys.publicKey),
+            installationXWingPublicKey: installationXWingPublicKeyFixture((active ? controllerKeys : guestKeys).publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'finite-wake', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/wake', happyHomeDir: '/home/wake/.happier' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),

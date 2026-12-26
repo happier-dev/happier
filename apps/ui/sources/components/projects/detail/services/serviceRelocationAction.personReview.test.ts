@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
   afterEach,
   beforeAll,
@@ -221,7 +222,7 @@ describe('a person’s own service Move through the SOURCE’s carried review', 
           body: ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'source-home-root',
-            binding: {
+            installationRecipient: installationRecipientAnswerFixture(installation, source.installationId), binding: {
               accountId: 'owner',
               authentication: { kind: 'account', tokenEpoch: 0 },
               serverIdentityId: homeId,
@@ -268,7 +269,7 @@ describe('a person’s own service Move through the SOURCE’s carried review', 
               machineId: source.id,
               installationId: source.installationId,
               serverIdentityId: homeId,
-              installationPrivateKey: installation.secretKey,
+              installationXWing: installationXWingFixture(installation.secretKey),
               includeInvocation: true,
             })?.invocation
           : // Home's root for an Account-authenticated UI press: the present person, as the host.

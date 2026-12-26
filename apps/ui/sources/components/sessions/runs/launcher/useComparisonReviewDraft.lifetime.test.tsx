@@ -2,6 +2,7 @@ import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherC
 import * as React from 'react';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { act } from 'react-test-renderer';
 import { ReviewEngineInventorySchema, type ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -38,6 +39,7 @@ const { useExecutionRunLaunchContext } = await import('./useExecutionRunLaunchCo
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let machineSequence = 0;
+const foreignInstallationKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
 const COMPARISON_ID = 'a'.repeat(64);
 const SELECTED_COMPARISON_ID = 'b'.repeat(64);
 const CAPTURED_COMPARISON_ID = '1'.padStart(64, '0');
@@ -117,7 +119,7 @@ function reviewInventoryResponse(url: Parameters<RuntimeFetch>[0], init: Paramet
             machineId: 'm1', installationId: 'foreign-installation', custodianAccountId: 'machine-owner', accountEncryptionMode: 'plain',
             actionId: 'review.engines.list', requestId: envelope.requestId, target: envelope.target,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-        } }));
+        }, ...(foreign ? { installationRecipient: installationRecipientAnswerFixture(foreignInstallationKeys, 'foreign-installation') } : {}) }));
     }
     if (foreign) expect(body).toHaveProperty('executionAuthorization.requesterAccountContext');
     return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'review.engines.list', requestId: envelope.requestId,
@@ -517,7 +519,7 @@ describe('comparison review controller — real readiness and admission lifetime
         let resumeRequests = 0;
         const foreignMachine = createMachineFixture({ id: 'm1', kind: 'persistent', storageMode: 'plain', accessClass: 'full',
             revokedAt: null, replacedByMachineId: null,
-            installationId: 'foreign-installation', installationPublicKey: Buffer.from(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey).toString('base64'),
+            installationId: 'foreign-installation', installationPublicKey: Buffer.from(foreignInstallationKeys.publicKey).toString('base64'),
             access: createPlainMachineRowFixture({ id: 'm1', accountId: 'machine-owner' }).access,
         });
         fixture = await createSessionFilesViewFixture({ ...reviewHome, rootPath: '/repo', machine: foreignMachine,

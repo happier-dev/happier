@@ -1,3 +1,5 @@
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
@@ -5,7 +7,7 @@ import * as undici from 'undici';
 import { resolveGhNativeToken } from '@happier-dev/plugin-sdk/exec';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolve } from 'node:path';
-import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -33,6 +35,10 @@ import { db } from '../../../../server/sources/storage/db';
 import { enableExternalActionHttpBody } from '../../../../server/sources/app/api/utils/externalActionHttpBody';
 import type { Fastify as AppFastify } from '../../../../server/sources/app/api/types';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Provider HTTP is a genuine boundary; installed ingress and Account services remain real.
 vi.mock('undici', async importOriginal => {
@@ -90,7 +96,7 @@ it.each(['authored', 'github', 'native-custodian-use', 'native-foreign-use', 'cl
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-        installationId: h.f.installation.installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'),
+        installationId: h.f.installation.installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(h.f.installation.publicKey, 'base64url')),
         active: true, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     const homeRequests: string[] = [];
@@ -202,7 +208,7 @@ it.each(['authored', 'github', 'native-custodian-use', 'native-foreign-use', 'cl
     } });
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
         credentials: encodeStoredCredentials(credentials), purpose: { kind: 'external_action' },
-        installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
+        ...await readOwnInstallationRecipient(h.f.installation), randomBytes: nacl.randomBytes,
         invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, presentUserConfirmation: {
             actionId, requestId: envelope.requestId, accountId: 'requester', serverId: homeId, target,
             inputDigest: computeActionInputApprovalDigestV1(actionId, input),

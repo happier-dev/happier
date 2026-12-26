@@ -9,7 +9,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastify from 'fastify';
-import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -60,6 +60,10 @@ import { DESIGN_REPO_MANIFEST, DesignRepoSaveBasisSchema } from '../../../../../
 import { compileActionCliFieldsFromJsonSchema } from '@/cli/actions/fieldCompiler';
 import { handleActionsCommand, resolveActionDefinitionForCliCompletion } from './actions';
 import { prepareSourceCliPluginUiArtifacts } from '../../../scripts/prepareSourcePluginUiArtifacts.mjs';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const { machineRpc } = vi.hoisted(() => ({ machineRpc: vi.fn() }));
 vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({

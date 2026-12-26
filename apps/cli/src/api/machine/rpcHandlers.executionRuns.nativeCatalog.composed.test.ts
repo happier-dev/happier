@@ -1,3 +1,4 @@
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createServer } from 'node:http';
 import { delimiter, join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -453,7 +454,7 @@ it.each(['person', 'agent Session'] as const)('dispatches a signed brokered deta
   const purpose = { kind: 'external_action' } as const;
   const authorization = sessionActionOrigin ? wireAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: wireAuthorization, purpose,
     credentials: { token: f.bootstrap.credentials.token },
-    installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });
+    ...await readOwnInstallationRecipient(f.installation), randomBytes });
   const requester = await prepareRequesterAccountActionContext({ authorization, purpose,
     machineId: target.machineId, installationId: f.installation.installationId,
     installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
@@ -704,7 +705,7 @@ it.each(['own resource', 'foreign resource', 'wrong installation'] as const)(
     const prepared = await prepareRequesterAccountActionContext({
       authorization: sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
         credentials: { token: f.bootstrap.credentials.token },
-        installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes }),
+        ...await readOwnInstallationRecipient(f.installation), randomBytes }),
       purpose, machineId: 'machine', installationId: f.installation.installationId,
       installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
       serverId: 'session-home', serverIdentityId: 'srv_session_home', serverHttpBaseUrl: home,

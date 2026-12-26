@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -138,7 +139,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
               ...(req.envelope.v === 2 && req.envelope.machineRuntimeDemand ? { machineRuntimeDemand: req.envelope.machineRuntimeDemand } : {}),
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
             },
-            deploymentReadCarrierInstallationPublicKey: encodeBase64(daemonSignKey.publicKey, 'base64url'),
+            installationRecipient: installationRecipientAnswerFixture(daemonSignKey, installationId),
           },
         };
       }
@@ -146,10 +147,10 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
         try {
         const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         relayedRequest = req;
-        // Must have stripped deploymentReadCarrierInstallationPublicKey before relay!
-        expect(req.executionAuthorization?.deploymentReadCarrierInstallationPublicKey).toBeUndefined();
+        // The relayed root is only what the Home signed.
+        expect(req.executionAuthorization?.installationRecipient).toBeUndefined();
         const recipient = { authorization: req.executionAuthorization!, machineId: hostMachineId, installationId,
-          serverIdentityId, installationPrivateKey: daemonSignKey.secretKey };
+          serverIdentityId, installationXWing: installationXWingFixture(daemonSignKey.secretKey) };
         const openedContext = openExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' } });
         // Both carriers use a one-request key. Only Full can carry a sign-in.
         const controller = openManagedControllerActionCodecV1({ ...recipient, includeInvocation: true });
@@ -237,7 +238,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     expect(result).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
   });
 
-  it('fails closed when Home mint omits deploymentReadCarrierInstallationPublicKey', async () => {
+  it('fails closed when the Home names no keys', async () => {
     const { credentials } = makeGuestCredentials();
     const input = makeDatabaseStatementInput();
     const expectedAdmission = projectDeploymentReadAdmissionV1('action.invoke', input);
@@ -330,7 +331,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
           data: {
             v: 1,
             token: 'home-signed-token',
-            deploymentReadCarrierInstallationPublicKey: Buffer.from(machineKeyPair.publicKey).toString('base64url'),
+            installationRecipient: installationRecipientAnswerFixture(machineKeyPair, installationId),
             binding: {
               serverIdentityId,
               accountId: guestAccountId,
@@ -379,7 +380,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     expect(result).toMatchObject({ ok: false, errorCode: 'action_not_admitted' });
     expect(openExternalActionRequesterAccountContextV1({ authorization: relayed?.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: hostMachineId, installationId, serverIdentityId,
-      installationPrivateKey: machineKeyPair.secretKey, includeInvocation: true }))
+      installationXWing: installationXWingFixture(machineKeyPair.secretKey), includeInvocation: true }))
       .toMatchObject({ credentials: { token: createOtherComputerSignInToken(guestAccountId, hostMachineId) }, invocation: { authority: 'account_automation' } });
   });
 });

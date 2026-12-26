@@ -1,6 +1,7 @@
+import { installationRecipientFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { expect, it, vi, beforeEach } from 'vitest';
 import { SESSION_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -41,6 +42,10 @@ import { buildSessionMetadataEnvelopeFields } from '../../../../../../cli/src/se
 import { resolveSessionTransportContext } from '../../../../../../cli/src/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '../../../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 import { fetchServerFeaturesSnapshot } from '../../../../../../cli/src/features/serverFeaturesClient';
+import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollback') {
     vi.stubEnv('HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED', '1');
@@ -258,7 +263,7 @@ async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollbac
                     const executionAuthorization = sealExternalActionRequesterAccountContextV1({
                         authorization,
                         credentials: { token: madeForMachine.token }, purpose: { kind: 'external_action' },
-                        installationPublicKey: machine.keys.publicKey,
+                        ...installationRecipientFixture(machine.keys),
                         randomBytes: n => Uint8Array.from(crypto.getRandomValues(new Uint8Array(n))),
                         invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
                     });

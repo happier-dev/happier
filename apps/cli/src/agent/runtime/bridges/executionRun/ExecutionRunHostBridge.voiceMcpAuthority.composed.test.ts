@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { accountSettingsParse, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol';
@@ -75,6 +75,10 @@ import { settingsDefaults } from '../../../../../../../apps/ui/sources/sync/doma
 import type { VoiceAgentHandle } from '../../../../../../../apps/ui/sources/voice/agent/types';
 import { installLocalStorageMock, installWebLockManagerMock } from '../../../../../../../apps/ui/sources/auth/storage/tokenStorage.web.testHelpers';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // CLI setup does not register the UI Socket.IO boundary before static imports.
 vi.mock('socket.io-client', async importOriginal => (await import(

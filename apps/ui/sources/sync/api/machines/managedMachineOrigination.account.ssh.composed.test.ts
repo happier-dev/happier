@@ -1,3 +1,4 @@
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -225,7 +226,7 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
                     expect(body.managedContinuation).toEqual({ managedId: 'managed-1',
                         creationRequestId: 'native-managed-create', expectedIntentRevision: 0 });
                     expect(body.envelope).toMatchObject({ v: 1, requestId: 'native-managed-create', target: { kind: 'machine', machineId: 'joined' } });
-                    return Response.json({ v: 1, token: 'guest-creation-proof', binding: {
+                    return Response.json({ v: 1, token: 'guest-creation-proof', installationRecipient: installationRecipientAnswerFixture(installationKeys, guest.installationId!), binding: {
                         serverIdentityId: homeId, accountId, authentication: { kind: 'account', tokenEpoch: 0 },
                         actionId, requestId: body.envelope.requestId, target: body.envelope.target,
                         machineId: 'joined', installationId: guest.installationId, custodianAccountId: accountId,
@@ -290,7 +291,7 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
             }
             if (path.endsWith('/controller/current') || path.endsWith('/controller/enrollment-context')) return Response.json({ machine: managed });
             if (path.endsWith('/controller/context')) return Response.json({ machine: managed, requestId: 'native-managed-create',
-                enrollmentInstallation: { machineId: 'joined', installationId: guest.installationId, installationPublicKey } });
+                enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture(installationKeys, guest.installationId!) } });
             if (path === '/v1/auth/response') {
                 approvals++;
                 managed = ManagedMachineV1Schema.parse({ ...managed, enrolledMachineId: 'joined' });

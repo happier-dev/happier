@@ -1,3 +1,4 @@
+import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
@@ -59,6 +60,10 @@ import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protoc
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const { mockGet, mockPost, sealingHome } = vi.hoisted(() => ({
   mockGet: vi.fn(),
@@ -277,7 +282,7 @@ describe('createCliApprovalsArtifactStore', () => {
     const authorization = sealManagedControllerActionCodecV1({ authorization: { v: 1 as const, token: 'home-signed-root', binding: { ...binding,
       machineId: target.machineId, custodianAccountId: 'company', installationId: controller.installationId,
       accountEncryptionMode: mode, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(wireEnvelope) } },
-      material, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      material, ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     // Home verification and installed keys are external boundaries. The real
     // receiver chooses its context, executes and seals the typed refusal.
     const received = await executeExternalAction({ actionId, envelope: wireEnvelope,

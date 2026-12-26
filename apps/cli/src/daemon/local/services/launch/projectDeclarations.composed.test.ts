@@ -3,6 +3,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { prepareProjectCheckoutRemoval } from '@/workspaces/projectSetup/projectCheckoutRemoval';
 import { createProjectFiniteAction } from '@/workspaces/projectSetup/projectFiniteAction';
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -30,7 +31,7 @@ import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SpawnOptions } from 'node:child_process';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
@@ -146,6 +147,10 @@ import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { createWorktreeDatabaseTargets } from '../../../../../../../packages/plugins/database-workbench/src/worktreeTargets';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
+import * as installationStore from '@/daemon/identity/store';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 // Separate-users cases replace only OS permissions and the sudo member launch. Outside
 // those cases every adapter passes through; beneath them the framed member Workspace
@@ -1374,14 +1379,15 @@ describe('accepted Project Service declaration starter', () => {
                 const machine = machines.find(machine => machine.id === targetWorkspace.machineId)!;
                 expect(request.machineId).toBe(machine.id);
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
-                    v: 1, token: 'home-issued-worker-status', binding: { accountId: 'owner', custodianAccountId: 'owner',
+                    v: 1, token: 'home-issued-worker-status', installationRecipient: installationRecipientAnswerFixture({ publicKey: machineInstallationKeys.get(machine.id)!.slice(32), secretKey: machineInstallationKeys.get(machine.id)! }, machine.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
                         authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId,
                         machineId: machine.id, installationId: machine.installationId, actionId: 'projects.worker.status',
                         requestId: envelope.requestId, target: envelope.target,
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 });
                 if (path !== '/v1/actions/projects.worker.status') return { status: 200, data: authorization };
-                expect(request.executionAuthorization).toEqual(authorization);
+                const { installationRecipient: _recipient, ...signed } = authorization;
+                expect(request.executionAuthorization).toEqual(signed);
                 if (!workerStatusTransport) throw new Error('Destination worker Status transport is not registered');
                 const output = await workerStatusTransport(envelope, options?.signal instanceof AbortSignal ? options.signal : undefined);
                 assertActionOutputContract('projects.worker.status', output);
@@ -1399,7 +1405,7 @@ describe('accepted Project Service declaration starter', () => {
                     serverId: homeId, workspaceId: inspected.id, machineId: inspected.machineId, rootPath: inspected.rootPath,
                 } } });
                 if (path !== '/v1/actions/projects.inspect') return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
-                    v: 1, token: 'home-issued-source-inspection', binding: { accountId: 'owner', custodianAccountId: 'owner',
+                    v: 1, token: 'home-issued-source-inspection', installationRecipient: installationRecipientAnswerFixture({ publicKey: machineInstallationKeys.get(machine.id)!.slice(32), secretKey: machineInstallationKeys.get(machine.id)! }, machine.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
                         authentication: { kind: 'terminal', tokenEpoch: mintedEpoch }, accountEncryptionMode: 'plain', serverIdentityId,
                         machineId: machine.id, installationId: machine.installationId, actionId: 'projects.inspect',
                         requestId: envelope.requestId, target: envelope.target,
@@ -2087,7 +2093,7 @@ describe('accepted Project Service declaration starter', () => {
             expect(envelope.target).toEqual({ kind: 'machine', machineId: f.targetWorkspace.machineId });
             const stop = LocalServiceActionRequestV1Schema.parse(envelope.input);
             expect(stop).toMatchObject({ target: started.currentTarget, action: 'stop_managed' });
-            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-incumbent-stop', binding: {
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-incumbent-stop', installationRecipient: installationRecipientAnswerFixture({ publicKey: f.machineInstallationKeys.get(f.targetWorkspace.machineId)!.slice(32), secretKey: f.machineInstallationKeys.get(f.targetWorkspace.machineId)! }, f.ingress.machineAdmission!.installationId), binding: {
                 accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 1 },
                 accountEncryptionMode: 'plain', serverIdentityId: f.serverIdentityId, machineId: f.targetWorkspace.machineId,
                 installationId: f.ingress.machineAdmission!.installationId, actionId, requestId: envelope.requestId,
@@ -2099,7 +2105,7 @@ describe('accepted Project Service declaration starter', () => {
             const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: f.targetWorkspace.machineId,
                 installationId: f.ingress.machineAdmission!.installationId, serverIdentityId: f.serverIdentityId,
-                installationPrivateKey, includeInvocation: true });
+                installationXWing: installationXWingFixture(installationPrivateKey), includeInvocation: true });
             expect(opened?.invocation?.reviewedParent?.actionId).toBe('projects.service.relocate');
             // Original host Stop is admitted by Home before its native effect;
             // acknowledgement loss and unsupported custody belong to this hop.

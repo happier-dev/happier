@@ -1,4 +1,5 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
@@ -281,7 +282,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     if (path.endsWith('/execution-authorization')) {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       const actionId = decodeURIComponent(path.split('/').at(-2)!);
-      return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'snapshot-home-proof', binding: {
+      return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'snapshot-home-proof', installationRecipient: installationRecipientAnswerFixture(installation, installation.installationId), binding: {
         serverIdentityId: 'srv_snapshot_home', accountId: 'snapshot-account', custodianAccountId: 'snapshot-account',
         authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
         machineId: 'snapshot-machine', installationId: installation.installationId,
