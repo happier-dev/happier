@@ -1547,12 +1547,11 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                     }
                     return value;
                 }
+                let workFactsPersisted: boolean;
                 try {
-                    const workFactsPersisted = await persistUsageCompactInput({ context, opening: authority.context, value, signal,
+                    workFactsPersisted = await persistUsageCompactInput({ context, opening: authority.context, value, signal,
                         isCurrent: () => context.accountLifetime.isCurrent() && accountCurrentnessSource.isCurrent(),
                         readAccountCurrentness: accountCurrentnessSource.read });
-                    if (workFactsPersisted) history?.converted(sessionId);
-                    return { ...value, workFactsPersisted };
                 } catch (error) {
                     requireCurrent(context, signal);
                     const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
