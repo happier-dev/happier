@@ -118,7 +118,7 @@ export function resolveGitRepoRoot(context: ScmBackendContext): string {
 }
 
 /** New worktrees go beside each other in the main checkout, never inside the worktree they were started from. */
-async function resolveGitWorktreesRoot(repoRoot: string): Promise<string> {
+export async function resolveGitWorktreesRoot(repoRoot: string): Promise<string> {
     return await inspectGitMainWorktreePath({ cwd: repoRoot, currentWorktreePath: repoRoot }) ?? repoRoot;
 }
 

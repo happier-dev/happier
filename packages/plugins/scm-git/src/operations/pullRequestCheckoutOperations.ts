@@ -24,7 +24,7 @@ import { fetchGitRemoteCheckoutRef, trackFetchedRemoteBranch } from './fetchRemo
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
 import { resolveDefaultPullRequestStatusProjectionRegistry } from './pullRequestStatusProjection.js';
-import { realizeGitWorkspaceCheckout, resolveGitRepoRoot } from '../workspaceIntegration.js';
+import { realizeGitWorkspaceCheckout, resolveGitRepoRoot, resolveGitWorktreesRoot } from '../workspaceIntegration.js';
 import { assertGitWorkspaceCheckoutMutationPathsAuthorized } from './materializeGitWorkspaceCheckout.js';
 import { buildWorktreeTargetPath } from './worktreeName.js';
 import type {
@@ -268,11 +268,12 @@ export function createGitPullRequestCheckoutOperations(
             const { snapshot, provider, metadata, branch } = resolved;
             const branchName = normalizeWorktreeDisplayName(branch);
             const repoRoot = resolveGitRepoRoot(context);
+            const targetPath = request.mode === 'local'
+                ? context.cwd
+                : buildWorktreeTargetPath(await resolveGitWorktreesRoot(repoRoot), branchName);
             await assertGitWorkspaceCheckoutMutationPathsAuthorized({
                 repoRoot,
-                targetPath: request.mode === 'local'
-                    ? context.cwd
-                    : buildWorktreeTargetPath(repoRoot, branchName),
+                targetPath,
                 branchName,
                 branchMode: 'existing',
                 assertFilesystemPathAuthorized: context.assertFilesystemPathAuthorized,
@@ -295,7 +296,7 @@ export function createGitPullRequestCheckoutOperations(
                     displayName: branch,
                     baseRef: branch,
                     branchMode: 'existing',
-                    targetPath: request.mode === 'local' ? context.cwd : null,
+                    targetPath,
                 },
             });
             return {

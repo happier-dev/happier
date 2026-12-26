@@ -206,7 +206,7 @@ describe('SCM worktree filesystem authority', () => {
     repositories.push(fixture.rootPath, outsidePath);
     runScmExecutable(fixture.rootPath, 'git', ['remote', 'add', 'origin', fixture.rootPath]);
     const branch = 'blocked-pr';
-    const targetPath = join(kind === 'linked' ? outsidePath : fixture.rootPath, buildWorktreeRelativePath(branch));
+    const targetPath = join(fixture.rootPath, buildWorktreeRelativePath(branch));
     const scratchPath = `${targetPath}.happier-materialize-tmp`;
     let cwd = fixture.nestedPath;
     if (kind === 'linked' || kind === 'registration') {
