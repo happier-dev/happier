@@ -59,7 +59,7 @@ export async function resolveRestrictedSessionSocketAdmission(input: Readonly<{
     const path = bindRestrictedSessionSocketSigningPathV1(sessionId);
     const action = await verifyExternalActionDomainExecutionRequest({
         authorizationToken, machineSignature, effectActionId, encodedTarget, method, path,
-        body: undefined, restrictedMachineSessionRoute: true,
+        body: undefined, restrictedMachineSessionRoute: "runtime-socket",
     });
     if (!action) return null;
     const scope = await admitRestrictedMachineActionRoute({
@@ -76,7 +76,8 @@ export async function resolveRestrictedSessionSocketAdmission(input: Readonly<{
 export async function isRestrictedSessionSocketAdmissionCurrent(admission: RestrictedSessionSocketAdmission): Promise<boolean> {
     return await inReadSnapshot(async tx => {
         const session = await readRunningRestrictedMachineSessionInTx(tx, admission.scope, admission.sessionId);
-        return Boolean(session && await verifyCurrentExternalActionPrincipalInTx(tx, admission.binding, admission.requesterSignInId));
+        return Boolean(session && await verifyCurrentExternalActionPrincipalInTx(tx, admission.binding, admission.requesterSignInId,
+            { retainedRestrictedSession: true }));
     });
 }
 

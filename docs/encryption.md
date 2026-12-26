@@ -519,6 +519,12 @@ signs the Machine's id into it (`otherComputer`). Every renewal keeps that claim
 refuses, nothing starts and its reason is shown. The sender never sends its own
 sign-in instead.
 
+After a downgrade to Restricted, the same signed start can prove the retained
+Session to its installation. The Home checks the current Account and its epoch,
+the Restricted grant, and the original Session's committed placement. The ended
+work sign-in stays retired. The installation can use the same scoped Session
+routes as a Session that started under Restricted access.
+
 In 0.3 development, when Full access returns after Restricted, the person's App learns it
 through the Account change feed or when the signed-in App next opens. It renews a stopped
 encrypted Session's work sign-in if messages were already waiting there. Resume

@@ -69,7 +69,7 @@ export type RestrictedMachineSessionAdmission =
         apiTokenStart?: VerifiedExternalActionExecutionRequest["binding"] }>
     | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-call" } & RestrictedMachineSessionPlacement>;
 
-type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
+export type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
 
 const TEAM_MODEL_OFFER_ROUTE = TEAM_CREDENTIAL_ACTION_PATHS_V1["teams.credentials.entitled.list"];
 

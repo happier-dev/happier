@@ -1533,10 +1533,12 @@ function projectAdmittedHandoffPrincipal(binding: ExternalActionExecutionAuthori
 }
 
 type SignedExecutionCurrentness = Readonly<{
+    retainedRestrictedSession?: true;
     requesterSignInId?: string;
 }>;
 
-async function readRenewedSpawnSignInInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1): Promise<string | null> {
+async function readResumedSpawnCredentialInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
+    retainedRestrictedSession?: true): Promise<{ signInId?: string } | null> {
     if (!('authentication' in binding) || binding.authentication.kind !== 'account' || binding.actionId !== 'session.spawn_new'
         || binding.accountEncryptionMode !== 'e2ee' || binding.accountId === binding.custodianAccountId
         || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
@@ -1550,8 +1552,15 @@ async function readRenewedSpawnSignInInTx(reader: Tx, binding: ExternalActionExe
     if (session?.encryptionMode !== binding.accountEncryptionMode) return null;
     const place = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(reader, session);
     if (!place || place.homeId !== binding.serverIdentityId || place.machineId !== binding.machineId
-        || place.installationId !== binding.installationId || !await hasFullGuestSignInAccessInTx(reader, place)) return null;
-    return readSessionRequesterSignInGrantIdInTx(reader, place);
+        || place.installationId !== binding.installationId) return null;
+    // This Session's installed runtime can use its existing placement under Restricted access.
+    if (retainedRestrictedSession && binding.restrictedTarget && binding.sealsRequesterSignIn
+        && await resolveEffectiveMachineAccessClassInTx(reader, { machineId: place.machineId, actorAccountId: place.accountId }) === 'restricted') {
+        return {};
+    }
+    if (!await hasFullGuestSignInAccessInTx(reader, place)) return null;
+    const signInId = await readSessionRequesterSignInGrantIdInTx(reader, place);
+    return signInId ? { signInId } : null;
 }
 
 async function readCurrentExternalActionPrincipal(
@@ -1620,8 +1629,8 @@ async function readCurrentExternalActionPrincipal(
             signInId: currentness?.requesterSignInId,
         };
         if (!await auth.isSignedCredentialCurrent(reader, credential)) {
-            const renewedSignInId = credential.signInId && await readRenewedSpawnSignInInTx(reader, binding);
-            if (!renewedSignInId || !await auth.isSignedCredentialCurrent(reader, { ...credential, signInId: renewedSignInId })) return null;
+            const resumed = credential.signInId && await readResumedSpawnCredentialInTx(reader, binding, currentness?.retainedRestrictedSession);
+            if (!resumed || !await auth.isSignedCredentialCurrent(reader, { ...credential, signInId: resumed.signInId })) return null;
         }
         const authority = readExternalActionBindingAuthority(binding);
         const base = { accountId: binding.accountId, authentication: binding.authentication,
@@ -1697,8 +1706,9 @@ export async function verifyCurrentExternalActionPrincipalInTx(
     tx: Tx,
     alreadyVerifiedInvocation: ExternalActionExecutionAuthorizationBindingV1,
     requesterSignInId?: string,
+    options?: Readonly<{ retainedRestrictedSession: true }>,
 ): Promise<VerifiedExternalActionPrincipal | null> {
-    return readCurrentExternalActionPrincipal(alreadyVerifiedInvocation, tx, undefined, undefined, undefined, { requesterSignInId });
+    return readCurrentExternalActionPrincipal(alreadyVerifiedInvocation, tx, undefined, undefined, undefined, { requesterSignInId, ...options });
 }
 
 export type WorkspaceSyncSeedAdmission = Readonly<{
@@ -1828,7 +1838,7 @@ type ExternalActionExecutionRequestProof = Readonly<{
     deploymentPreviewArtifactAdmission?: string;
     idempotencyKey?: string;
     /** Recognized transport. The HTTP route owner admits its scope after proof verification. */
-    restrictedMachineSessionRoute?: true;
+    restrictedMachineSessionRoute?: import('@/app/api/utils/apiTokenRouteAdmission').RestrictedMachineSessionRoute;
     /** The daemon's replay of a stored, allowed Ask marked this root verification as the replay's admission. */
     approvedAskReplay?: true;
     /** The Run whose step asks, as its computer names it. Only `isWorkflowStepEffect` relies on it. */
@@ -3250,10 +3260,15 @@ async function verifyCommon(
         ...(isDeploymentDomainDnsActionIdV1(binding.actionId) && acceptedPreparationRead
             ? { acceptedDeploymentReceipt: { read: acceptedPreparationRead } } : {}) };
 
+    const { restrictedMachineSessionRoute } = proof;
+    const retainedRestrictedSession = boundMachineSigned && effectActionId.data === binding.actionId
+        && restrictedMachineSessionRoute !== undefined && restrictedMachineSessionRoute !== 'birth'
+        && restrictedMachineSessionRoute !== 'session_key';
+
     // One signed request admits each fact once. A change after this point applies
     // at the next request; the holder stops already-admitted work on its local signal.
     const currentPrincipal = await verifyCurrentExternalActionPrincipalForPurpose(binding, purpose, deploymentContinuation, retainedCreationAdmission,
-        { requesterSignInId });
+        { requesterSignInId, ...(retainedRestrictedSession ? { retainedRestrictedSession: true } : {}) });
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return refuse('principal');
     const machineNpmProfileAdmission = machineNpmProfilePurpose

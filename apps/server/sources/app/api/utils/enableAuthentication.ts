@@ -382,7 +382,7 @@ export function enableAuthentication(app: Fastify) {
             const [routeSessionId, ...additionalSessionIds] = routeSessionIds ?? [];
             const signed = readRestrictedMachineSessionSignedRequest(request, restrictedMachineSessionRoute, readSignedBody(request));
             const proof = {
-                ...(restrictedMachineSessionRoute ? { restrictedMachineSessionRoute: true as const } : {}),
+                restrictedMachineSessionRoute,
                 onRefusal: (phase: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure) => {
                     // The innermost owner refuses first; an enclosing carrier refusal must not mask its cause.
                     authorizationRefusal ??= phase;

@@ -5447,6 +5447,26 @@ describe("external Action execution authorization", () => {
                     ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${other}` } })).statusCode).toBe(404);
                 expect((await app.inject({ method: 'GET', url: `/v1/access-keys/${sessionId}/${machineId}`,
                     headers: { authorization: `Bearer ${other}` } })).statusCode).toBe(404);
+
+                if (accessClass === 'full') {
+                    const workSignInId = (await auth.verifyExternalActionExecutionAuthorizationClaims(authorization.token))?.requesterSignInId;
+                    if (!workSignInId) throw new Error('Expected the Full start to carry a work sign-in');
+                    const { revokeAccountSignInInTx } = await import('@/app/auth/accountSignIns');
+                    expect(await inTx(tx => revokeAccountSignInInTx(tx, requester.accountId, workSignInId))).toBe(true);
+                    expect((await signedByMachine('GET', detailPath)).statusCode).toBe(403);
+
+                    const grantWhere = { machineId, accountId: requester.accountId };
+                    await db.machineGrant.updateMany({ where: grantWhere, data: { accessClass: 'restricted' } });
+                    const reopened = await signedByMachine('GET', detailPath);
+                    expect(reopened.statusCode, reopened.body).toBe(200);
+                    expect(reopened.json()).toMatchObject({ session: { id: sessionId } });
+                    expect(await readTeam()).toMatchObject({ ok: true, grants: expect.arrayContaining([typedGrant, skillsGrant]) });
+                    expect((await createOnMachine()).statusCode).toBe(403);
+                    expect((await signedByMachine('GET', `/v2/sessions/${othersSession.id}`)).statusCode).toBe(403);
+
+                    await db.machineGrant.deleteMany({ where: grantWhere });
+                    expect((await signedByMachine('GET', detailPath)).statusCode).toBe(403);
+                }
             } finally { await app.close(); }
         });
 

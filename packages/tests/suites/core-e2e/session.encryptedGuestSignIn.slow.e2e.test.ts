@@ -12,7 +12,7 @@ import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/a
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
-import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { refuseAgentActionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -431,16 +431,20 @@ it("lets an encrypted guest go on with a background Agent in a Session from befo
   });
   const isActive = async (sessionId: string) => (await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active;
 
-  const [running, stopped, untouched] = await asGuest(async ({ start, say, agentDelegates }) => {
+  const [running, stopped, untouched] = await asGuest(async ({ act, start, say, agentDelegates }) => {
     // An Agent in a Read only Session may not start others.
     const working = { permissionMode: 'yolo' };
     const sessions = [await start(working), await start(working), await start(working)] as const;
     for (const sessionId of sessions) await say(sessionId);
     const delegated = await agentDelegates(sessions[0], `guest-task-${randomUUID()}`);
     expect(delegated, JSON.stringify(delegated)).toMatchObject({ ok: true });
+    for (const sessionId of sessions) expect(await keepsSignIn(sessionId)).toBe(true);
+    await act('session.stop', { sessionId: sessions[1] });
+    await waitFor(async () => !(await isActive(sessions[1])),
+      { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session stopped before the access change' });
+    expect(await isActive(sessions[0])).toBe(true);
     return sessions;
   });
-  for (const sessionId of [running, stopped, untouched]) expect(await keepsSignIn(sessionId)).toBe(true);
 
   await setAccess('restricted');
   await waitFor(async () => !(await keepsSignIn(running)) && !(await keepsSignIn(stopped)) && !(await keepsSignIn(untouched)),
@@ -450,7 +454,7 @@ it("lets an encrypted guest go on with a background Agent in a Session from befo
       await say(sessionId);
       expect(await keepsSignIn(sessionId)).toBe(false);
     }
-    expect(await agentDelegates(running, 'Nothing starts.')).toMatchObject({ ok: false });
+    expect(await agentDelegates(running, 'Nothing starts.')).toMatchObject(refuseAgentActionWithoutRequesterSignInV1());
     await act('session.stop', { sessionId: stopped });
     await waitFor(async () => !(await isActive(stopped)), { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session stopped' });
     expect(await isActive(running)).toBe(true);
@@ -569,6 +573,8 @@ async function exerciseGuestSecretQuestion(mode: 'plain' | 'e2ee', restoresAcces
       if (mode === 'e2ee') {
         await waitFor(async () => !(await hasLocalSignIn()) && !(await hasHomeSignIn()),
           { timeoutMs: 90_000, context: 'the original guest sign-in is gone from the computer and Home' });
+        // Keep the computer offline so the messages are still waiting when Full returns.
+        await machine.daemon.stop();
       }
 
       const waiting = [`guest-next-${randomUUID()}`, `guest-last-${randomUUID()}`];
@@ -606,8 +612,11 @@ async function exerciseGuestSecretQuestion(mode: 'plain' | 'e2ee', restoresAcces
       };
       if (afterFull === 'cold') return;
       await setAccess('full');
+      if (mode === 'e2ee') await machine.restart();
       await completeWaiting(execute);
       if (afterFull !== 'idle') return;
+      // Bring the guest's Action choices back to the restarted daemon before their Agent asks for a secret.
+      if (mode === 'e2ee') await start({ permissionMode: 'default' });
     }
 
     const request = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
@@ -669,6 +678,7 @@ async function exerciseGuestSecretQuestion(mode: 'plain' | 'e2ee', restoresAcces
   }).then(async () => {
     if (afterFull === 'cold' && completeWaiting) {
       await setAccess('full');
+      await machine.restart();
       await guest.withPersonActionClient(completeWaiting);
     }
   }).catch(async cause => {

@@ -56,13 +56,18 @@ Typical behavior:
 
 The composer banner says whether the exact message is waiting for an offline machine, waiting for a reachable daemon, kept queued without activation, or blocked by a terminal start failure. It offers **Retry**, **Resume**, or **Process when online**, plus **Keep queued** and **Auto-resume options** as appropriate. A terminal failure waits for your explicit retry; reconnecting does not start an unlimited retry cycle.
 
-In unreleased 0.3 development builds, an encrypted session on a shared machine
-may be waiting for your sign-in after the owner changes your access from
-Restricted back to Full. Keep the app signed in or open it again after access
-returns. The app brings the sign-in for that session and the messages already
-waiting can continue. If you ended the machine's sign-in yourself, the messages
-stay queued with the sign-in reason. Use **Resume** or send a message when you're
-ready to bring your sign-in again.
+In unreleased 0.3 development builds, you can send a message to continue an
+encrypted session on a shared machine after the owner changes your access to
+Restricted. The session continues without your sign-in on that machine. See
+[Full and Restricted Account access](/accounts/session-sharing#full-and-restricted-account-access)
+for what the Agent can do there.
+
+An encrypted session on a shared machine may be waiting for your sign-in after
+the owner changes your access from Restricted back to Full. Keep the app signed
+in or open it again after access returns. The app brings the sign-in for that
+session so waiting messages can continue. If you ended the machine's sign-in
+yourself, the messages stay queued with the sign-in reason. Use **Resume** or
+send a message when you're ready to bring your sign-in again.
 
 In 0.3 development builds, Machine Guard stops eligible sessions without
 warning after 15 minutes of inactivity by default. When you send your next
