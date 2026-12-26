@@ -1847,7 +1847,8 @@ async function prepareOriginalAccountAction(
         const answer = completeSpawnActionResult({
           type: 'success', disposition: 'rejoined', sessionId,
           executionTarget: { serverId: input.serverIdentityId, machineId: receiverMachineId },
-          organizationPlacement: normalizeSessionCreationOrganizationPlacementV1(spawn.organizationPlacement),
+          organizationPlacement: normalizeSessionCreationOrganizationPlacementV1(
+            admitSessionSpawnNewTargetedAuthoringInputV2(spawn).organizationPlacement),
           initialInput: localId ? (receipt?.type === 'found' && receipt.message.messageRole === 'user'
             ? { status: 'alreadyAccepted', localId }
             : { status: 'outcomeUnknown', localId, code: 'session_input_admission_outcome_unknown' })

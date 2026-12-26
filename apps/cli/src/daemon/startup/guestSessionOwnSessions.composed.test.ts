@@ -1723,7 +1723,7 @@ it.each(['committed', 'never reached Home', 'ambiguous without a birth'] as cons
     const spawn = SessionSpawnNewMachineActionInputV2Schema.parse({ creationKey: requestId, directory: { kind: 'path', path: home.baseDir },
       executionTarget: target, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1, selectionSource: 'inherited' },
-        permissionIntent: { value: null, updatedAtMs: 1 }, options: {} } });
+        permissionIntent: { value: null, updatedAtMs: 1 }, options: {} }, organizationPlacement: { sectionId: null, tagIds: [] } });
     const run = (resume = false) => runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({
       credentials, externalActionClient: true, serverId, serverApiUrl: home.baseUrl, serverIdentityId: home.serverId,
       readCredentials: async () => credentials, resolveServerFeaturesSnapshot: () => features,
