@@ -10,10 +10,11 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { applyAccountSettingsV2Update } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
-import { accountSettingsParse, HappierStructuredInputV1Schema } from '@happier-dev/protocol';
+import { HappierStructuredInputV1Schema } from '@happier-dev/protocol';
 import { createSentryEvidenceCandidate, resolveSentryEvidenceReference } from '../../../../../packages/plugins/sentry/src/composer/reference';
 import { projectSentryEventForDisplay } from '../../../../../packages/plugins/sentry/src/privacy/sentryEventProjection';
 import { encodeSentryInstanceConfiguration } from '../../../../../packages/plugins/sentry/src/instances/sentryInstanceConfiguration';
@@ -42,7 +43,6 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { TRIAGE_PLUGIN } from '../../../../../packages/plugins/triage/src/manifest';
 import { planEntrySessionInput } from '../../../../../packages/plugins/triage/src/sessions/entrySessionDelivery';
 import { CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../../packages/plugins/triage/src/corpus/collections/ids';
@@ -486,16 +486,18 @@ describe('declared Composer callback services through admitted runtime compositi
             } } },
         });
         const account = accountBoundary(true, encryptionMode);
-        vi.mocked(readStoredCredentials).mockResolvedValue(await account.dependencies.readCredentials());
-        // Match a signed-in daemon's canonical Account lifetime. Only the
-        // credential and Account HTTP boundaries are supplied by this fixture.
-        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}),
-            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKey(await account.dependencies.readCredentials()),
-        });
+        const ownerCredentials = await account.dependencies.readCredentials();
+        vi.mocked(readStoredCredentials).mockResolvedValue(ownerCredentials);
+        const settingsContent = encryptionMode === 'e2ee'
+            ? prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                credentials: ownerCredentials, raw: {}, envelopeKind: 'encrypted', randomBytes: nacl.randomBytes })
+            : { t: 'plain' as const, v: {} };
+        // Start with the Settings and key custody the signed-in daemon already opened.
+        await applyAccountSettingsV2Update({ credentials: ownerCredentials, expectedAccountEncryptionMode: encryptionMode,
+            update: { content: settingsContent, version: 1 } });
         const requesterCredentials = requester === 'guest'
             ? { token: `e30.${Buffer.from(JSON.stringify({ sub: 'composer-fixture-guest' })).toString('base64url')}.signature`, encryption: null }
-            : await account.dependencies.readCredentials();
+            : ownerCredentials;
         const requesterAccount = createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials,
             snapshot: { ...getActiveAccountSettingsSnapshot()!, scopeKey: resolveAccountSettingsScopeKey(requesterCredentials) },
             ...(requester === 'guest' ? { machineAdmission: { actorAccountId: 'composer-fixture-guest',
@@ -512,9 +514,7 @@ describe('declared Composer callback services through admitted runtime compositi
         else {
             const sealRecipient = await createAccountSealCurrentnessFixture(requesterCredentials, accountHome.serverId);
             const features = registerAccountHomeHttp(app, { ...accountHome, encryptionMode, sealRecipient,
-                contentKeyFingerprint: sealRecipient.contentKeyFingerprint!, settingsContent: prepareAccountSettingsV2Content({
-                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                    credentials: requesterCredentials, raw: {}, envelopeKind: 'encrypted', randomBytes: nacl.randomBytes }) });
+                contentKeyFingerprint: sealRecipient.contentKeyFingerprint!, settingsContent });
             vi.stubGlobal('fetch', async () => Response.json(features));
         }
         if (sourceExecution !== 'daemon' || selectedOccurrence) {
