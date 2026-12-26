@@ -8,6 +8,7 @@ import { readConnectedAccountPurposeProfileLabel, type ConnectedAccountPurposeRe
 import type { ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { OpenGitHubChannelRepositoryCredential } from '@happier-dev/protocol/identity/githubApps';
 import { isPluginError, PluginError, type Disposable } from '@happier-dev/plugin-sdk';
+import { connectedAccountUnavailable } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
 import type {
   ConnectedAccountMetadataList as PluginConnectedAccountMetadataList,
@@ -66,6 +67,7 @@ import {
   parseHttpHeadersRequestAuthMaterial,
 } from '../requestAuth/parseHttpHeadersRequestAuthMaterial';
 import { runConnectedAccountBindingStage, withConnectedAccountBindingDiagnostic } from './bindingDiagnostics';
+import { isConnectedAccountSourceReconnectRequiredError } from './sourceHealth';
 import {
   assertConnectedAccountPurposeTargetAuthorized as assertTargetAuthorized,
   assertConnectedAccountPurposeResolvedTargetMatchesIntent as assertResolvedTargetMatchesIntent,
@@ -831,6 +833,7 @@ export function createConnectedAccountPurposeBindingOwner(
   }>): Readonly<{
     covered: boolean;
     binding: QualifiedConnectedAccountPurposeBindingV1 | null;
+    admittedSession?: true;
     retainedSelection?: ConnectedAccountPurposeBindingIntentSelection;
     directMaterialOrigin: ActiveConnectedAccountTeamDirectMaterialOrigin | null;
     unavailableReason?: BindingUnavailableReason;
@@ -857,6 +860,8 @@ export function createConnectedAccountPurposeBindingOwner(
         binding: current && state?.coveredPurposeKeys.has(purposeKey)
           ? selected?.binding ?? state.bindingByPurposeKey.get(purposeKey) ?? null
           : null,
+        ...(current && input.sessionId && state === purposeBindingsBySubjectKey.get(sessionSubjectKey(input.sessionId))
+          ? { admittedSession: true as const } : {}),
         ...(selected ? { retainedSelection: selected } : {}),
         directMaterialOrigin: current && state?.coveredPurposeKeys.has(purposeKey)
           ? state.directMaterialOriginByPurposeKey.get(purposeKey) ?? null
@@ -874,6 +879,7 @@ export function createConnectedAccountPurposeBindingOwner(
     return {
       covered: true,
       binding: state.bindingByPurposeKey.get(purposeKey) ?? null,
+      admittedSession: true,
       directMaterialOrigin: state.directMaterialOriginByPurposeKey.get(purposeKey) ?? null,
     };
   };
@@ -1293,6 +1299,7 @@ export function createConnectedAccountPurposeBindingOwner(
     target: QualifiedConnectedAccountPurposeBindingTargetV1;
     resolved: ConnectedAccountPurposeResolvedTarget;
     directMaterialOrigin: ActiveConnectedAccountTeamDirectMaterialOrigin | null;
+    admittedSession?: true;
   }> | null> => {
     input.signal.throwIfAborted();
     const purpose = QualifiedConnectedAccountPurposeV1Schema.parse(input.purpose);
@@ -1336,12 +1343,18 @@ export function createConnectedAccountPurposeBindingOwner(
       const resolved = await runConnectedAccountBindingStage('target_resolution', () => dependencies.resolveTarget(target, input.signal, input.observationOnly,
         subject?.accountInUseByPurposeKey.get(qualifiedPurposeKey(purpose))));
       input.signal.throwIfAborted();
-      if (!resolved) return unavailableBinding(input, 'target_unavailable');
+      if (!resolved) {
+        // An unavailable admitted target is still selected. Native open must surface
+        // the refusal instead of interpreting it as permission to use a machine login.
+        if (sessionBinding.admittedSession && !input.requireSelected) throw connectedAccountUnavailable();
+        return unavailableBinding(input, 'target_unavailable');
+      }
       assertResolvedTargetMatchesIntent(target, resolved);
       if (retainedSelection && !sameResolvedTarget({ target, resolved }, {
         target: retainedSelection.binding.target, resolved: retainedSelection.resolved,
       })) return unavailableBinding(input, 'target_unavailable');
-      return { target, resolved, directMaterialOrigin: null };
+      return { target, resolved, directMaterialOrigin: null,
+        ...(sessionBinding.admittedSession ? { admittedSession: true as const } : {}) };
     }
     // Retained bindings carry their own admission. Stored defaults require Account custody.
     assertRequesterOwnsCredentials(input.requesterAccountId, purpose);
@@ -2206,9 +2219,12 @@ export function createConnectedAccountPurposeBindingOwner(
       }, async () => {
         try {
           return { ok: true as const, ...await readObservation({ ...input, signal: controller.signal }) };
-        } catch {
-          // A failed read cannot establish unchanged authority. Preserve fail-closed delivery.
-          return { ok: false as const };
+        } catch (error) {
+          return {
+            ok: false as const,
+            confirmedUnavailable: isConnectedAccountSourceReconnectRequiredError(error)
+              || (isPluginError(error) && error.code === 'credential_unavailable'),
+          };
         }
       });
       let observation = read();
@@ -2217,6 +2233,11 @@ export function createConnectedAccountPurposeBindingOwner(
           if (disposed) return previous;
           const current = await read();
           if (disposed) return current;
+          // Keep the last observed Session account when its inventory cannot be read.
+          // A later observation or acquisition can still establish a withdrawal.
+          if (!current.ok && !current.confirmedUnavailable && previous.ok && previous.resolved?.admittedSession) {
+            return previous;
+          }
           const authorityUnchanged = previous.ok && current.ok && (
             // Null binding reads carry no native credential revision. Only
             // binding-store refreshes can prove unchanged unbound authority;
@@ -2227,7 +2248,11 @@ export function createConnectedAccountPurposeBindingOwner(
               && sameResolvedTarget(previous.resolved, current.resolved)
               && previous.selectedRevisioned && current.selectedRevisioned
               && typeof previous.credentialRevision === 'string'
-              && previous.credentialRevision === current.credentialRevision
+              && typeof current.credentialRevision === 'string'
+              // An admitted Session keeps its exact account across saves. Materialization
+              // and request auth still acquire current credentials at their own boundaries.
+              && (previous.credentialRevision === current.credentialRevision
+                || previous.resolved.admittedSession && current.resolved.admittedSession)
               && previous.configurationRevision === current.configurationRevision
           );
           const unchanged = authorityUnchanged && previous.ok && current.ok && (

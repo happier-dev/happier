@@ -61,7 +61,7 @@ describe('Oh My Pi selected account model preparation', () => {
       const getBinding = boundary.context.services.connectedAccounts.getBinding;
       boundary.context.services.connectedAccounts.getBinding = async purpose => { notify(); return getBinding(purpose); };
       await expect(runtime.sessions!.open({ ...request, sessionId: 'next-session' }, context))
-        .rejects.toThrow('invalidated before opening');
+        .rejects.toMatchObject({ code: 'credential_unavailable' });
       expect(open).toHaveBeenCalledOnce();
     } finally { await session.dispose(); }
     expect(dispose).toHaveBeenCalledOnce();

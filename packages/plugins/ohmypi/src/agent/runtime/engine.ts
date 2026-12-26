@@ -1,5 +1,6 @@
 import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isRecord } from '@happier-dev/plugin-sdk';
+import { connectedAccountUnavailable } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
   AgentAcpRuntimeDefinition,
   AgentRuntimeFactory,
@@ -51,7 +52,7 @@ export const createOhMyPiAgentRuntime = ((_context: Parameters<AgentRuntimeFacto
       const prepared = await prepareOhMyPiQualifiedAccounts(request, context);
       if (prepared.isInvalidated()) {
         prepared.cleanup();
-        throw new Error('Oh My Pi qualified Connected Account launch was invalidated before opening the runtime.');
+        throw connectedAccountUnavailable(context.signal);
       }
       let approvals: ReturnType<typeof prepareOhMyPiApprovalLaunch>;
       try {

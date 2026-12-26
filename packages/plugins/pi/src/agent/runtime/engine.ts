@@ -10,6 +10,7 @@ import {
   type AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { connectedAccountUnavailable } from '@happier-dev/plugin-sdk/connected-accounts';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/plugin-sdk/sessions';
 
 import {
@@ -138,7 +139,7 @@ async function openPiConversation(
       }), 'Happier tools extension preparation', async lateTools => await lateTools.dispose());
     }
     if (prepared.isInvalidated()) {
-      throw new Error('Pi qualified Connected Account launch was invalidated before opening the runtime.');
+      throw connectedAccountUnavailable(lifecycle.signal);
     }
     const resumeId = admission.request.kind === 'resume'
       ? admission.kind === 'session' ? admission.request.providerSessionId : admission.request.checkpointId

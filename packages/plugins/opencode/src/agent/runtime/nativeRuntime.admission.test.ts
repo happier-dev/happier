@@ -38,7 +38,7 @@ describe('OpenCode finite-run admission lifetime', () => {
       await expect(run.send({ text: 'Continue.' })).resolves.toMatchObject({ status: 'admitted' });
       invalidateBeforeOpen = true;
       await expect((runtime.sessions?.open as AgentConversationOpener)({ ...request, runId: 'next-run' }, context))
-        .rejects.toThrow('invalidated before opening');
+        .rejects.toMatchObject({ code: 'credential_unavailable' });
       expect(open).toHaveBeenCalledOnce();
     } finally { await run.dispose(); }
     expect(dispose).toHaveBeenCalledOnce();

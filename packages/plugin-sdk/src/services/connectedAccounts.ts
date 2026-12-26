@@ -1,4 +1,5 @@
 /** @moduleRealm daemon */
+import { PluginError } from '../errors.js';
 import type {
     ConnectedAccountListedState,
     ConnectedAccountRef,
@@ -26,6 +27,22 @@ export type {
     ConnectedAccountsService,
     PluginConnectedAccountMaterializationKind,
 } from '../connectedAccounts.js';
+
+/** Project unavailable Connected Account authority at a credential or native open boundary. @realm daemon */
+export function connectedAccountUnavailable(signal?: AbortSignal): PluginError {
+    signal?.throwIfAborted();
+    return new PluginError({
+        code: 'credential_unavailable',
+        message: 'The selected Connected Account is no longer available.',
+        retryable: false,
+        details: { failureCause: {
+            phase: 'authentication',
+            code: 'credential_unavailable',
+            failureReason: 'authentication_required',
+            retryable: false,
+        } },
+    });
+}
 
 import type {
     ConnectedAccountAuthenticationModeRuntime,

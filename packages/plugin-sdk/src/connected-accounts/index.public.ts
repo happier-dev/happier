@@ -89,6 +89,7 @@ export type { ConnectedAccountAuthenticationModeRuntime } from '../connectedAcco
 export type { ConnectedAccountAuthenticationRuntime } from '../connectedAccounts.js';
 export type { ConnectedAccountPortableReadContext, ConnectedAccountPortableRuntime } from '../connectedAccounts.js';
 export type { PluginConnectedAccountBindingEvent as ConnectedAccountBindingEvent } from '../services/connectedAccounts.js';
+export { connectedAccountUnavailable } from '../services/connectedAccounts.js';
 export type { ConnectedAccountBindingSummary } from '../connectedAccounts.js';
 export type { ConnectedAccountServiceKey } from '../connectedAccounts.js';
 export type { ConnectedAccountCredentialStore } from '../connectedAccounts.js';

@@ -3718,6 +3718,13 @@ the next read observes the new member. Genuine upstream `model_not_found`
 responses remain model failures. This source contract is not loaded-runtime or
 release certification.
 
+In 0.3 development, an admitted Session keeps its selected Connected Account
+when a credential save advances that account's revision. Its next credential
+acquisition reads the current value. An Agent that receives credentials when
+its process starts uses the existing turn-boundary restart to pick up the save.
+If the selected account becomes unavailable, the Session receives a credential
+failure with recovery guidance.
+
 For brokered Connected Account and Pool sources in development, the daemon's model
 projector uses the exact selected source Account's native model observation. The
 source plugin's unique Agent declaring that Connected Account service supplies

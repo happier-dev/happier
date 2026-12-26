@@ -18,6 +18,7 @@ import {
   type QualifiedConnectedAccountPurposeBindingsV1,
 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type {
@@ -677,7 +678,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     for (const cleanup of coordinatorCleanups.splice(0)) await cleanup();
   });
 
-  it.each([undefined, 'authority-session'])('forwards purpose authority changes to observed reads with session %s', async (sessionId) => {
+  it.each([undefined, 'authority-session'])('keeps credential saves within an admitted Session observer with session %s', async (sessionId) => {
     const store = selectedStore();
     const { runtime, qualifiedApi } = createInventoryRuntime({ store });
     const sessionLease = sessionId ? runtime.activateSessionPurposeBindings({
@@ -696,7 +697,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       retireReadObservation: retire,
     }, [{ purpose: purpose.purpose, serviceRefs: [openAiService], operations: ['use'] }]);
     const summaries: Array<string | undefined> = [];
-    const refresh = vi.fn(async () => {
+    const refresh = vi.fn(async (_event: ConnectedAccountBindingEvent) => {
       summaries.push((await connectedAccounts.getBinding(purpose.purpose))?.target.displayName);
     });
     const watch = connectedAccounts.watch(purpose.purpose, refresh);
@@ -718,14 +719,23 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
         testQualifiedProfile({ displayName: 'Renamed', credentialRevision: 'csr_bcdefghijklmnopqrstuvw' }),
       ] });
       runtime.invalidate({ services: [openAiService] }, 'credential-updated');
-      await vi.waitFor(() => expect(retire).toHaveBeenCalledOnce());
-      expect(refresh).toHaveBeenCalledTimes(2);
       if (sessionId) {
+        await vi.waitFor(() => expect(summaries).toEqual(['acct-standard', 'Renamed', 'Renamed']));
+        expect(refresh).toHaveBeenLastCalledWith({ kind: 'resync', authorityChanged: false });
+        expect(retire).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
         expect(restart).toHaveBeenCalledWith({ sessionId, purpose, target: {
           serviceId: 'happier.voice.openai/openai', profileId: 'standard-openai', groupId: '', generation: 0,
         } });
-      } else expect(restart).not.toHaveBeenCalled();
+        qualifiedApi.listAccounts.mockResolvedValue({ service: openAiService, accounts: [] });
+        runtime.invalidate({ services: [openAiService] }, 'credential-updated');
+        await vi.waitFor(() => expect(retire).toHaveBeenCalledOnce());
+        expect(refresh).toHaveBeenCalledTimes(3);
+      } else {
+        await vi.waitFor(() => expect(retire).toHaveBeenCalledOnce());
+        expect(refresh).toHaveBeenCalledTimes(2);
+        expect(restart).not.toHaveBeenCalled();
+      }
     } finally {
       watch.dispose();
       sessionLease?.dispose();

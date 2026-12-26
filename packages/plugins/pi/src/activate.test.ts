@@ -844,7 +844,10 @@ describe('activate', () => {
         sessionId: 'pi-invalidated-before-open',
         cwd: '/tmp/pi-workspace',
         launchEnvironment: { values: { PI_CODING_AGENT_DIR: agentDir }, unset: [] },
-      }, context.session)).rejects.toThrow('invalidated before opening');
+      }, context.session)).rejects.toMatchObject({
+        code: 'credential_unavailable',
+        details: { failureCause: { phase: 'authentication', code: 'credential_unavailable' } },
+      });
       expect(connectedAccounts.materialize).toHaveBeenCalledWith(
         'openai-api-key',
         { kind: 'environment', keys: ['OPENAI_API_KEY'] },

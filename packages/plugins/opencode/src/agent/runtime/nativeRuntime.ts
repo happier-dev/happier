@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolveProviderAttachStartingMode } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { connectedAccountUnavailable } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import {
   readOpenCodeAccountChoice,
@@ -214,7 +215,7 @@ async function openOpenCodeConversation(
   const prepared = await prepareOpenCodeQualifiedConnectedAccounts(request, context);
   try {
     if (prepared.isInvalidated()) {
-      throw new Error('OpenCode qualified Connected Account launch was invalidated before opening the runtime.');
+      throw connectedAccountUnavailable(context.signal);
     }
     const launch = await withOpenCodeAccountCliGeneration(prepared.request, context.services.settings);
     const mode = resolveOpenCodeBackendMode(readOpenCodeModeSelection(launch));

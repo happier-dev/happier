@@ -518,9 +518,7 @@ describe('OhMyPi plugin activation', () => {
       protocols: { acp: { open } },
       services: { connectedAccounts: { getBinding, requestSelection: vi.fn(), materialize, watch } },
       signal,
-    } as unknown as AgentSessionRuntimeContext)).rejects.toThrow(
-      /qualified Connected Account launch was invalidated before opening/i,
-    );
+    } as unknown as AgentSessionRuntimeContext)).rejects.toMatchObject({ code: 'credential_unavailable' });
 
     expect(materialize).toHaveBeenCalledWith(
       'openai',

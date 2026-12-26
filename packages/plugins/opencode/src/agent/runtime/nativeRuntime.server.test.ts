@@ -512,7 +512,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     }, {
       protocols: { acp: { open: openAcp } },
       services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
-    } as unknown as AgentSessionRuntimeContext)).rejects.toThrow('invalidated before opening');
+    } as unknown as AgentSessionRuntimeContext)).rejects.toMatchObject({ code: 'credential_unavailable' });
 
     expect(harness.connectedAccounts.materialize).toHaveBeenCalledWith(
       'openai-api-key',

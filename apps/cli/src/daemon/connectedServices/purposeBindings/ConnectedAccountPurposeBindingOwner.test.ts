@@ -2294,6 +2294,110 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     } finally { subscription.dispose(); }
   });
 
+  it.each(['account', 'pool'] as const)('keeps the admitted %s through saves and unreadable inventory before open and while running', async (kind) => {
+    const [original, peer] = accountProfiles(['admitted', 'new-default']);
+    const group: QualifiedConnectedAccountGroupV4 = {
+      v: 1, ref: { service, groupId: 'session-pool' }, incarnation: 'session-pool-row',
+      displayName: 'Session pool', policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+      activeConnectedAccountId: original!.ref.accountId, generation: 1, runtimeStateRevision: 0,
+      state: {}, createdAt: 1, updatedAt: 1,
+      members: [original!, peer!].map(({ ref: { accountId } }, index) => ({
+        v: 1, connectedAccountId: accountId, priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+      })),
+    };
+    let profile: QualifiedConnectedAccountProfileV4 | null = original!;
+    let value = 'original-stand-in-key';
+    const inventoryFailure = Object.assign(new Error('Home inventory temporarily unavailable'), { retryable: true });
+    let inventoryReadable = true;
+    let invalidate: () => void = () => { throw new Error('Missing source subscription'); };
+    const { owner, store } = createOwner({
+      resolveTarget: createPurposeTargetResolver({
+        available: true,
+        resolveService: async () => ({ service, authentication: testAuthentication }),
+        listAccounts: async () => {
+          if (!inventoryReadable) throw inventoryFailure;
+          return profile ? [profile, peer!] : [peer!];
+        },
+        readGroup: async () => group,
+      }),
+      subscribeInvalidations(listener) {
+        invalidate = listener;
+        return { dispose() {} };
+      },
+      materializeAccount: async ({ account }) => ({ kind: 'environment', env: {
+        TOKEN: account.accountId === original!.ref.accountId ? value : 'unadmitted-stand-in-key',
+      } }),
+    });
+    const lease = owner.activateSessionPurposeBindings({ sessionId: 'running-session', purposes: [purpose],
+      bindings: [{ purpose, target: kind === 'pool'
+        ? { kind: 'group', service, groupId: group.ref.groupId }
+        : { kind: 'account', account: original!.ref } }] });
+    const scope = { ...authorized, sessionId: 'running-session', exactPurposeBindingSubjectId: lease.subjectId };
+    const signal = new AbortController().signal;
+    const materialize = (expectedAccount = original!.ref) => owner.materialize({ ...scope, expectedAccount, signal,
+      request: { kind: 'environment', keys: ['TOKEN'] } });
+    const listener = vi.fn();
+    const subscription = owner.watch({ ...scope, listener });
+    try {
+      const observed = await owner.getBinding({ ...scope, observation: true, signal });
+      expect(observed?.account).toEqual(original!.ref);
+      await store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: peer!.ref } }] }));
+
+      listener.mockClear();
+      inventoryReadable = false;
+      await invalidate();
+      expect.soft(listener, 'unreadable inventory before open').not.toHaveBeenCalled();
+      await expect(materialize()).rejects.toBe(inventoryFailure);
+      inventoryReadable = true;
+      await invalidate();
+      expect.soft(listener, 'unchanged account after Home returns').not.toHaveBeenCalled();
+
+      profile = QualifiedConnectedAccountProfileV4Schema.parse({
+        ...original, credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS',
+      });
+      await invalidate();
+      const beforeOpen = listener.mock.calls.at(-1)?.[0];
+      await expect(materialize()).resolves.toMatchObject({ env: { TOKEN: 'original-stand-in-key' } });
+
+      profile = QualifiedConnectedAccountProfileV4Schema.parse({
+        ...profile, credentialRevision: 'csr_2123456789ABCDEFGHJKMNPQRS',
+      });
+      value = 'latest-stand-in-key';
+      await invalidate();
+      const whileRunning = listener.mock.calls.at(-1)?.[0];
+      await expect(materialize()).resolves.toMatchObject({ env: { TOKEN: 'latest-stand-in-key' } });
+      await expect(materialize(peer!.ref)).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+
+      listener.mockClear();
+      inventoryReadable = false;
+      await invalidate();
+      expect.soft(listener, 'unreadable inventory while running').not.toHaveBeenCalled();
+      inventoryReadable = true;
+      profile = null;
+      await invalidate();
+      expect(listener.mock.calls.at(-1)?.[0]).toMatchObject({ account: original!.ref, authorityChanged: true });
+      await expect(owner.getBinding({ ...scope, observation: true, signal })).rejects.toMatchObject({ code: 'credential_unavailable' });
+      await expect(materialize()).rejects.toMatchObject({ code: 'credential_unavailable' });
+
+      profile = original!;
+      await invalidate();
+      listener.mockClear();
+      profile = { ...original!, status: 'needs_reauth' };
+      await invalidate();
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({ account: original!.ref, authorityChanged: true }));
+      await expect(owner.getBinding({ ...scope, observation: true, signal })).rejects.toMatchObject({
+        code: 'connected_service_credential_reconnect_required',
+      });
+      await expect(materialize()).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required' });
+      expect([beforeOpen, whileRunning]).toMatchObject([
+        { account: original!.ref, authorityChanged: false }, { account: original!.ref, authorityChanged: false },
+      ]);
+    } finally {
+      subscription.dispose();
+      lease.dispose();
+    }
+  });
+
   it('retains a persisted selection when its account is unavailable', async () => {
     let available = true;
     const { owner, store } = createOwner({ resolveAvailable: () => available });
