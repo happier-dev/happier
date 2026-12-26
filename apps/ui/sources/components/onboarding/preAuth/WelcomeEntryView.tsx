@@ -40,6 +40,7 @@ export type WelcomeEntryViewInteraction = Readonly<{
     onAction: (index: number, certificateSource?: HomeCertificateSignInSource) => Promise<void> | void;
     /** A notice's one way on (Try again, or the alternative choice), by its test id. */
     onNoticeAction: (testID: string) => void;
+    certificateRepair?: Readonly<{ testID: string; label: string; onPress: () => Promise<void> }>;
     /** Opens the Home choice: the Home door, and Choose another Home when the Home can't be used. */
     onSelfHosting: () => void;
     onRetryRetention?: () => void;
@@ -48,6 +49,11 @@ export type WelcomeEntryViewInteraction = Readonly<{
 
 /** The lead wraps to two balanced lines under the headline, a little narrower than the doors. */
 const WELCOME_INTRO_WIDTH_PX = 360;
+
+function WelcomeCertificateRepair({ action }: Readonly<{ action: WelcomeEntryViewInteraction['certificateRepair'] }>) {
+    return action ? <WelcomeActionCard testID={action.testID} title={action.label} presentation="pill"
+        onPress={() => { void action.onPress(); }} /> : null;
+}
 
 const noAction = () => {};
 const inertAdmission: WelcomeActionAdmission = { pendingActionId: null, run: async () => {} };
@@ -101,6 +107,7 @@ function WelcomeWaysList({ model, ways, interaction, chosen }: Readonly<{
     return (
         <View testID="welcome-way-rows" style={stylesheet.waysList}>
             {model.notices.map((notice) => <WelcomeNotice key={notice.slot} notice={notice} onAction={interaction?.onNoticeAction} />)}
+            <WelcomeCertificateRepair action={interaction?.certificateRepair} />
             {model.policy?.kind === 'managed' ? <OrganizationPolicyManagedLine display={model.policy.display}
                 testID={`organization-policy-${model.policy.field}`} supportUrl={interaction?.policySupportUrl} /> : null}
             {options.length > 0 ? (
@@ -228,6 +235,7 @@ function WelcomeDoors({
             <WelcomeActionList admission={interaction?.admission ?? inertAdmission}>
                 <View style={styles.actionStack}>
                     {!separateNotices ? notices : null}
+                    {!model.homeBlocked ? <WelcomeCertificateRepair action={interaction?.certificateRepair} /> : null}
                     {model.homeBlocked ? (
                         <WelcomeHomeBlocked blocked={model.homeBlocked} interaction={interaction} actionIdAt={actionIdAt} />
                     ) : <View style={styles.ways}>
@@ -299,6 +307,7 @@ function WelcomeHomeBlocked({ blocked, interaction, actionIdAt }: Readonly<{
                         primary={!retry} iconName="hard-drives" disabled={!interaction}
                         onPress={interaction ? interaction.onSelfHosting : noAction} />
                 ) : null}
+                <WelcomeCertificateRepair action={interaction?.certificateRepair} />
             </View>
             {blocked.others.length > 0 ? (
                 <StepQuietActions testID="welcome-start-differently" lead={blocked.othersLead}

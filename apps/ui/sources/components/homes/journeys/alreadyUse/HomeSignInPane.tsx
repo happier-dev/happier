@@ -8,6 +8,7 @@ import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCap
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
 import { useHomeAuthenticationCertificate } from '@/components/account/auth/useHomeAuthenticationCertificate';
+import { useHomeEntryCertificateProblem } from '@/components/navigation/connectionStatus/useHomeCertificateProblem';
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
 import { composeWelcomeEntryModel } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
@@ -89,6 +90,7 @@ export function HomeSignInPane(props: Readonly<{
     const homeCertificate = useHomeAuthenticationCertificate(target, chosen === null && model.actions.some(({ action }) => (
         action.kind === 'authenticate' && action.request.execution.kind === 'mtls'
     )));
+    const homeCertificateProblem = useHomeEntryCertificateProblem(profile, catalog.certificateFailure, catalog.retry);
     const viewModel = projectWelcomeEntryViewModel(model, {
         options: {
             homeLabel: label,
@@ -99,6 +101,7 @@ export function HomeSignInPane(props: Readonly<{
             retentionDisclosure: undefined,
             authEntryUnavailable: false,
             authEntryRefusal: catalog.refusal,
+            certificateFailure: catalog.certificateFailure,
             verifiedServerFeatures: catalog.verifiedServerFeatures,
         },
         place: { address, label: label === address ? undefined : label },
@@ -108,6 +111,7 @@ export function HomeSignInPane(props: Readonly<{
         hasHome: true,
         serviceName: null,
         homeCertificate,
+        homeCertificateProblem,
         canRetryService: false,
         canChooseService: false,
     });
@@ -204,6 +208,7 @@ export function HomeSignInPane(props: Readonly<{
                         getActionId: (index) => model.actions[index]?.id,
                         onAction: (index) => setChosenWayId(model.actions[index]?.id ?? null),
                         onNoticeAction: () => catalog.retry(),
+                        certificateRepair: homeCertificateProblem?.action,
                         onSelfHosting: () => {},
                     }} />
                 {/* Methods with no inline detail keep their browser wait or problem under the list. */}
@@ -250,6 +255,7 @@ export function HomeSignInPane(props: Readonly<{
                     getActionId: (index) => model.actions[index]?.id,
                     onAction: choose,
                     onNoticeAction: () => catalog.retry(),
+                    certificateRepair: homeCertificateProblem?.action,
                     onSelfHosting: () => {},
                 }} />
             )}

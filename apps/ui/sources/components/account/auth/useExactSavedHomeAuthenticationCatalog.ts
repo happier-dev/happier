@@ -6,7 +6,9 @@ import { fetchHomeAuthEntry, readHomeAuthEntryRefusal, type HomeAuthEntryRefusal
 import { probeServerFeaturesAtUrl, type ServerFeaturesSnapshot, type VerifiedHomeServerFeaturesObservation } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 
-import { createUsableAuthEntryObservation, type UsableAuthEntryObservation } from './useAuthEntryOptions';
+import { isManagedHomeClientCertificateLocked } from '@/sync/runtime/homeClientCertificates/runtime';
+
+import { createUsableAuthEntryObservation, type AuthEntryOptions, type UsableAuthEntryObservation } from './useAuthEntryOptions';
 
 type HomeAuthTransport = Awaited<ReturnType<typeof acquireAccountServiceAuthTransport>>['transport'];
 type AuthenticationActions = UsableAuthEntryObservation['options']['authenticationActions'];
@@ -22,6 +24,7 @@ export type ExactSavedHomeAuthenticationCatalog = Readonly<{
     /** Another Home answers at the saved address (a reinstalled Home, or a reused address); asking again cannot help. */
     differentHome: boolean;
     refusal?: HomeAuthEntryRefusal;
+    certificateFailure?: AuthEntryOptions['certificateFailure'];
     retry: () => void;
 }>;
 
@@ -29,6 +32,7 @@ type EntryTarget = Readonly<{
     canonicalServerUrl: string;
     homeServerIdentityId: string;
     attempt: number;
+    profileId: string;
 }>;
 type EntryObservation = Readonly<{
     target: EntryTarget;
@@ -37,6 +41,7 @@ type EntryObservation = Readonly<{
     featuresSnapshot: ServerFeaturesSnapshot | null;
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
     differentHome?: boolean;
+    certificateFailure?: AuthEntryOptions['certificateFailure'];
 }>;
 
 const NO_ACTIONS: AuthenticationActions = [];
@@ -55,9 +60,10 @@ export function useExactSavedHomeAuthenticationCatalog(
     const canonicalServerUrl = homeServerIdentityId ? profile?.canonicalServerUrl ?? profile?.serverUrl ?? null : null;
     const [attempt, setAttempt] = React.useState(0);
     const consumedRetryAttempt = React.useRef(0);
-    const target = React.useMemo<EntryTarget | null>(() => canonicalServerUrl && homeServerIdentityId
-        ? { canonicalServerUrl, homeServerIdentityId, attempt }
-        : null, [attempt, canonicalServerUrl, homeServerIdentityId]);
+    const profileId = profile?.id;
+    const target = React.useMemo<EntryTarget | null>(() => canonicalServerUrl && homeServerIdentityId && profileId
+        ? { canonicalServerUrl, homeServerIdentityId, attempt, profileId }
+        : null, [attempt, canonicalServerUrl, homeServerIdentityId, profileId]);
     const [observation, setObservation] = React.useState<EntryObservation | null>(null);
 
     React.useEffect(() => {
@@ -92,7 +98,14 @@ export function useExactSavedHomeAuthenticationCatalog(
             if (entry.status === 'rejected') throw entry.reason;
             if (signal.aborted) return;
             const snapshot = features.value;
+            const failure = snapshot.status === 'error' ? snapshot.certificateFailure : undefined;
+            const address = acquired.transport.homeCarrier ? undefined : acquired.transport.runtimeOrigin ?? target.canonicalServerUrl;
             setObservation({
+                certificateFailure: failure && address ? {
+                    failure,
+                    locked: isManagedHomeClientCertificateLocked(address),
+                    repairTarget: { profileId: target.profileId, address },
+                } : undefined,
                 target,
                 transport: acquired.transport,
                 entry: entry.value,
@@ -144,6 +157,7 @@ export function useExactSavedHomeAuthenticationCatalog(
                 || (entry?.kind === 'ready' && entry.projection.state === 'update_required'),
             differentHome: identityConflict,
             refusal: entry && !identityConflict ? readHomeAuthEntryRefusal(entry) : undefined,
+            certificateFailure: !identityConflict ? current?.certificateFailure : undefined,
             retry,
         };
     }

@@ -257,6 +257,7 @@ export function projectWelcomeEntryViewModel(
         /** The Home's owner is checking again a Home it last could not use; `options` still carry that verdict. */
         retrying?: boolean;
         homeCertificate?: HomeAuthenticationCertificate | null;
+        homeCertificateProblem?: Readonly<{ title: string; body: string }> | null;
     }>,
 ): WelcomeEntryViewModel {
     const { options } = input;
@@ -297,7 +298,8 @@ export function projectWelcomeEntryViewModel(
         const incompatible = status === 'incompatible';
         const refusal = options.authEntryRefusal ? describeHomeAuthEntryRefusal(options.authEntryRefusal) : undefined;
         const certificate = options.certificateFailure;
-        const certificateProblem = certificate ? describeHomeCertificateFailure(certificate.failure.code, certificate.locked) : null;
+        const certificateProblem = input.homeCertificateProblem
+            ?? (certificate ? describeHomeCertificateFailure(certificate.failure.code, certificate.locked) : null);
         const homeName = options.homeName ?? input.homeAddress ?? home;
         const unreachable = describeUnreachableHome(homeName);
         // One Home's own welcome (reached by address) keeps its notice: choosing another Home is the step before it.

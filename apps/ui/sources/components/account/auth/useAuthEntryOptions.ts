@@ -76,7 +76,11 @@ export type AuthEntryOptions = Readonly<{
      */
     authEntryUnavailable: boolean;
     authEntryRefusal?: HomeAuthEntryRefusal;
-    certificateFailure?: Readonly<{ failure: HomeClientCertificateFailure; locked: boolean }>;
+    certificateFailure?: Readonly<{
+        failure: HomeClientCertificateFailure;
+        locked: boolean;
+        repairTarget?: Readonly<{ profileId: string; address: string }>;
+    }>;
     /** Why an `incompatible` Home could not be used. Diagnostic only; `update_required` carries its refusal instead. */
     incompatibleCause?: IncompatibleHomeCause;
     /** The Home's canonical address: its identity and signed audience, never what the person is shown. */
@@ -395,7 +399,11 @@ export function useAuthEntryOptions(): AuthEntryOptions {
         };
         const commitCertificateFailure = (failure: HomeClientCertificateFailure, address = directRuntimeOrigin) => commitTerminalUnavailable(
             'unavailable', undefined, undefined,
-            { failure, locked: isManagedHomeClientCertificateLocked(address) },
+            {
+                failure,
+                locked: isManagedHomeClientCertificateLocked(address),
+                ...(activeProfile ? { repairTarget: { profileId: activeProfile.id, address } } : {}),
+            },
         );
         const forceServerCheck = serverCheckNonce > consumedForcedServerCheckNonceRef.current;
         if (forceServerCheck) {

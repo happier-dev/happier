@@ -78,6 +78,34 @@ afterEach(async () => {
     await account.reset();
 });
 
+it.each(['welcome', 'saved Home'] as const)('offers a certificate repair and Retry for an unclear gateway reply on %s', async (entry) => {
+    await account.restore({ machines: [], currentAccount: false });
+    const address = 'https://sign-in-repair.test';
+    const { getServerProfileById, setActiveServerId, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+    const saved = await upsertServerProfile({ serverUrl: address, source: 'manual' });
+    await setServerProfileIdentityForUrl(address, 'srv_sign_in_repair');
+    const profile = getServerProfileById(saved.id)!;
+    const { HomeSignInPane } = await import('./HomeSignInPane');
+    const { WelcomeDecisionPanel } = await import('@/components/onboarding/preAuth/WelcomeDecisionPanel');
+    const { useAuthEntryOptions } = await import('@/components/account/auth/useAuthEntryOptions');
+    if (entry === 'welcome') await setActiveServerId(profile.id);
+    nativePicker.savedOrigin = address;
+    setRuntimeFetch(async (input, init) => new URL(String(input)).origin === 'http://127.0.0.1:49152'
+        ? new Response(null, { status: 400 }) : account.home.request(input, init));
+
+    function Welcome() {
+        const options = useAuthEntryOptions();
+        return <WelcomeDecisionPanel authEntryOptions={options} onChangeRelay={() => {}} onOpenRestore={() => {}}
+            onContinueWithHomeAuthentication={() => {}} />;
+    }
+    const screen = await renderScreen(<ModalProvider>{entry === 'welcome' ? <Welcome />
+        : <HomeSignInPane profile={profile} onBack={() => {}} onDone={() => {}} />}</ModalProvider>);
+    await vi.waitFor(() => expect(screen.findHostByTestId('welcome-auth-blocked-retry')).not.toBeNull());
+    expect(screen.findHostByTestId('home-unreachable-certificate')).not.toBeNull();
+    await screen.pressByTestIdAsync('home-unreachable-certificate');
+    await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+});
+
 it.each([true, false])('checks signed-in Action admission before probing (disabled: %s)', async (disabled) => {
     await account.restore({
         machines: [],

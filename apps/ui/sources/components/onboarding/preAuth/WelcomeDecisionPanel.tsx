@@ -10,11 +10,13 @@ import type { AccountServiceEntryOptions } from '@/components/account/auth/useAc
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 import { useHomeAuthenticationCertificate } from '@/components/account/auth/useHomeAuthenticationCertificate';
+import { useHomeEntryCertificateProblem } from '@/components/navigation/connectionStatus/useHomeCertificateProblem';
 import { readAccountServiceDisplayName } from '@/components/account/auth/accountServiceDisplayName';
 import { createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { onboardingAuthHistoryState, useLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { formatAccountServiceHost } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { presentUseServiceAsHomeSheet } from '@/components/homes/journeys/serviceHome/UseServiceAsHomeSheet';
@@ -242,6 +244,11 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         blockedVerdict.current = null;
     }
     const retrying = options.serverAvailability === 'loading' && blockedVerdict.current !== null;
+    const homeCertificateProblem = useHomeEntryCertificateProblem(
+        options.homeTarget?.kind === 'saved_profile' ? getServerProfileById(options.homeTarget.profileRef) : null,
+        options.certificateFailure,
+        options.retryServerCheck,
+    );
     const composedView = composedModel ? projectWelcomeEntryViewModel(composedModel, {
         options: retrying && blockedVerdict.current ? blockedVerdict.current.options : options,
         retrying,
@@ -252,6 +259,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         terminalWaiting,
         returningGreeting,
         homeCertificate,
+        homeCertificateProblem,
         hasHome,
         serviceName,
         serviceRefusal: accountServiceEntry?.refusal,
@@ -320,6 +328,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         getActionId: (index) => model.actions[index]?.id,
         onAction,
         onNoticeAction,
+        certificateRepair: homeCertificateProblem?.action,
         onSelfHosting: props.onChangeRelay,
         onRetryRetention: options.retentionDisclosure?.kind === 'unreadable' ? options.retentionDisclosure.retry : undefined,
         policySupportUrl: policyLock?.supportUrl,

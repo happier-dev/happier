@@ -1,14 +1,29 @@
 import { useState } from 'react';
 
+import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
 import { describeHomeCertificateProblem } from '@/components/homes/add/homeClientCertificatePresentation';
 import { resolveHomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import { useHomeClientCertificate } from '@/hooks/home/useHomeClientCertificate';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeClientCertificateFailureCode, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { t } from '@/text';
+
+/** Offer repair only at the saved gateway that produced the current entry failure. */
+export function useHomeEntryCertificateProblem(
+    profile: ServerProfile | null,
+    certificateFailure: AuthEntryOptions['certificateFailure'],
+    onRepaired: () => void,
+) {
+    const target = certificateFailure?.repairTarget;
+    const observedAddress = target ? createServerUrlComparableKey(target.address) : '';
+    const scoped = profile && target?.profileId === profile.id && observedAddress
+        && createServerUrlComparableKey(resolveHomeConnectionAddress(profile)) === observedAddress;
+    return useHomeCertificateProblem(scoped ? profile : null, scoped ? certificateFailure?.failure.code : null, onRepaired);
+}
 
 /**
  * Why a saved Home's gateway turned this device away, when its certificate is the cause: the words the address step
