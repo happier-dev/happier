@@ -57,11 +57,12 @@ export type DesignLibrarySaveRequest = Readonly<{
 export type DesignLibrarySwapTarget = Readonly<{
   systemId: string;
   blockId: string;
+  systemBodyVersion?: number;
   title: string;
   category?: string;
 }>;
 
-export type DesignLibraryInsertItem = Readonly<{ systemId: string }> & (Readonly<{ blockId: string }> | Readonly<{ assetId: string; alt: string }>);
+export type DesignLibraryInsertItem = Readonly<{ systemId: string; systemBodyVersion?: number }> & (Readonly<{ blockId: string }> | Readonly<{ assetId: string; alt: string }>);
 
 /** The placement a Layers press resolved, and the parameter its sub-element binds. */
 export type DesignLibraryParameterFocus = Readonly<{ frameId: string; nodeId: string; key: string }>;
@@ -103,7 +104,7 @@ export type DesignLibraryControls = Readonly<{
   /** Swaps a placed block instance to another block from a Design system. */
   onSwap?(
     placement: DesignLibraryPlacement,
-    target: Readonly<{ systemId: string; blockId: string }>,
+    target: DesignLibrarySwapTarget,
   ): Promise<void>;
   /** Available replacement blocks for a placed instance's system (from the already-loaded library snapshot). */
   swapTargets?(systemId: string): Readonly<{
@@ -622,7 +623,7 @@ export function DesignLibraryBlockSection({
                     close();
                     runAction(
                       'swap',
-                      () => library.onSwap!(placement, { systemId: target.systemId, blockId: target.blockId }),
+                      () => library.onSwap!(placement, target),
                     );
                   }}
                 >

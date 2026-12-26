@@ -9,6 +9,7 @@ import { projectDesignPlacementParameters } from '../../artifacts/designParamete
 
 /** A System's blocks as `system/blocks/list` returns them. */
 export type DesignLibrarySnapshot = Readonly<{
+  bodyVersion?: number;
   blocks: readonly Readonly<{
     id: string;
     title: string;
@@ -26,6 +27,7 @@ export type DesignLibraryPlacement = Readonly<{
   revision: number;
   /** The library's current revision of the block; absent while the library or block cannot be read. */
   latest: number | undefined;
+  systemBodyVersion?: number;
   behind: boolean;
   title: string | undefined;
 }>;
@@ -74,10 +76,12 @@ export function projectDesignLibraryPlacements(
   const behind: DesignLibraryPlacement[] = [];
   for (const placed of placedRoots(work)) {
     const block = blockMapFor(placed.systemId)?.get(placed.blockId);
+    const systemBodyVersion = libraries.get(placed.systemId)?.bodyVersion;
     const isBehind = block !== undefined && block.revision > placed.revision;
     const placement: DesignLibraryPlacement = {
       ...placed,
       latest: block?.revision,
+      ...(systemBodyVersion === undefined ? {} : { systemBodyVersion }),
       behind: isBehind,
       title: block?.title,
     };

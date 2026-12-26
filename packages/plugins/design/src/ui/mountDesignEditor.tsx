@@ -1601,6 +1601,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       targets: library.blocks.map(block => ({
         systemId,
         blockId: block.id,
+        systemBodyVersion: library.bodyVersion,
         title: block.title,
         ...(block.category ? { category: block.category } : {}),
       })),
@@ -1611,9 +1612,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function refreshLibraryPlacement(
     placement: DesignLibraryPlacement,
     mode: 'reset' | 'detach' | 'swap',
-    swapTarget?: Readonly<{ systemId: string; blockId: string }>,
+    swapTarget?: Readonly<{ systemId: string; blockId: string; systemBodyVersion?: number }>,
   ) {
     return enqueue(async (_snapshot, refuse) => {
+      const systemBodyVersion = swapTarget ? swapTarget.systemBodyVersion : placement.systemBodyVersion;
       const payload: Record<string, JsonValue> = {
         ...mutationBasis(),
         frameId: placement.frameId,
@@ -1627,6 +1629,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 artifactId: swapTarget?.systemId ?? placement.systemId,
               },
             }),
+        ...(mode !== 'detach' && systemBodyVersion !== undefined ? { systemBodyVersion } : {}),
         ...(mode === 'swap' && swapTarget ? { blockId: swapTarget.blockId } : {}),
       };
       const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.refresh, payload, options);
@@ -1782,8 +1785,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return enqueue(async (_snapshot, refuse) => {
       const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.refresh, {
         ...mutationBasis(),
-        placements: placements.map(({ frameId, nodeId, systemId }) => ({
+        placements: placements.map(({ frameId, nodeId, systemId, systemBodyVersion }) => ({
           frameId, nodeId, systemRef: { serverId: input.serverId, artifactId: systemId },
+          ...(systemBodyVersion === undefined ? {} : { systemBodyVersion }),
         })),
       }, options);
       if (awaitingApproval(result, 'library update', refuse)) return;
@@ -1940,6 +1944,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ...mutationBasis(), frameId: target.frameId, parentId: target.parentId ?? null,
           ...(image ? { assetId: block.assetId, alt: block.alt } : { blockId: block.blockId }),
           systemRef: { serverId: input.serverId, artifactId: block.systemId },
+          ...(block.systemBodyVersion === undefined ? {} : { systemBodyVersion: block.systemBodyVersion }),
         }, options);
         if (awaitingApproval(result, 'library block', refuse)) return;
         if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error(say('plugins.design.ui.theLibraryBlockCouldNotBe', 'The library block could not be inserted.'));
@@ -2504,7 +2509,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onDetach: async (placement: DesignLibraryPlacement) => {
                 await refreshLibraryPlacement(placement, 'detach');
               },
-              onSwap: async (placement: DesignLibraryPlacement, target: Readonly<{ systemId: string; blockId: string }>) => {
+              onSwap: async (placement: DesignLibraryPlacement, target: Readonly<{ systemId: string; blockId: string; systemBodyVersion?: number }>) => {
                 await refreshLibraryPlacement(placement, 'swap', target);
               },
               swapTargets: swapTargetsForSystem,

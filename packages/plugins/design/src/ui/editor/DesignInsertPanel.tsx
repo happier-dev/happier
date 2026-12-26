@@ -575,7 +575,7 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus }: {
             : !shownImages?.length ? <Empty title={say('plugins.design.ui.noLibraryImagesMatch', 'No library images match')} body={say('plugins.design.ui.noImageIsCalledTry', 'No image is called “{trim}”. Try a shorter word.', { trim: query.trim() })} />
             : <Section title={say('plugins.design.ui.images2', 'Images')} count={shownImages.length} grid="two">{shownImages?.map(image =>
               <Tile key={image.assetId} label={image.title} pending={place.pending === image.assetId} disabled={place.pending !== null}
-                onPress={() => place.run(image.assetId, image.title, () => onInsert({ systemId: libraryId!, assetId: image.assetId, alt: image.title }))}>
+                onPress={() => place.run(image.assetId, image.title, () => onInsert({ systemId: libraryId!, systemBodyVersion: contents?.bodyVersion, assetId: image.assetId, alt: image.title }))}>
                 {image.preview ?? <DesignIcon name="image" size={18} />}
               </Tile>)}</Section>
           : !libraries || libraryId && !rows ? <Waiting grid="two" count={6} />
@@ -587,7 +587,7 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus }: {
                       const late = behind.filter(row => row.systemId === libraryId && row.blockId === block.id);
                       return <ComponentTile key={`${libraryId}:${contents?.bodyVersion}:${block.id}`} block={block} late={late} work={work} place={place}
                         readPreview={async () => (await contents?.readPreviews?.('100%'))?.get(block.id)}
-                        onPress={() => place.run(block.id, block.title, () => onInsert({ systemId: libraryId!, blockId: block.id }))} />;
+                        onPress={() => place.run(block.id, block.title, () => onInsert({ systemId: libraryId!, systemBodyVersion: contents?.bodyVersion, blockId: block.id }))} />;
                     })}
                   </Section>
                 ))}

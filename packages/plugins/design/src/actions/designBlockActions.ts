@@ -24,7 +24,8 @@ export { DESIGN_BLOCK_ACTION_IDS } from './designActionIds.js';
 const ref = designArtifactRef;
 const mutation = { ref, expectedRevision: designArtifactRevision };
 const blockMutation = { ...mutation, blockId: designId };
-const workMutation = { ...mutation, systemRef: ref, frameId: designId };
+const systemBodyVersion = designArtifactRevision.shape.bodyVersion.optional();
+const workMutation = { ...mutation, systemRef: ref, frameId: designId, systemBodyVersion };
 const placement = { parentId: z.optional(z.nullable(designId)), index: z.number().int().nonnegative().optional() };
 const metadata = {
     title: DesignBlockV1Schema.shape.title,
@@ -46,12 +47,14 @@ function invalid(message: string): never {
     throw new PluginError({ code: 'design_invalid_edit', message });
 }
 
-async function openSystem(context: PluginAccountActionContext, target: Ref, includeAssets = true) {
+async function openSystem(context: PluginAccountActionContext, target: Ref, includeAssets = true, bodyVersion?: number) {
     if (target.serverId !== context.accountScope?.serverId) {
         throw new PluginError({ code: 'design_content_unavailable', message: 'Select a Design System on this Home.' });
     }
     let bytes: Uint8Array | undefined;
-    const { artifact } = completed(await context.services.actions.execute('artifact.get', { artifactId: target.artifactId }, {
+    const { artifact } = completed(await context.services.actions.execute('artifact.get', {
+        artifactId: target.artifactId, ...(bodyVersion === undefined ? {} : { revision: { bodyVersion } }),
+    }, {
         signal: context.signal,
         artifactBinaryTransfer: { opened: (id, value) => { if (id === target.artifactId) bytes = value; } },
     }));
@@ -69,7 +72,7 @@ async function openSystemMutation(context: PluginAccountActionContext, input: z.
 
 async function openBlockInsertion(context: PluginAccountActionContext, input: z.infer<z.ZodObject<typeof workMutation>>) {
     const basis = readMutation(context, input);
-    const system = openSystem(context, input.systemRef);
+    const system = openSystem(context, input.systemRef, true, input.systemBodyVersion);
     // Both reads are authorized separately. Report the destination Work's refusal first if both fail.
     void system.catch(() => {});
     return { basis: await basis, system: await system };
@@ -203,7 +206,7 @@ function saveEditedWork(context: PluginAccountActionContext, basis: OpenArtifact
     return save(context, basis, prepared.work, undefined, prepared.media === basis.media ? undefined : prepared.media);
 }
 
-const refreshPlacement = { frameId: designId, nodeId: designId, systemRef: ref.optional() };
+const refreshPlacement = { frameId: designId, nodeId: designId, systemRef: ref.optional(), systemBodyVersion };
 type RefreshPlacement = z.infer<z.ZodObject<typeof refreshPlacement>>;
 
 async function refreshWorkBlocks(context: PluginAccountActionContext, basis: OpenArtifactWork,
@@ -216,7 +219,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
     const droppedSlots = new Set<string>();
     let localChangesKept = 0;
     let detail: Omit<ReturnType<typeof refreshDesignBlockInstance>, 'operations' | 'parameters' | 'localChangesKept'> | undefined;
-    for (const { frameId, nodeId, systemRef } of placements) {
+    for (const { frameId, nodeId, systemRef, systemBodyVersion } of placements) {
         const frame = workFrame(work, frameId);
         const provenance = readDesignBlockProvenance(frame.layerTree.nodes[nodeId]);
         if (!provenance) invalid('Select a placed Design block.');
@@ -228,8 +231,8 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             if (!systemRef || (mode === 'swap' ? !blockId : provenance.systemId !== systemRef.artifactId)) {
                 invalid('Select a library block for this placement.');
             }
-            const key = JSON.stringify([systemRef.serverId, systemRef.artifactId]);
-            source = systems.get(key) ?? await openSystem(context, systemRef);
+            const key = JSON.stringify([systemRef.serverId, systemRef.artifactId, systemBodyVersion]);
+            source = systems.get(key) ?? await openSystem(context, systemRef, true, systemBodyVersion);
             systems.set(key, source);
             const block = readBlock(source, mode === 'swap' && blockId ? blockId : provenance.blockId);
             if (mode !== 'reset' && systemRef.artifactId === provenance.systemId

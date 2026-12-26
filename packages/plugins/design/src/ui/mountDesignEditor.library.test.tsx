@@ -737,7 +737,7 @@ describe('Studio component library', () => {
         {
           ref: home('work'),
           expectedRevision: { headerVersion: 1, bodyVersion: 1 },
-          placements: [{ frameId, nodeId, systemRef: home('acme') }],
+          placements: [{ frameId, nodeId, systemRef: home('acme'), systemBodyVersion: 4 }],
         },
       ],
     ]);
@@ -1137,7 +1137,7 @@ describe('Studio component library', () => {
     expect(editCount).toBe(2);
   });
 
-  it('Insert renders artwork from the System revision admitted for its rows even after another writer saves', async () => {
+  it('Insert places the admitted System artwork even after another writer saves', async () => {
     const visible: (() => void)[] = [];
     vi.stubGlobal('IntersectionObserver', class {
       constructor(private callback: IntersectionObserverCallback) { visible.push(() => this.callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)); }
@@ -1151,13 +1151,13 @@ describe('Studio component library', () => {
     const base = createPricingWork();
     const work = placed(base, layerIdByName(base, frameId, 'Start a Team'), 2);
     let publish!: (event: 'invalidated' | 'unavailable') => void;
-    const { host } = await mount(work, async (id, value) => {
-      if (id === 'discussion.list') return emptyDiscussions;
-      if (id === 'artifact.list') return { items: [{ artifactId: 'acme', header: { title: 'Acme' } }], nextCursor: null };
-      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision: currentRevision, blocks };
-      if (id === 'artifact.get') {
+    let savedWork: string | undefined;
+    const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' };
+    const getArtifact = (value: unknown) => {
+        const { artifactId, revision: requested } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+        if (artifactId === 'work') return { artifact: { artifactId, revision, ownerAccountId: 'designer', access: 'owner',
+          publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1, header, body: JSON.stringify(work) } };
         systemReads.push(value);
-        const requested = ArtifactActionInputSchemasV1['artifact.get'].parse(value).revision;
         const openedRevision = requested?.bodyVersion === revision.bodyVersion ? revision : currentRevision;
         const label = openedRevision === revision ? 'saved artwork' : 'different artwork';
         return { artifact: { artifactId: 'acme', revision: openedRevision, ownerAccountId: 'designer', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
@@ -1165,7 +1165,24 @@ describe('Studio component library', () => {
           body: JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [],
             blocks: blocks.map(block => ({ ...block, layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: `${block.title} ${label}` } } } })) }),
         } };
-      }
+    };
+    const context = { signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') return getArtifact(value);
+        const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+        if (id !== 'artifact.update' || !('body' in update) || typeof update.body !== 'string') throw new Error(id);
+        expect(update.artifactId).toBe('work');
+        savedWork = update.body;
+        return { artifactId: 'work', revision: newerRevision };
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const { host } = await mount(work, async (id, value) => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [{ artifactId: 'acme', header: { title: 'Acme' } }], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision: currentRevision, blocks };
+      if (id === 'artifact.get') return getArtifact(value);
+      if (id === DESIGN_ACTION_IDS.read) return designActions[DESIGN_ACTION_IDS.read].run(value as never, context);
+      if (id === DESIGN_BLOCK_ACTION_IDS.insert) return designBlockActions[DESIGN_BLOCK_ACTION_IDS.insert].run(value as never, context);
       throw new Error(id);
     }, { async watchLibrary(_id, onEvent) {
       publish = onEvent;
@@ -1181,13 +1198,16 @@ describe('Studio component library', () => {
     await act(async () => visible[1]!());
     expect(artwork('Two')).toContain('Two saved artwork');
     expect(systemReads).toEqual([{ artifactId: 'acme', revision }]);
+    await act(async () => insertChoice(panel, 'One').click());
+    expect(savedWork).toContain('One saved artwork');
+    expect(savedWork).not.toContain('One different artwork');
     await act(async () => panel.querySelector<HTMLButtonElement>('button[aria-label="Close insert"]')!.click());
     await act(async () => publish('invalidated'));
     const nextObserver = visible.length;
     panel = await openInsertPanel(host, 'components');
     await act(async () => visible[nextObserver]!());
     expect(artwork('One')).toContain('One different artwork');
-    expect(systemReads).toEqual([{ artifactId: 'acme', revision }, { artifactId: 'acme', revision: newerRevision }]);
+    expect(systemReads).toEqual([{ artifactId: 'acme', revision }, { artifactId: 'acme', revision: { bodyVersion: 1 } }, { artifactId: 'acme', revision: newerRevision }]);
   });
 
   it('renders saved component artwork when the Swap picker opens', async () => {
