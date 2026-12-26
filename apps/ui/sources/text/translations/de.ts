@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { deCrews } from './features/crews.de';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
@@ -12034,7 +12035,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         viewSessionLogSubtitle: 'Das laufende Log-Ende dieser Session öffnen',
         pinSession: 'Session anheften',
         unpinSession: 'Session lösen',
-        pinLimitExceeded: ({ count }: { count: number }) => `Du kannst bis zu ${count.toLocaleString()} Sessions anheften. Löse eine andere und versuche es erneut.`,
+        pinLimitExceeded: ({ count }: { count: number }, formatNumber: FormatNumber) => `Du kannst bis zu ${formatNumber(count)} Sessions anheften. Löse eine andere und versuche es erneut.`,
         copyResumeCommand: 'Befehl zum Fortsetzen kopieren',
         resumeCommand: ({ sessionId }: { sessionId: string }) => `happier resume ${sessionId}`,
         viewMachine: 'Rechner ansehen',
@@ -20700,7 +20701,7 @@ settingsSession: {
         vsPreviousPeriod: 'ggü. Vorzeitraum',
         workRhythm: 'Arbeitsrhythmus',
         weeks: 'Wochen',
-        messagesCaption: ({ count }: { count: number }) => `${count.toLocaleString()} Nachrichten`,
+        messagesCaption: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} Nachrichten`,
         modelMix: {
             title: 'Modell-Mix im Zeitverlauf',
             other: 'Andere',

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-    getDeviceLocales: vi.fn(() => [{ languageCode: 'en', languageScriptCode: null }]),
+    getDeviceLocales: vi.fn(() => [{ languageCode: 'en', languageScriptCode: null, languageTag: 'en-US' }]),
 }));
 
 vi.mock('./deviceLocales', () => ({
@@ -9,6 +9,32 @@ vi.mock('./deviceLocales', () => ({
 }));
 
 describe('text/i18n device locale resolution', () => {
+    it.each([
+        { language: 'de', device: 'en-US', expected: '1.234 Nachrichten' },
+        { language: 'en', device: 'de-DE', expected: '1,234 messages' },
+    ] as const)('formats $language translation counts on a $device device', async ({ language, device, expected }) => {
+        vi.resetModules();
+        const locales = mocks.getDeviceLocales.mockReturnValue([
+            { languageCode: device.slice(0, 2), languageScriptCode: null, languageTag: device },
+        ]);
+        // Node's implicit Intl default does not come from the simulated device.
+        const originalToLocaleString = Number.prototype.toLocaleString;
+        const numberFormat = vi.spyOn(Number.prototype, 'toLocaleString').mockImplementation(function (
+            this: number, locales, options,
+        ) {
+            return originalToLocaleString.call(this, locales ?? device, options);
+        });
+        try {
+            const text = await import('./i18n');
+            await text.preloadTranslationsForSettings(language);
+            text.setPreferredLanguageFromSettings(language);
+            expect(text.t('usage.messagesCaption', { count: 1234 })).toBe(expected);
+        } finally {
+            numberFormat.mockRestore();
+            locales.mockImplementation(() => [{ languageCode: 'en', languageScriptCode: null, languageTag: 'en-US' }]);
+        }
+    });
+
     it('caches the resolved device language instead of reading device locales for every translation', async () => {
         // The shared test setup has loaded the text with the real device locales.
         vi.resetModules();
@@ -23,7 +49,7 @@ describe('text/i18n device locale resolution', () => {
 
     it('paints a cold non-default device locale only after the existing boot readiness owner', async () => {
         vi.resetModules();
-        mocks.getDeviceLocales.mockReturnValue([{ languageCode: 'es', languageScriptCode: null }]);
+        mocks.getDeviceLocales.mockReturnValue([{ languageCode: 'es', languageScriptCode: null, languageTag: 'es' }]);
         try {
             const text = await import('./i18n');
             const { runAppBootSequence } = await import('@/boot/runAppBootSequence');
@@ -42,7 +68,7 @@ describe('text/i18n device locale resolution', () => {
             expect(firstPaint?.copy).not.toBe('Inbox');
             expect(text.t('agentInput.connectedServiceLabel.gemini')).toBe('Google Gemini');
         } finally {
-            mocks.getDeviceLocales.mockReturnValue([{ languageCode: 'en', languageScriptCode: null }]);
+            mocks.getDeviceLocales.mockReturnValue([{ languageCode: 'en', languageScriptCode: null, languageTag: 'en-US' }]);
         }
     });
 });

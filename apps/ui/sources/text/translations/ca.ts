@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { caCrews } from './features/crews.ca';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
@@ -11369,7 +11370,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         viewSessionLogSubtitle: 'Obre el final del registre en viu per a aquesta sessió',
         pinSession: 'Fixar sessió',
         unpinSession: 'Desfixar sessió',
-        pinLimitExceeded: ({ count }: { count: number }) => `Pots fixar fins a ${count.toLocaleString()} sessions. Desfixa'n una altra i torna-ho a provar.`,
+        pinLimitExceeded: ({ count }: { count: number }, formatNumber: FormatNumber) => `Pots fixar fins a ${formatNumber(count)} sessions. Desfixa'n una altra i torna-ho a provar.`,
         copyResumeCommand: 'Copia l’ordre de reprendre',
         resumeCommand: ({ sessionId }: { sessionId: string }) => `happier resume ${sessionId}`,
         viewMachine: 'Veure la màquina',
@@ -19456,7 +19457,7 @@ La meva pregunta: `,
         vsPreviousPeriod: 'respecte al període anterior',
         workRhythm: 'Ritme de treball',
         weeks: "Setmanes",
-        messagesCaption: ({ count }: { count: number }) => `${count.toLocaleString()} missatges`,
+        messagesCaption: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} missatges`,
         modelMix: {
             title: "Barreja de models al llarg del temps",
             other: "Altres",

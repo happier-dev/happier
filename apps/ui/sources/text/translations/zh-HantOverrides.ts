@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { zhHantCrews } from './features/crews.zh-Hant';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
@@ -10000,7 +10001,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         viewSessionLogSubtitle: '開啟此工作階段的即時日誌尾端',
         pinSession: '釘選工作階段',
         unpinSession: '取消釘選',
-        pinLimitExceeded: ({ count }: { count: number }) => `最多可釘選 ${count.toLocaleString()} 個工作階段。請取消釘選另一個工作階段後再試一次。`,
+        pinLimitExceeded: ({ count }: { count: number }, formatNumber: FormatNumber) => `最多可釘選 ${formatNumber(count)} 個工作階段。請取消釘選另一個工作階段後再試一次。`,
         viewMachine: '查看機器',
         viewMachineSubtitle: '查看機器詳情和工作階段',
         killSessionSubtitle: '立即終止工作階段',
@@ -16321,7 +16322,7 @@ settingsSession: {
         vsPreviousPeriod: '較上一週期',
         workRhythm: '工作節奏',
         weeks: "週",
-        messagesCaption: ({ count }: { count: number }) => `${count.toLocaleString()} 則訊息`,
+        messagesCaption: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} 則訊息`,
         modelMix: {
             title: "模型組合隨時間變化",
             other: "其他",

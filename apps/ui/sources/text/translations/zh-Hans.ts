@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { zhHansCrews } from './features/crews.zh-Hans';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
@@ -11690,7 +11691,7 @@ export const zhHans: TranslationStructure = {
     viewSessionLogSubtitle: "打开此会话的实时日志尾部",
     pinSession: "置顶会话",
         unpinSession: "取消置顶",
-        pinLimitExceeded: ({ count }: { count: number }) => `最多可置顶 ${count.toLocaleString()} 个会话。请取消置顶另一个会话后重试。`,
+        pinLimitExceeded: ({ count }: { count: number }, formatNumber: FormatNumber) => `最多可置顶 ${formatNumber(count)} 个会话。请取消置顶另一个会话后重试。`,
     copyResumeCommand: "复制恢复命令",
     resumeCommand: ({ sessionId }: { sessionId: string }) => `happier resume ${sessionId}`,
     viewMachine: "查看机器",
@@ -20186,7 +20187,7 @@ settingsSession: {
     vsPreviousPeriod: '较上一周期',
     workRhythm: '工作节奏',
     weeks: "周",
-    messagesCaption: ({ count }: { count: number }) => `${count.toLocaleString()} 条消息`,
+    messagesCaption: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} 条消息`,
     modelMix: {
         title: "模型组合随时间变化",
         other: "其他",

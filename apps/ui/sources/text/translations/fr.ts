@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { frCrews } from './features/crews.fr';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
@@ -11862,7 +11863,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     viewSessionLogSubtitle: "Ouvrir le suivi du log en direct pour cette session",
     pinSession: "Épingler la session",
         unpinSession: "Désépingler la session",
-        pinLimitExceeded: ({ count }: { count: number }) => `Tu peux épingler jusqu’à ${count.toLocaleString()} sessions. Désépingles-en une autre, puis réessaie.`,
+        pinLimitExceeded: ({ count }: { count: number }, formatNumber: FormatNumber) => `Tu peux épingler jusqu’à ${formatNumber(count)} sessions. Désépingles-en une autre, puis réessaie.`,
     copyResumeCommand: "Copier la commande de reprise",
     resumeCommand: ({ sessionId }: { sessionId: string }) => `happier resume ${sessionId}`,
     viewMachine: "Voir la machine",
@@ -20414,7 +20415,7 @@ settingsSession: {
     vsPreviousPeriod: 'vs période précédente',
     workRhythm: 'Rythme de travail',
     weeks: "Semaines",
-    messagesCaption: ({ count }: { count: number }) => count < 2 ? `${count.toLocaleString()} message` : `${count.toLocaleString()} messages`,
+    messagesCaption: ({ count }: { count: number }, formatNumber: FormatNumber) => count < 2 ? `${formatNumber(count)} message` : `${formatNumber(count)} messages`,
     modelMix: {
         title: "Répartition des modèles dans le temps",
         other: "Autre",

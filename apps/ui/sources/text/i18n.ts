@@ -4,11 +4,12 @@ import type { TranslationsEn } from './translations/en';
 import { commitPreferredLanguage, getPreferredLanguage, normalizePreferredLanguage, resolveLanguageFromDeviceLocales } from './preferredLanguage';
 import { getLocaleBundleRevision, hasLocaleBundle, preloadLocaleBundle, readLocaleBundle, type LocaleBundle } from './localeBundlesSync';
 import type { BundledPluginTranslationKey } from './bundledPluginTranslationKeys.generated';
+import { formatWithCachedNumberFormatter, type FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 
 export { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLanguageEnglishName, getLanguageNativeName, type SupportedLanguage };
 export { getPreferredLanguage, resolveSupportedLanguageFromTag, subscribePreferredLanguage } from './preferredLanguage';
 
-type TranslationFunction = (...args: any[]) => string;
+type TranslationFunction = (params: never, formatNumber: FormatNumber) => string;
 type TranslationLeaf = string | TranslationFunction;
 type TranslationNode = Record<string, unknown>;
 
@@ -341,14 +342,15 @@ export function t(key: string, params?: unknown): string {
             if (typeof cached === 'string') return cached;
             if (cached === MISSING_TRANSLATION) return key;
             if (typeof cached === 'function') {
-                return placeSentenceNouns((cached as TranslationFunction)(params as never), params);
+                // Locale assets are standalone modules and share the App's formatter through this call.
+                return placeSentenceNouns((cached as TranslationFunction)(params as never, formatWithCachedNumberFormatter), params);
             }
             return key;
         }
     }
     const value = resolveRawTranslationValue(key);
     if (typeof value === 'function') {
-        return placeSentenceNouns((value as TranslationFunction)(params as never), params);
+        return placeSentenceNouns((value as TranslationFunction)(params as never, formatWithCachedNumberFormatter), params);
     }
     return typeof value === 'string' ? value : key;
 }

@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 
 
 export function translated(value: typeof en): typeof en {
@@ -115,7 +116,7 @@ export const en = {
     browseContentErrorTitle: ({ machine }: { machine: string }) => `Couldn’t search conversations on ${machine}`,
     browseContentInHappier: 'In Happier',
     browseContentNotInHappier: 'Not in Happier',
-    browseContentMessageCount: ({ count }: { count: number }) => (count === 1 ? '1 message' : `${count.toLocaleString()} messages`),
+    browseContentMessageCount: ({ count }: { count: number }, formatNumber: FormatNumber) => (count === 1 ? '1 message' : `${formatNumber(count)} messages`),
     browseThisMachine: 'this machine',
     browseIndexingStop: 'Stop',
     browseThreadsFilter: 'Sub-agent threads',

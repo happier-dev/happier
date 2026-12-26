@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 
 
 export type PaneCopy = typeof en;
@@ -7,9 +8,9 @@ export type PaneCopy = typeof en;
 export const en = {
     hereOne: ({ name }: { name: string }) => `${name} is here`,
     hereTwo: ({ first, second }: { first: string; second: string }) => `${first} and ${second} are here`,
-    hereMany: ({ first, count }: { first: string; count: number }) => `${first} and ${count.toLocaleString()} others are here`,
+    hereMany: ({ first, count }: { first: string; count: number }, formatNumber: FormatNumber) => `${first} and ${formatNumber(count)} others are here`,
     typingOne: ({ name }: { name: string }) => `${name} is typing…`,
-    typingMany: ({ count }: { count: number }) => `${count.toLocaleString()} people are typing…`,
+    typingMany: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} people are typing…`,
     justYouHere: 'Just you here',
     othersHere: "Somebody else is here",
     you: 'You',
@@ -27,7 +28,7 @@ export const en = {
     revokedBody: 'Someone who manages this session changed who can see it. Messages you wrote stay with the session.',
     namesTwo: ({ first, second }: { first: string; second: string }) => `${first} and ${second}`,
     namesThree: ({ first, second, third }: { first: string; second: string; third: string }) => `${first}, ${second} and ${third}`,
-    namesMore: ({ first, second, count }: { first: string; second: string; count: number }) => `${first}, ${second} and ${count.toLocaleString()} more`,
+    namesMore: ({ first, second, count }: { first: string; second: string; count: number }, formatNumber: FormatNumber) => `${first}, ${second} and ${formatNumber(count)} more`,
     haveAccess: 'Have access',
     hasAccess: 'Has access',
     onlyYou: 'Only you',

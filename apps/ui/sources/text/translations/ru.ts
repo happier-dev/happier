@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { ruCrews } from './features/crews.ru';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
@@ -10087,7 +10088,7 @@ export const ru: TranslationStructure = {
     viewSessionLogSubtitle: "Открыть хвост лога в реальном времени для этой сессии",
     pinSession: "Закрепить сессию",
         unpinSession: "Открепить сессию",
-        pinLimitExceeded: ({ count }: { count: number }) => `Можно закрепить до ${count.toLocaleString()} сеансов. Открепите другой сеанс и повторите попытку.`,
+        pinLimitExceeded: ({ count }: { count: number }, formatNumber: FormatNumber) => `Можно закрепить до ${formatNumber(count)} сеансов. Открепите другой сеанс и повторите попытку.`,
     copyResumeCommand: "Скопировать команду возобновления",
     resumeCommand: ({ sessionId }: { sessionId: string }) =>
       `happier resume ${sessionId}`,
@@ -20479,7 +20480,7 @@ settingsSession: {
     vsPreviousPeriod: 'к предыдущему периоду',
     workRhythm: 'Ритм работы',
     weeks: "Недели",
-    messagesCaption: ({ count }: { count: number }) => `${count.toLocaleString()} сообщений`,
+    messagesCaption: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} сообщений`,
     modelMix: {
         title: "Состав моделей во времени",
         other: "Другое",

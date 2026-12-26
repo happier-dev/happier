@@ -1,3 +1,5 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+
 type ApplyParams = Readonly<{ item: string; machine: string }>;
 type ApplyWords = readonly [string, string, string, string, string, string, string, string, string, string, string, string];
 function copy(words: ApplyWords, appliedNow: string, always: string, alwaysFor: string, wants: string, sheet: readonly [string, string, string, string, string, string, string]) {
@@ -135,8 +137,8 @@ function toolAsk(w: readonly [string, string, string, string, string, string, st
         alwaysMenu: w[12],
         // The heading over the folded lasting choices, in their menu and on a phone's sheet.
         alwaysHeading: w[13],
-        shortenedInput: (p: Readonly<{ size: number }>) => fill(w[14], { size: p.size.toLocaleString() }),
-        omittedInput: (p: Readonly<{ size: number }>) => fill(w[15], { size: p.size.toLocaleString() }),
+        shortenedInput: (p: Readonly<{ size: number }>, formatNumber: FormatNumber) => fill(w[14], { size: formatNumber(p.size) }),
+        omittedInput: (p: Readonly<{ size: number }>, formatNumber: FormatNumber) => fill(w[15], { size: formatNumber(p.size) }),
         openFullInput: w[16] };
 }
 const toolAskWords = {

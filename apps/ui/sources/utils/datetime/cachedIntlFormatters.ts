@@ -3,6 +3,8 @@ import { getDeviceLocales } from '@/text/deviceLocales';
 import { getPreferredLanguage, resolveSupportedLanguageFromTag } from '@/text/preferredLanguage';
 import { LruMap } from '@/utils/cache/lruMap';
 
+export type FormatNumber = (value: number) => string;
+
 let deviceFormattingLocale: { tag: string; language: SupportedLanguage } | null | undefined;
 
 /** The app language uses the device's regional conventions when the language and Chinese script match. */

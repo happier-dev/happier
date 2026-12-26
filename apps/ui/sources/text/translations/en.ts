@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { enCrews } from './feature_crewsTranslations';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
@@ -12899,8 +12900,8 @@ const enSessionInfo = {
   viewSessionLogSubtitle: 'Open live log tail for this session',
   pinSession: 'Pin session',
   unpinSession: 'Unpin session',
-  pinLimitExceeded: ({ count }: { count: number }) =>
-    `You can pin up to ${count.toLocaleString()} sessions. Unpin another session and try again.`,
+  pinLimitExceeded: ({ count }: { count: number }, formatNumber: FormatNumber) =>
+    `You can pin up to ${formatNumber(count)} sessions. Unpin another session and try again.`,
   copyResumeCommand: 'Copy resume command',
   resumeCommand: ({ sessionId }: { sessionId: string }) =>
     `happier resume ${sessionId}`,
@@ -22940,8 +22941,8 @@ const enUsage = {
   vsPreviousPeriod: 'vs previous period',
   workRhythm: 'Work rhythm',
   weeks: 'Weeks',
-  messagesCaption: ({ count }: { count: number }) =>
-    `${count.toLocaleString()} messages`,
+  messagesCaption: ({ count }: { count: number }, formatNumber: FormatNumber) =>
+    `${formatNumber(count)} messages`,
   modelMix: {
     title: 'Model mix over time',
     other: 'Other',

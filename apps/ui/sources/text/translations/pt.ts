@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { ptCrews } from './features/crews.pt';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
@@ -12129,7 +12130,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     viewSessionLogSubtitle: "Abrir a cauda do log ao vivo para esta sessão",
     pinSession: "Fixar sessão",
         unpinSession: "Desafixar sessão",
-        pinLimitExceeded: ({ count }: { count: number }) => `Pode fixar até ${count.toLocaleString()} sessões. Desafixe outra sessão e tente novamente.`,
+        pinLimitExceeded: ({ count }: { count: number }, formatNumber: FormatNumber) => `Pode fixar até ${formatNumber(count)} sessões. Desafixe outra sessão e tente novamente.`,
     copyResumeCommand: "Copiar comando de retomada",
     resumeCommand: ({ sessionId }: { sessionId: string }) =>
       `happier resume ${sessionId}`,
@@ -20635,7 +20636,7 @@ settingsSession: {
     vsPreviousPeriod: 'vs. período anterior',
     workRhythm: 'Ritmo de trabalho',
     weeks: "Semanas",
-    messagesCaption: ({ count }: { count: number }) => `${count.toLocaleString()} mensagens`,
+    messagesCaption: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} mensagens`,
     modelMix: {
         title: "Mistura de modelos ao longo do tempo",
         other: "Outros",

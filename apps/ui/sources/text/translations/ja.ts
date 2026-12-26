@@ -1,3 +1,4 @@
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { jaCrews } from './features/crews.ja';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
@@ -12330,7 +12331,7 @@ localTailscale: {
     viewSessionLogSubtitle: "このセッションのライブログ末尾を開く",
     pinSession: "セッションをピン留め",
         unpinSession: "ピン留め解除",
-        pinLimitExceeded: ({ count }: { count: number }) => `${count.toLocaleString()} 件までセッションをピン留めできます。別のセッションのピン留めを解除して、もう一度お試しください。`,
+        pinLimitExceeded: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} 件までセッションをピン留めできます。別のセッションのピン留めを解除して、もう一度お試しください。`,
     copyResumeCommand: "再開コマンドをコピー",
     resumeCommand: ({ sessionId }: { sessionId: string }) => `happier resume ${sessionId}`,
     viewMachine: "マシンを表示",
@@ -20820,7 +20821,7 @@ settingsSession: {
     vsPreviousPeriod: '前期間比',
     workRhythm: '作業リズム',
     weeks: "週",
-    messagesCaption: ({ count }: { count: number }) => `${count.toLocaleString()} メッセージ`,
+    messagesCaption: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} メッセージ`,
     modelMix: {
         title: "モデル構成の推移",
         other: "その他",
