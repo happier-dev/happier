@@ -208,7 +208,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         let playing = false;
         let zoom: number | undefined;
         let dimensions = { width: 0, height: 0 };
-        const loadsLinkedPhotos = input.page !== undefined && readDesignPreviewPhotoDeliveryV1(header) === 'linked_unsplash' && frameIds.some(id =>
+        const loadsLinkedPhotos = input.page !== undefined && !input.networkOff && readDesignPreviewPhotoDeliveryV1(header) === 'linked_unsplash' && frameIds.some(id =>
             Object.values(work.frames[id]!.layerTree.nodes).some(layer => layer.kind === 'element' && readDesignUnsplashPhoto(layer) !== undefined));
         if (loadsLinkedPhotos) {
             const notice = document.createElement('span');

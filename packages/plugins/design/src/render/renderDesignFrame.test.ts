@@ -105,7 +105,7 @@ function edited(
   return next;
 }
 
-it('only lets a standalone frozen preview contact Unsplash when its publisher selected linked photos', () => {
+it('only loads linked photos on a standalone frozen preview with network access', () => {
   const img = createDesignPackageAssetV1('image/gif', Uint8Array.of(71, 73, 70, 56, 57, 97));
   const imageUrl = 'https://images.unsplash.com/frozen-preview';
   const tree = DesignLayerTreeV1Schema.parse({
@@ -130,7 +130,8 @@ it('only lets a standalone frozen preview contact Unsplash when its publisher se
     for (const [mode, standalone, networkOff, linked] of [
       [undefined, true, false, false],
       ['embedded', true, false, false],
-      ['linked_unsplash', true, true, true],
+      ['linked_unsplash', true, false, true],
+      ['linked_unsplash', true, true, false],
       ['linked_unsplash', false, false, false],
     ] as const) {
       const root = document.createElement('div');
