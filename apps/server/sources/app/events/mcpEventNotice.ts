@@ -15,12 +15,13 @@ const McpEventNoticeSchema = z.discriminatedUnion('name', [
         outcome: z.enum(['completed', 'failed', 'stopped']), occurredAt: z.number() }).strict(),
     z.object({ name: z.literal('run.finished'), accountId: id, runId: id,
         outcome: z.enum(RUN_FINISHED_OUTCOMES), occurredAt: z.number() }).strict(),
+    z.object({ name: z.literal('connections.removed'), tokenIds: z.array(id) }).strict(),
     /** One node now holds this webhook subscription, or nobody does (null): the others let go of it. */
     z.object({ name: z.literal('subscription.held'), subscriptionId: id, holderId: id.nullable() }).strict(),
 ]);
 
 export type McpEventNotice = z.infer<typeof McpEventNoticeSchema>;
-export type McpEventOccurrence = Exclude<McpEventNotice, { name: 'subscription.held' }>;
+export type McpEventOccurrence = Exclude<McpEventNotice, { name: 'subscription.held' | 'connections.removed' }>;
 
 /** Reuse the authenticated server-side adapter path; this event is never accepted from a client socket. */
 export function registerMcpEventNoticeHandler(io: Pick<Server, 'on' | 'off'>, receive: (notice: McpEventNotice) => void): () => void {

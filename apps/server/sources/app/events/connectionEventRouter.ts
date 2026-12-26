@@ -360,6 +360,7 @@ class EventRouter {
 
     disconnectApiTokenSockets(tokenIds: readonly string[]): void {
         if (tokenIds.length === 0) return;
+        this.announceMcpEventNotice({ name: 'connections.removed', tokenIds: [...tokenIds] });
         if (this.io) {
             this.io.to(tokenIds.map(getApiTokenRevocationSocketRoom)).disconnectSockets(true);
             return;

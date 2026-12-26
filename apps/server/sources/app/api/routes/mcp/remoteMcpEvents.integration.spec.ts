@@ -1,4 +1,5 @@
 import { ExternalActionServerPrincipalV1Schema } from "@happier-dev/protocol/actions/externalActionApi";
+import { ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
@@ -19,6 +20,7 @@ import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
+import { registerAccountApiTokenManagementRoutes } from "../auth/registerAccountApiTokenManagementRoutes";
 import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from "./remoteMcpTestWire";
 
@@ -63,6 +65,8 @@ function createApp() {
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
     enableAuthentication(app as never);
+    Object.assign(app, { disconnectApiTokenSockets: (ids: readonly string[]) => eventRouter.disconnectApiTokenSockets(ids) });
+    registerAccountApiTokenManagementRoutes(app as never);
     registerRemoteMcpRoutes(app as never, { dispatch, events: { fetch: receiver } });
     return app;
 }
@@ -221,7 +225,8 @@ describe("events a connected assistant subscribes to", () => {
         expect(deliveries.slice(1).map(({ json }) => json)).toEqual([{ type: "terminated", error: { code: -32024, message: expect.any(String) } }]);
     });
 
-    it("pushes events on an open stream", async () => {
+    it("pushes events while open and ends an idle stream when its connection is removed", async () => {
+        const other = await connect();
         const session = await createSession(owner.accountId);
         const address = await app.listen({ port: 0, host: "127.0.0.1" });
         const { headers, payload } = remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${owner.token}` },
@@ -230,6 +235,7 @@ describe("events a connected assistant subscribes to", () => {
         const response = await fetch(`${address}/mcp`, { method: "POST", signal: closing.signal,
             headers: { ...headers as Record<string, string>, "content-type": "application/json" }, body: JSON.stringify(payload) });
         const messages: Record<string, any>[] = [];
+        let ended = false;
         const reading = (async () => {
             let pending = "";
             for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
@@ -238,17 +244,38 @@ describe("events a connected assistant subscribes to", () => {
                 pending = lines.pop()!;
                 messages.push(...lines.filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6))));
             }
+            ended = true;
         })().catch(() => undefined);
-        await vi.waitFor(() => expect(messages).toHaveLength(1));
-        await session.turn("begin", "t1");
-        await session.turn("complete", "t1");
-        await vi.waitFor(() => expect(messages).toHaveLength(2));
-        closing.abort();
-        await reading;
-        const _meta = { [MCP_SUBSCRIPTION_ID_META_KEY]: 7 };
-        expect(messages).toMatchObject([
-            { method: "notifications/events/active", params: { cursor: null, truncated: false, _meta } },
-            { method: "notifications/events/event", params: { name: "session.finished", _meta, data: { sessionId: session.id, answer: { text: "All tests pass." } } } },
-        ]);
+        try {
+            await vi.waitFor(() => expect(messages).toHaveLength(1));
+            const revoke = async (target: typeof owner) => {
+                const signIn = await auth.createToken(target.accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+                const response = await app.inject({
+                    method: "POST", url: ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
+                    headers: { authorization: `Bearer ${signIn}` },
+                    payload: { tokenId: target.tokenId },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ revoked: true });
+            };
+            await revoke(other);
+            await session.turn("begin", "t1");
+            await session.turn("complete", "t1");
+            await vi.waitFor(() => expect(messages).toHaveLength(2));
+            const _meta = { [MCP_SUBSCRIPTION_ID_META_KEY]: 7 };
+            expect(messages).toMatchObject([
+                { method: "notifications/events/active", params: { cursor: null, truncated: false, _meta } },
+                { method: "notifications/events/event", params: { name: "session.finished", _meta, data: { sessionId: session.id, answer: { text: "All tests pass." } } } },
+            ]);
+            await revoke(owner);
+            await vi.waitFor(() => expect(ended).toBe(true));
+            expect(messages.slice(2)).toMatchObject([
+                { method: "notifications/events/terminated", params: { error: { code: -32024 }, _meta } },
+                { id: 7, result: { resultType: "complete", _meta } },
+            ]);
+        } finally {
+            closing.abort();
+            await reading;
+        }
     });
 });

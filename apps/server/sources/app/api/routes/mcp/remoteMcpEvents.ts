@@ -133,6 +133,7 @@ type Subscription = {
     readonly sent: Set<string>;
     readonly ended: AbortController;
     webhook?: { url: string; secret: string; expiresAt: number };
+    readonly parentTokenId?: string | null;
     send: (event: McpEventEnvelopeV1) => Promise<void>;
     terminate: () => Promise<void>;
 };
@@ -198,6 +199,16 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         subscription.ended.abort();
     };
 
+    async function terminate(subscription: Subscription): Promise<void> {
+        if (subscriptions.get(subscription.id) !== subscription) return;
+        subscriptions.delete(subscription.id);
+        try {
+            await subscription.terminate();
+        } finally {
+            release(subscription);
+        }
+    }
+
     async function read(
         principal: VerifiedApiTokenPrincipal, actionId: ActionId, input: ExternalActionRequestEnvelopeV1["input"], target: ExternalActionTargetV1,
     ): Promise<Readonly<Record<string, unknown>> | undefined> {
@@ -249,8 +260,7 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
             accountId: subscription.accountId, principalId: subscription.accountId, credentialId: subscription.credentialId,
         });
         if (!principal) {
-            await subscription.terminate();
-            release(subscription);
+            await terminate(subscription);
             return;
         }
         if (!await canReceive(principal, occurrence)) return;
@@ -268,10 +278,23 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
             data: { ...facts, url: url.href, ...content }, cursor: null,
         };
         const tooLarge = Buffer.byteLength(JSON.stringify(event)) > WEBHOOK_MAX_BODY_BYTES;
-        if (!subscription.ended.signal.aborted) await subscription.send(tooLarge ? { ...event, data: { ...facts, url: url.href } } : event);
+        if (subscriptions.get(subscription.id) === subscription) {
+            await subscription.send(tooLarge ? { ...event, data: { ...facts, url: url.href } } : event);
+        }
     }
 
     const receive = (notice: McpEventNotice) => {
+        if (notice.name === "connections.removed") {
+            for (const subscription of subscriptions.values()) {
+                if (subscription.webhook || subscription.ended.signal.aborted) continue;
+                if (!notice.tokenIds.includes(subscription.credentialId)
+                    && (!subscription.parentTokenId || !notice.tokenIds.includes(subscription.parentTokenId))) continue;
+                void terminate(subscription).catch((error: unknown) => {
+                    warn({ module: "mcp-events", error }, "Ending a disconnected event stream failed");
+                });
+            }
+            return;
+        }
         if (notice.name === "subscription.held") {
             const held = notice.holderId === holderId ? undefined : subscriptions.get(notice.subscriptionId);
             if (held) release(held);
@@ -377,20 +400,23 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
             const subscription: Subscription = {
                 id: randomUUID(), name, subject, appUrl, accountId: principal.accountId, credentialId: principal.credentialId,
                 sent: new Set(), ended: new AbortController(),
+                parentTokenId: principal.parentTokenId,
                 send: event => notify("event", event),
                 terminate: () => notify("terminated", { error: { code: EVENT_FORBIDDEN, message: "This connection was removed" } }),
             };
-            await notify("active", { cursor: null, truncated: false, heartbeatMs: HEARTBEAT_MS });
+            const active = notify("active", { cursor: null, truncated: false, heartbeatMs: HEARTBEAT_MS });
             subscriptions.set(subscription.id, subscription);
             const end = () => release(subscription);
             const heartbeat = setInterval(() => { notify("heartbeat", { cursor: null }).catch(end); }, HEARTBEAT_MS);
             mcpReq.signal.addEventListener("abort", end, { once: true });
             try {
+                await active;
                 if (mcpReq.signal.aborted) end();
                 if (!subscription.ended.signal.aborted) await new Promise<void>(resolve => {
                     subscription.ended.signal.addEventListener("abort", () => resolve(), { once: true });
                 });
             } finally {
+                end();
                 clearInterval(heartbeat);
                 mcpReq.signal.removeEventListener("abort", end);
             }
