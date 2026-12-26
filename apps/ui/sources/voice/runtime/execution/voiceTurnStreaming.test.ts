@@ -6,6 +6,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import {
     createRetainedVoiceAgentRpcBoundary, createStandaloneVoicePolicyHarness, prepareStandaloneVoicePolicyHarness,
 } from '@/dev/testkit/harness/standaloneVoicePolicyHarness';
+import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
 import {
     ExecutionRunTurnStreamStartRequestSchema, ExecutionRunTurnStreamStartV2RequestSchema, ExecutionRunTurnStreamReadRequestSchema,
     ExecutionRunTurnStreamStartResponseSchema, ExecutionRunTurnStreamReadResponseSchema,
@@ -82,7 +83,14 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
         ...createSessionFixture().metadata!, flavor: options.targetWithoutTerminal ? 'codex' : 'claude', summary: { text: 'STREAMING_TARGET_SENTINEL', updatedAt: 1 },
         path: '/private/STREAMING_PATH_SENTINEL', agentRuntimeCapabilitiesV1: { localControl: options.targetWithoutTerminal ? null : { supported: true } },
     } });
+    const pending = options.daemon ? createSessionPendingHttpBoundary('voice-parent') : null;
     const fixture = await createStandaloneVoicePolicyHarness({
+        ...(pending ? { capabilities: { session: { pendingInput: { protocolVersion: 1 } } }, async handleRequest(path: string, init?: RequestInit) {
+            const response = pending.handle(new URL(path, 'https://voice.test'), init);
+            if (response) return response;
+            const [, localId] = /^\/v2\/sessions\/voice-parent\/pending\/([^/]+)\/delivery\/handled$/.exec(path) ?? [];
+            return init?.method === 'POST' && localId && pending.enqueued.has(localId) ? Response.json({}) : null;
+        } } : {}),
         mode: 'off', sessions: [
             ...(options.target ? [target] : []),
             ...(options.staleRpc ? [createSessionFixture({ id: 'current-resume-publication', metadata: {
@@ -129,6 +137,7 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
     const local = readLocalConversationVoiceSettings(storage.getState().settings.voice);
     storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: writeVoiceProviderSettingsConfig(storage.getState().settings.voice, 'local_conversation', {
         ...local, streaming: { ...local.streaming, enabled: options.streaming !== false },
+        ...(options.daemon ? { tts: { ...local.tts, autoSpeakReplies: false } } : {}),
         agent: { ...local.agent, resumabilityMode: 'provider_resume',
             transcript: { ...local.agent.transcript, persistenceMode: options.persistent ? 'persistent' : 'ephemeral' } },
     }) }, storage.getState().settings));
@@ -143,7 +152,7 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
     const { voiceAgentSessions: transport } = await import('@/voice/agent/voiceAgentSessions');
     const { VOICE_AGENT_GLOBAL_SESSION_ID: controlSessionId } = await import('@/voice/agent/voiceAgentGlobalSessionId');
     return {
-        starts, reads, rpc, transport, controlSessionId, fixture, storage,
+        starts, reads, rpc, transport, controlSessionId, fixture, storage, binding: active.binding, pending,
         setEvents(value: ExecutionRunTurnStreamEvent[]) { events = value; },
         setPreparedInstructionsFor(value: NonNullable<typeof preparedInstructionsFor>) { preparedInstructionsFor = value; },
         beforeRead(callback: () => void) { beforeRead = callback; },
@@ -239,9 +248,14 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     };
     type TranscriptWriter = NonNullable<Parameters<typeof startVoiceAgentTurnStream>[0]['transcriptWriter']>;
     const transcript: Parameters<TranscriptWriter['commitVoiceAgentTranscriptTurn']>[0][] = [];
+    const assistantHistory: Array<{ text: string; localId: string; meta: Record<string, unknown> }> = [];
     const transcriptWriter: TranscriptWriter = {
         async commitVoiceAgentTranscriptTurn(turn) {
             transcript.push(turn);
+            return { persisted: true, delivered: true };
+        },
+        async appendAssistantTextCommitted(text, options) {
+            assistantHistory.push({ text, ...options });
             return { persisted: true, delivered: true };
         },
     };
@@ -249,6 +263,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     return {
         bodies,
         transcript,
+        assistantHistory,
         async dispatch(method: string, input: unknown): Promise<unknown> {
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
                 || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) {
@@ -299,7 +314,7 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
     const lifetime = captureActiveServerAccountScopeLifetime()!;
     const { getRegisteredVoiceVisualFeature, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
     const snapshot = { adapterId: 'local_conversation', sessionId: f.controlSessionId, status: 'connected', mode: 'listening', canStop: true } as const;
-    setVoiceSessionSnapshot(snapshot, null, { accountScope: lifetime.scope, conversationScope: null });
+    setVoiceSessionSnapshot(snapshot, f.binding, { accountScope: lifetime.scope, conversationScope: null });
     const visual = await getRegisteredVoiceVisualFeature();
     if (!visual?.available) throw new Error('Expected the installed visual feature');
     const feature = visual;
@@ -339,24 +354,38 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
         }).controls;
     }
     const screen = await renderScreen(React.createElement(ComputerShare));
+    const markHeldPicture = () => {
+        const sharedScreen = visual.readComputerShare();
+        if (!sharedScreen) throw new Error('Expected the shared screen');
+        const picture = { id: 'held', image: { width: 4, height: 2, scale: 1 }, uri: 'data:image/png;base64,CQ==' };
+        sharedScreen.marks.present(picture);
+        sharedScreen.marks.update(picture, 'person', [
+            { id: 'circle', kind: 'ellipse', color: 'blue', size: 'm', rect: { x: 0, y: 0, width: 1, height: 1 } },
+            { id: 'cover', kind: 'blur', size: 'm', rect: { x: 3, y: 0, width: 1, height: 1 } },
+        ]);
+    };
     const share = async () => {
         await screen.pressByTestIdAsync('computer-voice-share');
         const body = confirm.mock.lastCall?.[1];
         expect(body).toContain(voiceImageDestination
             ? t('computerUse.picker.accessSeeHint', { agent: voiceImageDestination })
             : t('computerUse.picker.voiceShareTextOnly', { agent: t('settingsVoice.mode.local') }));
-        const share = visual.readComputerShare();
-        if (!share) throw new Error('Expected the shared screen');
-        const picture = { id: 'held', image: { width: 4, height: 2, scale: 1 }, uri: 'data:image/png;base64,CQ==' };
-        share.marks.present(picture);
-        share.marks.update(picture, 'person', [
-            { id: 'circle', kind: 'ellipse', color: 'blue', size: 'm', rect: { x: 0, y: 0, width: 1, height: 1 } },
-            { id: 'cover', kind: 'blur', size: 'm', rect: { x: 3, y: 0, width: 1, height: 1 } },
-        ]);
+        markHeldPicture();
     };
     const ask = (text: string) => f.transport.sendTurn(f.controlSessionId, text, { signal, turnOrigin: 'person', includeSharedPicture: true });
+    const { submitVoiceComposerText } = await import('@/voice/binding/submitVoiceComposerText');
+    const type = (text: string) => submitVoiceComposerText({
+        conversationSessionId: f.binding.conversationSessionId, text, accountScope: lifetime.scope, isCurrent: lifetime.isCurrent,
+    });
+    const { sendVoiceTextTurn } = await import('@/voice/local/sendVoiceTextTurn');
+    const { createVoicePlaybackController } = await import('@/voice/runtime/playback/VoicePlaybackController');
+    const playbackController = createVoicePlaybackController();
+    const say = (userText: string) => sendVoiceTextTurn({
+        sessionId: f.controlSessionId, settings: f.storage.getState().settings, userText,
+        playbackController, voiceAgentSessions: f.transport, signal,
+    });
     return {
-        daemon, share, ask,
+        daemon, share, markHeldPicture, ask, type, say, pending: f.pending!,
         stopSharing: () => screen.pressByTestIdAsync('computer-voice-stop'),
         async close() {
             await screen.unmount();
@@ -402,25 +431,34 @@ describe('Voice streaming through retained initialization, execution transport a
         }
     });
 
-    it('sends the same marked picture with each question until the person stops sharing', async () => {
-        const { daemon, share, ask, stopSharing, close } = await createSharedPictureFixture('supported');
+    it.each(['supported', 'unsupported'] as const)('sends a covered picture for typed and spoken questions only while shared and supported (%s)', async imageInput => {
+        const { daemon, share, markHeldPicture, type, say, pending, stopSharing, close } = await createSharedPictureFixture(imageInput);
         try {
+            await expect(type('Hello')).resolves.toEqual({ status: 'accepted' });
             await share();
-            const questions = ['What is this?', 'What about the circled part?'];
-            for (const [index, question] of questions.entries()) {
-                await ask(question);
-                const request = JSON.stringify(daemon.bodies[index]);
-                expect(request).toContain(question);
-                expect(request.split('data:image/')).toHaveLength(2);
-                expect(request).toContain('data:image/png;base64,AQID');
-            }
-
+            const question = 'What does this say?';
+            await expect(type(question)).resolves.toEqual({ status: 'accepted' });
+            markHeldPicture();
+            await say(question);
             await stopSharing();
-            await ask('After stopping the share');
-            const lastRequest = JSON.stringify(daemon.bodies[2]);
-            expect(lastRequest).toContain('After stopping the share');
-            expect(lastRequest).not.toContain('data:image/');
-            expect(JSON.stringify(daemon.transcript)).not.toContain('AQID');
+            await expect(type(question)).resolves.toEqual({ status: 'accepted' });
+            await say(question);
+
+            expect(daemon.bodies).toHaveLength(5);
+            const expected = ['Hello', question, question, question, question];
+            for (const [index, words] of expected.entries()) {
+                const request = JSON.stringify(daemon.bodies[index]);
+                expect(request).toContain(words);
+                const seesPicture = imageInput === 'supported' && (index === 1 || index === 2);
+                expect(request.match(/data:image\/[^" ]+/g) ?? []).toEqual(seesPicture ? ['data:image/png;base64,AQID'] : []);
+            }
+            const userHistory = [...pending.enqueued.values()];
+            expect(userHistory).toHaveLength(expected.length);
+            for (const [index, words] of expected.entries()) {
+                expect(JSON.stringify(userHistory[index]?.content)).toContain(words);
+            }
+            expect(daemon.assistantHistory.map(message => message.text)).toEqual(expected.map(() => 'Answer from the provider.'));
+            expect(JSON.stringify({ userHistory, assistantHistory: daemon.assistantHistory })).not.toMatch(/data:image\/|AQID|CQ==/);
         } finally {
             await close();
         }
@@ -596,7 +634,8 @@ describe('Voice streaming through retained initialization, execution transport a
         await f.transport.sendTurn(f.controlSessionId, 'hello');
         await f.transport.sendTurn(f.controlSessionId, 'again');
         const payload = f.starts[0]?.message ?? '';
-        expect(payload).toContain('STREAMING_TARGET_SENTINEL');
+        // A call starts without Session names; Voice looks one up when the person asks.
+        expect(payload).not.toContain('STREAMING_TARGET_SENTINEL');
         expect(payload.match(/THIS IS THE CURRENT TARGET SESSION/g)).toHaveLength(1);
         expect(payload).not.toContain('STREAMING_PATH_SENTINEL');
         expect(payload).toContain(latestUpdate);

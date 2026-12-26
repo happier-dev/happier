@@ -111,6 +111,7 @@ export async function createStandaloneVoicePolicyHarness(params: Readonly<{
     settings?: SettingsWriteDelta;
     /** Explicit live daemon census; rows retain their own active/inactive truth. */
     machines?: readonly Machine[];
+    capabilities?: z.input<typeof FeaturesResponseSchema>['capabilities'];
     /** Additional genuine Home HTTP leaves; core Account and Session routes stay owned above. */
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>;
 }>) {
@@ -164,7 +165,7 @@ export async function createStandaloneVoicePolicyHarness(params: Readonly<{
                 if (path === '/health') return Response.json({ status: 'ok' });
                 if (path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
                 if (path === '/v1/features' || path === '/v1/features/authenticated') {
-                    return Response.json(FeaturesResponseSchema.parse({ features: { voice: { enabled: true } }, capabilities: {} }));
+                    return Response.json(FeaturesResponseSchema.parse({ features: { voice: { enabled: true } }, capabilities: params.capabilities ?? {} }));
                 }
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });

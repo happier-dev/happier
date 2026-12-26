@@ -2571,33 +2571,39 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).not.toHaveBeenCalled();
   });
 
-  it.each(['open', 'send'] as const)('can %s the older qualified candidate offered from page two', async (action) => {
+  it.each(['open', 'send'] as const)('can %s the older qualified candidate offered from page three', async (action) => {
     const title = 'Winter plan';
     const newer = createSessionFixture({ id: 'winter-newer', serverId: homeA, updatedAt: 20,
       active: true, encryptionMode: 'plain', metadata: { summaryText: title, path: '/work/newer', host: 'm1', machineId: 'm1' } });
+    const other = createSessionFixture({ id: 'spring-preview', serverId: homeA, updatedAt: 15,
+      active: true, encryptionMode: 'plain', metadata: { summaryText: 'Spring preview', path: '/work/spring', host: 'm1', machineId: 'm1' } });
     const older = createSessionFixture({ id: 'winter-older', serverId: homeA, updatedAt: 10,
       active: true, encryptionMode: 'plain', metadata: { summaryText: title, path: '/work/older', host: 'm1', machineId: 'm1' } });
     sessionDetailReplies.set(older.id, older);
-    retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: newer.id }], complete: false });
     const answers = account.request.getMockImplementation()!;
     account.request.mockImplementation(createCompactSessionListFetchBoundary(async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname !== '/v2/sessions' || url.origin !== homeUrlA) return answers(input, init);
-      const secondPage = url.searchParams.get('cursor') === 'winter-page-two';
-      const session = secondPage ? older : newer;
+      const cursor = url.searchParams.get('cursor');
+      const session = cursor === 'winter-page-three' ? older : cursor === 'winter-page-two' ? other : newer;
+      const nextCursor = cursor === null ? 'winter-page-two' : cursor === 'winter-page-two' ? 'winter-page-three' : null;
       return Response.json(createSessionListSourceFixture({ sessions: [sessionHttpRecord(session.id, homeA, session)],
-        hasNext: !secondPage, nextCursor: secondPage ? null : 'winter-page-two' }));
+        hasNext: nextCursor !== null, nextCursor }));
     }));
 
     const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
     const refused = JSON.parse(await tools.openSession({ sessionId: 's_matrix', sessionTitle: title }));
-    expect(refused).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous', details: { candidates: [
-      expect.objectContaining({ sessionId: newer.id }), expect.objectContaining({ sessionId: older.id }),
+    expect(refused).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous', details: { nextStep: expect.any(String), candidates: [
+      expect.objectContaining({ sessionId: newer.id }),
+      expect.objectContaining({ sessionId: older.id }),
     ] } });
+    expect(routerNavigate).not.toHaveBeenCalled();
+    expect(pendingEnqueue).not.toHaveBeenCalled();
     const { sessionId, serverId } = refused.details.candidates[1];
     if (action === 'open') {
       const opened = JSON.parse(await tools.openSession({ sessionId, serverId }));
       expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, sessionId: older.id });
+      expect(routerNavigate).toHaveBeenCalledOnce();
       expect(routerNavigate).toHaveBeenCalledWith(`/session/${older.id}?serverId=${serverId}`, expect.any(Object));
     } else {
       const sent = JSON.parse(await tools.sendSessionMessage({ sessionId: { selector: 'sessions', addresses: [{ sessionId, serverId }] },

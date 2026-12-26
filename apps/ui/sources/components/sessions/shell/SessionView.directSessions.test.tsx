@@ -10317,7 +10317,9 @@ describe('SessionView (direct sessions)', () => {
       await agentInput.props.onSend();
     });
 
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'errors.voiceServiceUnavailable');
+    expect(screen.findByTestId('session-voice-send-refusal')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('errors.voiceServiceUnavailable');
+    expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
     expect(readComposerText(findAgentInput(screen))).toBe('continue the voice conversation');
 

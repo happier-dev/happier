@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Message } from "@happier-dev/session-core/messages";
+import { normalizeRawMessages } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { toRoleAndText } from '@/voice/tools/actionImpl/shared';
@@ -374,22 +376,46 @@ describe('voice context privacy (opt-out defaults)', () => {
     expect(out).not.toContain('Coding assistant is using execute');
   });
 
-  it.each([
-    { shareToolArgs: false, shareFilePaths: false, shown: [], hidden: ['Compare the payroll', '/home/person/pay'] },
-    { shareToolArgs: true, shareFilePaths: false, shown: ['Compare the payroll'], hidden: ['/home/person/pay'] },
-    { shareToolArgs: true, shareFilePaths: true, shown: ['Compare the payroll', '/home/person/pay'], hidden: [] },
-  ])('treats a tool description as a tool detail (details $shareToolArgs, paths $shareFilePaths)', ({ shareToolArgs, shareFilePaths, shown, hidden }) => {
-    const description = 'Compare the payroll in /home/person/pay';
-    const message = createToolCallMessageFixture({
-      tool: { name: 'Bash', state: 'running', input: { command: 'ls' }, createdAt: 3, startedAt: 3, completedAt: null, description },
-    });
-    const automatic = formatMessage(message, prefs({ voiceShareToolArgs: shareToolArgs, voiceShareFilePaths: shareFilePaths }));
-    const lookedUp = toRoleAndText(message, { shareToolNames: true, shareToolArgs, shareFilePaths }).text;
+  it('shares descriptions derived from raw tool events only when Voice can share tool details', () => {
+    const messages = reducer(createReducer(), normalizeRawMessages([
+      {
+        id: 'output', createdAt: 1, raw: { role: 'agent', content: { type: 'output', data: {
+          type: 'assistant', uuid: 'assistant-output', isSidechain: false,
+          message: { role: 'assistant', content: [{
+            type: 'tool_use', id: 'tool-output', name: 'Bash',
+            input: { command: 'ls', description: 'Compare the payroll in /home/person/pay' },
+          }] },
+        } } },
+      },
+      {
+        id: 'acp', createdAt: 2, raw: { role: 'agent', content: { type: 'acp', agentId: 'fixture-agent', data: {
+          type: 'tool-call', callId: 'tool-acp', name: 'Read',
+          input: { _acp: { title: 'Summarize the draft in /home/person/draft' } },
+        } } },
+      },
+    ])).messages;
 
-    for (const text of [automatic, lookedUp]) {
-      expect(text).toContain('Bash');
-      for (const part of shown) expect(text).toContain(part);
-      for (const part of hidden) expect(text).not.toContain(part);
+    expect(messages).toHaveLength(2);
+    for (const [index, name, phrase, path] of [
+      [0, 'Bash', 'Compare the payroll', '/home/person/pay'],
+      [1, 'Read', 'Summarize the draft', '/home/person/draft'],
+    ] as const) {
+      const message = messages[index]!;
+      for (const [shareToolArgs, shareFilePaths] of [[false, false], [true, false], [true, true]] as const) {
+        const automatic = formatMessage(message, prefs({ voiceShareToolArgs: shareToolArgs, voiceShareFilePaths: shareFilePaths }));
+        const lookedUp = toRoleAndText(message, { shareToolNames: true, shareToolArgs, shareFilePaths }).text ?? '';
+
+        for (const [text, heading] of [[automatic, `Coding assistant is using ${name}`], [lookedUp, `Tool: ${name}`]]) {
+          const descriptionLine = text.split('\n').find(line => line.includes(heading));
+          if (shareToolArgs) expect(descriptionLine).toContain(`${heading} - ${phrase}`);
+          else {
+            expect(descriptionLine).toBe(heading);
+            expect(text).not.toContain(phrase);
+          }
+          if (shareFilePaths) expect(descriptionLine).toContain(path);
+          else expect(text).not.toContain(path);
+        }
+      }
     }
   });
 

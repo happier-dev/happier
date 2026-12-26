@@ -25,6 +25,7 @@ export function createSessionPendingHttpBoundary(sessionId: string) {
             if (didWrite) enqueued.set(row.localId, row);
             return Response.json({ didWrite, pendingCount: enqueued.size, pendingVersion: enqueued.size,
                 requestedAction: row.requestedAction, pending: { ...enqueued.get(row.localId),
+                    ...(Reflect.get(body, 'deliveryMode') === 'external_handoff' ? { deliveryStatus: { status: 'external_handoff' } } : {}),
                     status: 'queued', position: enqueued.size, createdAt: 1, updatedAt: 1,
                     discardedAt: null, discardedReason: null } });
         },

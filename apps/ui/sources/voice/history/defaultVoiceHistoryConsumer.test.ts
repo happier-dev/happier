@@ -14,16 +14,21 @@ import type {
   ServerAccountRequestAuthority,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
+import { SessionCurrentProjectionRecordV1Schema, type SessionCurrentProjectionRecordV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import type { DefaultVoiceHistoryRuntime } from './defaultVoiceHistoryConsumer';
-import { VoiceHistoryOperationSupersededError } from './voiceHistoryConsumer';
+import { VoiceHistoryOperationSupersededError, type VoiceHistoryExportArtifact } from './voiceHistoryConsumer';
+
+vi.mock('@/modal', async () => {
+  const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+  return createModalModuleMock({ confirmResult: true }).module;
+});
 
 const historyHttp = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(historyHttp);
@@ -111,50 +116,113 @@ describe('canonical History Account boundary', () => {
     }
   });
 
-  it('keeps cold discovery, hydration and transcript paging on the admitted Account', async () => {
+  it('exports all saved pages and clears only the selected Account when both histories can be reopened', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
     const { switchConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
-    const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-    await historyHttp.reset();
-    installHomeGovernanceBoundaries(historyHttp);
-    const homeId = await historyHttp.addHome({ name: 'History Home', serverUrl: 'https://history-owner.test', accountId: 'history-account', currentAccount: true });
-  setRuntimeFetch(createSessionReadBatchFetchBoundary(historyHttp.request));
-    const sessionId = 'history-carrier';
-    const session = createSessionFixture({ id: sessionId, serverId: homeId, seq: 20, active: false,
-      metadata: { ...fixtureMetadata, ...buildVoiceConversationMetadata() },
-    });
-    const wire = SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(session).session);
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const accountA = 'history-account-a';
+    const accountB = 'history-account-b';
+    await historyHttp.addHome({ name: 'Primary Home', serverUrl: 'https://primary-history.test', accountId: accountA, currentAccount: true });
+    const homeId = await historyHttp.addHome({ name: 'Alternate Home', serverUrl: 'https://history-owner.test', accountId: accountA, currentAccount: true });
+    setRuntimeFetch(createSessionReadBatchFetchBoundary(historyHttp.request));
     historyHttp.answer(homeId, '/v1/auth/ping', { body: {} });
     historyHttp.answer(homeId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
-    historyHttp.answer(homeId, '/v2/sessions', { body: { sessions: [wire], hasNext: false, nextCursor: null } });
     historyHttp.answer(homeId, '/v2/sessions/archived', { body: { sessions: [], hasNext: false, nextCursor: null } });
-    historyHttp.answer(homeId, `/v2/sessions/${sessionId}`, { body: { session: wire } });
-    const page = (seq: number, hasMore: boolean) => SessionMessagesPageV1Schema.parse({ messages: [{
-      id: `voice-${seq}`, localId: null, seq, createdAt: seq, messageRole: 'agent',
-      content: { t: 'plain', v: buildRealtimeConversationRawRecord({ id: `voice-${seq}`, role: 'assistant', text: `Voice ${seq}` }) },
-    }], hasMore, nextBeforeSeq: hasMore ? seq : null });
-    historyHttp.answer(homeId, `/v1/sessions/${sessionId}/messages`, { select: () => ({
-      body: page(historyHttp.requests.at(-1)?.path.includes('beforeSeq=20') ? 10 : 20,
-        !historyHttp.requests.at(-1)?.path.includes('beforeSeq=20')),
-    }) });
+    const bearer = (init?: RequestInit) => new Headers(init?.headers).get('authorization');
+    const carriers = new Map<string, SessionCurrentProjectionRecordV1>();
+    const seedCarrier = (accountId: string, label: string, seqs: readonly [number, ...number[]]) => {
+      const token = createAccountTokenForTests(accountId, { currentAccount: true });
+      const authorization = `Bearer ${token}`;
+      const id = `history-carrier-${label}`;
+      const { machineId: _machineId, ...metadata } = fixtureMetadata;
+      const session = createSessionFixture({ id, serverId: homeId, seq: seqs[0], active: false,
+        metadata: { ...metadata, ...buildVoiceConversationMetadata() } });
+      const wire = SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(session).session);
+      carriers.set(authorization, wire);
+      const ownsCarrier = (init?: RequestInit) => bearer(init) === authorization && carriers.has(authorization);
+      historyHttp.answer(homeId, `/v2/sessions/${id}`, { select: (_input, { init }) => ownsCarrier(init)
+        ? { body: { session: wire } } : { status: 404 } });
+      historyHttp.answer(homeId, `DELETE /v1/sessions/${id}`, { select: (_input, { init }) => {
+        if (!ownsCarrier(init)) return { status: 404 };
+        carriers.delete(authorization);
+        return { body: { success: true } };
+      } });
+      historyHttp.answer(homeId, `/v1/sessions/${id}/messages`, { select: (_input, { url, init }) => {
+        if (!ownsCarrier(init)) return { status: 404 };
+        const before = new URL(url).searchParams.get('beforeSeq');
+        const index = before === null ? 0 : seqs.findIndex(seq => seq < Number(before));
+        const seq = seqs[index];
+        if (seq === undefined) return { body: { messages: [], hasMore: false, nextBeforeSeq: null } };
+        const hasMore = index < seqs.length - 1;
+        const messageId = `${label}-${seq}`;
+        return { body: SessionMessagesPageV1Schema.parse({ messages: [{
+          id: messageId, localId: null, seq, createdAt: seq, messageRole: 'agent', content: { t: 'plain',
+            v: buildRealtimeConversationRawRecord({ id: messageId, role: 'assistant', text: `Voice ${label} ${seq}` }) },
+        }], hasMore, nextBeforeSeq: hasMore ? seq : null }) };
+      } });
+      return { id, token };
+    };
+    const a = seedCarrier(accountA, 'a', [20, 10, 5]);
+    const b = seedCarrier(accountB, 'b', [30]);
+    historyHttp.answer(homeId, '/v2/sessions', { select: (_input, { init }) => {
+      const carrier = carriers.get(bearer(init) ?? '');
+      return { body: { sessions: carrier ? [carrier] : [], hasNext: false, nextCursor: null } };
+    } });
+    const aContext = { surface: 'agent', authority: 'account_automation', serverId: homeId, expectedAccountId: accountA } as const;
+    const exports: VoiceHistoryExportArtifact[] = [];
+    const openHistory = () => createDefaultActionExecutor({ voiceHistory: { consumer: createDefaultVoiceHistoryConsumer(),
+      saveExportArtifact: async artifact => { exports.push(artifact); } } });
+    let stopObservingSettings: (() => void) | undefined;
     try {
       await switchConnectionToActiveServer();
-      const consumer = createDefaultVoiceHistoryConsumer();
-      await consumer.open();
-      expect(consumer.read().rows.map(row => row.text)).toEqual(['Voice 20']);
-      expect(historyHttp.requests.filter(request => request.path.startsWith(`/v1/sessions/${sessionId}/messages`))).toHaveLength(1);
-      await consumer.loadOlder();
-      expect(consumer.read().rows.map(row => row.text)).toEqual(['Voice 10', 'Voice 20']);
-      const credentials = await TokenStorage.getCredentialsForServerUrl('https://history-owner.test');
-      expect(credentials).not.toBeNull();
-      const requests = historyHttp.requests.filter(request => request.path.includes(sessionId) || request.path === '/v2/sessions/lookup-by-tags');
-      expect(requests.some(request => request.path.includes('beforeSeq=20'))).toBe(true);
-      expect(requests.every(request => request.serverId === homeId && request.token === credentials?.token)).toBe(true);
-    } finally {
+      const publishSettings = vi.fn();
+      const observeSettings = () => storage.subscribe((state, previous) => {
+        if (state.settings !== previous.settings) publishSettings(state.settings);
+      });
+      stopObservingSettings = observeSettings();
+      const start = historyHttp.requests.length;
+      const executor = openHistory();
+      expect(await executor.execute('ui.voice_global.history.search', { refresh: true }, aContext))
+        .toMatchObject({ ok: true, result: { rows: [{ text: 'Voice a 20' }] } });
+      expect(await executor.execute('ui.voice_global.history.load_older', {}, aContext))
+        .toMatchObject({ ok: true, result: { rows: [{ text: 'Voice a 10' }, { text: 'Voice a 20' }], hasMore: true } });
+      expect(await executor.execute('ui.voice_global.history.export', { range: 'all' }, aContext))
+        .toMatchObject({ ok: true, result: { rowCount: 3 } });
+      expect(JSON.parse([...exports[0]!.chunks()].join('')).entries.map((row: { text: string }) => row.text))
+        .toEqual(['Voice a 5', 'Voice a 10', 'Voice a 20']);
+
+      stopObservingSettings();
+      stopObservingSettings = undefined;
       await disconnectActiveServerConnection();
-      resetRuntimeFetch();
-      await historyHttp.reset();
+      await switchConnectionToActiveServer();
+      stopObservingSettings = observeSettings();
+      const reopened = openHistory();
+      expect(await reopened.execute('ui.voice_global.history.search', { refresh: true }, aContext))
+        .toMatchObject({ ok: true, result: { rows: [{ text: 'Voice a 20' }] } });
+      expect(await reopened.execute('ui.voice_global.history.clear', {}, { ...aContext, surface: 'ui', authority: 'present_user',
+        presentUserConfirmation: { actionId: 'ui.voice_global.history.clear' } }))
+        .toMatchObject({ ok: true, result: { cleared: true } });
+      const aRequests = historyHttp.requests.slice(start);
+      const aPages = aRequests.filter(request => request.path.startsWith(`/v1/sessions/${a.id}/messages`));
+      expect(aPages.map(request => new URL(request.path, request.serverUrl).searchParams.get('beforeSeq')))
+        .toEqual(expect.arrayContaining(['20', '10']));
+      expect(aRequests.filter(request => request.path.includes(a.id) || request.path === '/v2/sessions/lookup-by-tags')
+        .every(request => request.serverId === homeId && request.token === a.token)).toBe(true);
+      expect(aRequests.filter(request => request.method === 'DELETE').map(request => request.path)).toEqual([`/v1/sessions/${a.id}`]);
+      expect(aRequests.some(request => request.path.startsWith('/v2/account/settings') && request.method !== 'GET')).toBe(false);
+      expect(publishSettings).not.toHaveBeenCalled();
+      stopObservingSettings();
+      stopObservingSettings = undefined;
+
+      await historyHttp.switchAccount(homeId, accountB, { currentAccount: true });
+      const other = createDefaultVoiceHistoryConsumer();
+      expect((await other.open()).rows.map(row => row.text)).toEqual(['Voice b 30']);
+      expect(historyHttp.requests).toContainEqual(expect.objectContaining({ path: expect.stringContaining(`/v1/sessions/${b.id}/messages`), token: b.token }));
+      await historyHttp.switchAccount(homeId, accountA, { currentAccount: true });
+      expect((await createDefaultVoiceHistoryConsumer().open()).rows).toEqual([]);
+    } finally {
+      stopObservingSettings?.();
+      await disconnectActiveServerConnection();
     }
   });
 });

@@ -534,6 +534,27 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.heard).toEqual([]);
     }, 20_000);
 
+    it('ends a Browser Watch when the tab commits another document', async () => {
+        storage.setState({ settingsScope: storage.getState().profileScope });
+        expect(draft.shareAgain('see')).toBe(true);
+        document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12</output>');
+        const selection = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!;
+        const started = await draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '#boxes', mode: 'continuous' } });
+        expect(started.output).toMatchObject({ status: 'completed' });
+        await vi.waitFor(() => expect(machineEffect.mock.calls.some(([input]) => {
+            const request = BrowserAutomationActionRequestV1Schema.parse(input);
+            const condition = request.payload.condition;
+            return request.actionKind === 'waitFor' && typeof condition === 'object' && condition !== null && 'since' in condition;
+        })).toBe(true));
+
+        await draft.page.commitPage('https://mail.example.test/replacement', '<output id="boxes">24</output>');
+
+        await vi.waitFor(() => expect(draft.feature.browserWatch.read(selection)).toMatchObject({
+            status: 'unavailable', code: 'stale_navigation',
+        }));
+        expect(draft.announcements).toEqual([]);
+    });
+
     it('fills, reviews, asks again after a change, sends on a later yes, keeps a refused draft and reports only a send it saw', async () => {
         allowSpokenApproval(true);
         const { work, sent, site } = draft;
@@ -1762,12 +1783,19 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
 });
 
 describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) || existsSync(join(process.cwd(), 'packages/voice-visual')))("Voice filling a shared tab on another person's computer", () => {
-    it('fills and presses a key without a question', async () => {
+    it('fills once as the person who shared the tab and presses a key without a question', async () => {
         await home.reset();
         draft = await shareDraft({ accountId: 'bob', displayName: 'Bob' });
         try {
+            const recipient = document.querySelector<HTMLInputElement>('#to')!;
+            const input = vi.fn();
+            recipient.addEventListener('input', input);
             expect(await draft.fill('#to', 'nora@example.test')).toMatchObject({ ok: true });
-            expect(document.querySelector<HTMLInputElement>('#to')!.value).toBe('nora@example.test');
+            expect(recipient.value).toBe('nora@example.test');
+            expect(input).toHaveBeenCalledOnce();
+            const fills = machineEffect.mock.calls.map(([request]) => BrowserAutomationActionRequestV1Schema.parse(request))
+                .filter(request => request.actionKind === 'setValue');
+            expect(fills).toEqual([expect.objectContaining({ requestedBy: 'agent', requesterRef: { kind: 'account', id: 'alice' } })]);
             expect(draft.asks).toEqual([]);
             expect(await draft.call('browser.automation.press', { payload: { key: 'Tab' } })).toMatchObject({ ok: true });
             expect(draft.asks).toEqual([]);

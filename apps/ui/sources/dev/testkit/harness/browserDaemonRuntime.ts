@@ -11,6 +11,8 @@ import type { BrowserCommandDispatchResultV1, BrowserCommandV1 } from '@happier-
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 
 type View = Readonly<{ browserSessionId: string; viewId: string }>;
+type ClientActionExecute = NonNullable<ActionExecutorDeps['clientActionExecute']>;
+type ClientActionRequest = Parameters<ClientActionExecute>[0];
 type ReverseClient = Readonly<{
     hasConnectedClientRpcHandler(method: string): boolean;
     callConnectedClientRpc(method: string, payload: unknown,
@@ -82,7 +84,7 @@ export async function loadBrowserDaemonRuntimeForTests() {
         }>): RuntimeActionExecute }>(reverseSource),
         vi.importActual<{ createClientActionReverseDispatcher(getMachineClient: () => ReverseClient | null | undefined,
             voiceRun?: VoiceRunActionDispatchRequestV1['voiceRun']):
-            NonNullable<ActionExecutorDeps['clientActionExecute']> }>(clientSource),
+            (request: Omit<ClientActionRequest, 'execute'> & Partial<Pick<ClientActionRequest, 'execute'>>) => ReturnType<ClientActionExecute> }>(clientSource),
         vi.importActual<{ createUnavailableActionTransportDeps(): ActionExecutorDeps }>(transportsSource),
     ]);
     return { ...runtime, ...reverse, ...client, ...transports };

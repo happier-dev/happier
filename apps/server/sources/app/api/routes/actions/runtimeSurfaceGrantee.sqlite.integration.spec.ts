@@ -75,11 +75,16 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
     const tokens = new Map(await Promise.all([owner, guest, outsider].map(async account => [account.id,
         await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })] as const)));
     const homeId = await getOrCreateServerIdentityId();
+    const fillAction = 'browser.automation.setValue';
     const issue = (accountId: string, actionId = 'browser.view.open', browserSessionId = session.id) => {
         const requestId = crypto.randomUUID();
         const target = { kind: 'machine' as const, machineId: machine.id };
-        const input = { kind: 'openView', commandId: crypto.randomUUID(), browserSessionId,
-            viewId: 'guest-view', platform: 'web', target: { kind: 'externalUrl', targetId: 'guest-view', url: 'https://example.com/' } };
+        const input = actionId === fillAction
+            ? { v: 1, automationRequestId: requestId, browserSessionId, viewId: 'guest-view', navigationGeneration: 0,
+                actionKind: 'setValue', requestedBy: 'agent', requesterRef: { kind: 'account', id: accountId }, timeoutMs: 2000,
+                payload: { locator: '#to', value: 'nora@example.test' } }
+            : { kind: 'openView', commandId: crypto.randomUUID(), browserSessionId,
+                viewId: 'guest-view', platform: 'web', target: { kind: 'externalUrl', targetId: 'guest-view', url: 'https://example.com/' } };
         const envelope = mode === 'plain' ? { v: 1 as const, requestId, target, input }
             : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 material: { type: 'dataKey', machineKey: dataKey }, randomBytes: nacl.randomBytes, input,
@@ -113,6 +118,14 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
         const share = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: ownerSession.id,
             createdByAccountId: owner.id, accountId: guest.id, accessLevel: 'view' } });
         expect((await issue(guest.id, 'browser.view.open', ownerSession.id)).statusCode).toBe(200);
+        const fill = await issue(guest.id, fillAction, ownerSession.id);
+        expect(fill.statusCode, fill.body).toBe(200);
+        expect(ExternalActionExecutionAuthorizationV1Schema.parse(fill.json()).binding).toMatchObject({
+            actionId: fillAction, accountId: guest.id, custodianAccountId: owner.id, admittedMachineRole: 'use',
+        });
+        const refused = await issue(outsider.id, fillAction, ownerSession.id);
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json()).toMatchObject({ code: 'target_unavailable' });
         await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
         expect((await issue(guest.id, 'browser.view.open', ownerSession.id)).statusCode).toBe(409);
         expect((await issue(guest.id)).statusCode).toBe(200);

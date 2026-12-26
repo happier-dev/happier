@@ -265,7 +265,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     }
   });
 
-  it('settles a dropped pending Home read without replay and allows explicit Start recovery', async () => {
+  it('releases old microphone and sound and drops a late Home result while a fresh call answers', async () => {
     await environment.installSettings(true);
     storage.setState(current => {
       const voice = voiceSettingsParse(readVoiceSettingsInput(current.settings));
@@ -296,6 +296,13 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         type: 'response.done', event_id: 'pending-read-done', response: { id: 'pending-read-response', status: 'completed' },
       }) });
       await inventoryRequested.promise;
+      const oldMicTrack = environment.browser.micTrack;
+      const oldAudio = environment.audioContexts.find(context => context.processor.onaudioprocess !== null)!;
+      first.emit('message', { data: JSON.stringify({
+        type: 'response.output_audio.delta', event_id: 'old-audio', delta: 'AQACAA==',
+      }) });
+      const oldSound = await oldAudio.sourceCreated();
+      await oldSound.started;
       // The browser error event reports transport loss without a provider close cause.
       first.emit('error');
       const failure = await waitForTestEvent(composed.runtime.adapter.subscribe!, composed.runtime.adapter.getSnapshot,
@@ -303,6 +310,8 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(failure).toMatchObject({
         status: 'error', errorCode: 'voice_tool_result_delivery_unrecoverable', errorRecoveryAction: 'retry',
       });
+      expect(oldMicTrack.readyState).toBe('ended');
+      expect(oldSound.stop).toHaveBeenCalledOnce();
       expect(FakeWebSocket.instances).toHaveLength(1);
       await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
       expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
@@ -311,6 +320,16 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(new URL(second.url).searchParams.get('conversation_id')).toBe('conv-pending-read');
       inventoryResponse.resolve(Response.json([machineRow]));
       await waitForTestEvent(storage.subscribe, () => expect(storage.getState().machines[machineRow.id]).toBeDefined());
+      const newAudio = environment.audioContexts.find(context => context.processor.onaudioprocess !== null)!;
+      expect(newAudio).not.toBe(oldAudio);
+      second.emit('message', { data: JSON.stringify({
+        type: 'response.output_audio.delta', event_id: 'current-audio', delta: 'AwAEAA==',
+      }) });
+      const newSound = await newAudio.sourceCreated();
+      await newSound.started;
+      expect(newAudio.sources).toEqual([newSound]);
+      expect(newSound.buffer?.samples).toEqual(new Float32Array([3 / 32_767, 4 / 32_767]));
+      expect(oldAudio.sources).toEqual([oldSound]);
       expect(FakeWebSocket.instances.flatMap(socket => socket.sent.map(value => JSON.parse(value))).filter(event => (
         event.item?.type === 'function_call_output' || event.type === 'response.create'
       ))).toEqual([]);
@@ -498,7 +517,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(storage.getState().sessionPending[address.sessionId]?.messages.map(({ text }) => text)).toEqual(['Add a test', 'Check the van']);
       expect(await useTool('getSessionActivity', { sessionId: address.sessionId })).toMatchObject({ ok: true, active: true });
       expect(await useTool('getSessionRecentMessages', { sessionId: address.sessionId })).toMatchObject({ ok: true });
-      expect(await useTool('listSessions', {})).toMatchObject({ ok: true, sessions: [{ address, title: 'Fix the login page' }] });
+      expect(await useTool('listSessions', {})).toMatchObject({ ok: true, sessions: [{ sessionId: address.sessionId, address: { serverId: address.serverId }, title: 'Fix the login page' }] });
       expect(await useTool('openSession', { sessionId: address.sessionId })).toMatchObject({ ok: true, status: 'opened', address });
       expect(call.messages.map(message => message.path)).toEqual(Array(2).fill(`/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`));
     } finally { await call.dispose(); }
