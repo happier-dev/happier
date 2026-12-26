@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
 import 'fake-indexeddb/auto';
 import { getCurrentAuth, InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
@@ -47,7 +47,9 @@ async function renderSettingsView(element: React.ReactElement) {
         }) });
     const credentials = account.credentials;
     const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
-    return renderBaseSettingsView(element, { wrapper });
+    const screen = await renderBaseSettingsView(element, { wrapper });
+    await flushHookEffects();
+    return screen;
 }
 
 afterEach(async () => {
