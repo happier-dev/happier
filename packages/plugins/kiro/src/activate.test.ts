@@ -8,6 +8,7 @@ describe('Kiro activation', () => {
   it('reexports the activation compiled by its canonical public plugin definition', async () => {
     expect(Object.keys(PLUGIN_MANIFEST.contributes).sort()).toEqual([
       'agents',
+      'connectedAccountDescriptors',
       'settings',
       'systemTools',
     ]);
@@ -16,28 +17,17 @@ describe('Kiro activation', () => {
     }));
   });
 
-  it('registers only the manifest-declared CLI auth callback at activation', async () => {
+  it('registers the native Session factory and CLI auth callback at activation', async () => {
     const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     expect(activation.registrations()).toContainEqual({ family: 'agents', localId: 'kiro' });
     expect(activation.registration('agents', 'kiro')).toMatchObject({
       cliAuth: { detectAuthStatus: expect.any(Function) },
     });
-    expect(activation.registration('agents', 'kiro')?.factory).toBeUndefined();
+    expect(activation.registration('agents', 'kiro')?.factory).toBeTypeOf('function');
     await activation.dispose();
   });
 
-  it('leaves session execution to the host-owned declarative ACP composer', () => {
-    expect(PLUGIN_MANIFEST.contributes.agents[0]?.runtime).toEqual({
-      kind: 'acp',
-      transport: {
-        kind: 'stdio',
-        executable: { kind: 'systemTool', id: 'kiro-cli' },
-        args: ['acp'],
-      },
-      definition: expect.objectContaining({
-        mcp: { policy: 'pass_through' },
-        stderrRules: expect.any(Object),
-      }),
-    });
+  it('declares a custom runtime for the native Session factory', () => {
+    expect(PLUGIN_MANIFEST.contributes.agents[0]?.runtime).toEqual({ kind: 'custom' });
   });
 });

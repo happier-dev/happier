@@ -77,7 +77,7 @@ describe('git repository clone operation', () => {
         expect(runGit(firstPath, ['status', '--porcelain'])).toContain('README.md');
         // Archiving removes a clean checkout but keeps its branch. The same Session gets that branch back,
         // also when the branch it started from was merged and deleted meanwhile.
-        runGit(firstPath, ['commit', '-am', 'first session work']);
+        runGit(firstPath, ['-c', 'user.name=Test User', '-c', 'user.email=test@example.com', 'commit', '-am', 'first session work']);
         const sessionHead = runGit(firstPath, ['rev-parse', 'HEAD']);
         runGit(join(parent, 'managed-repository'), ['worktree', 'remove', firstPath]);
         runGit(remotePath, ['branch', '-m', 'main', 'moved']);

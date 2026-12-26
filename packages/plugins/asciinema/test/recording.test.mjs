@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readRecording } from '../src/ui/recording.ts';
 const ref = { kind: 'workspaceFile', handle: 'test' };

@@ -14,7 +14,7 @@
     "build:ui": "happier-plugin-build-ui --project-root .",
     "typecheck": "happier plugins dev typecheck .",
     "test": "../../../apps/stack/bin/hstack-exec --script=test:local",
-    "test:local": "node --conditions=happier-source --import ../../cli-common/registerSourceRuntime.mjs --test test/manifest.test.mjs test/recording.test.mjs",
+    "test:local": "vitest run test/manifest.test.mjs test/recording.test.mjs",
     "pack:plugin": "happier plugins pack ."
   },
   "dependencies": {

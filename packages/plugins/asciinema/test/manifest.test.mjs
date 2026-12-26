@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { manifest } from '../src/manifest.ts';

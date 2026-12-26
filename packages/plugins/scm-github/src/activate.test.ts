@@ -274,7 +274,7 @@ describe('activate', () => {
       automation: {
         v: 1,
         eligible: true,
-        source: {
+        source: expect.objectContaining({
           sourceContractVersion: 1,
           ...(event.id === 'automation/pull-request-lifecycle-v1' ? {
             scmPullRequestLifecycle: { providerKind: 'github', previewStatusActionRef: {
@@ -302,7 +302,7 @@ describe('activate', () => {
             pluginId: PLUGIN_MANIFEST.id,
             localId: GITHUB_WEBHOOK_CONTRIBUTION_ID,
           },
-        },
+        }),
       },
     })));
     for (const event of semanticEvents) {

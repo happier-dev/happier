@@ -9,7 +9,6 @@ import { ManagedMachineControllerError, prepareManagedWorkspaceAttachment } from
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError, type PluginApi, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
@@ -75,8 +74,10 @@ describe('F6 SSH attachment', () => {
                 platform: { os: 'linux', home: '/home/guest' },
             });
         } else {
-            const actionResult = ManagedMachineControllerError.withActionFailure(MANAGED_ACQUIRE_ACTION_ID_V1, () => result)
-                .catch(error => normalizeActionExecutorThrownError(error, MANAGED_ACQUIRE_ACTION_ID_V1));
+            const actionResult = result.catch((error: unknown) => {
+                if (!(error instanceof ManagedMachineControllerError)) throw error;
+                return error.toActionFailure(MANAGED_ACQUIRE_ACTION_ID_V1);
+            });
             await expect(actionResult).resolves.toMatchObject({ errorCode: 'session_holder_unavailable',
                 error: 'This guest platform does not support a Session holder.' });
         }

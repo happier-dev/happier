@@ -50,7 +50,7 @@ describe('Devin connected account through registered plugin', () => {
       ...ctx, credentials, invokedAtMs: 42, account: { service: ctx.service, accountId: 'saved-account' },
     } as Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
     const declaration = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(service => service.id === 'devin-account');
-    expect(declaration).toMatchObject({ capabilities: ['usage'], accountStatusConsent: { notice: expect.anything() } });
+    expect(declaration).toMatchObject({ capabilities: ['usage', 'connectionTest'], accountStatusConsent: { notice: expect.anything() } });
     expect(owner.quota).toBeTypeOf('function');
     await credentials.set('credentialMode', 'session');
     await credentials.set('sessionToken', 'devin-session-token$fixture');

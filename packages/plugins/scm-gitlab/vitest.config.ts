@@ -1,10 +1,14 @@
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { createWorkspaceHostSourceAlias } from '../../../scripts/testing/vitestWorkspacePackageResolution';
 import { resolveVitestWorkers } from '../../../scripts/testing/vitestWorkers';
 
 import { defineConfig } from 'vitest/config';
 
 import { workspacePackageSourcesPlugin } from '../../../apps/cli/scripts/vitestWorkspacePackageResolution';
 
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const cliSource = fileURLToPath(new URL('../../../apps/cli/src', import.meta.url));
 const requireUiDependency = createRequire(new URL('../../../apps/ui/package.json', import.meta.url));
 
 const reactNativeWebAliases = [
@@ -19,7 +23,7 @@ const reactNativeWebAliases = [
 ];
 
 export default defineConfig({
-  resolve: { alias: reactNativeWebAliases, dedupe: ['react', 'react-dom'] },
+  resolve: { alias: [...reactNativeWebAliases, createWorkspaceHostSourceAlias(repoRoot, cliSource)], dedupe: ['react', 'react-dom'] },
   plugins: [workspacePackageSourcesPlugin],
   test: {
     ...resolveVitestWorkers(),
