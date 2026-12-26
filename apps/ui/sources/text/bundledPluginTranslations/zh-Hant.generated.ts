@@ -4218,6 +4218,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.nextScreen": "下一個畫面",
   "plugins.design.ui.noArtifactsInThisFolder": "此資料夾中沒有產物",
   "plugins.design.ui.noChangesToShow": "沒有可顯示的變更。",
+  "plugins.design.ui.noCommentsYet": "還沒有留言。",
   "plugins.design.ui.noCommentsYetPressC": "還沒有留言。按 C 鍵並點按圖層即可留言。",
   "plugins.design.ui.noComponentsMatch": "沒有相符的元件",
   "plugins.design.ui.noComponentsYet": "還沒有元件",

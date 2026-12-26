@@ -4218,6 +4218,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.nextScreen": "次の画面",
   "plugins.design.ui.noArtifactsInThisFolder": "このフォルダーにアーティファクトはありません",
   "plugins.design.ui.noChangesToShow": "表示する変更はありません。",
+  "plugins.design.ui.noCommentsYet": "コメントはまだありません。",
   "plugins.design.ui.noCommentsYetPressC": "コメントはまだありません。C キーを押してレイヤーをクリックすると、コメントを残せます。",
   "plugins.design.ui.noComponentsMatch": "一致するコンポーネントはありません",
   "plugins.design.ui.noComponentsYet": "コンポーネントはまだありません",

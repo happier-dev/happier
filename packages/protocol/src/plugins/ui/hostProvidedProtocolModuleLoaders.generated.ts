@@ -3028,6 +3028,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/crews/crewActionIdsV1': () => require('@happier-dev/protocol/sessions/crews/crewActionIdsV1'),
     '@happier-dev/protocol/sessions/crews/crewActionsV1': () => require('@happier-dev/protocol/sessions/crews/crewActionsV1'),
     '@happier-dev/protocol/sessions/crews/crewArtifactV1': () => require('@happier-dev/protocol/sessions/crews/crewArtifactV1'),
+    '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1': () => require('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1'),
     '@happier-dev/protocol/sessions/crews/executeCrewActionV1': () => require('@happier-dev/protocol/sessions/crews/executeCrewActionV1'),
     '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1': () => require('@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1'),
     '@happier-dev/protocol/sessions/crews/prepareCrewUpdateV1': () => require('@happier-dev/protocol/sessions/crews/prepareCrewUpdateV1'),

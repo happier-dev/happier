@@ -3029,6 +3029,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/crews/crewActionIdsV1': () => import('../../sessions/crews/crewActionIdsV1.js'),
     '@happier-dev/protocol/sessions/crews/crewActionsV1': () => import('../../sessions/crews/crewActionsV1.js'),
     '@happier-dev/protocol/sessions/crews/crewArtifactV1': () => import('../../sessions/crews/crewArtifactV1.js'),
+    '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1': () => import('../../sessions/crews/crewRowStartAvailabilityV1.js'),
     '@happier-dev/protocol/sessions/crews/executeCrewActionV1': () => import('../../sessions/crews/executeCrewActionV1.js'),
     '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1': () => import('../../sessions/crews/openCrewStartDocumentsV1.js'),
     '@happier-dev/protocol/sessions/crews/prepareCrewUpdateV1': () => import('../../sessions/crews/prepareCrewUpdateV1.js'),

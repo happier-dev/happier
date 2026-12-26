@@ -4216,6 +4216,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.nextScreen'
     | 'plugins.design.ui.noArtifactsInThisFolder'
     | 'plugins.design.ui.noChangesToShow'
+    | 'plugins.design.ui.noCommentsYet'
     | 'plugins.design.ui.noCommentsYetPressC'
     | 'plugins.design.ui.noComponentsMatch'
     | 'plugins.design.ui.noComponentsYet'
@@ -15933,6 +15934,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.nextScreen",
   "plugins.design.ui.noArtifactsInThisFolder",
   "plugins.design.ui.noChangesToShow",
+  "plugins.design.ui.noCommentsYet",
   "plugins.design.ui.noCommentsYetPressC",
   "plugins.design.ui.noComponentsMatch",
   "plugins.design.ui.noComponentsYet",
