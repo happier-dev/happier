@@ -1102,6 +1102,8 @@ export function createAccountArtifactStore(params: Readonly<{
   const deriveReceiptDataKey = ({ encryption, environmentId }: DeploymentReceiptCustody, artifactId: string) =>
     withResourceContentRoot(encryption, root => deriveDeploymentReceiptDataKeyV1(root, { environmentId, artifactId }));
   let carriedAskExpectation = params.reviewKey?.expected;
+  // A computer that can seal to the person but not open their items keeps the keys of the questions it is waiting on.
+  const ownQuestions = new Map<string, Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>>();
   const openStored = async (stored: Pick<StoredArtifact, 'access' | 'encryptionMode' | 'dataEncryptionKey'>
     & Partial<Pick<StoredArtifact, 'header' | 'kindHint' | 'id' | 'headerVersion' | 'bodyVersion' | 'body'>>,
     timing?: { accountModeMs: number; codecMs: number },
@@ -1123,6 +1125,9 @@ export function createAccountArtifactStore(params: Readonly<{
         }
         return codecForArtifactDataKey(params.reviewKey.dataKey, params.reviewKey.dataEncryptionKey);
       }
+      const ownQuestion = stored.id ? ownQuestions.get(stored.id) : undefined;
+      if (ownQuestion && stored.dataEncryptionKey === ownQuestion.dataEncryptionKey)
+        return codecForArtifactDataKey(ownQuestion.dataKey, ownQuestion.dataEncryptionKey);
       if (params.workflowQuestions && stored.id) {
         if (stored.encryptionMode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
         return codecForArtifactDataKey(deriveQuestionDataKey(params.workflowQuestions.key, stored.id), stored.dataEncryptionKey);
@@ -1150,7 +1155,8 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   // A carried key opens the item, never the private author note sealed to its owner: that author stays unknown here.
   const cannotOpenAuthorNote = (params.reviewKey ?? params.workflowQuestions ?? params.deploymentReceipts) !== undefined && !contentCredentials.encryption;
-  const readStoredProvenance = async (stored: StoredArtifact, history?: ResourceDataKeyHistory) => cannotOpenAuthorNote ? undefined
+  const cannotOpenAuthorNoteOf = (stored: Pick<StoredArtifact, 'id'>) => cannotOpenAuthorNote || ownQuestions.has(stored.id);
+  const readStoredProvenance = async (stored: StoredArtifact, history?: ResourceDataKeyHistory) => cannotOpenAuthorNoteOf(stored) ? undefined
     : readProvenance(await openProvenanceCodec(stored, history), stored.provenance, stored.id, stored.bodyVersion);
   const writeProvenance = async (input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; bodyVersion: number; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; restoredFromBodyVersion?: number; signal?: AbortSignal; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; readOwnerSealRecipient?: () => ReturnType<typeof readOwnerSealRecipient>;
     /** What the item's stored header says about itself. */
@@ -1163,7 +1169,7 @@ export function createAccountArtifactStore(params: Readonly<{
     /** Takes the header as it was saved, which names the item. */
     prepareRecipients?: (savedHeader: string) => Promise<void>;
   }>> => {
-    if (stored && cannotOpenAuthorNote) return { wire: {} };
+    if (stored && cannotOpenAuthorNoteOf(stored)) return { wire: {} };
     const savedBy = input.savedBy === undefined ? params.savedBy : input.savedBy;
     const existing = existingCodec !== undefined ? existingCodec : stored ? await openProvenanceCodec(stored) : null;
     const provenance = preserveSkillCreatorV1({ header: input.header, isCreate: !stored,
@@ -2124,6 +2130,8 @@ export function createAccountArtifactStore(params: Readonly<{
       ({ artifactId, idScope } = await withSourceIdKey(codec.mode,
         key => deriveAccountPrivateArtifactCreateIdentityV1(contentAccountId, creationSource, key), input));
     } else artifactId = input.artifactId ?? randomUUID();
+    if (codec.mode === 'e2ee' && !contentCredentials.encryption && !params.reviewKey && !questions && isApprovalArtifactKindV1(input.header.kind))
+      ownQuestions.set(artifactId, { dataKey: codec.dataKey, dataEncryptionKey: codec.dataEncryptionKey });
     await validateHtmlContent(input.header, input, artifactId, input.signal);
     const content = await prepareWriteContent(codec, input);
     requireBodyForArtifactKind(input.header, content.body);
