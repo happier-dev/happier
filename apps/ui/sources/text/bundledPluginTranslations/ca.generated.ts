@@ -2433,6 +2433,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.empty": "Executa una sentència per veure’n les files aquí.",
   "plugins.database.console.errorAtLine": "Línia {line}: {message}",
   "plugins.database.console.estimate": "Estima els bytes",
+  "plugins.database.console.estimateAbout": "aproximadament {amount}",
+  "plugins.database.console.estimateAtMost": "com a màxim {amount}",
   "plugins.database.console.estimatedBytes": "Bytes estimats: {count}",
   "plugins.database.console.estimatedCost": "Cost estimat: {amount}",
   "plugins.database.console.explain": "Explica",

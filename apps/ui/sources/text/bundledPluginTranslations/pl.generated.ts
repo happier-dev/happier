@@ -2433,6 +2433,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.empty": "Uruchom instrukcję, aby zobaczyć tutaj zwrócone wiersze.",
   "plugins.database.console.errorAtLine": "Wiersz {line}: {message}",
   "plugins.database.console.estimate": "Oszacuj bajty",
+  "plugins.database.console.estimateAbout": "około {amount}",
+  "plugins.database.console.estimateAtMost": "maksymalnie {amount}",
   "plugins.database.console.estimatedBytes": "Szacowana liczba bajtów: {count}",
   "plugins.database.console.estimatedCost": "Szacowany koszt: {amount}",
   "plugins.database.console.explain": "Pokaż plan",

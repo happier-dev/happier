@@ -2433,6 +2433,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.empty": "Exécutez une instruction pour afficher ses résultats ici.",
   "plugins.database.console.errorAtLine": "Ligne {line} : {message}",
   "plugins.database.console.estimate": "Estimer les octets",
+  "plugins.database.console.estimateAbout": "environ {amount}",
+  "plugins.database.console.estimateAtMost": "au plus {amount}",
   "plugins.database.console.estimatedBytes": "Octets estimés : {count}",
   "plugins.database.console.estimatedCost": "Coût estimé : {amount}",
   "plugins.database.console.explain": "Expliquer",

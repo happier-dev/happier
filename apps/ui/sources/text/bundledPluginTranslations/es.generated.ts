@@ -2433,6 +2433,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.empty": "Ejecuta una sentencia para ver aquí sus filas.",
   "plugins.database.console.errorAtLine": "Línea {line}: {message}",
   "plugins.database.console.estimate": "Estimar bytes",
+  "plugins.database.console.estimateAbout": "aproximadamente {amount}",
+  "plugins.database.console.estimateAtMost": "como máximo {amount}",
   "plugins.database.console.estimatedBytes": "Bytes estimados: {count}",
   "plugins.database.console.estimatedCost": "Coste estimado: {amount}",
   "plugins.database.console.explain": "Explicar",

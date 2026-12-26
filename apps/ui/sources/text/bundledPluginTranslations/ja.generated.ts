@@ -2433,6 +2433,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.empty": "ステートメントを実行すると、結果の行がここに表示されます。",
   "plugins.database.console.errorAtLine": "{line} 行目：{message}",
   "plugins.database.console.estimate": "バイト数を見積もる",
+  "plugins.database.console.estimateAbout": "約{amount}",
+  "plugins.database.console.estimateAtMost": "最大{amount}",
   "plugins.database.console.estimatedBytes": "推定バイト数: {count}",
   "plugins.database.console.estimatedCost": "推定費用: {amount}",
   "plugins.database.console.explain": "実行計画",

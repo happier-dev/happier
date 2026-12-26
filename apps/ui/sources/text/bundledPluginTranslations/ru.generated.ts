@@ -2433,6 +2433,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.empty": "Выполните инструкцию, чтобы увидеть здесь её результаты.",
   "plugins.database.console.errorAtLine": "Строка {line}: {message}",
   "plugins.database.console.estimate": "Оценить объём в байтах",
+  "plugins.database.console.estimateAbout": "около {amount}",
+  "plugins.database.console.estimateAtMost": "не более {amount}",
   "plugins.database.console.estimatedBytes": "Оценка в байтах: {count}",
   "plugins.database.console.estimatedCost": "Оценка стоимости: {amount}",
   "plugins.database.console.explain": "Показать план",

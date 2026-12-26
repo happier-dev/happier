@@ -2433,6 +2433,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.empty": "執行陳述式後，結果會顯示在這裡。",
   "plugins.database.console.errorAtLine": "第 {line} 行：{message}",
   "plugins.database.console.estimate": "估算位元組數",
+  "plugins.database.console.estimateAbout": "約 {amount}",
+  "plugins.database.console.estimateAtMost": "最多 {amount}",
   "plugins.database.console.estimatedBytes": "預估位元組數：{count}",
   "plugins.database.console.estimatedCost": "預估費用：{amount}",
   "plugins.database.console.explain": "解說",
