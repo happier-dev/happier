@@ -14554,6 +14554,7 @@ settingsSession: {
           `在 ${store === 'app_store' ? 'App Store' : store === 'play_store' ? 'Google Play' : 'Amazon Appstore'} 取消訂閱`,
         encryptionUpdateFailed: '無法更新加密設定',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 無法開啟 ${name} 的加密金鑰。請重新配對此機器，或將它從機器清單移除，然後再試一次。`,
+        encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `請在能讀取工作階段「${name}」的裝置上開啟該工作階段，再重試變更加密設定。`,
         encryptionPluginDataBlocks: "此帳戶包含尚無法在加密模式之間移轉的外掛資料。未進行任何變更。請繼續使用目前的加密模式，直到支援外掛資料轉換。",
         encryptionCloudComputersBlock: "變更帳戶加密之前，請先刪除由此 Home 付費的雲端電腦。Home 無法管理已加密的雲端電腦。",
         encryptionCloudDeleteTitle: "刪除你的雲端電腦？",

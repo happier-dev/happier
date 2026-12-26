@@ -497,7 +497,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 secret: Buffer.from(new Uint8Array(32).fill(8)).toString('base64url'),
             });
             await expect(buildStorageDirectivesFromSource({ ...input, sourceStorage: wrongSource }))
-                .rejects.toThrow('Session owner metadata is unavailable');
+                .rejects.toMatchObject({ name: 'HappyError', canTryAgain: true });
         }
     });
 
@@ -1437,16 +1437,27 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
                 openStepSessionOwnerMetadata: async row => row.id === 'genuine'
                     ? { v: 1, sessionId: 'genuine', workspace: { machineId: 'friend-computer', path: '/work/site' } }
-                    : row.id === 'run-gone' ? { v: 1 } : null });
+                    : row.id === 'run-gone' ? 'retain' : null });
         expect((await convert([step('genuine'), step('run-gone'), { ...step('opened-before'), ownerMetadata: taken }])).sessions).toMatchObject({ action: 'migrate', items: [
             { sessionId: 'genuine', expectedOwnerMetadata: foreign,
                 ownerMetadata: { t: 'plain', v: { v: 1, workspace: { machineId: 'friend-computer', path: '/work/site' } } } },
-            { sessionId: 'run-gone', expectedOwnerMetadata: foreign, ownerMetadata: { t: 'plain', v: { v: 1 } } },
+            { sessionId: 'run-gone', expectedOwnerMetadata: foreign, ownerMetadata: foreign },
             { sessionId: 'opened-before', expectedOwnerMetadata: taken,
                 ownerMetadata: { t: 'plain', v: { v: 1, workspace: { machineId: 'friend-computer', path: '/work/site' } } } },
         ] });
-        await expect(convert([ordinary])).rejects.toThrow('Session owner metadata is unavailable');
-        await expect(convert([step('unopened')])).rejects.toThrow('Session owner metadata is unavailable');
+        const reenabled = await buildAccountEncryptionMigrationStorageDirectives({
+            ...emptyTransitionInventories, fromMode: 'plain', toMode: 'e2ee',
+            sourceEncryption: null, targetEncryption: null, machines: [], todos: [], artifacts: [],
+            sessions: [step('run-gone')],
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            targetAccountRecipient: await targetRecipient(7),
+        });
+        expect(reenabled.sessions).toEqual({ action: 'migrate', items: [{ sessionId: 'run-gone',
+            expectedMetadataLayoutVersion: 1, expectedMetadataVersion: 1, expectedAgentStateVersion: 1,
+            expectedOwnerMetadata: foreign, ownerMetadata: foreign,
+        }] });
+        await expect(convert([ordinary])).rejects.toMatchObject({ name: 'HappyError', canTryAgain: true });
+        await expect(convert([step('unopened')])).rejects.toMatchObject({ name: 'HappyError', canTryAgain: true });
     });
 
     it('builds every Session replacement beyond the former 500-item ceiling', async () => {
@@ -1643,9 +1654,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 sessionSourceCredentials: tokenOnlyCredentials,
                 sessionTargetCredentials: null,
             }),
-        ).rejects.toThrow(
-            'Session owner metadata is unavailable (session-locked)',
-        );
+        ).rejects.toMatchObject({ name: 'HappyError', canTryAgain: true });
     });
 
     it('rejects a Session source envelope that disagrees with the source Account mode', async () => {
@@ -1680,7 +1689,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             }),
         ).rejects.toMatchObject({
             code: 'session_owner_metadata_account_mode_mismatch',
-            reason: 'account_mode_mismatch',
+            name: 'HappyError',
         });
     });
 

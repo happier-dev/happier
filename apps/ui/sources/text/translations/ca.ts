@@ -16594,6 +16594,7 @@ settingsSession: {
         deleteAccountCleanupFailed: "El Home ha confirmat la supressió, però aquest dispositiu no ha pogut acabar d’esborrar les dades locals. Torna a obrir Happier i tanca la sessió si el compte encara apareix.",
         encryptionUpdateFailed: 'No s\'ha pogut actualitzar la configuració de xifrat',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `El Happier no ha pogut obrir la clau de xifrat de ${name}. Torna a vincular aquesta màquina o elimina-la de Màquines i torna-ho a provar.`,
+        encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Obre la sessió «${name}» en un dispositiu que la pugui llegir i torna a provar de canviar el xifrat.`,
         encryptionPluginDataBlocks: "Aquest compte té dades de connectors que encara no es poden moure entre modes de xifrat. No s’ha canviat res. Continua fent servir el mode de xifrat actual fins que s’admeti la conversió de dades de connectors.",
         encryptionCloudComputersBlock: "Elimina els ordinadors al núvol que paga aquest Home abans de canviar el xifratge del teu compte. El Home no es pot ocupar d’un de xifrat.",
         encryptionCloudDeleteTitle: "Vols eliminar els teus ordinadors al núvol?",

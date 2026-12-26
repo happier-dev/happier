@@ -354,6 +354,16 @@ describe('a step Session another person’s computer started', () => {
         expect(row.dataEncryptionKey).toBe(original.dataEncryptionKey);
     });
 
+    it('retains the encrypted facts of a legacy hosted Run during conversion without claiming the Session', async () => {
+        const { open, row, original, writes, factsForPlain } = await guestHome('legacy-hosted-start', {
+            hostedStart: true, homeChoosesRunKey: true, ownComputer: 'run_only',
+        });
+        expect(await factsForPlain()).toBe('retain');
+        expect(await open()).toMatchObject({ encryptedContentAvailability: 'encrypted_content_unavailable' });
+        expect(row).toEqual(original);
+        expect(writes()).toBe(0);
+    });
+
     it.each(['schedule', 'manual'] as const)('opens and reopens the guest’s step Session from a %s Run', async keptStart => {
         const { open, row, original, writes, shown, factsForPlain } = await guestHome(keptStart, { keptStart });
         expect(await factsForPlain()).toEqual(ownerMetadata);
@@ -404,16 +414,15 @@ describe('a step Session another person’s computer started', () => {
 
     it.each([
         ['keeps the facts its Run vouches for', {}, { v: 1, workspace: ownerMetadata.workspace }],
-        ['goes on without folder and computer when its Run is gone', { runGone: true }, { v: 1 }],
-        ['stops when its Run is gone and its key doesn’t open', { runGone: true, keyForSomebodyElse: true }, null],
+        ['retains the encrypted facts when its Run is gone', { runGone: true }, 'retain'],
+        ['retains the encrypted facts when its Run and Session key are gone', { runGone: true, keyForSomebodyElse: true }, 'retain'],
         ['stops when its Run is there and doesn’t vouch for it', { bornAs: 'step-other' }, null],
         ['stops when the read of its Run failed', { runReadStatus: 500 }, 'failed'],
         ['stops when the read of its Run is refused', { runReadStatus: 403 }, 'failed'],
     ] as const)('turning encryption off %s', async (_name, forge, expected) => {
         const { factsForPlain } = await guestHome('plain', forge);
         if (expected === 'failed') await expect(factsForPlain()).rejects.toMatchObject({ name: 'AutomationApiError' });
-        else if (expected === null) expect(await factsForPlain()).toBeNull();
+        else if (expected === 'retain' || expected === null) expect(await factsForPlain()).toBe(expected);
         else expect(await factsForPlain()).toMatchObject(expected);
-        if (expected && expected !== 'failed' && !('workspace' in expected)) expect(await factsForPlain()).toEqual(expected);
     });
 });

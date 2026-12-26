@@ -27,6 +27,8 @@ import type { BoundEnvelopeAuthority } from './sessionDataKeyEnvelopeTransport';
 
 type StepSessionRow = ServedSessionKeyRow & Readonly<{ origin?: unknown; ownerMetadata?: unknown }>;
 
+export type StepSessionOwnerFactsForPlain = SessionOwnerMetadataV1 | 'retain' | null;
+
 /**
  * Opens a step Session that a computer without the Account's sign-in started for its own encrypted Run.
  * The Account's device seals the Run key or authorizes it when saving an armed trigger.
@@ -43,7 +45,7 @@ async function openWorkflowStepSession(params: Readonly<{
 }>, parent?: Readonly<{ response: unknown }>): Promise<Readonly<{
     ownerMetadata: SessionOwnerMetadataV1;
     account?: Extract<AccountScopedStorageContext, { mode: 'e2ee' }>;
-}> | null> {
+}> | 'retain' | null> {
     const { scope, credentials, encryption, request, check, signal, row, sessionId } = params;
     const runId = readStepSessionRunId(row.origin);
     if (!runId || typeof row.dataEncryptionKey !== 'string') return null;
@@ -80,7 +82,9 @@ async function openWorkflowStepSession(params: Readonly<{
             try {
                 const predecessor = await history.read();
                 check();
-                if (!predecessor?.predecessorContentRoots.some(matchesRunKey)) return null;
+                // Older hosted schedules supplied a random Run key. Its facts cannot
+                // become Account-owned, but conversion can preserve their ciphertext.
+                if (!predecessor?.predecessorContentRoots.some(matchesRunKey)) return 'retain';
             } finally {
                 history.dispose();
             }
@@ -98,11 +102,10 @@ async function openWorkflowStepSession(params: Readonly<{
 
 /**
  * The owner facts of a step Session when the person turns encryption off and the Account's own key doesn't open them.
- * `null` stops the change. Without its Run the facts can't be recovered, so only then the Session goes on without its
- * folder and computer; it still has to be one whose key the person holds.
+ * `retain` preserves an opaque Session owner tuple. `null` stops the change.
  */
-export async function readStepSessionOwnerFactsForPlain(params: Parameters<typeof openWorkflowStepSession>[0]): Promise<SessionOwnerMetadataV1 | null> {
-    const { scope, credentials, encryption, request, check, signal, row } = params;
+export async function readStepSessionOwnerFactsForPlain(params: Parameters<typeof openWorkflowStepSession>[0]): Promise<StepSessionOwnerFactsForPlain> {
+    const { scope, credentials, request, check, signal, row } = params;
     const runId = readStepSessionRunId(row.origin);
     if (!runId || typeof row.dataEncryptionKey !== 'string'
         || readEncryptedDataKeyEnvelopeV1Base64Tag(row.dataEncryptionKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
@@ -110,11 +113,9 @@ export async function readStepSessionOwnerFactsForPlain(params: Parameters<typeo
     const parent = await createWorkflowRunAccountStorage({ credentials, serverId: scope.serverId, request, assertCurrent: check })
         .execute({ operation: 'get', runId }, { signal })
         .then(response => ({ response }), error => { if (isAutomationApiErrorCode(error, 'run_not_found')) return null; throw error; });
-    if (parent) return (await openWorkflowStepSession(params, parent))?.ownerMetadata ?? null;
-    const dataKey = await encryption.decryptEncryptionKey(row.dataEncryptionKey, { serverId: scope.serverId, workClass: 'interactive', signal, dataKeyPurpose: 'session' });
-    check();
-    dataKey?.fill(0);
-    return dataKey ? { v: 1 } : null;
+    if (!parent) return 'retain';
+    const opened = await openWorkflowStepSession(params, parent);
+    return opened === 'retain' ? opened : opened?.ownerMetadata ?? null;
 }
 
 /**
@@ -130,7 +131,7 @@ export async function claimWorkflowStepSession(params: BoundEnvelopeAuthority & 
         || readSessionAccessRole(row, { allowLegacy: true }) !== 'owner') return false;
     const opened = await openWorkflowStepSession({ scope: authority.scope, credentials, encryption, request: authority.request,
         check: guard.check, signal: guard.signal, sessionId, row });
-    if (!opened) return false;
+    if (!opened || opened === 'retain') return false;
     const account = opened.account ?? await resolveAccountScopedStorageContext(credentials, { encryption, request: authority.request,
         serverId: authority.scope.serverId, usage: 'fresh-authority', signal: guard.signal });
     if (account.mode !== 'e2ee') return false;

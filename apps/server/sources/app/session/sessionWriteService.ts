@@ -62,7 +62,7 @@ import { readSessionManagerInTx } from './follow/sessionManagerService';
 import { acceptSessionPersonalEventOnceInTx, canSessionFollowEventSelectAnyCandidate } from '@/app/session/personal/eventEligibility';
 import { projectSessionFollowCandidatesFromRows, readSessionFollowCandidatesInTx, type SessionFollowCandidateRow, type SessionFollowCandidates } from '@/app/session/personal/followFacts';
 import { SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT, agentEventLocalIdAttentionImpact, buildAgentEventLocalId, type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import { AccountEncryptionMigrateSessionsDirectiveSchema, type AccountEncryptionMigrateSessionsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateSessionsDirectiveSchema, isAccountEncryptionMigrateRetainedSessionItem, type AccountEncryptionMigrateSessionsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
 import { ExactSessionTurnEndMutationV1Schema, SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnMutationActionV1Schema, SessionTurnMutationV1Schema, type SessionTurnMutationActionV1, type SessionTurnMutationDecisionV1, type SessionTurnMutationReceiptV1, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -72,7 +72,7 @@ import { SessionTranscriptObservationProvenanceV1Schema, isRecoveredHistoryTrans
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
-import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, SessionOwnerMetadataEnvelopeV1Schema, SessionSharedMetadataV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionMetadataInactiveModelIntentExpectationV1, type SessionOwnerMetadataEnvelopeV1, type SessionMetadataOwnerMigrationPatchV1, type SessionMetadataOwnerPatchV1, type SessionMetadataInactiveModelIntentOwnerPatchV1, type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, SessionSharedMetadataV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionMetadataInactiveModelIntentExpectationV1, type SessionOwnerMetadataEnvelopeV1, type SessionMetadataOwnerMigrationPatchV1, type SessionMetadataOwnerPatchV1, type SessionMetadataInactiveModelIntentOwnerPatchV1, type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionUserActionRequiredOccurrenceV1Schema, type SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
 import { SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionOwnerDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
@@ -135,6 +135,7 @@ import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/ac
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { markAccountChanged, markSessionAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
+    canRetainEncryptedStepSessionOwnerMetadata,
     parsePersistedSessionOwnerMetadataEnvelopeV1,
     resolveStoredSessionOwnerMetadataMode,
 } from "@/app/session/metadata/sessionOwnerMetadataPersistence";
@@ -200,6 +201,8 @@ type AccountEncryptionMigrationSessionRow = Readonly<{
     accountId: string;
     encryptionMode: string;
     runtimeMachineTarget: unknown;
+    originKind: string;
+    originRunId: string | null;
     displayProjectionV1: string | null;
     metadata: string;
     metadataVersion: number;
@@ -266,6 +269,8 @@ async function readAccountEncryptionMigrationSessionRows(
             accountId: true,
             encryptionMode: true,
             runtimeMachineTarget: true,
+            originKind: true,
+            originRunId: true,
             displayProjectionV1: true,
             metadata: true,
             metadataVersion: true,
@@ -296,6 +301,7 @@ function classifySessionAccountEncryptionMigrationInventory(
                 Readonly<{ action: "migrate" }>
             >["items"][number]
         >;
+        retainedSessionIds: ReadonlySet<string>;
       }>
     | Readonly<{
         status:
@@ -303,26 +309,11 @@ function classifySessionAccountEncryptionMigrationInventory(
             | "migration_incomplete"
             | "invalid_content";
       }> {
+    const retainedSessionIds = new Set<string>();
     if (params.directive.action === "assert_empty") {
         return params.rows.length === 0
-            ? { status: "ready", itemsById: new Map() }
+            ? { status: "ready", itemsById: new Map(), retainedSessionIds }
             : { status: "not_empty" };
-    }
-    const parsedRows = params.rows.map(row => {
-        const ownerMetadataMode = resolveStoredSessionOwnerMetadataMode({ accountMode: params.mode, session: row });
-        return { row, ownerMetadataMode, ownerMetadata: parsePersistedSessionOwnerMetadataEnvelopeV1({
-            metadataLayoutVersion: row.metadataLayoutVersion,
-            accountMode: ownerMetadataMode,
-            ownerMetadata: row.ownerMetadata,
-        }) };
-    });
-    if (
-        parsedRows.some(({ row, ownerMetadata }) =>
-            row.metadataLayoutVersion
-                !== SESSION_METADATA_LAYOUT_VERSION_V1
-            || ownerMetadata === null)
-    ) {
-        return { status: "invalid_content" };
     }
     const itemsById = new Map(
         params.directive.items.map((item) => [
@@ -336,42 +327,33 @@ function classifySessionAccountEncryptionMigrationInventory(
     ) {
         return { status: "migration_incomplete" };
     }
-    for (const { row, ownerMetadataMode, ownerMetadata } of parsedRows) {
+    for (const row of params.rows) {
         const item = itemsById.get(row.id);
-        const encodedEnvelopeInput = item?.[
-            params.envelopeSide === "source"
-                ? "expectedOwnerMetadata"
-                : "ownerMetadata"
-        ];
-        const envelopeResult =
-            SessionOwnerMetadataEnvelopeV1Schema.safeParse(
-                encodedEnvelopeInput,
-            );
-        if (
-            !item
-            || item.expectedMetadataLayoutVersion
-                !== SESSION_METADATA_LAYOUT_VERSION_V1
-            || item.expectedMetadataVersion
-                !== row.metadataVersion
-            || item.expectedAgentStateVersion
-                !== row.agentStateVersion
-        ) {
-            return { status: "migration_incomplete" };
-        }
-        if (!envelopeResult.success) {
+        const retain = item !== undefined && isAccountEncryptionMigrateRetainedSessionItem(item);
+        // Only a stored E2EE Workflow step can carry an opaque tuple across Account modes.
+        if (retain && !canRetainEncryptedStepSessionOwnerMetadata(row)) {
             return { status: "invalid_content" };
         }
+        const ownerMetadataMode = retain ? 'e2ee'
+            : resolveStoredSessionOwnerMetadataMode({ accountMode: params.mode, session: row });
+        const ownerMetadata = parsePersistedSessionOwnerMetadataEnvelopeV1({
+            metadataLayoutVersion: row.metadataLayoutVersion,
+            accountMode: ownerMetadataMode,
+            ownerMetadata: row.ownerMetadata,
+        });
+        if (!ownerMetadata) return { status: "invalid_content" };
         if (
-            !validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
-                accountMode: ownerMetadataMode,
-                envelope: envelopeResult.data,
-            }).ok
-            || !isDeepStrictEqual(ownerMetadata, envelopeResult.data)
+            !item
+            || item.expectedMetadataLayoutVersion !== row.metadataLayoutVersion
+            || item.expectedMetadataVersion !== row.metadataVersion
+            || item.expectedAgentStateVersion !== row.agentStateVersion
+            || !isDeepStrictEqual(ownerMetadata, params.envelopeSide === 'source' ? item.expectedOwnerMetadata : item.ownerMetadata)
         ) {
             return { status: "migration_incomplete" };
         }
+        if (retain) retainedSessionIds.add(row.id);
     }
-    return { status: "ready", itemsById };
+    return { status: "ready", itemsById, retainedSessionIds };
 }
 
 /**
@@ -419,7 +401,9 @@ export async function migrateSessionAccountEncryptionInTx(
     if (directive.action === "assert_empty") {
         return { status: "applied", sessions: [], ...transactionResult(() => ({ status: "applied" as const, sessions: [] })) };
     }
+    const writes = [];
     for (const row of rows) {
+        if (sourceInventory.retainedSessionIds.has(row.id)) continue;
         const item = sourceInventory.itemsById.get(row.id)!;
         const ownerMetadataMode = resolveStoredSessionOwnerMetadataMode({ accountMode: params.toMode, session: row });
         if (!validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
@@ -430,14 +414,15 @@ export async function migrateSessionAccountEncryptionInTx(
         }).ok)) {
             return { status: "invalid_content" };
         }
+        writes.push(...readSessionOwnerContentWrites(item.ownerMetadata, item.ownerDisplay));
     }
 
-    const writes = directive.items.flatMap(item => readSessionOwnerContentWrites(item.ownerMetadata, item.ownerDisplay));
     if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, writes, params.fence)) {
         return { status: "invalid_content" };
     }
     const updatedSessions: AccountEncryptionMigrationSessionRow[] = [];
     for (const row of rows) {
+        if (sourceInventory.retainedSessionIds.has(row.id)) continue;
         const item = sourceInventory.itemsById.get(row.id)!;
         const targetEnvelope = item.ownerMetadata;
         const nextOwnerMetadata =
@@ -537,6 +522,7 @@ export async function matchSessionAccountEncryptionMigrationPostStateInTx(
     if (inventory.status !== 'ready') return { status: 'mismatch' };
     if (directiveResult.data.action === 'migrate') {
         for (const row of rows) {
+            if (inventory.retainedSessionIds.has(row.id)) continue;
             const item = inventory.itemsById.get(row.id)!;
             if (item.ownerDisplay !== undefined && !validateSessionOwnerDisplayEnvelopeForAccountModeV1({
                 accountMode: params.toMode, envelope: item.ownerDisplay,

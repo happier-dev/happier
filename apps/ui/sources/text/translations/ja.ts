@@ -17798,6 +17798,7 @@ settingsSession: {
     deleteAccountCleanupFailed: "Homeは削除を確認しましたが、この端末のローカルデータを完全に消去できませんでした。Happier を開き直し、アカウントが残っている場合はログアウトしてください。",
     encryptionUpdateFailed: "暗号化設定の更新に失敗しました",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `${name} の暗号化キーを開けませんでした。このマシンを再ペアリングするか、マシン一覧から削除してから、もう一度お試しください。`,
+    encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `セッション「${name}」を読み取れるデバイスで開いてから、もう一度暗号化設定を変更してください。`,
     encryptionPluginDataBlocks: "このアカウントには、暗号化モード間でまだ移行できないプラグインデータがあります。変更は行われていません。プラグインデータの変換がサポートされるまで、現在の暗号化モードを使い続けてください。",
     encryptionCloudComputersBlock: "アカウントの暗号化を変更する前に、このHomeが支払っているクラウドコンピューターを削除してください。暗号化されたものはHomeで管理できません。",
     encryptionCloudDeleteTitle: "クラウドコンピューターを削除しますか？",

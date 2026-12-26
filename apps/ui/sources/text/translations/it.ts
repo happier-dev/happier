@@ -17736,6 +17736,7 @@ settingsSession: {
     deleteAccountCleanupFailed: "L’Home ha confermato l’eliminazione, ma questo dispositivo non ha completato la cancellazione dei dati locali. Riapri Happier ed esci se l’account è ancora visibile.",
     encryptionUpdateFailed: "Impossibile aggiornare l’impostazione di crittografia",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier non ha potuto aprire la chiave di crittografia di ${name}. Associa nuovamente questa macchina o rimuovila dall’elenco delle macchine, quindi riprova.`,
+    encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Apri la sessione «${name}» su un dispositivo in grado di leggerla, poi riprova a cambiare la crittografia.`,
     encryptionPluginDataBlocks: "Questo account contiene dati dei plugin che non possono ancora essere trasferiti tra modalità di crittografia. Non è stato modificato nulla. Continua a usare la modalità di crittografia attuale finché non sarà supportata la conversione dei dati dei plugin.",
     encryptionCloudComputersBlock: "Elimina i computer cloud pagati da questo Home prima di cambiare la crittografia del tuo account. L’Home non può gestirne uno crittografato.",
     encryptionCloudDeleteTitle: "Eliminare i tuoi computer cloud?",

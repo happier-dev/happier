@@ -6,7 +6,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainMachineStoredContent, encodePlainMachineStoredContent, isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1, resolveSessionOwnerMetadataModeV1, SessionOwnerMetadataEnvelopeV1Schema, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1, resolveSessionOwnerMetadataModeV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
@@ -51,6 +51,10 @@ import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
 import type { RawAccountStorageEncryption } from '@/sync/encryption/accountStorageContext';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionLayout1OwnerMetadata } from '@/sync/engine/sessions/readSessionLayout1OwnerProjection';
+import type { StepSessionOwnerFactsForPlain } from '@/sync/api/session/claimWorkflowStepSession';
+import { readStepSessionRunId } from '@/sync/domains/session/readStepSessionRunId';
+import { getStorage, selectSessionDisplayNameSource } from '@/sync/domains/state/storage';
+import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import {
     assertAccountEncryptionMigrationScopeCurrent,
@@ -625,7 +629,7 @@ export async function buildArtifactDirective(params: Readonly<{
 }
 
 /** The owner facts of a step Session the Account's own key doesn't open; `null` stops the change. */
-type OpenStepSessionOwnerMetadata = (row: AccountEncryptionMigrationSessionRow) => Promise<SessionOwnerMetadataV1 | null>;
+type OpenStepSessionOwnerMetadata = (row: AccountEncryptionMigrationSessionRow) => Promise<StepSessionOwnerFactsForPlain>;
 
 async function buildSessionDirective(params: Readonly<{
     fromMode: 'plain' | 'e2ee';
@@ -636,6 +640,7 @@ async function buildSessionDirective(params: Readonly<{
     targetWritePolicy: ReturnType<typeof admitAccountWritePolicy>;
     sourceAccountCurrentness?: AccountEncryptionCurrentnessResponse;
     sourceStorage: AccountScopedStorageContext;
+    scope: AccountEncryptionMigrationScope;
     openStepSessionOwnerMetadata?: OpenStepSessionOwnerMetadata;
 }>): Promise<AccountEncryptionMigrateSessionsDirective> {
     if (params.rows.length === 0) return { action: 'assert_empty' };
@@ -688,30 +693,37 @@ async function buildSessionDirective(params: Readonly<{
             return { status: ownerRead.kind === 'unavailable' && ownerRead.reason === 'invalid_ciphertext'
                 ? 'unavailable' : 'settled', ownerRead };
         });
-        // A Workflow step another person's computer started may still have the facts that computer sealed.
-        const step = ownerRead.kind === 'unavailable' && ownerRead.reason !== 'account_mode_mismatch'
-            && row.origin?.kind === 'run_step' && params.fromMode === 'e2ee' && ownerMetadataTargetMode === 'plain' && params.openStepSessionOwnerMetadata
-            ? await params.openStepSessionOwnerMetadata(row) : null;
-        const owner = step ? { ownerMetadata: step, ownerMetadataEnvelope: SessionOwnerMetadataEnvelopeV1Schema.parse(row.ownerMetadata) }
-            : ownerRead.kind === 'owner' ? ownerRead : null;
-        if (!owner) {
-            if (
-                ownerRead.kind === 'unavailable'
-                && ownerRead.reason === 'account_mode_mismatch'
-            ) {
-                throw Object.assign(
-                    new Error(
-                        `Session owner metadata does not match the source Account mode (${row.id})`,
-                    ),
-                    {
-                        code: 'session_owner_metadata_account_mode_mismatch' as const,
-                        reason: ownerRead.reason,
-                    },
-                );
+        const witness = {
+            sessionId: row.id,
+            expectedMetadataLayoutVersion: row.metadataLayoutVersion,
+            expectedMetadataVersion: row.metadataVersion,
+            expectedAgentStateVersion: row.agentStateVersion,
+        };
+        let owner;
+        if (ownerRead.kind === 'owner') {
+            owner = ownerRead;
+        } else {
+            const modeMismatch = ownerRead.reason === 'account_mode_mismatch';
+            const envelope = SessionOwnerMetadataEnvelopeV1Schema.safeParse(row.ownerMetadata);
+            const blocked = () => {
+                const name = readableSessionDisplayTitle(selectSessionDisplayNameSource(
+                    getStorage().getState(), row.id, params.scope.scope.serverId,
+                )) ?? row.id;
+                return new HappyError(t('settingsAccount.encryptionSessionOwnerUnavailable', { name }), true, {
+                    ...(modeMismatch ? { code: 'session_owner_metadata_account_mode_mismatch' } : {}),
+                });
+            };
+            if (!readStepSessionRunId(row.origin) || row.encryptionMode !== 'e2ee'
+                || !envelope.success || envelope.data.t !== 'encrypted') throw blocked();
+
+            // The Plain Account can carry the already-retained E2EE tuple back unchanged.
+            const step = params.fromMode === 'plain' ? 'retain'
+                : modeMismatch ? null : await params.openStepSessionOwnerMetadata?.(row);
+            if (step === 'retain') {
+                return { ...witness, expectedOwnerMetadata: envelope.data, ownerMetadata: envelope.data };
             }
-            throw new Error(
-                `Session owner metadata is unavailable (${row.id})`,
-            );
+            if (!step) throw blocked();
+            owner = { ownerMetadata: step, ownerMetadataEnvelope: envelope.data };
         }
         // Crossing plaintext loses the Session birth proof, even when the owner record is retained.
         const { sessionId: _birthProof, ...ownerMetadataForConversion } = owner.ownerMetadata;
@@ -774,10 +786,7 @@ async function buildSessionDirective(params: Readonly<{
             throw new Error(`Target Session owner display verification failed (${row.id})`);
         }
         return {
-            sessionId: row.id,
-            expectedMetadataLayoutVersion: 1 as const,
-            expectedMetadataVersion: row.metadataVersion,
-            expectedAgentStateVersion: row.agentStateVersion,
+            ...witness,
             expectedOwnerMetadata: owner.ownerMetadataEnvelope,
             ownerMetadata,
             ...(ownerDisplay?.ok ? { ownerDisplay: ownerDisplay.envelope } : {}),
@@ -911,6 +920,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         targetWritePolicy,
         sourceAccountCurrentness: params.sourceAccountCurrentness,
         sourceStorage: sourceAccountStorage,
+        scope: params.scope,
         openStepSessionOwnerMetadata: params.openStepSessionOwnerMetadata,
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);

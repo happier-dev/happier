@@ -17339,6 +17339,7 @@ settingsSession: {
     deleteAccountCleanupFailed: "Home potwierdził usunięcie, ale to urządzenie nie zakończyło czyszczenia danych lokalnych. Otwórz Happier ponownie i wyloguj się, jeśli konto nadal jest widoczne.",
     encryptionUpdateFailed: "Nie udało się zaktualizować ustawienia szyfrowania",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier nie mógł otworzyć klucza szyfrowania maszyny ${name}. Sparuj tę maszynę ponownie lub usuń ją z listy maszyn i spróbuj jeszcze raz.`,
+    encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Otwórz sesję „${name}” na urządzeniu, które może ją odczytać, a następnie spróbuj ponownie zmienić szyfrowanie.`,
     encryptionPluginDataBlocks: "To konto zawiera dane wtyczek, których nie można jeszcze przenosić między trybami szyfrowania. Nic nie zostało zmienione. Korzystaj z obecnego trybu szyfrowania, dopóki konwersja danych wtyczek nie będzie obsługiwana.",
     encryptionCloudComputersBlock: "Zanim zmienisz szyfrowanie konta, usuń komputery w chmurze opłacane przez ten Home. Home nie może zajmować się zaszyfrowanym komputerem.",
     encryptionCloudDeleteTitle: "Usunąć twoje komputery w chmurze?",

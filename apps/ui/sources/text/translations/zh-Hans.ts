@@ -17032,6 +17032,7 @@ settingsSession: {
     deleteAccountCleanupFailed: "Home已确认删除，但此设备未能完成本地数据清理。请重新打开 Happier；如果仍显示此账户，请退出登录。",
     encryptionUpdateFailed: "更新加密设置失败",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 无法打开 ${name} 的加密密钥。请重新配对此机器，或将它从机器列表中移除，然后重试。`,
+    encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `请在能够读取会话“${name}”的设备上打开该会话，然后重试更改加密设置。`,
     encryptionPluginDataBlocks: "此账户包含尚无法在加密模式之间迁移的插件数据。未进行任何更改。请继续使用当前加密模式，直到支持插件数据转换。",
     encryptionCloudComputersBlock: "更改账户加密之前，请先删除由此 Home 付费的云电脑。Home 无法管理已加密的云电脑。",
     encryptionCloudDeleteTitle: "删除你的云电脑？",

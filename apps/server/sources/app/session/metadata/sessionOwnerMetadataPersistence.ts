@@ -3,6 +3,17 @@ import { readRetainedCommittedSessionInputMachineTarget } from '@/app/session/me
 
 export type SessionOwnerMetadataAccountMode = "plain" | "e2ee";
 
+export type SessionOwnerMetadataStoredOrigin = Readonly<{
+    encryptionMode?: string | null;
+    originKind?: string;
+    originRunId?: string | null;
+}>;
+
+/** Stored identity eligible to retain opaque owner metadata across Account modes. */
+export function canRetainEncryptedStepSessionOwnerMetadata(session: SessionOwnerMetadataStoredOrigin): boolean {
+    return session.encryptionMode === 'e2ee' && session.originKind === 'run_step' && Boolean(session.originRunId);
+}
+
 export function resolveStoredSessionOwnerMetadataMode(params: Readonly<{
     accountMode: SessionOwnerMetadataAccountMode;
     session: Readonly<{ id?: string; accountId: string; encryptionMode?: string | null; runtimeMachineTarget?: unknown }>;

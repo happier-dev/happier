@@ -12,8 +12,10 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from "@/app/session/access/sessionRecipients";
 import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublication";
 import {
+    canRetainEncryptedStepSessionOwnerMetadata,
     resolveStoredSessionOwnerMetadataMode,
     type SessionOwnerMetadataAccountMode,
+    type SessionOwnerMetadataStoredOrigin,
 } from "./sessionOwnerMetadataPersistence";
 
 export const SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE =
@@ -33,7 +35,6 @@ export class SessionMetadataPrivacyUpgradeRequiredError extends Error {
 export type SessionMetadataRecipientProjectionInput = Readonly<{
     id?: string;
     accountId: string;
-    encryptionMode?: string | null;
     runtimeMachineTarget?: unknown;
     metadata: string;
     metadataVersion: number;
@@ -46,7 +47,7 @@ export type SessionMetadataRecipientProjectionInput = Readonly<{
     botPausedAt?: bigint | number | null;
     /** Stored JSON or an already-captured current wire projection. */
     displayProjectionV1?: string | SessionDisplayProjectionV1 | null;
-}>;
+}> & SessionOwnerMetadataStoredOrigin;
 
 type LegacySessionMetadataRecipientProjection = Readonly<{
     metadata: string;
@@ -67,6 +68,7 @@ export type SessionMetadataOwnerAccountMode =
 export function assertSessionOwnerMetadataCurrentness(params: Readonly<{
     metadataLayoutVersion: number; ownerMetadata: string | SessionOwnerMetadataEnvelopeV1 | null;
     ownerMetadataMode: SessionMetadataOwnerAccountMode;
+    session?: SessionOwnerMetadataStoredOrigin;
 }>): SessionOwnerMetadataEnvelopeV1 {
     if (params.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) {
         throw new SessionMetadataPrivacyUpgradeRequiredError();
@@ -74,9 +76,14 @@ export function assertSessionOwnerMetadataCurrentness(params: Readonly<{
     const envelope = typeof params.ownerMetadata === "string"
         ? parseSessionOwnerMetadataEnvelopeV1(params.ownerMetadata)
         : params.ownerMetadata;
-    if (envelope === null || !validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
-        accountMode: params.ownerMetadataMode, envelope,
-    }).ok) throw new SessionMetadataPrivacyUpgradeRequiredError();
+    if (envelope === null) throw new SessionMetadataPrivacyUpgradeRequiredError();
+    // An Account transition may have carried this encrypted tuple unchanged.
+    // Treating it as an opaque envelope leaves the ordinary write mode in force.
+    const mode = envelope.t === 'encrypted' && params.session && canRetainEncryptedStepSessionOwnerMetadata(params.session)
+        ? 'e2ee' : params.ownerMetadataMode;
+    if (!validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({ accountMode: mode, envelope }).ok) {
+        throw new SessionMetadataPrivacyUpgradeRequiredError();
+    }
     return envelope;
 }
 
@@ -378,6 +385,7 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
     const validatedOwnerMetadata = assertSessionOwnerMetadataCurrentness({
         metadataLayoutVersion, ownerMetadata: session.ownerMetadata ?? null,
         ownerMetadataMode: resolveStoredSessionOwnerMetadataMode({ accountMode: ownerAccountMode, session }),
+        session,
     });
 
     const botPausedAt = session.botPausedAt === undefined

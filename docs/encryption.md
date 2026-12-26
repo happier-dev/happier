@@ -1110,6 +1110,11 @@ that key's binding from the key itself, because a plain Home names none. It then
 opens content from before the replacement through the same recovery-history reader
 as an encrypted Account. That reader only reads; it never seals new content.
 
+During an Account mode change, a Workflow step keeps its encrypted owner metadata
+if its original Run is gone or its older Run key cannot establish Account ownership.
+Those details stay locked across either switch. The App converts the owner metadata
+it can authenticate and read.
+
 A CLI token-only credential write for a different Account on the same Home
 replaces the credential and drops this computer's stored keys for the previous
 Account. The owner accepted this behavior on 2026-11-23 because refusing the

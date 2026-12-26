@@ -78,6 +78,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { openArtifactStoredContentBytes, storePlainArtifactDbBytes } from "@/app/artifacts/artifactStoredContent";
 import { prepareArtifactBlobWrite, completeArtifactBlobCandidateCustodyInTx, openArtifactBlobBytes } from '@/app/artifacts/artifactBlobService';
 import { stageArtifactBlobAccountEncryptionConversion } from '@/app/artifacts/artifactEncryptionConversionBlobService';
+import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { registerAccountEncryptionMigrateRoutes } from "./registerAccountEncryptionMigrateRoutes";
 import { updateAccountEncryptionMode } from './updateAccountEncryptionMode';
 import { buildSessionFollowRulePhysicalKeyV1, SessionFollowRuleDefinitionV1Schema, SessionFollowRuleStoredRowV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
@@ -2689,6 +2690,57 @@ describe("account encryption migration .7 SQLite matrix", () => {
             } } })).resolves.toEqual(memory);
             expect(ioTo).not.toHaveBeenCalled();
             expect(socketEmit).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("converts readable Sessions and retains the exact encrypted tuple of a locked Workflow step", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+        });
+        const fixture = await createE2eeSessionInventoryFixture();
+        const [readable, step] = fixture.sessions;
+        const storedStep = await db.session.update({
+            where: { id: step!.id },
+            data: { encryptionMode: 'e2ee', originKind: 'run_step', originRunId: 'legacy-hosted-run' },
+        });
+        const retain = (item: typeof fixture.request.sessions.items[number]) => ({
+            ...item, ownerMetadata: item.expectedOwnerMetadata,
+        });
+        const [readableItem, stepItem] = fixture.request.sessions.items;
+        const app = createTestApp();
+        registerSessionReadBatchRoute(app);
+        await app.ready();
+        try {
+            type Item = NonNullable<typeof readableItem> | ReturnType<typeof retain>;
+            const migrate = (first: Item, second: Item) => app.inject({
+                method: 'POST', url: '/v1/account/encryption/migrate',
+                headers: { 'content-type': 'application/json', 'x-test-user-id': fixture.account.id, ...currentCompatibilityHeaders() },
+                payload: { ...fixture.request, sessions: { action: 'migrate', items: [first, second] } },
+            });
+            const wrongOwner = await migrate(retain(readableItem!), retain(stepItem!));
+            expect(wrongOwner.statusCode, wrongOwner.body).toBe(400);
+            const first = await migrate(readableItem!, retain(stepItem!));
+            expect(first.statusCode, first.body).toBe(200);
+            const replay = await migrate(readableItem!, retain(stepItem!));
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual(first.json());
+            const inventory = await app.inject({
+                method: 'POST', url: '/v2/sessions/read-batch',
+                headers: { 'x-test-user-id': fixture.account.id, ...currentCompatibilityHeaders() },
+                payload: { sessionIds: [step!.id], includeSnapshot: true, includeTurns: false, includeMessages: false },
+            });
+            expect(inventory.statusCode, inventory.body).toBe(200);
+            expect(inventory.json()).toMatchObject({ results: [{ sessionId: step!.id, detail: {
+                status: 200, body: { session: { ownerMetadata: stepItem!.expectedOwnerMetadata,
+                    encryptionMode: 'e2ee', origin: { kind: 'run_step', runId: 'legacy-hosted-run' } } },
+            } }] });
+            await expect(db.session.findUniqueOrThrow({ where: { id: step!.id } })).resolves.toEqual(storedStep);
+            await expect(db.session.findUniqueOrThrow({ where: { id: readable!.id } })).resolves.toMatchObject({
+                ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(fixture.targetOwnerMetadata),
+            });
         } finally {
             await app.close();
         }

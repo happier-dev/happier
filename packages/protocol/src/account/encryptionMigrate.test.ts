@@ -792,6 +792,17 @@ describe('account/encryptionMigrate', () => {
           ownerMetadata: encryptedSessionOwnerMetadata,
         }],
       },
+    }).success).toBe(true);
+    expect(AccountEncryptionMigrateRequestSchema.safeParse({
+      ...base,
+      sessions: {
+        action: 'migrate',
+        items: [{
+          ...base.sessions.items[0],
+          ownerMetadata: encryptedSessionOwnerMetadata,
+          ownerDisplay: ownerDisplay.envelope,
+        }],
+      },
     }).success).toBe(false);
   });
 

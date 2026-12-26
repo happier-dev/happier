@@ -17588,6 +17588,7 @@ settingsSession: {
         deleteAccountCleanupFailed: "Das Home hat die Löschung bestätigt, aber dieses Gerät konnte die lokalen Daten nicht vollständig entfernen. Öffne Happier erneut und melde dich ab, falls das Konto noch erscheint.",
         encryptionUpdateFailed: 'Die Verschlüsselungseinstellung ließ sich nicht ändern',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier konnte den Verschlüsselungsschlüssel für ${name} nicht öffnen. Kopple diesen Computer erneut oder entferne ihn aus der Computerliste und versuche es noch einmal.`,
+        encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Öffne die Sitzung „${name}“ auf einem Gerät, das sie lesen kann, und versuche dann erneut, die Verschlüsselung zu ändern.`,
         encryptionPluginDataBlocks: "Dieses Konto enthält Plugin-Daten, die noch nicht zwischen Verschlüsselungsmodi übertragen werden können. Es wurde nichts geändert. Verwende den aktuellen Verschlüsselungsmodus weiter, bis die Konvertierung von Plugin-Daten unterstützt wird.",
         encryptionCloudComputersBlock: "Lösche zuerst die Cloud-Computer, die dieses Home bezahlt, bevor du die Verschlüsselung deines Kontos änderst. Um einen verschlüsselten kann sich das Home nicht kümmern.",
         encryptionCloudDeleteTitle: "Deine Cloud-Computer löschen?",

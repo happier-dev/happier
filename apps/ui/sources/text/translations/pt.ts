@@ -17618,6 +17618,7 @@ settingsSession: {
     deleteAccountCleanupFailed: "O Home confirmou a exclusão, mas este dispositivo não conseguiu terminar de limpar os dados locais. Reabra o Happier e saia se a conta ainda aparecer.",
     encryptionUpdateFailed: "Falha ao atualizar a configuração de criptografia",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `O Happier não conseguiu abrir a chave de criptografia de ${name}. Emparelhe esta máquina novamente ou remova-a da lista de máquinas e tente de novo.`,
+    encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Abra a sessão “${name}” em um dispositivo que consiga lê-la e tente alterar a criptografia novamente.`,
     encryptionPluginDataBlocks: "Esta conta tem dados de plugins que ainda não podem ser transferidos entre modos de criptografia. Nada foi alterado. Continue usando o modo de criptografia atual até que a conversão de dados de plugins seja compatível.",
     encryptionCloudComputersBlock: "Exclua os computadores na nuvem pagos por este Home antes de mudar a criptografia da sua conta. O Home não consegue cuidar de um computador criptografado.",
     encryptionCloudDeleteTitle: "Excluir seus computadores na nuvem?",

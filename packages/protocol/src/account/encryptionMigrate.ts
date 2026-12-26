@@ -81,7 +81,7 @@ import {
 } from '../plugins/data/collectionsV1.js';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from './encryptionKeyFingerprintV1.js';
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
-import { SessionOwnerDisplayEnvelopeV1Schema, type SessionOwnerDisplayEnvelopeV1, validateSessionOwnerDisplayEnvelopeForAccountModeV1 } from '../sessions/metadata/sessionDisplaySchemasV1.js';
+import { SessionOwnerDisplayEnvelopeV1Schema, validateSessionOwnerDisplayEnvelopeForAccountModeV1 } from '../sessions/metadata/sessionDisplaySchemasV1.js';
 import {
   SESSION_METADATA_LAYOUT_VERSION_V1,
   SessionOwnerMetadataEnvelopeV1Schema,
@@ -622,6 +622,16 @@ export type AccountEncryptionMigrateSessionItem = z.infer<
   typeof AccountEncryptionMigrateSessionItemSchema
 >;
 
+/** Request shape for preserving an opaque owner tuple. The Session owner admits it against the stored row. */
+export function isAccountEncryptionMigrateRetainedSessionItem(item: Pick<
+    AccountEncryptionMigrateSessionItem, 'expectedOwnerMetadata' | 'ownerMetadata' | 'ownerDisplay'
+>): boolean {
+    return item.expectedOwnerMetadata.t === 'encrypted'
+        && item.ownerMetadata.t === 'encrypted'
+        && item.expectedOwnerMetadata.c === item.ownerMetadata.c
+        && item.ownerDisplay === undefined;
+}
+
 export const AccountEncryptionMigrateSessionsDirectiveSchema =
   lazyZodSchema(() => z.discriminatedUnion('action', [
     z.strictObject({ action: z.literal('assert_empty') }),
@@ -751,11 +761,7 @@ function refineAccountEncryptionMigrateRequest(
     };
     sessions?: {
       action: string;
-      items?: Array<{
-        expectedOwnerMetadata: { t: string };
-        ownerMetadata: { t: string };
-        ownerDisplay?: SessionOwnerDisplayEnvelopeV1;
-      }>;
+      items?: Array<Pick<AccountEncryptionMigrateSessionItem, 'expectedOwnerMetadata' | 'ownerMetadata' | 'ownerDisplay'>>;
     };
     artifacts?: {
       action: string;
@@ -953,6 +959,7 @@ function refineAccountEncryptionMigrateRequest(
       request.toMode === 'plain' ? 'encrypted' : 'plain';
     if (request.sessions?.action === 'migrate' && request.sessions.items) {
       request.sessions.items.forEach((item, index) => {
+        if (isAccountEncryptionMigrateRetainedSessionItem(item)) return;
         if (item.expectedOwnerMetadata.t !== sourceEnvelopeKind) {
           context.addIssue({
             code: 'custom',
