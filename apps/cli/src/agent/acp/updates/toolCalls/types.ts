@@ -13,7 +13,6 @@ export type AcpToolCallSnapshot = Readonly<{
   status?: AcpToolCallStatus | null;
   rawInput?: unknown;
   rawOutput?: unknown;
-  terminalStdout?: string;
   content?: unknown[] | null;
   locations?: unknown[] | null;
   _meta?: Record<string, unknown> | null;

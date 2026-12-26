@@ -33,6 +33,14 @@ describe('Grok ACP tool update transport policy', () => {
     )).toBe(true);
   });
 
+  it('accepts consecutive terminal deltas within the progress throttle interval', () => {
+    const transport = createGrokTransport({ now: () => 1000 });
+    for (const data of ['first ', 'middle ']) {
+      const update = { toolCallId: 'call-1', status: 'in_progress', _meta: { terminal_output: { data } } };
+      expect(transport.shouldProcessToolUpdate(update, { source: 'tool_call_update' })).toBe(true);
+    }
+  });
+
   it('bounds cumulative string payloads while preserving their newest tail', () => {
     const transport = createGrokTransport();
     const text = `old-prefix-${'x'.repeat(GROK_TOOL_CONTENT_CHAR_LIMIT)}-new-tail`;

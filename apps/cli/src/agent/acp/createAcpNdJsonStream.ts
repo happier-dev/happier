@@ -10,15 +10,18 @@ function preserveTerminalOutput(message: AnyMessage): void {
   if (!message || typeof message !== 'object' || !('method' in message) || message.method !== 'session/update') return;
   const update = asRecord(asRecord(message.params)?.update);
   if (update?.sessionUpdate !== 'tool_call_update' && update?.sessionUpdate !== 'tool_call') return;
-  const data = readTerminalOutputData(update.meta);
+  const providerMeta = asRecord(update._meta);
+  const standardData = readTerminalOutputData(providerMeta);
+  const data = standardData ?? readTerminalOutputData(update.meta);
   if (data === null) return;
   // The SDK also drops output aliases. Keep an explicit result ahead of the metadata fallback.
-  if (update.rawOutput === undefined && update.content === undefined) {
-    const output = extractToolOutput({ ...update, rawInput: undefined, input: undefined });
+  if (update.rawOutput === undefined) {
+    const output = extractToolOutput({ ...update, rawInput: undefined, input: undefined, content: undefined });
     if (output !== undefined) update.rawOutput = output;
   }
-  const providerMeta = asRecord(update._meta);
-  if (!providerMeta?.terminal_output) update._meta = { ...providerMeta, terminal_output: { data } };
+  if (standardData === null) {
+    update._meta = { ...providerMeta, terminal_output: { ...asRecord(providerMeta?.terminal_output), data } };
+  }
 }
 
 export function createAcpNdJsonStream(

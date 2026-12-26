@@ -1,3 +1,4 @@
+import { readTerminalOutputData } from '@/agent/acp/updates/content';
 import { DefaultTransport } from '@/agent/transport';
 
 export const GROK_TOOL_UPDATE_MIN_INTERVAL_MS = 250;
@@ -7,6 +8,8 @@ type GrokToolUpdate = Readonly<{
   toolCallId?: unknown;
   status?: unknown;
   content?: unknown;
+  meta?: unknown;
+  _meta?: unknown;
 }>;
 
 function boundUnknown(value: unknown): unknown {
@@ -64,6 +67,9 @@ export class GrokTransport extends DefaultTransport {
       }
       return true;
     }
+
+    // Terminal deltas cannot be replaced by a later progress snapshot.
+    if (readTerminalOutputData(update._meta) || readTerminalOutputData(update.meta)) return true;
 
     const nowMs = this.now();
     const previousAt = this.lastInProgressUpdateAtByToolCallId.get(toolCallId);

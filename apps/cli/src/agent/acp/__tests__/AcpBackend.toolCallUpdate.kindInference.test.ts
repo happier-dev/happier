@@ -24,7 +24,9 @@ function writeFakeAcpAgentScript(params: { dir: string }): string {
       };
       for (const update of [
         { ...terminal, toolCallId: 'terminal-complete-exec' },
-        { ...terminal, toolCallId: 'explicit-exec', output: { stdout: 'explicit' } },
+        { ...terminal, toolCallId: 'explicit-exec', content: [], output: { stdout: 'explicit' } },
+        { ...terminal, toolCallId: 'standard-meta', meta: undefined, _meta: terminal.meta, output: { stdout: 'explicit' } },
+        { ...terminal, toolCallId: 'empty-envelope', _meta: { terminal_output: {} } },
         { ...terminal, toolCallId: 'input-exec', rawInput: [{ type: 'text', text: 'run this' }] },
       ]) {
         send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'test-session', update } });
@@ -133,7 +135,7 @@ describe('AcpBackend tool_call_update kind inference', () => {
         const toolResults: Array<{ toolName: string; result: unknown }> = [];
         backend.onMessage((msg) => {
           if (msg.type !== 'tool-result') return;
-          toolResults.push({ toolName: msg.toolName, result: msg.result });
+          toolResults.push(msg);
         });
 
         const started = await backend.startSession();
@@ -141,10 +143,12 @@ describe('AcpBackend tool_call_update kind inference', () => {
         await backend.waitForResponseComplete(5_000);
 
         expect(toolResults).toMatchObject([
-          { toolName: 'execute', result: { stdout: 'final chunk' } },
-          { toolName: 'execute', result: { stdout: 'explicit' } },
-          { toolName: 'execute', result: { stdout: 'final chunk' } },
-          { toolName: 'execute', result: { output: expect.any(Array) } },
+          { callId: 'terminal-complete-exec', toolName: 'execute', result: { stdout: 'final chunk' } },
+          { callId: 'explicit-exec', toolName: 'execute', result: { stdout: 'explicit' } },
+          { callId: 'standard-meta', toolName: 'execute', result: { stdout: 'explicit' } },
+          { callId: 'empty-envelope', toolName: 'execute', result: { stdout: 'final chunk' } },
+          { callId: 'input-exec', toolName: 'execute', result: { stdout: 'final chunk' } },
+          { callId: 'call_deadbeef', toolName: 'execute', result: { output: expect.any(Array) } },
         ]);
       } finally {
         await backendForCleanup?.dispose().catch(() => {});

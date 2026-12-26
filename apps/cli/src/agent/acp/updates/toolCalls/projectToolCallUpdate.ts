@@ -60,7 +60,6 @@ function buildSnapshotPatch(params: Readonly<{
   kind: string;
   status: AcpToolCallSnapshot['status'] | undefined;
   transport: HandlerContext['transport'];
-  previousStdout: string | undefined;
 }>): AcpToolCallSnapshot {
   const { update, source, toolCallId, kind, status } = params;
   const patch: Record<string, unknown> = { toolCallId, kind };
@@ -85,22 +84,14 @@ function buildSnapshotPatch(params: Readonly<{
     || hasOwn(update, 'result')
     || hasOwn(update, 'liveContent')
     || hasOwn(update, 'live_content')
-    || (source === 'tool_call_update' && hasOwn(update, 'content'));
+    || (source === 'tool_call_update' && update.content != null
+      && (!Array.isArray(update.content) || update.content.length > 0));
   const meta = extractMeta(update);
-  const terminalOutputData = readTerminalOutputData(meta);
-  const terminal = isAcpToolCallTerminalStatus(status);
-  if (hasExplicitOutput) patch.rawOutput = extractToolOutput(update);
-  if (terminalOutputData !== null) {
-    const prior = params.previousStdout ?? '';
-    if (status === 'completed') {
-      // The last update can be a snapshot or a delta. Only a full prefix counts as a snapshot.
-      patch.terminalStdout = terminalOutputData.startsWith(prior) ? terminalOutputData : prior + terminalOutputData;
-    } else if (!terminal && source === 'tool_call_update') {
-      patch.terminalStdout = prior + terminalOutputData;
-    } else if (terminal && !hasExplicitOutput) {
-      patch.rawOutput = { stdoutChunk: terminalOutputData, _terminal: true };
-    }
-  } else if (terminal && !hasExplicitOutput && (Array.isArray(update.rawInput) || Array.isArray(update.input))) {
+  if (hasExplicitOutput || (
+    isAcpToolCallTerminalStatus(status)
+    && readTerminalOutputData(meta) === null
+    && (Array.isArray(update.rawInput) || Array.isArray(update.input))
+  )) {
     patch.rawOutput = extractToolOutput(update);
   }
 
@@ -125,17 +116,23 @@ function withAcpResultMetadata(
 }
 
 function buildTerminalResult(
-  status: AcpToolCallSnapshot['status'],
   snapshot: AcpToolCallSnapshot,
+  terminalData: string | null,
+  prior = '',
 ): Readonly<{ value: unknown; isError?: boolean }> | undefined {
+  const { status } = snapshot;
   if (!isAcpToolCallTerminalStatus(status)) return undefined;
-  if (!hasOwn(snapshot, 'rawOutput')) {
-    if (status !== 'completed' || !snapshot.terminalStdout) return undefined;
-    return { value: withAcpResultMetadata({ stdout: snapshot.terminalStdout, _terminal: true }, snapshot) };
+  const explicit = hasOwn(snapshot, 'rawOutput');
+  if (status === 'completed') {
+    if (explicit) return { value: withAcpResultMetadata(snapshot.rawOutput, snapshot) };
+    // A final value containing the entire streamed prefix is a snapshot, otherwise it is a delta.
+    const stdout = terminalData?.startsWith(prior) ? terminalData : prior + (terminalData ?? '');
+    if (!stdout) return undefined;
+    return { value: withAcpResultMetadata({ stdout, _terminal: true }, snapshot) };
   }
-  if (status === 'completed') return { value: withAcpResultMetadata(snapshot.rawOutput, snapshot) };
 
-  const detail = extractErrorDetail(snapshot.rawOutput);
+  if (!explicit && !terminalData) return undefined;
+  const detail = explicit ? extractErrorDetail(snapshot.rawOutput) : terminalData;
   const base = detail
     ? { error: detail, status }
     : { error: `Tool call ${status}`, status };
@@ -145,9 +142,7 @@ function buildTerminalResult(
   };
 }
 
-function emitTerminalOutputFromMeta(update: SessionUpdate, ctx: HandlerContext, toolCallId: string): void {
-  const data = readTerminalOutputData(extractMeta(update));
-  if (!data) return;
+function emitTerminalOutputFromMeta(data: string, update: SessionUpdate, ctx: HandlerContext, toolCallId: string): void {
   const toolName = ctx.toolCalls.get(toolCallId)?.toolName
     ?? ctx.transport.extractToolNameFromId?.(toolCallId)
     ?? (typeof update.kind === 'string' ? update.kind : 'unknown');
@@ -181,9 +176,8 @@ export function projectToolCallUpdate(
     : ctx.transport.extractToolNameFromId?.(toolCallId)
       ?? inferToolKind(update)
       ?? (typeof previous?.snapshot.kind === 'string' ? previous.snapshot.kind : 'unknown');
-  const patch = buildSnapshotPatch({
-    update, source, toolCallId, kind, status, transport: ctx.transport, previousStdout: previous?.snapshot.terminalStdout,
-  });
+  const patch = buildSnapshotPatch({ update, source, toolCallId, kind, status, transport: ctx.transport });
+  const terminalData = readTerminalOutputData(patch._meta);
   const merged = mergeToolCallSnapshot(previous?.snapshot ?? null, patch);
   const wasActive = previous !== null;
 
@@ -192,13 +186,15 @@ export function projectToolCallUpdate(
     ctx.emit({ type: 'status', status: 'running', toolCallId });
     logger.debug(`[AcpBackend] Tool call started: ${toolCallId} (${kind}) from ${source}`);
   }
+  const terminalChunk = source === 'tool_call_update' && !isAcpToolCallTerminalStatus(merged.status)
+    ? terminalData ?? undefined
+    : undefined;
   const accepted = ctx.toolCalls.observe(patch, {
-    terminalResult: buildTerminalResult(merged.status, merged),
+    terminalChunk,
+    terminalResult: buildTerminalResult(merged, terminalData, previous?.terminalStdout),
   });
   if (!accepted) return { handled: true };
-  if (source === 'tool_call_update' && !isAcpToolCallTerminalStatus(merged.status)) {
-    emitTerminalOutputFromMeta(update, ctx, toolCallId);
-  }
+  if (terminalChunk) emitTerminalOutputFromMeta(terminalChunk, update, ctx, toolCallId);
 
   return {
     handled: true,

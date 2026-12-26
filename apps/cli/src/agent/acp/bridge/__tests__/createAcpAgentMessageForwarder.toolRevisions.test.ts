@@ -176,6 +176,38 @@ describe('ACP update lifecycle → stable transcript revision integration', () =
     expect(sent.at(-1)).toMatchObject({ type: 'tool-result', output: rawOutput });
   });
 
+  it.each(['failed', 'cancelled'])('keeps the earlier explicit error when a call ends as %s', (status) => {
+    const { ctx, sent } = createTerminalContext();
+    const update = { sessionUpdate: 'tool_call_update', toolCallId: 'failed-exec', kind: 'execute' };
+    handleToolCallUpdate({ ...update, status: 'in_progress', rawOutput: { error: 'permission denied' } }, ctx);
+    handleToolCallUpdate({ ...update, status, meta: { terminal_output: { data: 'last' } } }, ctx);
+
+    expect(sent.at(-1)).toMatchObject({ type: 'tool-result', isError: true, output: { error: 'permission denied', status } });
+  });
+
+  it.each([
+    { prior: {}, final: { content: [] } },
+    { prior: { content: null }, final: {} },
+  ])('falls back to terminal text with empty content in $prior or $final', ({ prior, final }) => {
+    const { ctx, sent } = createTerminalContext();
+    const update = { sessionUpdate: 'tool_call_update', toolCallId: 'empty-content', kind: 'execute' };
+    handleToolCallUpdate({ ...update, status: 'in_progress', ...prior }, ctx);
+    handleToolCallUpdate({ ...update, status: 'completed', ...final, meta: { terminal_output: { data: 'last' } } }, ctx);
+
+    expect(sent.at(-1)).toMatchObject({ type: 'tool-result', output: { stdout: 'last' } });
+  });
+
+  it('keeps streamed history out of call revisions without dropping repeated deltas', () => {
+    const { ctx, sent } = createTerminalContext();
+    const update = { sessionUpdate: 'tool_call_update', toolCallId: 'repeated', kind: 'execute' };
+    for (const data of ['first ', 'ha', 'ha']) {
+      handleToolCallUpdate({ ...update, status: 'in_progress', meta: { terminal_output: { data } } }, ctx);
+    }
+    expect(JSON.stringify(ctx.toolCalls.get(update.toolCallId)?.snapshot)).not.toContain('first ');
+    handleToolCallUpdate({ ...update, status: 'completed' }, ctx);
+    expect(sent.at(-1)).toMatchObject({ type: 'tool-result', output: { stdout: 'first haha' } });
+  });
+
   it('preserves exact opaque call ids instead of collapsing whitespace-distinct identities', () => {
     const sent: Array<{ body: ACPMessageData; localId?: string }> = [];
     const forwarder = createAcpAgentMessageForwarder({

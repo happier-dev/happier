@@ -22,12 +22,17 @@ type ToolCallRecord<TimerHandle> = {
   updatedAt: number;
   timer: TimerHandle | null;
   permissionPending: boolean;
+  // Only active calls need the accumulated stream. Keep it out of snapshot comparisons and finalized revisions.
+  terminalStdout?: string;
 };
 
 export type AcpToolCallTracker<TimerHandle = ReturnType<typeof setTimeout>> = Readonly<{
   observe(
     patch: AcpToolCallSnapshot,
-    options?: Readonly<{ terminalResult?: Readonly<{ value: unknown; isError?: boolean }> }>,
+    options?: Readonly<{
+      terminalChunk?: string;
+      terminalResult?: Readonly<{ value: unknown; isError?: boolean }>;
+    }>,
   ): boolean;
   enrich(callId: string, enrichment: AcpToolCallEnrichment): AcpToolCallEnrichmentDisposition;
   markWaitingForPermission(callId: string): boolean;
@@ -37,7 +42,7 @@ export type AcpToolCallTracker<TimerHandle = ReturnType<typeof setTimeout>> = Re
   detachFromTurn(callId: string): void;
   abandonTurn(): string[];
   reset(): void;
-  get(callId: string): AcpToolCallPublication | null;
+  get(callId: string): (AcpToolCallPublication & { readonly terminalStdout?: string }) | null;
   activeCallIds(): string[];
   isFinalized(callId: string): boolean;
   dispose(): void;
@@ -252,6 +257,7 @@ export function createAcpToolCallTracker<TimerHandle = ReturnType<typeof setTime
           updatedAt: timestamp,
           timer: null,
           permissionPending: false,
+          terminalStdout: options?.terminalChunk,
         };
         const pendingEnrichment = pendingEnrichments.get(patch.toolCallId);
         if (pendingEnrichment) {
@@ -260,6 +266,7 @@ export function createAcpToolCallTracker<TimerHandle = ReturnType<typeof setTime
         }
         records.set(patch.toolCallId, record);
       } else {
+        if (options?.terminalChunk) record.terminalStdout = (record.terminalStdout ?? '') + options.terminalChunk;
         const previousSnapshot = record.snapshot;
         const previousToolName = record.toolName;
         const effectivePatch = record.permissionPending && patch.status === 'in_progress'
@@ -281,7 +288,8 @@ export function createAcpToolCallTracker<TimerHandle = ReturnType<typeof setTime
           record.snapshot = previousSnapshot;
           if (record.snapshot.status === 'in_progress') armTimeout(patch.toolCallId, record);
           else if (record.snapshot.status === 'pending') clearRecordTimer(record);
-          return false;
+          // Identical deltas still advance stdout even when the call itself has not changed.
+          return Boolean(options?.terminalChunk);
         }
         record.revision += 1;
         record.updatedAt = timestamp;
@@ -399,7 +407,9 @@ export function createAcpToolCallTracker<TimerHandle = ReturnType<typeof setTime
     },
     get(callId) {
       const record = records.get(callId);
-      return record ? publication(callId, record) : null;
+      if (!record) return null;
+      const current = publication(callId, record);
+      return record.terminalStdout ? { ...current, terminalStdout: record.terminalStdout } : current;
     },
     activeCallIds() {
       return [...records.keys()].filter(id => !detached.has(id));
