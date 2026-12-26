@@ -58,6 +58,7 @@ function createPolarSimulator() {
     const state = { cardRefused: false, unitChangesDown: false, unitAnswersLost: false, unitAnswersCutOff: false, ordersDown: false, teamListDown: false, customerRefused: false };
     /** Runs once, after Polar answered the first unit change and before the Home hears it. */
     let duringUnitChange: (() => Promise<void>) | null = null;
+    let beforeReduction: (() => Promise<void>) | null = null;
     /** Customer lookups that wait for each other, so two presses see the same moment. */
     let customerLookups: { expected: number; arrived: number; all: Promise<void>; open: () => void } | null = null;
     let unitChangeAttempts = 0;
@@ -172,6 +173,11 @@ function createPolarSimulator() {
                 if (typeof body.units !== "number") return patch(item, body);
                 unitChangeAttempts += 1;
                 if (state.unitChangesDown) return new Response(null, { status: 503 });
+                if (body.proration_behavior === "next_period") {
+                    const held = beforeReduction;
+                    beforeReduction = null;
+                    await held?.();
+                }
                 const answer = patch(item, body);
                 const interleaved = duringUnitChange;
                 duringUnitChange = null;
@@ -230,6 +236,8 @@ function createPolarSimulator() {
         },
         unitChangeAttempts: () => unitChangeAttempts,
         interleaveNextUnitChange(run: () => Promise<void>) { duringUnitChange = run; },
+        interleaveBeforeNextReduction(run: () => Promise<void>) { beforeReduction = run; },
+        reverseSubscriptionList() { subscriptions.reverse(); },
         /** What this Team's card was charged, in order. */
         charges: (teamId: string): Charge[] => orders.filter(item => item.teamId === teamId)
             .map(({ reason, amount, paid }) => ({ reason, amount, paid })),
@@ -245,6 +253,7 @@ function createPolarSimulator() {
                 pendingUnits: null, start: Date.now(), end: Date.now() + PERIOD_MS, cancelAtPeriodEnd: false, payerId: checkout.payerId, startedAt: Date.now(), endedAt: null };
             subscriptions.push(subscription);
             order(subscription, "subscription_create", checkout.units * SEAT_CENTS, true, checkoutId);
+            return subscription;
         },
         /** Half of the paid month is over. */
         reachMidPeriod(teamId: string) {
@@ -1167,6 +1176,27 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect((await readSeats(teamId, owner)).pendingRequests).toEqual([]);
     });
 
+    it.each(["receipt first", "receipt second"])("settles the named checkout with its subscription listed %s", async (order) => {
+        const owner = await createAccount();
+        const teamId = await createTeam("Two subscriptions", owner, []);
+        const first = await post(`/v1/teams/${teamId}/billing/checkout`, owner);
+        const second = await post(`/v1/teams/${teamId}/billing/checkout`, owner);
+        expect(first.statusCode, first.body).toBe(200);
+        expect(second.statusCode, second.body).toBe(200);
+        const { checkoutId } = second.json();
+        const other = polar.pay(first.json().checkoutId);
+        const named = polar.pay(checkoutId);
+        // Distinct provider periods tell us which subscription the Team actually got.
+        other.end -= DAY_MS;
+        if (order === "receipt first") polar.reverseSubscriptionList();
+
+        const result = await post("/v1/billing/refresh", owner, { teamId, checkoutId });
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
+        expect(await db.team.findUniqueOrThrow({ where: { id: teamId } }))
+            .toMatchObject({ paidSeats: 1, planEndsAt: new Date(named.end) });
+    });
+
     describe("seat requests and removals that overlap", () => {
         const startTeam = async (memberCount: number) => {
             const owner = await createAccount();
@@ -1205,6 +1235,27 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             expect(lowered).toBe(2);
             expect(polar.live(teamId)).toMatchObject({ units: 3, pendingUnits: null });
             expect(polar.charges(teamId)).toHaveLength(1);
+        });
+
+        it("keeps an approved seat covered when an older reduction reaches Polar last", async () => {
+            const { owner, members, teamId } = await startTeam(3);
+            // Start the signed refresh with one vacant place from a previous removal.
+            await db.teamMembership.delete({ where: { teamId_accountId: { teamId, accountId: members[0]! } } });
+            const joining = await createAccount();
+            const requestId = await requestSeat(teamId, owner, joining);
+            polar.interleaveBeforeNextReduction(async () => {
+                const approved = await approve(teamId, owner, requestId);
+                expect(approved.statusCode, approved.body).toBe(200);
+                expect(approved.json()).toMatchObject({ status: "confirmed" });
+                expect(polar.live(teamId)).toMatchObject({ units: 3, pendingUnits: null });
+            });
+
+            await deliver(teamId);
+            expect(await isMember(teamId, joining)).toBe(true);
+            expect(await readSeats(teamId, owner)).toMatchObject({ paidSeats: 3, activeMemberCount: 3 });
+            polar.reachPeriodEnd(teamId);
+            expect(polar.live(teamId).units).toBe(3);
+            expect(polar.charges(teamId).at(-1)).toEqual({ reason: "subscription_cycle", amount: 3 * SEAT_CENTS, paid: true });
         });
 
         it("keeps a seat Polar added although its answer was lost, and charges it once", async () => {

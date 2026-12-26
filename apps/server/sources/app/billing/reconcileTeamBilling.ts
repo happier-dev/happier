@@ -269,7 +269,7 @@ export async function reconcileTeamBilling(teamId: string, input: TeamBillingRec
 
 async function reconcileTeamSubscription(
     teamId: string, input: TeamBillingReconcileInput, listOrders: () => Promise<PolarOrder[]>,
-) {
+): Promise<boolean | undefined> {
     const team = await db.team.findUnique({
         where: { id: teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT,
     });
@@ -338,8 +338,10 @@ async function reconcileTeamSubscription(
         }
     }
     const monthlySubscriptions = subscriptions.filter(candidate => isMonthlyTeamPlanSubscription(candidate, teamId, offer.polarProductId));
-    const [subscription] = monthlySubscriptions;
-    if (checkoutOrder && (!subscription || checkoutOrder.subscription_id !== subscription.id)) return;
+    const subscription = checkoutOrder
+        ? monthlySubscriptions.find(candidate => candidate.id === checkoutOrder.subscription_id)
+        : monthlySubscriptions[0];
+    if (checkoutOrder && !subscription) return;
     if (!subscription) {
         // Keep the last purchased quantity for Team history and storage grace.
         const endedAt = latestDate(subscriptions.filter(candidate => candidate.product_id === offer.polarProductId)
@@ -357,7 +359,14 @@ async function reconcileTeamSubscription(
     const pendingConfirmation = subscription.units === seated + 1 && subscription.units > team.paidSeats
         ? await db.teamSeatRequest.findFirst({ where: { teamId, status: "pending_confirmation" }, select: { id: true } })
         : null;
-    const quantityClient = { changeSubscriptionUnits: input.polar.changeTeamSubscriptionUnits };
+    let quantityChanged = false;
+    const quantityClient = {
+        async changeSubscriptionUnits(...args: Parameters<PolarTeamClient["changeTeamSubscriptionUnits"]>) {
+            const result = await input.polar.changeTeamSubscriptionUnits(...args);
+            quantityChanged = true;
+            return result;
+        },
+    };
     let paidSeats: number | undefined = subscription.units;
     if (pendingConfirmation) {
         // A lost response can leave the pending seat at Polar before membership admission.
@@ -387,10 +396,14 @@ async function reconcileTeamSubscription(
     const paying = subscription.status !== "trialing";
     const paid = { plan: paying ? { planId: TEAM_SUBSCRIBER_OFFER_ID,
         startedAt: subscription.started_at ? new Date(subscription.started_at) : null } : null, endedAt: null };
-    return await applyProjection(async tx => {
+    const applied = await applyProjection(async tx => {
         await writeSubscriberTermsInTx(tx, "team", teamId, subscriberTerms, paid, new Date());
         await writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,
             planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true });
         await scheduleNextTeamSeatConfirmationInTx(tx, teamId);
     });
+    // The epoch protects the Home's projection. A quantity write that reached Polar after a seat
+    // confirmation also needs a fresh comparison so an older decrease cannot stay on the next bill.
+    if (!applied && quantityChanged) return await reconcileTeamSubscription(teamId, input, listOrders);
+    return applied;
 }
