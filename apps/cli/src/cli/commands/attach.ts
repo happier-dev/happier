@@ -15,7 +15,6 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import type { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import type { fetchSessionById, RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView, resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
-import { openEncryptedSessionForWrite } from '@/session/services/resolveSessionTransportContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -315,6 +314,7 @@ async function resolveAttachContext(
       if (predecessorHistory) metadata = tryDecryptSessionOwnerMetadataViewFn({ ...read, predecessorHistory });
     }
     if (!metadata || resolveSessionStoredContentEncryptionMode(session) === 'plain') return { metadata, rawSession: session };
+    const { openEncryptedSessionForWrite } = await import('@/session/services/resolveSessionTransportContext');
     const prepared = await openEncryptedSessionForWrite({
       credentials, rawSession: session, accountEncryptionCurrentness, history: lease,
     });
