@@ -232,7 +232,10 @@ export function createClickHouseAnalyticsStore(options: {
     }
     const serializeRead = readLine(String(options.url));
     function query<Row>(sql: string, params: Bindings, signal?: AbortSignal) {
-        return serializeRead(() => lookup<Row>(sql, params, signal));
+        return serializeRead(() => {
+            if (signal?.aborted) throw httpError();
+            return lookup<Row>(sql, params, signal);
+        });
     }
 
     let ready: Promise<unknown> | undefined;
@@ -310,12 +313,12 @@ export function createClickHouseAnalyticsStore(options: {
         if (input.kind === 'names') {
             const rows = await query<{ name: string; count: number }>(`
                 SELECT name, count() AS count FROM analytics_events FINAL WHERE ${where}
-                GROUP BY name ORDER BY count DESC, name LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging);
+                GROUP BY name ORDER BY count DESC, name LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging, input.signal);
             return { events: rows.slice(0, input.limit), hasMore: rows.length > input.limit };
         }
         const rows = await query<{ key: string }>(`
             SELECT DISTINCT arrayJoin(mapKeys(properties)) AS key FROM analytics_events FINAL WHERE ${where}
-            ORDER BY key LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging);
+            ORDER BY key LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging, input.signal);
         return { propertyKeys: rows.slice(0, input.limit).map(row => row.key), hasMore: rows.length > input.limit };
     }
 
@@ -423,7 +426,7 @@ export function createClickHouseAnalyticsStore(options: {
             const { attribution } = input;
             if (attribution) {
                 const { where, params } = selection(input);
-                const source = `SELECT name, at AS observedAt, position AS observedOrder, id AS observedId,
+                const source = `SELECT name, at AS observedAt, (inserted_at, position) AS observedOrder, id AS observedId,
                     actor_id AS actor, utm_medium, ${referrerHostname} AS host,
                     if(name = '${pageview}', JSONExtractString(properties['${ANALYTICS_PUBLICATION_CAMPAIGN_KEY}']), '') AS landingKey
                     FROM analytics_events FINAL WHERE ${where} AND (name = '${pageview}' OR has({goalEvents:Array(String)}, name))`;
@@ -655,9 +658,9 @@ export function createClickHouseAnalyticsStore(options: {
                     AND at >= fromUnixTimestamp64Milli({since:Int64}) AND at < fromUnixTimestamp64Milli({until:Int64})
                 GROUP BY partition`, { partitions, since, until });
         },
-        async queryLive({ partition, until }) {
+        async queryLive({ partition, until, signal }) {
             const { since, end } = liveWindow(until);
-            const window = { partition, since, until };
+            const window = { partition, since, until, signal };
             const { where, params } = selection(window);
             const [{ buckets }, { rows: activePages }, recentEvents] = await Promise.all([
                 trend({ ...window, bucketMs: minute }),
@@ -665,7 +668,7 @@ export function createClickHouseAnalyticsStore(options: {
                     filters: [{ kind: 'event', operator: 'is', value: pageview }] }),
                 query<{ id: string; sampled_at: number; name: string; path: string | null }>(`
                     SELECT id, ${millisecond} AS sampled_at, name, path FROM analytics_events FINAL
-                    WHERE ${where} AND name != '${webVitalEvent}' ORDER BY at DESC, inserted_at DESC, position DESC LIMIT 6`, params),
+                    WHERE ${where} AND name != '${webVitalEvent}' ORDER BY at DESC, inserted_at DESC, position DESC LIMIT 6`, params, signal),
             ]);
             const byTime = new Map<number, Bucket>(buckets.map(bucket => [bucket.at, bucket]));
             return { since, until, buckets: Array.from({ length: (end - since) / minute }, (_, index) => {
@@ -683,7 +686,7 @@ export function createClickHouseAnalyticsStore(options: {
                 device, browser, os, properties AS encodedProperties
                 FROM analytics_events FINAL WHERE ${where}
                 ORDER BY analytics_events.at, id LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
-            { ...params, limit: input.limit + 1, offset: input.offset ?? 0 });
+            { ...params, limit: input.limit + 1, offset: input.offset ?? 0 }, input.signal);
             return projectAnalyticsExport(input, rows.slice(0, input.limit).map(({ event_at, encodedProperties, ...row }) => ({
                 ...row, at: event_at, ...(Object.keys(encodedProperties).length ? {
                     properties: Object.fromEntries(Object.entries(encodedProperties).map(([key, value]) => [

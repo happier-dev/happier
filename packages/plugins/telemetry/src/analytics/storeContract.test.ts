@@ -340,6 +340,29 @@ function storeContract(open: () => Promise<StoreFixture>) {
             .toEqual([{ event: 'subscription', count: 1 }]);
     });
 
+    it('attributes equal-time goals to the last landing across sequential ingests', async () => {
+        const { store } = fixture;
+        const landing = (id: string, actorId: string, post: string, at: number) => ({
+            id, actorId, at, name: '$pageview', utm_medium: 'social', properties: { happier_post: post },
+        });
+        await store.ingest(partition, [landing('old', 'a', 'prior', start)]);
+        await store.ingest(partition, [
+            landing('reset', 'b', 'prior', start),
+            landing('z', 'a', 'selected', start + 1),
+            landing('y', 'b', 'outside', start + 1),
+        ]);
+        await store.ingest(partition, [
+            { id: 'a', at: start + 1, name: 'buy', actorId: 'a' },
+            { id: 'b', at: start + 1, name: 'buy', actorId: 'b' },
+        ]);
+        const read = async (postKeys?: string[]) => Object.fromEntries(
+            (await store.queryReferralChannels({ ...window(), attribution: { goalEvents: ['buy'], postKeys } }))
+                .attribution!.posts.map(post => [post.postKey, post.goals[0]?.count]),
+        );
+        expect(await read(['prior', 'selected'])).toEqual({ prior: 0, selected: 1 });
+        expect(await read()).toEqual({ outside: 1, prior: 0, selected: 1 });
+    });
+
     it('groups pages, actor entry and exit, attribution, custom events, properties and client dimensions', async () => {
         const { store } = fixture;
         await store.ingest(partition, events);

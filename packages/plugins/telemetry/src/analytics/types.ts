@@ -66,7 +66,7 @@ export interface AnalyticsStore {
             conversionBuckets?: { at: number; conversionFromStart: number }[];
         }
     >;
-    queryLive(input: { partition: string; until: number }): Promise<Result<'live'>>;
+    queryLive(input: { partition: string; until: number; signal?: AbortSignal }): Promise<Result<'live'>>;
     listCatalog(input: AnalyticsWindow & Page & { kind: 'names' }): Promise<Result<'names'>>;
     listCatalog(input: AnalyticsWindow & Page & { kind: 'properties'; event?: string }): Promise<Result<'properties'>>;
     lastSampleAt(partition: string): Promise<number | null>;

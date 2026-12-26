@@ -118,7 +118,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let ttlSql: string[];
     let insightsReads: string[][];
     let onInsert: (() => Promise<void>) | undefined;
-    let onTrend: ((signal: AbortSignal) => Promise<void>) | undefined;
+    let onAnalyticsRead: ((signal: AbortSignal) => Promise<Response>) | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-analytics-', initAuth: true, initEncrypt: true, initFiles: false });
@@ -142,7 +142,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         ttlSql = [];
         insightsReads = [];
         onInsert = undefined;
-        onTrend = undefined;
+        onAnalyticsRead = undefined;
         function parseClickHouseStringArrayParam(raw: string | null): string[] {
             const text = (raw ?? '[]').trim();
             if (!text.startsWith('[') || !text.endsWith(']')) {
@@ -264,6 +264,9 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 for (const [key, row] of selected) if (actor === null || row.actor_id === actor) rows.delete(key);
                 return new Response();
             }
+            if (onAnalyticsRead && init.signal && input.searchParams.get('readonly') === '2') {
+                return onAnalyticsRead(init.signal);
+            }
             if (sql.includes('windowFunnel(')) {
                 expect(input.searchParams.get('param_step0_event')).toBe('pageview');
                 expect(input.searchParams.get('param_step1_event')).toBe('purchase');
@@ -284,7 +287,6 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 return new Response(selected.length ? JSON.stringify({ period: 'current', at, visits: 1, bounces: 1 }) : '');
             }
             if (sql.includes('grouping(bucket)')) {
-                if (onTrend && init.signal) await onTrend(init.signal);
                 expect(sql).toContain('FINAL');
                 return new Response(JSON.stringify({ isTotal: 1, bucket: 0, events: selected.length, actors: 0 }));
             }
@@ -815,24 +817,49 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect((await query(b)).json()).toMatchObject({ result: { totalEvents: 1 } });
     });
 
-    it('stops the storage read when the reader leaves', async () => {
+    it.each([
+        { operation: 'trend', part: 1 },
+        { operation: 'live', part: 1 },
+        { operation: 'live', part: 2 },
+        { operation: 'live', part: 3 },
+        { operation: 'names', part: 1 },
+        { operation: 'properties', part: 1 },
+        { operation: 'export', part: 1 },
+    ])('stops $operation storage query $part when the reader leaves', async ({ operation, part }) => {
         await start();
         const f = await fixture();
         let storageRead: AbortSignal | undefined;
-        onTrend = signal => new Promise(resolve => {
-            storageRead = signal;
-            signal.addEventListener('abort', () => resolve(), { once: true });
-        });
+        let release!: () => void;
+        const finished = new Promise<void>(resolve => { release = resolve; });
+        let reads = 0;
+        onAnalyticsRead = async signal => {
+            if (++reads === part) {
+                storageRead = signal;
+                signal.addEventListener('abort', release, { once: true });
+                await finished;
+            }
+            return new Response();
+        };
         const address = new URL(await app.listen({ port: 0, host: '127.0.0.1' }));
         const reader = httpRequest({ host: address.hostname, port: address.port, method: 'POST', path: '/v1/hosted/analytics/query',
             headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' } });
         reader.on('error', () => undefined);
-        reader.end(JSON.stringify({ operation: 'trend', input: { serverId, environmentId: f.environmentId,
-            since: 0, until: Date.now() + 10_000, bucketMs: 60_000 } }));
-        await vi.waitFor(() => expect(storageRead).toBeDefined());
-        expect(storageRead?.aborted).toBe(false);
-        reader.destroy();
-        await vi.waitFor(() => expect(storageRead?.aborted).toBe(true));
+        reader.end(JSON.stringify({ operation, input: { serverId, environmentId: f.environmentId,
+            ...(operation === 'live' ? {} : { since: 0, until: Date.now() + 10_000 }),
+            ...(operation === 'trend' ? { bucketMs: 60_000 } : {}),
+            ...(['names', 'properties', 'export'].includes(operation) ? { limit: 10 } : {}),
+        } }));
+        try {
+            await vi.waitFor(() => expect(storageRead).toBeDefined());
+            expect(storageRead?.aborted).toBe(false);
+            reader.destroy();
+            await vi.waitFor(() => expect(storageRead?.aborted).toBe(true));
+            expect((await query(f)).json()).toMatchObject({ ok: true, result: { totalEvents: 0 } });
+            expect(reads).toBe(part + 1);
+        } finally {
+            reader.destroy();
+            release();
+        }
     });
 
     it('uses the Team bucket and lets a Team reader query without granting deletion', async () => {

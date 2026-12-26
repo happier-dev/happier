@@ -615,10 +615,10 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 case 'referralChannels': return await run(schemas.referralChannels.hostedInput, input => clickhouse.queryReferralChannels({ ...input, signal }));
                 case 'breakdown': return await run(schemas.breakdown.input, reads.breakdown);
                 case 'retention': return await run(schemas.retention.input, reads.retention);
-                case 'live': return await run(schemas.live.input, ({ partition }) => clickhouse.queryLive({ partition, until: Date.now() + 1 }));
-                case 'names': return await run(schemas.names.input, input => clickhouse.listCatalog({ ...input, kind: 'names' }));
-                case 'properties': return await run(schemas.properties.input, input => clickhouse.listCatalog({ ...input, kind: 'properties' }));
-                case 'export': return await run(schemas.export.input, input => clickhouse.exportEvents(input));
+                case 'live': return await run(schemas.live.input, ({ partition }) => clickhouse.queryLive({ partition, until: Date.now() + 1, signal }));
+                case 'names': return await run(schemas.names.input, input => clickhouse.listCatalog({ ...input, kind: 'names', signal }));
+                case 'properties': return await run(schemas.properties.input, input => clickhouse.listCatalog({ ...input, kind: 'properties', signal }));
+                case 'export': return await run(schemas.export.input, input => clickhouse.exportEvents({ ...input, signal }));
                 case 'deleteActor': return await run(schemas.deleteActor.input, async ({ partition, actorId, environmentId }) => {
                     const result = await clickhouse.deleteActor(partition, actorId);
                     if (result.deleted > 0) publishCommittedChange(environmentId);
