@@ -22601,6 +22601,8 @@ settingsSession: {
           throughTeam: "你将通过团队访问此应用。",
           directComputerAccess: "你对他人电脑的直接访问权限将被移除。",
         },
+        moveIncomplete: "移动未完成。部分更改已保存。",
+        moveFailed: "无法移动此源。",
         addedByYou: "由你添加",
         groupYours: "你的",
         groupFrom: ({ team }: { team: string }) => `来自 ${team}`,

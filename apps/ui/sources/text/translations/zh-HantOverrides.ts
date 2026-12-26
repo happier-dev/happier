@@ -17341,6 +17341,8 @@ settingsSession: {
               throughTeam: "你將透過團隊存取此應用程式。",
               directComputerAccess: "你對他人電腦的直接存取權將被移除。",
             },
+            moveIncomplete: "移動未完成。部分變更已儲存。",
+            moveFailed: "無法移動此來源。",
             addedByYou: "由你新增",
             groupYours: "你的",
             groupFrom: ({ team }: { team: string }) => `來自 ${team}`,

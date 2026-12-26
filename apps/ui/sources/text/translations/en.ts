@@ -25395,6 +25395,8 @@ const enProjects = {
       throughTeam: "You’ll access this app through the Team.",
       directComputerAccess: "Your separate access to other people’s computers will be removed.",
     },
+    moveIncomplete: "The move didn’t finish. Some changes were saved.",
+    moveFailed: "Couldn’t move this source.",
     addedByYou: 'Added by you',
     groupYours: 'Yours',
     groupFrom: ({ team }: { team: string }) => `From ${team}`,

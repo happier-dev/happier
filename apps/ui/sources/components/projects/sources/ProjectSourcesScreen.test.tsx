@@ -36,6 +36,7 @@ const shared = vi.hoisted(() => ({
   routes: { params: {} as Record<string, string> },
   navigation: [] as unknown[],
   createOutcomes: [] as Array<'unknown'>,
+  moveRefused: false,
   /** The Machine cannot answer address checks while set. */
   addressUnavailable: false,
   artifacts: {} as Record<string, unknown>,
@@ -107,6 +108,8 @@ async function installSourceHostPorts() {
     if (actionId === 'projects.sources.moveToTeam') {
       const current = shared.sources.find((row: any) => row.id === input.sourceId) as any;
       if (!current) return { ok: false, error: 'source_unavailable' };
+      if (shared.moveRefused) return { kind: 'partial', source: current, childOperations: [],
+        failure: { ok: false, errorCode: 'recipient_encryption_incompatible', error: 'recipient_encryption_incompatible' } };
       const moved = { ...current, revision: current.revision + 1, owner: { kind: 'team', teamId: input.teamId } };
       shared.sources = shared.sources.map((row: any) => (row.id === input.sourceId ? moved : row));
       return { kind: 'completed', source: moved, childOperations: [] };
@@ -209,6 +212,7 @@ afterEach(() => {
   shared.navigation = [];
   shared.routes.params = {};
   shared.createOutcomes = [];
+  shared.moveRefused = false;
   shared.addressUnavailable = false;
   shared.readGate = null;
   shared.confirm.mockClear();
@@ -1035,8 +1039,9 @@ describe('Projects › Sources', () => {
     } finally { releaseFirstRead.resolve(); await homes.dispose(); }
   });
 
-  it('mounts a Move entry in the Project Source detail "…" menu through the registered projects.sources.moveToTeam Action', async () => {
+  it.each(['completed', 'refused'] as const)('shows the outcome of the registered Move Action from the detail menu (%s)', async (outcome) => {
     signIn();
+    shared.moveRefused = outcome === 'refused';
     shared.sources = [{
       id: 'personal-source', revision: 2, name: 'Billing API',
       owner: { kind: 'account', accountId: 'account-1' },
@@ -1093,6 +1098,14 @@ describe('Projects › Sources', () => {
         },
       },
     ]);
+    if (outcome === 'refused') {
+      expect(controller.getSnapshot().current).toMatchObject({ owner: { kind: 'account', accountId: 'account-1' } });
+      await screen.update(renderDetail());
+      expect(screen.getTextContent()).toContain(t('projects.sources.moveReview.encryptedComputers'));
+      await screen.unmount();
+      controller.dispose();
+      return;
+    }
     expect(controller.getSnapshot().current).toMatchObject({
       id: 'personal-source',
       revision: 3,

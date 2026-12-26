@@ -22790,6 +22790,8 @@ settingsSession: {
           throughTeam: "Dostęp do aplikacji uzyskasz przez zespół.",
           directComputerAccess: "Twój bezpośredni dostęp do komputerów innych osób zostanie usunięty.",
         },
+        moveIncomplete: "Przenoszenie nie zostało zakończone. Niektóre zmiany zostały zapisane.",
+        moveFailed: "Nie udało się przenieść tego źródła.",
         addedByYou: "Dodane przez Ciebie",
         groupYours: "Twoje",
         groupFrom: ({ team }: { team: string }) => `Od ${team}`,

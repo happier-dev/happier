@@ -22854,6 +22854,8 @@ settingsSession: {
           throughTeam: "Tu accéderas à cette application via l’équipe.",
           directComputerAccess: "Ton accès direct aux ordinateurs d’autres personnes sera retiré.",
         },
+        moveIncomplete: "Le transfert n’a pas abouti. Certaines modifications ont été enregistrées.",
+        moveFailed: "Impossible de déplacer cette source.",
         addedByYou: "Ajoutée par toi",
         groupYours: "Les tiennes",
         groupFrom: ({ team }: { team: string }) => `De ${team}`,

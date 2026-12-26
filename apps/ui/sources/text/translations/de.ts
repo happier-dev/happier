@@ -23083,6 +23083,8 @@ settingsSession: {
               throughTeam: "Du greifst über das Team auf diese App zu.",
               directComputerAccess: "Dein direkter Zugriff auf die Computer anderer Personen entfällt.",
             },
+            moveIncomplete: "Das Verschieben wurde nicht abgeschlossen. Einige Änderungen wurden gespeichert.",
+            moveFailed: "Diese Quelle konnte nicht verschoben werden.",
             addedByYou: "Von dir hinzugefügt",
             groupYours: "Deine",
             groupFrom: ({ team }: { team: string }) => `Von ${team}`,

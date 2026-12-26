@@ -22890,6 +22890,8 @@ settingsSession: {
           throughTeam: "チームを通じてこのアプリにアクセスできます。",
           directComputerAccess: "他の人のコンピューターへの直接アクセスは解除されます。",
         },
+        moveIncomplete: "移動は完了しませんでした。一部の変更は保存されました。",
+        moveFailed: "このソースを移動できませんでした。",
         addedByYou: "あなたが追加",
         groupYours: "自分のもの",
         groupFrom: ({ team }: { team: string }) => `${team} から`,

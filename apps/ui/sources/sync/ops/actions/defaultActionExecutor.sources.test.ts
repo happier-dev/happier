@@ -17,6 +17,11 @@ import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } 
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { encodeBase64, decodeBase64 } from '@/encryption/base64';
+import { AES256Encryption } from '@/sync/encryption/encryptor';
+import { createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { openMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
+import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
@@ -122,7 +127,7 @@ async function requireMoveReview(serverId: string, secret?: Uint8Array) {
     } } });
 }
 
-async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' | 'token-unknown' | 'grant-pending' | 'secret-preparation-pending' | 'trigger-refused';
+async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' | 'token-unknown' | 'grant-pending' | 'grant-mixed' | 'secret-preparation-pending' | 'trigger-refused';
     mode?: 'plain' | 'e2ee'; scopedRequire?: boolean; reviewPolicy?: 'default' | 'waived' }> = {}) {
     const mode = options.mode ?? (options.failure === 'secret-preparation-pending' ? 'e2ee' : 'plain');
     const accountSecret = new Uint8Array(32).fill(11);
@@ -141,6 +146,10 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId }) });
     const binding = createDeploymentSecretVariableBindingV1({ name: 'PASSWORD', phase: 'runtime', resourceId: 'original', resourceRevision: 2 });
     detail.content.bindings = [binding];
+    const encryptedMove = mode === 'e2ee' && options.scopedRequire === true;
+    const receipt = encryptedMove ? createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+        environmentId: detail.environment.id, targetLinkId: detail.targetLinks[0]!.targetLink.id,
+    }) }) : null;
     const effects: string[] = [];
     const preparedArtifactIds = new Set<string>();
     const preparedSecretIds = new Set<string>();
@@ -182,26 +191,51 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
         ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink),
         ...(cleanupRequested ? { retainedTargetLinkCleanupCompleteIds: [] } : {}),
     } }; } });
-    homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}/deployments`, { body: { ok: true, items: [], nextCursor: null } });
-    const custodian = { accountId: 'other-machine-owner', displayName: 'Machine owner' };
+    homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}/deployments`, { body: { ok: true, items: receipt ? [receipt.deployment] : [], nextCursor: null } });
+    const custodian = { accountId: encryptedMove ? 'account-owner' : 'other-machine-owner', displayName: 'Machine owner' };
     const machineAccess = MachineAccessGrantsListResponseV1Schema.parse({
-        machineId: 'machine-a', custodian, access: { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-        canManage: true, grants: [{ machineId: 'machine-a', principal: { kind: 'account', accountId: 'account-owner' }, level: 'admin',
+        machineId: 'machine-a', custodian, access: { custodian, role: 'manage', resourceMode: encryptedMove ? 'e2ee' : 'plain', accessState: 'ready' },
+        canManage: true, grants: encryptedMove ? [] : [{ machineId: 'machine-a', principal: { kind: 'account', accountId: 'account-owner' }, level: 'admin',
             display: { name: 'Owner' }, readiness: 'ready', audience: [{ accountId: 'account-owner', displayName: 'Owner',
                 readiness: 'ready', reason: null, canPrepareKeys: false }], removal: { losesAccessAccountIds: ['account-owner'] } }],
-        ownDirectGrant: true, ownAccessSources: [{ principal: { kind: 'account', accountId: 'account-owner' }, displayName: 'Owner' }],
+        ownDirectGrant: !encryptedMove, ownAccessSources: encryptedMove ? [] : [{ principal: { kind: 'account', accountId: 'account-owner' }, displayName: 'Owner' }],
     });
-    // The Machine belongs to somebody else and the mover has their own Manage grant, wherever the App reads it.
+    let savedTeamGrant: (typeof machineAccess.grants)[number] | undefined;
+    const installationId = 'installed-machine-a';
+    const machineKey = new Uint8Array(32).fill(13);
+    const machineCipher = new AES256Encryption(machineKey);
+    let metadata = encodeBase64((await machineCipher.encrypt([createMachineMetadataFixture()]))[0]!);
+    let metadataVersion = 1;
+    let dataEncryptionKey: string | undefined;
     const answerSharedMachine = (boundary: Awaited<ReturnType<typeof answerExternalActionAccountForHome>>) => {
-        homes.answer(serverId, 'GET /v1/machines/machine-a/access', { body: machineAccess });
-        homes.answer(serverId, 'GET /v1/machines/machine-a', { body: { machine: { ...boundary.machine, access: machineAccess.access } } });
+        homes.answer(serverId, 'GET /v1/machines/machine-a/access', { select: () => ({ body: {
+            ...machineAccess, grants: savedTeamGrant ? [...machineAccess.grants, savedTeamGrant] : machineAccess.grants,
+        } }) });
+        homes.answer(serverId, 'GET /v1/machines/machine-a', { select: () => ({ body: { machine: {
+            ...boundary.machine, access: machineAccess.access,
+            ...(encryptedMove ? { metadata, metadataVersion, dataEncryptionKey, storageMode: 'e2ee',
+                keyBasis: { dataEncryptionKey, metadataVersion, daemonStateVersion: boundary.machine.daemonStateVersion } } : {}),
+        } } }) });
     };
     homes.answer(serverId, 'PUT /v1/machines/machine-a/access', { select: raw => {
         const input = MachineAccessGrantSetInputV1Schema.parse({ serverId, machineId: 'machine-a',
             ...(raw && typeof raw === 'object' ? raw : {}) });
         effects.push('machine-team');
-        return { body: { kind: 'saved', grant: { machineId: input.machineId, principal: input.principal, level: input.level },
-            readiness: options.failure === 'grant-pending' ? 'key_pending' : 'ready', canPrepareKeys: false } };
+        const grant = { machineId: input.machineId, principal: input.principal, level: input.level };
+        if (encryptedMove) {
+            const audience: typeof machineAccess.grants[number]['audience'] = [{
+                accountId: 'plaintext-member', displayName: 'Plaintext member', readiness: 'refused',
+                reason: 'recipient_encryption_incompatible', canPrepareKeys: false,
+            }];
+            if (options.failure === 'grant-mixed') audience.push({
+                accountId: 'pending-member', displayName: 'Pending member', readiness: 'key_pending',
+                reason: 'recipient_key_pending', canPrepareKeys: true,
+            });
+            savedTeamGrant = { ...grant, display: { name: 'Team' }, readiness: 'refused',
+                audience, removal: { losesAccessAccountIds: [] } };
+        }
+        return { body: { kind: 'saved', grant, readiness: encryptedMove ? 'refused' : options.failure === 'grant-pending'
+            ? 'key_pending' : 'ready', canPrepareKeys: false } };
     } });
     homes.answer(serverId, 'DELETE /v1/machines/machine-a/access', { select: () => {
         effects.push('machine-withdraw');
@@ -214,11 +248,33 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     const writer = await captureLazyActionAccountContext(serverId);
     const scope = writer.accountLifetime.scope;
     const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials(writer.credentials) : null;
+    if (encryptedMove) {
+        dataEncryptionKey = encodeBase64(await encryption!.encryptEncryptionKey(machineKey, { suite: 'legacy', purpose: 'machine' }));
+        const scopedSocket = await import('@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient');
+        const socket = vi.spyOn(scopedSocket, 'createEphemeralServerSocketClient').mockResolvedValue({
+            connected: true, emit: vi.fn(), disconnect: vi.fn(),
+            emitWithAck: async (event: string, raw: unknown) => {
+                expect(event).toBe('machine-update-metadata');
+                expect(raw).toMatchObject({ machineId: 'machine-a', expectedDataEncryptionKey: dataEncryptionKey, expectedVersion: metadataVersion });
+                const payload = raw as { metadata: string };
+                metadata = payload.metadata;
+                const [opened] = await machineCipher.decrypt([decodeBase64(metadata)]);
+                const share = await openMachineOwnerShareStatementV1(MachinePublishedMetadataV1Schema.parse(opened).ownerShareStatement,
+                    { homeId: serverIdentityId, machineId: 'machine-a', installationId, accountId: home.accountId },
+                    deriveAccountContentRootV2(accountSecret));
+                expect(share?.manage?.teamIds).toEqual(['team']);
+                return { result: 'success', version: ++metadataVersion, metadata };
+            },
+        } as unknown as Awaited<ReturnType<typeof scopedSocket.createEphemeralServerSocketClient>>);
+        onTestFinished(() => { socket.mockRestore(); });
+    }
     try {
         await writer.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }, body: JSON.stringify(detail.content) });
         for (const link of detail.targetLinks) await writer.createArtifactDocument({ artifactId: link.targetLink.contentArtifactId,
             header: { kind: 'deployment-target-link.v1', title: 'Target' }, body: JSON.stringify(link.content) });
+        if (receipt?.deployment.contentArtifactId) await writer.createArtifactDocument({ artifactId: receipt.deployment.contentArtifactId,
+            header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Deployment' }, body: JSON.stringify(receipt.content) });
     } finally { writer.dispose(); }
     const teamAccountId = 'team-member';
     const teamSigningSeed = new Uint8Array(32).fill(53);
@@ -363,7 +419,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     // The canonical daemon HTTP boundary preserves the Account's plain/E2EE
     // codec; CLI composed tests own preparation beneath that remote boundary.
     answerSharedMachine(await answerExternalActionAccountForHome(homes, serverId, {
-        machineId: 'machine-a', actionId: 'deployments.bindings.set', tokenEpoch: 0,
+        machineId: 'machine-a', ...(encryptedMove ? { installationId } : {}), actionId: 'deployments.bindings.set', tokenEpoch: 0,
         execute: async raw => {
             const input = DeploymentBindingsSetInputV1Schema.parse(raw);
             if (!('set' in input)) throw new Error('Expected authored Move bindings');
@@ -514,7 +570,8 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     return { serverId, answerSharedMachine, detail, binding, effects, materials, original, workflow, preparedArtifactIds, preparedSecretIds, source: () => source,
         activeTokens, createdBearers, rootTokenId: root.tokenId, childTokenId: child.tokenId,
         clearFailures: () => { failTokenUnknown = false; failTriggerRefused = false; },
-        originalArtifactIds: [detail.environment.contentArtifactId, ...detail.targetLinks.map(link => link.targetLink.contentArtifactId)],
+        originalArtifactIds: [detail.environment.contentArtifactId, ...detail.targetLinks.map(link => link.targetLink.contentArtifactId),
+            ...(receipt?.deployment.contentArtifactId ? [receipt.deployment.contentArtifactId] : [])],
         input: { serverId, sourceId: source.id, expectedRevision: source.revision, teamId: 'team', requestKey: 'composed-move' } };
 }
 
@@ -582,10 +639,20 @@ describe('Source admission through the default Account Action host', () => {
         const scenario = await openMoveScenario({ failure: 'grant-pending', reviewPolicy: 'waived' });
         const result = await executeReviewedMove(scenario.input, async () => true);
         expect(scenario.effects).toEqual(['machine-team']);
-        expect(result).toMatchObject({ ok: true, result: { kind: 'partial', resourceEffects: {
+        expect(result).toMatchObject({ ok: true, result: { kind: 'partial', failure: { errorCode: 'recipient_key_pending' }, resourceEffects: {
             machineGrants: [{ machineId: 'machine-a', principal: { kind: 'team', teamId: 'team' }, level: 'admin', readiness: 'key_pending' }],
             secretCopies: [], bindings: [], renewedTokenIds: [], renewedTriggers: [],
         } } });
+    });
+
+    it('holds an encrypted transfer when another Team member still needs keys', async () => {
+        const scenario = await openMoveScenario({ mode: 'e2ee', scopedRequire: true, failure: 'grant-mixed' });
+        const result = await executeReviewedMove(scenario.input, async () => true);
+        expect(result).toMatchObject({ ok: true, result: { kind: 'partial',
+            source: { owner: { kind: 'account', accountId: 'account-owner' } },
+            failure: { errorCode: 'recipient_key_pending' },
+        } });
+        expect(scenario.effects).toEqual(['machine-team']);
     });
 
     it('reviews demanded Move effects once and cancels without effects without a persisted Require override', async () => {
@@ -635,8 +702,12 @@ describe('Source admission through the default Account Action host', () => {
         expect(reviews, JSON.stringify({ errorCode: result.ok ? null : result.errorCode,
             kind: result.ok && typeof result.result === 'object' && result.result !== null && 'kind' in result.result ? result.result.kind : null,
             effects: scenario.effects })).toBe(1);
+        if (mode === 'e2ee') expect(result, JSON.stringify({ result, effects: scenario.effects })).toMatchObject({
+            ok: true, result: { resourceEffects: { machineGrants: [{ readiness: 'refused' }] } },
+        });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'completed', source: { owner: { kind: 'team', teamId: 'team' } },
-            resourceEffects: { secretCopies: [{ sourceRef: scenario.binding.source.ref, sourceRevision: 2,
+            resourceEffects: { machineGrants: [{ machineId: 'machine-a', principal: { kind: 'team', teamId: 'team' }, readiness: mode === 'e2ee' ? 'refused' : 'ready' }],
+                secretCopies: [{ sourceRef: scenario.binding.source.ref, sourceRevision: 2,
                 ref: expect.any(String), resourceRevision: 1 }], bindings: [{ environmentId: scenario.detail.environment.id, revision: 2 }],
             bindingArtifacts: [{ environmentId: scenario.detail.environment.id, contentArtifactId: scenario.detail.environment.contentArtifactId,
                 contentHeaderVersion: scenario.detail.environment.contentHeaderVersion, contentBodyVersion: scenario.detail.environment.contentBodyVersion }],
@@ -644,7 +715,7 @@ describe('Source admission through the default Account Action host', () => {
         } });
         expect(scenario.effects).toEqual(['machine-team', 'secret-copy', 'bindings', 'source-owner',
             'token-root-create', 'token-child-create', 'token-child-revoke', 'token-root-revoke', 'trigger',
-            'machine-withdraw', 'source-audience']);
+            ...(mode === 'e2ee' ? [] : ['machine-withdraw']), 'source-audience']);
         expect(scenario.materials.get('original')).toBe(scenario.original);
         expect(scenario.source().audience).toEqual([{ principal: { kind: 'account', accountId: 'unrelated-reader' }, level: 'view' }]);
         for (const artifactId of scenario.originalArtifactIds) expect(homes.artifacts(scenario.serverId).readGrants(artifactId))

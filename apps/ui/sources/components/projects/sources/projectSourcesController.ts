@@ -10,7 +10,7 @@ import {
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode, parseActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { randomUUID } from '@/platform/randomUUID';
@@ -58,6 +58,7 @@ export type ProjectSourcesState = Readonly<{
     conflict: ProjectSourceV1 | null;
     mutation: 'idle' | 'saving' | 'deleting';
     issue: string | null;
+    moveFailure?: ActionExecuteFailure;
     uncertainCreate: boolean;
     addressResolution: ProjectSourceAddressResolution;
     addressSaveDisabledReason: ProjectSourceSaveDisabledReason | null;
@@ -166,6 +167,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
     };
     const publish = (patch: Partial<ProjectSourcesState>) => {
         if (disposed) return;
+        if ('issue' in patch && !('moveFailure' in patch) && state.moveFailure) patch = { ...patch, moveFailure: undefined };
         if (Object.entries(patch).every(([key, value]) => Object.is(state[key as keyof ProjectSourcesState], value))) return;
         state = { ...state, ...patch };
         listeners.forEach((listener) => listener());
@@ -177,7 +179,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         const outcome = await execute(actionId, input, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
             ...(opened ? { openedProjectSourceForUpdate: { ...scope, source: opened } } : {}),
             ...(signal ? { signal } : {}), ...(actionRequestId ? { actionRequestId } : {}) });
-        if (!outcome.ok) throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
+        if (!outcome.ok) throw createActionExecuteFailureError(outcome);
         if (outcome.result && typeof outcome.result === 'object' && 'kind' in outcome.result && outcome.result.kind === 'approval_request_created') {
             throw Object.assign(new Error('approval_pending'), { code: 'approval_pending' });
         }
@@ -624,12 +626,21 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                         uncertainSources.add(current.id);
                         publish({ issue: 'outcome_unknown' });
                     } else if (result.kind !== 'completed') {
-                        publish({ issue: result.kind });
+                        publish({ issue: result.kind === 'partial' ? 'move_partial' : 'move_failed', moveFailure: result.failure });
                     }
                 } else domainFailure(result, current.id);
                 publish({ mutation: 'idle' });
                 return result;
-            } catch (error) { if (!disposed) mutationFailure(error, current.id); return null; }
+            } catch (error) {
+                if (!disposed) {
+                    const code = errorCode(error);
+                    if (code === 'outcome_unknown' || code === 'home_unreachable' || unavailable(code, false)) mutationFailure(error, current.id);
+                    else publish({ mutation: 'idle', ...(state.selectedId !== current.id || isActionApprovalDeclinedErrorCode(code) ? {} : {
+                        issue: 'move_failed', moveFailure: parseActionExecuteFailure(error) ?? undefined,
+                    }) });
+                }
+                return null;
+            }
         },
         async refresh(options: Readonly<{ detailOnly?: boolean }> = {}): Promise<void> {
             if (disposed) return;

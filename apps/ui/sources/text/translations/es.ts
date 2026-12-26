@@ -22972,6 +22972,8 @@ settingsSession: {
           throughTeam: "Accederás a esta aplicación a través del equipo.",
           directComputerAccess: "Se quitará tu acceso directo a los ordenadores de otras personas.",
         },
+        moveIncomplete: "El traslado no se completó. Se guardaron algunos cambios.",
+        moveFailed: "No se pudo mover esta fuente.",
         addedByYou: "Añadida por ti",
         groupYours: "Tuyas",
         groupFrom: ({ team }: { team: string }) => `De ${team}`,

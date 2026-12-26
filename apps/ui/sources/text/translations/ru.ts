@@ -22920,6 +22920,8 @@ settingsSession: {
           throughTeam: "Вы получите доступ к приложению через команду.",
           directComputerAccess: "Ваш прямой доступ к компьютерам других людей будет удалён.",
         },
+        moveIncomplete: "Перенос не завершён. Некоторые изменения сохранены.",
+        moveFailed: "Не удалось перенести этот источник.",
         addedByYou: "Добавлен вами",
         groupYours: "Ваши",
         groupFrom: ({ team }: { team: string }) => `От ${team}`,

@@ -7,7 +7,8 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { ProjectSourcesUpdateOutputV1Schema,
     type ProjectSourcesMoveToTeamOutputV1, type ProjectSourceV1, type ProjectSourceMoveResourceEffectsV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { accountApiTokenLabelBindingV1, AccountApiTokensCreateActionOutputV1Schema,
     AccountApiTokensRevokeActionOutputV1Schema, formatAccountApiTokenCredentialV1,
@@ -89,7 +90,31 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     if (result.kind !== 'saved') throw new MoveStopped('failed', moveFailure(result.kind === 'refused' ? result.code : 'invalid_action_output'));
                     resourceEffects.machineGrants.push({ ...result.grant, readiness: result.readiness });
                     changed = true;
-                    if (result.readiness !== 'ready') throw new MoveStopped('held');
+                    if (result.readiness === 'ready') continue;
+                    // Home aggregates the grant across the roster. A plaintext recipient cannot use
+                    // this encrypted Machine, even when the grant is effective for its custodian.
+                    const rosterResult = await ports.machineAccessAction({
+                        actionId: 'machines.access.grants.list', input: { serverId: input.serverId, machineId: machine.machineId },
+                        context, ...(context.signal ? { signal: context.signal } : {}),
+                    }).catch(prepareFailure);
+                    const failure = readActionFailureEnvelope(rosterResult);
+                    if (failure) throw new MoveStopped('held', failure);
+                    const parsed = MachineAccessGrantsListResultV1Schema.safeParse(rosterResult);
+                    if (!parsed.success) throw new MoveStopped('held', moveFailure('invalid_action_output'));
+                    const roster = parsed.data;
+                    if ('kind' in roster) throw new MoveStopped('held', moveFailure(roster.code));
+                    const grant = roster.machineId === machine.machineId && roster.canManage
+                        ? roster.grants.find(row => row.principal.kind === 'team' && row.principal.teamId === input.teamId
+                            && row.level === result.grant.level)
+                        : undefined;
+                    const unavailable = grant?.audience.filter(member => member.readiness !== 'ready') ?? [];
+                    const blocker = unavailable.find(member =>
+                        member.readiness !== 'refused' || member.reason !== 'recipient_encryption_incompatible');
+                    if (result.readiness === 'refused' && grant?.readiness === 'refused' && unavailable.length && !blocker
+                        && roster.access.resourceMode === 'e2ee' && roster.custodian.accountId === account.accountId
+                        && roster.access.accessState === 'ready') continue;
+                    throw new MoveStopped('held', moveFailure(blocker?.reason ?? unavailable[0]?.reason
+                        ?? (result.readiness === 'key_pending' ? 'recipient_key_pending' : 'deployment_content_unavailable')));
                 }
                 let copiedIndex = 0;
                 let copyFailure: MoveStopped | undefined;
@@ -306,9 +331,9 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                 if (error instanceof MoveStopped) {
                     if (!changed && error.kind === 'failed' && error.failure) return error.failure;
                     return { kind: error.kind === 'outcome_unknown' ? 'outcome_unknown' : changed ? 'partial' : 'held',
-                        ...(source ? { source } : {}), childOperations, resourceEffects };
+                        ...(source ? { source } : {}), childOperations, resourceEffects, ...(error.failure ? { failure: error.failure } : {}) };
                 }
-                if (changed) return { kind: 'partial', ...(source ? { source } : {}), childOperations, resourceEffects };
+                if (changed) return { kind: 'partial', ...(source ? { source } : {}), childOperations, resourceEffects, failure: prepareFailure(error) };
                 return context.signal?.aborted ? moveFailure('cancelled') : prepareFailure(error);
             }
         },

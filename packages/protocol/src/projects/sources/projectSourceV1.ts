@@ -11,6 +11,7 @@ export { ProjectSourceOwnerV1Schema, type ProjectSourceOwnerV1 } from './project
 import { PromptArtifactRefV1Schema, PromptDocArtifactRefV1Schema } from '../../prompts/library/promptArtifactRefsV1.js';
 import { PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema } from '../../prompts/library/promptStacksV1.js';
 import { readScmHostingRepositoryIdentity } from '../../scm/hostingRepositoryIdentity.js';
+import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { ActionOperationIdentifierV1Schema } from '../../actions/operations/identifierV1.js';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../../account/settings/savedSecretReferenceV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from '../../deployments/deploymentArtifactContentReferenceV1.js';
@@ -242,7 +243,8 @@ export const ProjectSourcesMoveToTeamOutputV1Schema = lazyZodSchema(() => z.unio
   z.strictObject({ kind: z.literal('completed'), source: z.extend(ProjectSourceV1Schema, { owner: TeamPrincipalRefV1Schema }),
     childOperations: z.array(ProjectSourceMoveChildOperationV1Schema), resourceEffects: z.optional(ProjectSourceMoveResourceEffectsV1Schema) }),
   z.strictObject({ kind: z.enum(['held', 'partial', 'outcome_unknown']), source: z.optional(ProjectSourceV1Schema),
-    childOperations: z.array(ProjectSourceMoveChildOperationV1Schema), resourceEffects: z.optional(ProjectSourceMoveResourceEffectsV1Schema) }),
+    childOperations: z.array(ProjectSourceMoveChildOperationV1Schema), resourceEffects: z.optional(ProjectSourceMoveResourceEffectsV1Schema),
+    failure: z.optional(ActionExecuteFailureSchema) }),
   ProjectSourcesFailureV1Schema,
 ]));
 export type ProjectSourcesListInputV1 = z.infer<typeof ProjectSourcesListInputV1Schema>;

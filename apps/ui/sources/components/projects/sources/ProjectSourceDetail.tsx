@@ -511,7 +511,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           : []),
       ]
     : [];
-  const banner = presentProjectSourceIssue(state.issue, props.homeName);
+  const banner = presentProjectSourceIssue(state.issue, props.homeName, state.moveFailure);
   const dashboards = (current?.attachments ?? []).filter(
     (
       attachment,
@@ -717,6 +717,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           testID="projects.sources.detail.issue"
           title={banner.title}
           description={banner.description}
+          details={banner.details}
           tone={banner.tone}
           // An unconfirmed update or delete is decided by re-reading this exact Source, never by repeating it.
           {...(state.issue === 'outcome_unknown' && current
