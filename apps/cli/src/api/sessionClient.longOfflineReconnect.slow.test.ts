@@ -8,7 +8,7 @@ import { bindApiSessionSocketPairMock, createApiSessionSocketStub } from '@/test
 const { mockIo, persistenceMocks } = vi.hoisted(() => ({
     mockIo: vi.fn(),
     persistenceMocks: {
-        readCredentials: vi.fn(async () => null),
+        readStoredCredentials: vi.fn(async () => null),
         readAccountChangesCursor: vi.fn(async () => 0),
         writeAccountChangesCursor: vi.fn(async () => {}),
     },
@@ -325,7 +325,10 @@ describe('ApiSessionClient long-offline reconnect fallback', () => {
         await client.close();
     });
 
-    it.each([401, 403] as const)('throws /v2/changes auth status %i without a session supervisor instead of falling back', async (status) => {
+    it.each([
+        { status: 401, code: 'not_authenticated' },
+        { status: 403, code: 'not-authenticated' },
+    ])('throws /v2/changes as $code for status $status without falling back when no supervisor is available', async ({ status, code }) => {
         const { ApiSessionClient } = await import('./session/sessionClient');
         persistenceMocks.writeAccountChangesCursor.mockClear();
 
@@ -367,7 +370,7 @@ describe('ApiSessionClient long-offline reconnect fallback', () => {
         (client as any).lastObservedMessageSeq = 10;
 
         await expect(getRecoveryRuntime(client).syncChangesOnConnect({ reason: 'reconnect' })).rejects.toMatchObject({
-            code: 'not_authenticated',
+            code,
             response: { status },
         });
 
