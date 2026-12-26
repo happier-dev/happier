@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { runWithScmAccountScope } from '@/scm/accountScope';
@@ -33,10 +34,12 @@ import {
 import { type ReviewCommentActionExecutor, createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { gcExecutionRunMarkers, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { writeExecutionRunActivityMarker } from '@/agent/runtime/bridges/executionRun/activityMarkers';
 import { configuration } from '@/configuration';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { stopExecutionRun } from '@/agent/runtime/bridges/executionRun/executionRunStop';
 import { finishExecutionRun } from '@/agent/runtime/bridges/executionRun/finishExecutionRun';
 import { readExecutionRunErrorMessage } from '@/agent/runtime/bridges/executionRun/errors';
 import { publishExecutionRunTurn } from '@/agent/runtime/bridges/executionRun/publishExecutionRunTurn';
@@ -1874,6 +1877,96 @@ describe('canonical review Run comments', () => {
     });
   });
 
+  it.each([503, 403])('settles an ended direct Review only if its opening failure (HTTP %s) is transient', async status => {
+    await runWithScmAccountScope('account', async () => {
+      const boundary = createPlainAccountArtifactHttpBoundary();
+      const openRecords = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+        createAccountArtifactStore({ credentials: boundary.credentials, getAccountEncryptionMode: async () => 'plain' }),
+      ));
+      const records = openRecords();
+      const reviewId = 'direct-review-finish';
+      const reviewerId = 'reviewer-1';
+      const { reviewRound, updateHandle } = await records.start({ reviewId, title: 'Review',
+        subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [reviewerId], startedAt: 1 });
+      const initial: ExecutionRunState = { ...run(), sessionId: null,
+        intentInput: { reviewReviewerId: reviewerId, reviewRound, reviewRoundSettlement: 'execution' },
+      };
+      await records.linkExecutionRun({ ...reviewRound, updateHandle,
+        run: { kind: 'execution', runId: initial.runId, machineId: workspace.machineId } });
+
+      const get = vi.mocked(axios.get).getMockImplementation()!;
+      let interrupted = false;
+      vi.mocked(axios.get).mockImplementation(async (url, config) => {
+        if (!interrupted && url.endsWith(`/v1/artifacts/${reviewId}`)) {
+          interrupted = true;
+          return { status, data: {} };
+        }
+        return get(url, config);
+      });
+
+      const reviewComments = createReviewRunCommentService({
+        cwd: root, scope: { workspace }, execute: transport(), reviewRecords: records,
+      });
+      const output = { reviewOutcome: 'complete' as const, summary: 'Nothing to change.', overviewMarkdown: 'Nothing to change.',
+        findings: [], questions: [], assumptions: [] };
+      await finishExecutionRun({
+        runId: initial.runId, next: { status: 'succeeded', finishedAtMs: 2, summary: output.summary }, toolResult: { output },
+        structuredMeta: { kind: 'review_findings.v2', payload: { ...output,
+          runRef: { runId: initial.runId, callId: initial.callId, backendId: initial.backendId }, generatedAtMs: 2 } },
+        runs: new Map([[initial.runId, initial]]), controllers: new Map(), budgetRegistry: null, parentProvider: DEFAULT_AGENT_ID,
+        sendAcp: async () => {}, enqueueMarkerWrite: async (_runId, write) => { await write(); },
+        terminalMarkerWritePromises: terminalWrites, reviewComments,
+      });
+
+      expect(interrupted).toBe(true);
+      expect((await readRetainedExecutionRunRecord(initial.runId))?.state.status).toBe('succeeded');
+      const expectedState = status === 503 ? 'completed' : 'running';
+      expect((await openRecords().read(reviewId))?.rounds[0]?.state).toBe(expectedState);
+      expect(boundary.rows.get(reviewId)?.reviewMetadata).toMatchObject({ state: expectedState });
+    });
+  });
+
+  it.each<Readonly<{ name: string; state: 'failed' | 'running'; run: Partial<ExecutionRunState>; settledBy?: 'workflow' }>>([
+    { name: 'its own', state: 'failed', run: { admittedAccountId: 'account' } },
+    { name: 'another person\'s', state: 'running', run: { admittedAccountId: 'other-account' } },
+    { name: 'a refused', state: 'running', run: { admittedAccountId: 'account', installedReviewCustody: 'refused' } },
+    { name: 'a Workflow\'s', state: 'running', run: { admittedAccountId: 'account' }, settledBy: 'workflow' },
+  ])('ends $name Review round as $state after the computer lost its reviewer', async ({ state, run: identity, settledBy }) => {
+    await runWithScmAccountScope('account', async () => {
+      const boundary = createPlainAccountArtifactHttpBoundary();
+      const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+        createAccountArtifactStore({ credentials: boundary.credentials, getAccountEncryptionMode: async () => 'plain' }),
+      ));
+      const reviewId = 'lost-host-review';
+      const { reviewRound, updateHandle } = await records.start({ reviewId, title: 'Review',
+        subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: ['reviewer-1'], startedAt: 1 });
+      const initial: ExecutionRunState = { ...run(), runId: 'lost-host-run', sessionId: null, ...identity,
+        intentInput: { reviewReviewerId: 'reviewer-1', reviewRound, ...(settledBy ? {} : { reviewRoundSettlement: 'execution' }) } };
+      await records.linkExecutionRun({ ...reviewRound, updateHandle,
+        run: { kind: 'execution', runId: initial.runId, machineId: workspace.machineId } });
+      await writeExecutionRunActivityMarker({
+        runId: initial.runId, nowMs: 10, opts: { force: true }, runs: new Map([[initial.runId, initial]]), controllers: new Map(),
+        enqueueMarkerWrite: async (_id, write) => { await write(); },
+      });
+      // The daemon's own sweep can record the loss before anything asks for the Run.
+      await gcExecutionRunMarkers({ nowMs: 20, terminalTtlMs: 100, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+
+      const settled: string[] = [];
+      const reviewComments = createReviewRunCommentService({
+        cwd: root, scope: { workspace }, execute: transport(),
+        reviewRecords: { ...records, settle: async input => { settled.push(input.reviewId); return await records.settle(input); } },
+      });
+      const restarted = new ExecutionRunHostBridge({ parentProvider: DEFAULT_AGENT_ID, cwd: root, sendAcp: async () => {},
+        runtimeAccountId: 'account', reviewComments });
+      onTestFinished(async () => { await restarted.dispose(); });
+      await restarted.recoverRetainedRuns();
+      await restarted.recoverRetainedRuns();
+      expect(restarted.getPublic(initial.runId)).toMatchObject({ status: 'failed', error: { code: 'execution_run_host_lost' } });
+      expect(settled).toEqual(state === 'failed' ? [reviewId] : []);
+      await vi.waitFor(() => expect(boundary.rows.get(reviewId)?.reviewMetadata).toMatchObject({ state }));
+    });
+  });
+
   it.each([{ kind: 'kept', attached: true }, { kind: 'one-task', attached: false }])(
     'keeps the finished answer of a $kind review whose Review record is refused', async ({ attached }) => {
     return runWithScmAccountScope('account', async () => {
@@ -1929,3 +2022,60 @@ describe('canonical review Run comments', () => {
     });
   });
 });
+
+it.each([
+  { name: 'streamed CodeRabbit findings', engine: 'coderabbit', coverage: 'partial' },
+  { name: 'a complete Agent document', engine: 'agent', coverage: 'complete' },
+  { name: 'an incomplete document', engine: 'agent', coverage: undefined },
+  { name: 'streamed findings with a refused write', engine: 'coderabbit', coverage: 'failed' },
+] as const)('stops a Review with $name', async ({ engine, coverage }) => runWithScmAccountScope('account', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const { reviewRound } = await records.start({ reviewId: 'stopped-review', title: 'Review', subjectKind: 'repository',
+    sourceKind: 'direct', reviewerIds: [engine], startedAt: 1 });
+  const initial = { ...run(), backendId: engine, intentInput: {
+    reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: engine,
+  } };
+  const runs = new Map([[initial.runId, initial]]);
+  const buffer = engine === 'coderabbit' ? '{"findings":[' + JSON.stringify(findings[0])
+    : coverage ? JSON.stringify({ reviewOutcome: 'complete', summary: 'Finding available', findings: findings.slice(0, 1) })
+    : '{"findings":[{"title":"incomplete';
+  // The backend buffer is what the host received before the person pressed Stop.
+  const controller = { kind: 'backend', controllerOccurrenceId: 'stopped-review', cancelled: false,
+    buffer, admittedLiveInterventions: [], resolveTerminal() {}, backend: { dispose: async () => {} },
+  } as unknown as ExecutionRunBackendController;
+  const controllers = new Map([[initial.runId, controller]]);
+  const execute: ReviewCommentActionExecutor = async () => ({ comments: [], nextCursor: null });
+  const write = vi.fn<NonNullable<ReviewCommentActionExecutor['createBatch']>>(async items => items.map(({ input }) => {
+    if (coverage === 'failed') return { ok: false, errorCode: 'review_comment_permission_denied' };
+    return { ok: true, comment: commentForCreate(input), replayed: false };
+  }));
+  execute.createBatch = write;
+  const reviewComments = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute, reviewRecords: records });
+  await expect(stopExecutionRun({ runId: initial.runId, runs, controllers, voiceAgentManager: null as never, getNowMs: () => 2,
+    finishRun: async (runId, next, toolResult) => { await finishExecutionRun({
+      runId, next, toolResult, runs, controllers, parentProvider: DEFAULT_AGENT_ID, budgetRegistry: null, sendAcp: async () => {},
+      enqueueMarkerWrite: async (_runId, persist) => { await persist(); }, terminalMarkerWritePromises: terminalWrites, reviewComments,
+    }); },
+  })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+  const stopped = runs.get(initial.runId)!;
+  expect(stopped).toMatchObject({ status: 'cancelled', latestToolResult: { status: 'cancelled', summary: 'Cancelled' } });
+  expect(stopped.error).toBeUndefined();
+  expect((await records.read(reviewRound.reviewId))?.rounds[0]).toMatchObject({
+    state: 'cancelled', reviewerOutcomes: [{ outcome: 'cancelled',
+      ...(coverage && coverage !== 'complete' ? { reason: { reviewOutcome: coverage } } : {}) }],
+  });
+  if (!coverage) {
+    expect(write).not.toHaveBeenCalled();
+    expect(stopped.structuredMeta).toBeUndefined();
+    return;
+  }
+  expect(write).toHaveBeenCalledWith([expect.objectContaining({ input: expect.objectContaining({ findingId: 'file-finding' }) })]);
+  expect(stopped.structuredMeta).toMatchObject({ payload: {
+    reviewOutcome: coverage, findings: [{ id: 'file-finding' }],
+    commentIds: coverage === 'failed' ? [] : ['comment-file-finding'],
+  } });
+  if (coverage === 'failed') expect(stopped.latestToolResult).toMatchObject({
+    materialization: { kind: 'failed' },
+    materializationFailures: [{ findingId: 'file-finding', errorCode: 'review_comment_permission_denied' }],
+  });
+}));

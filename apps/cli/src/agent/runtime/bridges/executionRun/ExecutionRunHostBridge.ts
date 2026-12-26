@@ -14,7 +14,7 @@ import { findReasoningEffortOption } from '@happier-dev/protocol/providers/catal
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
-import { isExecutionRunInRequesterAccountScope, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
+import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
@@ -2742,9 +2742,23 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     // The record carries no setup operation and no usage; a Run that waited for Project setup stays listed after it ends,
     // and the Workflow step that waited for a Run reads what it used.
-    const { projectSetup, workflowUsage } = this.runs.get(runId) ?? {};
+    const known = this.runs.get(runId);
+    const { projectSetup, workflowUsage } = known ?? {};
     this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}), ...(workflowUsage ? { workflowUsage } : {}),
       ...(record.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: record.requesterWorkAttributionV1 } : {}),
+    });
+    if (!known || known.status === 'running') this.settleLostReviewRound(this.runs.get(runId)!);
+  }
+
+  /**
+   * A Review that settles its own round had nobody left to do so when its host was lost. Only the
+   * installed Account's own work is written here; another requester's access ended with that host.
+   */
+  private settleLostReviewRound(run: ExecutionRunState): void {
+    if (!run.terminalOccurrenceId?.startsWith(EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX) || run.installedReviewCustody === 'refused'
+      || !isInstalledAccountExecutionRun({ run, installedAccountId: this.runtimeAccountId })) return;
+    void this.reviewComments?.settleRound(run).catch(() => {
+      logger.warn('[ExecutionRun] The Review record of a lost Run could not be stored', { runId: run.runId });
     });
   }
 

@@ -26,11 +26,13 @@ export function createExecutionRunRpcApprovalDeps(params: Readonly<{
     read: async (...args) => (await resolveReviewTransport()).read(...args),
     create: async input => (await resolveReviewTransport()).create(input),
     update: async input => (await resolveReviewTransport()).update(input),
+    withUpdate: async (...args) => (await resolveReviewTransport()).withUpdate(...args),
   });
   async function resolveReviewTransport() {
     const credentials = await params.readCredentials();
     if (!credentials) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'artifact_content_unavailable' });
-    return createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(credentials));
+    const store = createCredentialedAccountArtifactStore(credentials);
+    return { ...createAcknowledgedAccountArtifactTransport(store), withUpdate: store.withUpdate };
   }
   async function resolveReviewCommentExecutor() {
     const credentials = await params.readCredentials();

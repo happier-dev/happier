@@ -99,4 +99,39 @@ describe('Run approval writes through a saved profile without a Home descriptor'
     await expect(deps.approvalsCreate({ request, serverId: 'home' })).resolves.toMatchObject({ artifactId: expect.any(String) });
     expect(created).toBe(1);
   });
+
+  it('settles a Review round although the first read of its record is refused for a moment', async () => {
+    const credentials: StoredCredentials = { token: ACCOUNT_TOKEN, encryption: null };
+    const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, HOME_ID);
+    let row: Record<string, unknown> | null = null;
+    let refusals = 0;
+    mockGet.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: sealCurrentness };
+      if (row && path === `/v1/artifacts/${row.id}`) {
+        if (refusals-- > 0) return { status: 503, data: { error: 'unavailable' } };
+        return { status: 200, data: row };
+      }
+      return { status: 404, data: { error: 'not_found' } };
+    });
+    mockPost.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/artifacts') {
+        row = { id: body.id, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain', header: body.header, headerVersion: 1,
+          body: body.body, bodyVersion: 1, dataEncryptionKey: body.dataEncryptionKey, seq: 1, createdAt: 1, updatedAt: 1 };
+        return { status: 200, data: row };
+      }
+      if (!row || path !== `/v1/artifacts/${row.id}`) return { status: 404, data: { error: 'not_found' } };
+      row = { ...row, header: body.header, headerVersion: 2, body: body.body, bodyVersion: 2, seq: 2, updatedAt: 2 };
+      return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
+    });
+    const records = createExecutionRunRpcApprovalDeps({ readCredentials: async () => credentials }).reviewRecords!({ surface: 'cli' })!;
+    const { reviewRound } = await records.start({ reviewId: 'momentary-review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: ['engine'], startedAt: 1 });
+    refusals = 1;
+    await records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 2, runs: [],
+      reviewerOutcomes: [{ key: 'engine', outcome: 'failed' }] });
+    expect((await records.read('momentary-review'))?.rounds[0]?.state).toBe('failed');
+  });
 });

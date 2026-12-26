@@ -176,18 +176,15 @@ function readArtifactStorageFailureCode(value: unknown) {
     || value === 'database_connection_unavailable' ? value : null;
 }
 
-// Retry only the revision-fenced HTTP write, never its Action/native effect.
-// The existing transport backoff owns the retry budget. Identical bytes and
-// expected versions keep a lost acknowledgement from applying a second write;
-// the caller still reconciles a resulting revision conflict with its receipt.
-const retryArtifactRevisionUpdate = createBackoff({
+// Only repeat the update's HTTP basis read or its revision-fenced HTTP write.
+const retryArtifactUpdateRequest = createBackoff({
   shouldRetry: error => {
     const { kind } = classifyServerEndpointError(error);
     return kind === 'server_error' || kind === 'network' || kind === 'timeout';
   },
   onError: (error, failuresCount) => {
     const { kind, statusCode } = classifyServerEndpointError(error);
-    logger.infoFile('[Artifacts] Retrying revision update', { failuresCount, kind, statusCode });
+    logger.infoFile('[Artifacts] Retrying update request', { failuresCount, kind, statusCode });
   },
 });
 
@@ -1856,7 +1853,8 @@ export function createAccountArtifactStore(params: Readonly<{
     let attempt;
     let writeAttempts = 0;
     try {
-      attempt = await retryArtifactRevisionUpdate(async () => {
+      // Identical bytes and expected versions fence a replay after a lost acknowledgement.
+      attempt = await retryArtifactUpdateRequest(async () => {
         input.signal?.throwIfAborted();
         if (input.beforeWrite) await input.beforeWrite();
         // A retained handle starts a new operation; a fresh open or bounded callback already admitted this one.
@@ -2049,8 +2047,9 @@ export function createAccountArtifactStore(params: Readonly<{
       },
     };
   };
-  const readUpdateBasis = async (artifactId: string, options?: Parameters<typeof projectStoredArtifact>[1]) => {
-    const basis = await readStoredArtifact(artifactId, options);
+  const readUpdateBasis = async (artifactId: string, options?: Parameters<typeof projectStoredArtifact>[1],
+    readBasis = readStoredArtifact) => {
+    const basis = await readBasis(artifactId, options);
     if (!basis) return null;
     const { stored, codec } = await timeWebLatencyPhase('artifact.read.open', () => openStoredForWrite(basis, options));
     const artifact = await projectStoredArtifact(stored, options, codec);
@@ -2296,7 +2295,8 @@ export function createAccountArtifactStore(params: Readonly<{
     withUpdate: async <T>(artifactId: string,
       operation: (artifact: AccountArtifact | null, write: (input: UpdateInput) => Promise<AccountArtifactUpdateResult>) => Promise<T>,
       options?: Parameters<typeof projectStoredArtifact>[1]): Promise<T> => {
-      const basis = await readUpdateBasis(artifactId, options);
+      const basis = await readUpdateBasis(artifactId, options, (id, readOptions) =>
+        retryArtifactUpdateRequest(() => readStoredArtifact(id, readOptions)));
       return operation(basis?.artifact ?? null, input => update({ ...input,
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}),

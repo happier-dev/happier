@@ -540,6 +540,31 @@ describe('durable Review rounds', () => {
     expect(f.writes()).toBe(2);
   });
 
+  it.each(['before', 'after'] as const)(
+    'takes the result of a resumed Run that arrives %s its earlier loss is stored', async order => {
+    const f = fixture();
+    const { reviewRound: binding } = await f.records.start({ reviewId: 'review-1', title: 'Review', subjectKind: 'comparison',
+      sourceKind: 'direct', reviewerIds: ['engine'], startedAt: 10 });
+    const settle = (outcome: 'failed' | 'completed', finishedAt: number, runId = 'run-1') => f.records.settle({ ...binding, outcome, finishedAt,
+      reviewerOutcomes: [{ key: 'engine', runId, outcome, ...(outcome === 'completed' ? { materialization: { kind: 'complete' as const } } : {}) }],
+      runs: [{ kind: 'execution', runId, machineId: 'machine-1' }] });
+    const [first, second] = order === 'after' ? ['failed', 'completed'] as const : ['completed', 'failed'] as const;
+    await settle(first, first === 'failed' ? 20 : 30);
+    await settle(second, second === 'failed' ? 20 : 30);
+    expect(await f.records.read('review-1')).toMatchObject({ rounds: [{ state: 'completed', finishedAt: 30 }] });
+  });
+
+  it('keeps a failed round when another Run brings a result', async () => {
+    const f = fixture();
+    const { reviewRound: binding } = await f.records.start({ reviewId: 'review-1', title: 'Review', subjectKind: 'comparison',
+      sourceKind: 'direct', reviewerIds: ['engine'], startedAt: 10 });
+    const settle = (outcome: 'failed' | 'completed', runId: string) => f.records.settle({ ...binding, outcome, finishedAt: 20,
+      reviewerOutcomes: [{ key: 'engine', runId, outcome }], runs: [{ kind: 'execution', runId, machineId: 'machine-1' }] });
+    await settle('failed', 'run-1');
+    await expect(settle('completed', 'run-2')).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(await f.records.read('review-1')).toMatchObject({ rounds: [{ state: 'failed' }] });
+  });
+
   it.each(['failed', 'cancelled'] as const)('retains workflow %s separately from a clean result', async outcome => {
     const f = fixture();
     const { reviewRound: binding } = await f.records.start({ reviewId: 'review-1', title: 'Review', subjectKind: 'repository',

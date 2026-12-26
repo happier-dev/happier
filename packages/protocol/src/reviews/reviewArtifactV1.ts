@@ -493,7 +493,10 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           && !round.reviewerOutcomes?.some(reviewer => reviewer.runId)
           && input.reviewerOutcomes?.some(reviewer => reviewer.runId) === true
           && (round.runs.length === 0 || input.runs.some(({ runId }) => round.runs.some(run => run.runId === runId)));
-        if (round.state !== 'running' && !failedInitialAdmission && !lateStart) {
+        // The Run that failed was resumed and brings its result after all.
+        const resumedResult = round.state === 'failed' && round === current.rounds.at(-1)
+          && input.outcome === 'completed' && matchesLinkedExecution(round.runs);
+        if (round.state !== 'running' && !failedInitialAdmission && !lateStart && !resumedResult) {
           if (input.runs.length === 1 && execution?.kind === 'execution'
             && !matchesLinkedExecution(round.runs)) return refused('version_mismatch');
           return round;
