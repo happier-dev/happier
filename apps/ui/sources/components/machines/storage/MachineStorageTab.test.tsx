@@ -751,7 +751,12 @@ describe('MachineStorageTab', () => {
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-loading')).toBeNull()); });
         expect(screen.getTextContent()).toContain(formatMachineBytes(17.6 * GB, 'storage'));
     });
-    it.each(['0.2.10', '0.0.9', 'custom-build'])('shows an old daemon untyped Storage reason for %s with only existing minimum-version update guidance, then recovers on retry', async version => {
+    it.each([
+        { version: '0.2.10', expectsUpdate: true },
+        { version: '0.0.9', expectsUpdate: true },
+        { version: '0.3.0-dev.0', expectsUpdate: false },
+        { version: 'custom-build', expectsUpdate: false },
+    ])('shows an old daemon untyped Storage reason for $version with only existing minimum-version update guidance, then recovers on retry', async ({ version, expectsUpdate }) => {
         // Actual 0.2.10 direct daemon reply: browser-r77-pressure-storage-transport-correct.json.
         const reason = "EACCES: permission denied, lstat '/boot/efi/.happier-trash-1000'";
         let failed = true;
@@ -761,8 +766,7 @@ describe('MachineStorageTab', () => {
         });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-error')).not.toBeNull()); });
         expect(screen.getTextContent()).toContain(reason);
-        if (version === '0.0.9') expect(screen.getTextContent()).toContain(t('sessionInfo.updateCliInstructions'));
-        else expect(screen.getTextContent()).not.toContain(t('sessionInfo.updateCliInstructions'));
+        expect(screen.getTextContent().includes(t('sessionInfo.updateCliInstructions'))).toBe(expectsUpdate);
         failed = false;
         await act(async () => { screen.pressByTestId('machine-storage-retry'); });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage')).not.toBeNull()); });
