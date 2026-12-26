@@ -352,6 +352,8 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
         const target = settleTarget.current;
         if (target) {
             const x = target.x - props.position.x, y = target.y - props.position.y;
+            // Once the saved frame reaches the drop point, later revisions own the position.
+            if (x === 0 && y === 0) settleTarget.current = null;
             translateX.value = readReducedMotionPreference() ? x : withSpring(x, reanimatedMotionTokens.spring.travel);
             translateY.value = readReducedMotionPreference() ? y : withSpring(y, reanimatedMotionTokens.spring.travel);
         } else if (!state.active) { translateX.value = 0; translateY.value = 0; }
@@ -386,9 +388,9 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
         };
         const settle = (point: BoardCanvasPoint) => {
             if (settleTarget.current?.x === point.x && settleTarget.current.y === point.y) return;
-            settleTarget.current = point;
-            cancelAnimation(translateX); cancelAnimation(translateY);
             const x = point.x - origin.current.x, y = point.y - origin.current.y;
+            settleTarget.current = x === 0 && y === 0 ? null : point;
+            cancelAnimation(translateX); cancelAnimation(translateY);
             translateX.value = readReducedMotionPreference() ? x : withSpring(x, reanimatedMotionTokens.spring.travel);
             translateY.value = readReducedMotionPreference() ? y : withSpring(y, reanimatedMotionTokens.spring.travel);
         };

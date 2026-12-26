@@ -150,6 +150,45 @@ describe('WorkBoard mounted canvas carry', () => {
         expect(recognizer.findAll(node => String(node.type) === 'Pressable' && node.props.testID === 'board-canvas-organize:' + key).length).toBe(1);
     });
 
+    it('shows a peer revision after a local move and keeps a carried card under the pointer', async () => {
+        const { screen, pan, persistence, binding } = await canvas();
+        const renderAcknowledgedBoard = () => screen.update(<BoardCanvas cards={[card]}
+            positionsByItemRef={persistence.acknowledged().boards[0]!.positionsByItemRef}
+            snap={false} binding={binding} onOpen={() => {}} />);
+        const visualTop = () => {
+            const animated = screen.findAllByType('Animated.View')[0]!;
+            const top = animated.parent!.props.style[1].top as number;
+            return top + animated.props.style[0].transform[1].translateY;
+        };
+        const peerMove = async (y: number) => {
+            const row = persistence.rows.get('board-a')!;
+            const board = persistence.acknowledged().boards[0]!;
+            expect(await persistence.transport.update({ artifactId: row.artifactId, header: row.header,
+                body: JSON.stringify({ ...board, positionsByItemRef: { [key]: { x: 48, y } } }),
+                expectedRevision: row.revision })).toMatchObject({ ok: true });
+            await renderAcknowledgedBoard();
+        };
+
+        const start = visualTop();
+        await act(async () => {
+            screen.findHostByTestId('board-canvas-card:' + key)!.props.onKeyDown({ key: 'ArrowDown' });
+        });
+        expect(persistence.acknowledged().boards[0]!.positionsByItemRef[key]).toEqual({ x: 48, y: 48 });
+        await renderAcknowledgedBoard();
+        expect(visualTop()).toBe(start + 24);
+
+        await peerMove(24);
+        expect(visualTop()).toBe(start);
+
+        await act(async () => {
+            pan.__handlers.onStart!({ absoluteX: 100, absoluteY: 100 });
+            pan.__handlers.onUpdate!({ absoluteX: 100, absoluteY: 115 });
+        });
+        expect(visualTop()).toBe(start + 15);
+        await peerMove(48);
+        expect(visualTop()).toBe(start + 15);
+    });
+
     it('offers current grid positions to the shared chooser and executes the same Board intent', async () => {
         const { screen, runtime, persistence } = await canvas();
         await act(async () => { screen.findHostByTestId('board-canvas-organize:' + key)?.props.onKeyDown?.({ key: 'ContextMenu', preventDefault() {} }); });
