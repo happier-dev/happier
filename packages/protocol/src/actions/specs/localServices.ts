@@ -1,3 +1,5 @@
+import { phrase } from './approvalPhrase.js';
+import type { ApprovalPresentationContext } from '../actionSpecs.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyActionSpecRecord } from '../lazyActionSpecValue.js';
@@ -309,12 +311,14 @@ export function readLocalServiceDeclarationName(
  * The Start request in the words of the Services page: which Service, from which project. The spec
  * description stays agent-facing; a declared Start without a declaration keeps it.
  */
-export function describeLocalServiceStartApprovalSummary(input: unknown): string | null {
+export function describeLocalServiceStartApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
   const request = DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(input);
   const service = request.success ? readLocalServiceDeclarationName(request.data.declaration) : null;
   if (!request.success || !service) return null;
   const project = request.data.workspace?.rootPath.split(/[\\/]+/).filter(Boolean).pop();
-  return project ? `Start ${service} from ${project}.` : `Start ${service}.`;
+  return project
+    ? phrase(context, 'Start {service} from {project}.', { service, project })
+    : phrase(context, 'Start {service}.', { service });
 }
 
 /** Stop and Restart name the declared Service they act on; an undeclared one keeps the Action description. */

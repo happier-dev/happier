@@ -85,3 +85,13 @@ it.each([
     setPreferredLanguageFromSettings('de');
     expect(readApprovalPreviewSummary({ summary: 'Configure this Domain.' }, request)).toBe(german);
 });
+
+it('translates a Browser approval without changing the host', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const request = { actionId: 'browser.navigate', actionArgs: { kind: 'navigate', browserSessionId: 'browser-session-1',
+        viewId: 'view-1', commandId: 'command-3', url: 'https://shop.example.com/cart?draft=1' } };
+    expect(readApprovalPreviewSummary({ summary: 'Go to shop.example.com in the Browser.' }, request))
+        .toBe('Im Browser zu shop.example.com wechseln.');
+});
+

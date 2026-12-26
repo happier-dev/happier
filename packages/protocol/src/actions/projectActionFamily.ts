@@ -4,12 +4,13 @@ import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
 import { CommandSuccessExitCodesV1Schema } from '../workflows/commandOutputV1.js';
 import { actionCliDerivedDefault } from './actionCliProjection.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
-import { ProjectExecutionChoiceV1Schema } from '../workspaces/projectWorkerPreferencesV1.js';
+import { WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '../workspaces/workspaceRefV1.js';
+import { ProjectExecutionChoiceV1Schema, type ProjectExecutionChoiceV1 } from '../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectNativeRefV1Schema, ProjectMemoryDemandV1Schema } from '../workspaces/projectSetup/projectManifestV1.js';
 import { QualifiedProjectTrustProjectV1Schema, ProjectTrustValueV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import { ProjectCommandActionOutputV1Schema, createProjectCommandActionCompletionV1 } from './actionCompletion.js';
-import type { PreNormalizedActionSpec } from './actionSpecs.js';
+import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './actionSpecs.js';
+import { phrase } from './specs/approvalPhrase.js';
 import { actionInputServerId } from './specs/definition.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
@@ -362,6 +363,34 @@ function formatConciseComputeCommand(executable: string, argv: readonly string[]
   return joined.length <= 160 ? joined : `${joined.slice(0, 159)}…`;
 }
 
+function formatProjectCommandApprovalSummary(
+  context: ApprovalPresentationContext | undefined,
+  workspace: WorkspaceAddressV1,
+  choice: ProjectExecutionChoiceV1 | undefined,
+  command: string,
+  onceOnWorker = false,
+): string {
+  const checkout = JSON.stringify(workspace.rootPath);
+  const sourceMachine = JSON.stringify(workspace.machineId);
+  const home = JSON.stringify(workspace.serverId);
+  if (choice?.kind === 'workers') {
+    const { destination } = choice;
+    const run = destination.kind === 'pool'
+      ? phrase(context, 'Run {command} on Worker pool {pool}.', { command, pool: JSON.stringify(destination.poolId) })
+      : onceOnWorker
+        ? phrase(context, 'Run {command} once on Worker {worker}.', { command, worker: JSON.stringify(destination.machineId) })
+        : phrase(context, 'Run {command} on Worker {worker}.', { command, worker: JSON.stringify(destination.machineId) });
+    return `${run}\n${phrase(context, 'Checkout {checkout} on {sourceMachine} (Home {home}).', { checkout, sourceMachine, home })}`;
+  }
+  if (choice?.kind === 'primary') {
+    const run = phrase(context, 'Run {command} on Primary {sourceMachine}.', { command, sourceMachine });
+    return `${run}\n${phrase(context, 'Checkout {checkout} (Home {home}).', { checkout, home })}`;
+  }
+  return phrase(context, 'Run {command} in checkout {checkout} on {sourceMachine} (Home {home}).', {
+    command, checkout, sourceMachine, home,
+  });
+}
+
 function row<const Id extends ProjectActionIdV1>(id: Id) {
   const clientRead = id === 'projects.pages.list';
   const read = id === 'projects.trust.list' || clientRead;
@@ -387,68 +416,41 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
         }
         return path === 'choice.destination.poolId' ? { kind: 'machinePool' as const, id: value } : undefined;
       } } : {}),
-      summary: (input: unknown) => {
-      if (id === 'projects.script.run') {
-        const script = PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].safeParse(input);
-        if (script.success) {
-          const { workspace, selection, choice } = script.data;
-          const scriptLabel = selection.kind === 'named'
-            ? JSON.stringify(selection.name)
-            : selection.source.kind === 'native'
-              ? `${selection.source.tool} ${JSON.stringify(selection.source.target)} (${selection.source.file})`
-              : `${selection.source.adapter.pluginId}:${selection.source.adapter.localId} ${JSON.stringify(selection.source.target)} (${selection.source.file})`;
-          if (choice?.kind === 'workers' && choice.destination.kind === 'machine') {
-            return `Run ${scriptLabel} once on Worker ${JSON.stringify(choice.destination.machineId)}.\n`
-              + `Checkout ${JSON.stringify(workspace.rootPath)} on ${JSON.stringify(workspace.machineId)} (Home ${JSON.stringify(workspace.serverId)}).`;
+      summary: (input: unknown, context?: ApprovalPresentationContext) => {
+        if (id === 'projects.script.run') {
+          const script = PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].safeParse(input);
+          if (script.success) {
+            const { workspace, selection, choice } = script.data;
+            const scriptLabel = selection.kind === 'named'
+              ? JSON.stringify(selection.name)
+              : selection.source.kind === 'native'
+                ? `${selection.source.tool} ${JSON.stringify(selection.source.target)} (${selection.source.file})`
+                : `${selection.source.adapter.pluginId}:${selection.source.adapter.localId} ${JSON.stringify(selection.source.target)} (${selection.source.file})`;
+            return formatProjectCommandApprovalSummary(context, workspace, choice, scriptLabel, true);
           }
-          if (choice?.kind === 'workers' && choice.destination.kind === 'pool') {
-            return `Run ${scriptLabel} on Worker pool ${JSON.stringify(choice.destination.poolId)}.\n`
-              + `Checkout ${JSON.stringify(workspace.rootPath)} on ${JSON.stringify(workspace.machineId)} (Home ${JSON.stringify(workspace.serverId)}).`;
-          }
-          if (choice?.kind === 'primary') {
-            return `Run ${scriptLabel} on Primary ${JSON.stringify(workspace.machineId)}.\n`
-              + `Checkout ${JSON.stringify(workspace.rootPath)} (Home ${JSON.stringify(workspace.serverId)}).`;
-          }
-          return `Run ${scriptLabel} in checkout ${JSON.stringify(workspace.rootPath)} on ${JSON.stringify(workspace.machineId)} (Home ${JSON.stringify(workspace.serverId)}).`;
         }
-      }
-      if (id === 'projects.compute.exec') {
-        const exec = PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.compute.exec'].safeParse(input);
-        if (exec.success) {
-          const { workspace, executable, argv, cwd, env, choice } = exec.data;
-          const command = formatConciseComputeCommand(executable, argv);
-          const envKeys = env ? Object.keys(env).sort() : [];
-          const normalizedCwd = normalizeWorkspaceRootPathV1(cwd);
-          const normalizedRoot = normalizeWorkspaceRootPathV1(workspace.rootPath);
-          const details: string[] = [];
-          if (normalizedCwd !== normalizedRoot) {
-            details.push(`Directory ${JSON.stringify(cwd)}.`);
+        if (id === 'projects.compute.exec') {
+          const exec = PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.compute.exec'].safeParse(input);
+          if (exec.success) {
+            const { workspace, executable, argv, cwd, env, choice } = exec.data;
+            const command = JSON.stringify(formatConciseComputeCommand(executable, argv));
+            const envKeys = env ? Object.keys(env).sort() : [];
+            const normalizedCwd = normalizeWorkspaceRootPathV1(cwd);
+            const normalizedRoot = normalizeWorkspaceRootPathV1(workspace.rootPath);
+            const details: string[] = [];
+            if (normalizedCwd !== normalizedRoot) {
+              details.push(phrase(context, 'Directory {cwd}.', { cwd: JSON.stringify(cwd) }));
+            }
+            if (envKeys.length > 0) {
+              details.push(phrase(context, 'Env keys: {keys}.', { keys: envKeys.map((key) => JSON.stringify(key)).join(', ') }));
+            }
+            const detailSuffix = details.length > 0 ? `\n${details.join(' ')}` : '';
+            return formatProjectCommandApprovalSummary(context, workspace, choice, command) + detailSuffix;
           }
-          if (envKeys.length > 0) {
-            details.push(`Env keys: ${envKeys.map((key) => JSON.stringify(key)).join(', ')}.`);
-          }
-          const detailSuffix = details.length > 0 ? `\n${details.join(' ')}` : '';
-          if (choice?.kind === 'workers' && choice.destination.kind === 'machine') {
-            return `Run ${JSON.stringify(command)} on Worker ${JSON.stringify(choice.destination.machineId)}.\n`
-              + `Checkout ${JSON.stringify(workspace.rootPath)} on ${JSON.stringify(workspace.machineId)} (Home ${JSON.stringify(workspace.serverId)}).`
-              + detailSuffix;
-          }
-          if (choice?.kind === 'workers' && choice.destination.kind === 'pool') {
-            return `Run ${JSON.stringify(command)} on Worker pool ${JSON.stringify(choice.destination.poolId)}.\n`
-              + `Checkout ${JSON.stringify(workspace.rootPath)} on ${JSON.stringify(workspace.machineId)} (Home ${JSON.stringify(workspace.serverId)}).`
-              + detailSuffix;
-          }
-          if (choice?.kind === 'primary') {
-            return `Run ${JSON.stringify(command)} on Primary ${JSON.stringify(workspace.machineId)}.\n`
-              + `Checkout ${JSON.stringify(workspace.rootPath)} (Home ${JSON.stringify(workspace.serverId)}).`
-              + detailSuffix;
-          }
-          return `Run ${JSON.stringify(command)} in checkout ${JSON.stringify(workspace.rootPath)} on ${JSON.stringify(workspace.machineId)} (Home ${JSON.stringify(workspace.serverId)}).`
-            + detailSuffix;
         }
-      }
-      return PROJECT_ACTION_COPY[id][1];
-    } },
+        return PROJECT_ACTION_COPY[id][1];
+      },
+    },
     description: clientRead
       ? 'List authorized applicable built-in and plugin pages for the exact accepted Project and Home on the answering client, including user-hidden pages. This reads the existing page catalog without opening a Project, selecting a Machine or loading page content. Open a returned href with workspace.tabs.open; read or change navigation placement through settings.get and settings.set.'
       : id === 'projects.script.run'

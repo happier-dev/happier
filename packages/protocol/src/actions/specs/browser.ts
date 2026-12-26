@@ -1,3 +1,5 @@
+import { phrase } from './approvalPhrase.js';
+import type { ApprovalPresentationContext } from '../actionSpecs.js';
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
 import { BROWSER_BRIDGE_ACTION_IDS } from '../actionIdsBrowser.js';
 import { createRecordingActionSpecFamily } from './recording.js';
@@ -676,9 +678,9 @@ function readBrowserTargetHost(input: unknown): string | null {
   return readBrowserAddressHost((target as { url?: unknown }).url);
 }
 
-const summarizeBrowserOpen = (input: unknown): string | null => {
+const summarizeBrowserOpen = (input: unknown, context?: ApprovalPresentationContext): string | null => {
   const host = readBrowserTargetHost(input);
-  return host ? `Open ${host} in the Browser` : null;
+  return host ? phrase(context, 'Open {host} in the Browser.', { host }) : null;
 };
 
 const BROWSER_ROUTING_TECHNICAL_INPUT_PATHS = ['commandId', 'browserSessionId', 'viewId'] as const;
@@ -789,9 +791,9 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
   approvalSummaries: {
     'browser.workspace.open': summarizeBrowserOpen,
     'browser.view.open': summarizeBrowserOpen,
-    'browser.navigate': (input: unknown) => {
+    'browser.navigate': (input: unknown, context?: ApprovalPresentationContext) => {
       const host = readBrowserAddressHost(input && typeof input === 'object' ? (input as { url?: unknown }).url : null);
-      return host ? `Go to ${host} in the Browser` : null;
+      return host ? phrase(context, 'Go to {host} in the Browser.', { host }) : null;
     },
   },
   // A browser on another Machine shows that Machine's pages; ending a recording is a Stop.

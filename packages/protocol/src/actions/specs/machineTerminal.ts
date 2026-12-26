@@ -1,3 +1,4 @@
+import { phrase } from './approvalPhrase.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { MACHINE_TERMINAL_ACTION_IDS, MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1, isMachineTerminalOpenOrRestartActionIdV1 } from './machineTerminalActionIdsV1.js';
 export { MACHINE_TERMINAL_ACTION_IDS } from './machineTerminalActionIdsV1.js';
@@ -69,14 +70,28 @@ export function readPackageScriptApprovalName(preview: unknown): string | undefi
  */
 function describeMachineTerminalApprovalSummary(actionId: MachineTerminalActionId, input: unknown, context?: ApprovalPresentationContext): string | null {
   const folder = terminalFolderName(input, context);
-  const where = folder ? ` in “${folder}”` : '';
   // A package-script launch is part of what the person approves: name the script that runs.
-  const launch = readRecord(readRecord(input).launch);
-  const script = context?.packageScript;
-  const runs = launch.kind !== 'package_script' ? '' : script ? ` and run the package script “${script}”` : ' and run a package script';
+  const packageScript = readRecord(readRecord(input).launch).kind === 'package_script';
+  const script = packageScript ? context?.packageScript : undefined;
   switch (actionId) {
-    case 'machines.terminal.open': return `Open a terminal${where}${runs}.`;
-    case 'machines.terminal.restart': return `Restart the terminal${where}${runs}. Anything running in it stops.`;
+    case 'machines.terminal.open':
+      if (folder && script) return phrase(context, 'Open a terminal in “{folder}” and run the package script “{script}”.', { folder, script });
+      if (folder && packageScript) return phrase(context, 'Open a terminal in “{folder}” and run a package script.', { folder });
+      if (folder) return phrase(context, 'Open a terminal in “{folder}”.', { folder });
+      if (script) return phrase(context, 'Open a terminal and run the package script “{script}”.', { script });
+      return packageScript
+        ? phrase(context, 'Open a terminal and run a package script.')
+        : phrase(context, 'Open a terminal.');
+    case 'machines.terminal.restart': {
+      let summary: string;
+      if (folder && script) summary = phrase(context, 'Restart the terminal in “{folder}” and run the package script “{script}”.', { folder, script });
+      else if (folder && packageScript) summary = phrase(context, 'Restart the terminal in “{folder}” and run a package script.', { folder });
+      else if (folder) summary = phrase(context, 'Restart the terminal in “{folder}”.', { folder });
+      else if (script) summary = phrase(context, 'Restart the terminal and run the package script “{script}”.', { script });
+      else if (packageScript) summary = phrase(context, 'Restart the terminal and run a package script.');
+      else summary = phrase(context, 'Restart the terminal.');
+      return `${summary} ${phrase(context, 'Anything running in it stops.')}`;
+    }
     case 'machines.terminal.close': return 'Close a terminal. Anything running in it stops.';
     case 'machines.terminal.write': return 'Type into a terminal.';
     default: return null;
