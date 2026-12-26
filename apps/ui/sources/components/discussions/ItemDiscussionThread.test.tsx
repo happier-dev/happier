@@ -27,7 +27,7 @@ import {
 import { clearPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { storage } from '@/sync/domains/state/storage';
 import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussions/discussionRepositoryRegistry';
-import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { flushSessionDraftLocally, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 
@@ -375,6 +375,26 @@ describe('ItemDiscussionThread', () => {
     expect(
       readOnly.screen.findByTestId('new-session-composer-input'),
     ).toBeNull();
+  });
+
+  it('restores an unsent first comment after reloading only its own task', async () => {
+    discussionApi.list.mockImplementation(() => listed([]));
+    const { screen, scope } = await mount();
+    await act(async () => {
+      changeTextTestInstance(composerInput(screen), 'Keep this first comment');
+    });
+    expect(composerInput(screen).props.value).toBe('Keep this first comment');
+    await flushSessionDraftLocally({ scope });
+    await screen.unmount();
+    resetSessionDraftRepositoryForTests();
+
+    const other = await mount({ anchor: { ...TASK, entryId: 'task-8' } });
+    expect(composerInput(other.screen).props.value).toBe('');
+    await other.screen.unmount();
+
+    const reopened = await mount();
+    expect(composerInput(reopened.screen).props.value).toBe('Keep this first comment');
+    await reopened.screen.unmount();
   });
 
   it('seats the first comment as a flat card in the item’s page, flush with its column, with the item’s own line', async () => {

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { v5 as uuidv5 } from 'uuid';
 import type { AnchoredDiscussionThreadProps } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -45,14 +46,13 @@ type ItemThreadLookup =
 
 const RESOLVING: ItemThreadLookup = Object.freeze({ kind: 'resolving' });
 
-/** One stable private draft per item, so a first comment survives leaving and coming back. */
-function itemDraftId(anchor: TriageEntryRefV1): string {
+function itemCommentKey(anchor: TriageEntryRefV1): string {
   return `item:${JSON.stringify([anchor.source, anchor.kindId, anchor.entryId, anchor.collisionScope ?? null])}`;
 }
 
 /** The device key of one person's last Internal | source choice on one item. */
-function itemAudienceKey(scope: ServerCredentialAccountScopeBinding['scope'], anchor: TriageEntryRefV1): string {
-  return encodeURIComponent(JSON.stringify([scope.serverId, scope.accountId, itemDraftId(anchor)]));
+function itemAudienceKey(scope: ServerCredentialAccountScopeBinding['scope'], itemKey: string): string {
+  return encodeURIComponent(JSON.stringify([scope.serverId, scope.accountId, itemKey]));
 }
 
 /**
@@ -151,15 +151,18 @@ function ItemDiscussionThreadContent(
   // An item with an external side (a GitHub issue) offers Internal | GitHub on its one composer. The choice is
   // this person's, per item, on this device; switching varies the composer's props, never its instance.
   const { externalComment } = props;
-  const audienceKey = itemAudienceKey(binding.scope, anchor);
+  const itemKey = itemCommentKey(anchor);
+  const audienceKey = itemAudienceKey(binding.scope, itemKey);
+  // The shared draft repository reopens new Discussion drafts by UUID.
+  const draftId = React.useMemo(() => uuidv5(`happier.item-comment-draft.v1:${itemKey}`, uuidv5.URL), [itemKey]);
   const mode: ItemCommentAudience = useItemCommentAudience(audienceKey);
   const sendsExternally = externalComment !== undefined && mode === 'external';
   const draftAddress = React.useMemo(
     () =>
       lookup.kind === 'found'
         ? { kind: 'discussion' as const, discussionId: lookup.discussionId }
-        : { kind: 'newDiscussion' as const, draftId: itemDraftId(anchor) },
-    [anchor, lookup],
+        : { kind: 'newDiscussion' as const, draftId },
+    [draftId, lookup],
   );
   const testID = props.testID ?? 'item-discussion-thread';
   // An item's comments are part of its page: the composer is the page's flat card, flush with the Activity edge,
@@ -229,7 +232,7 @@ function ItemDiscussionThreadContent(
         <DiscussionInlineCreateComposer
           testID={`${testID}.first`}
           binding={binding}
-          draftId={itemDraftId(anchor)}
+          draftId={draftId}
           anchor={{ kind: 'task', entry: anchor }}
           onCreated={created}
           onRefused={refused}
