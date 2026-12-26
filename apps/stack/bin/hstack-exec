@@ -205,6 +205,19 @@ run_scoped() { # memory-limit folders(newline separated) command...
 # Idle time of all CPU cores since the start of the host.
 idle_ticks() { awk '/^cpu / { print $5 }' /proc/stat; }
 
+# Vitest ends green when it left out a test file that was named. A reporter of the checkout makes such a run red.
+name_tests() { # checkout command...
+  local reporter=$1/scripts/landed/namedTests.mjs before='' one
+  shift; [ -f "$reporter" ] || { command=("$@"); return; }
+  command=()
+  for one in "$@"; do
+    case "$before" in -*c) one=${one//vitest run /vitest run --reporter=$reporter } ;; esac
+    command+=("$one")
+    case "$one:$before" in run:vitest|run:*/vitest|run:*/vitest.mjs) command+=("--reporter=$reporter") ;; esac
+    before=$one
+  done
+}
+
 run_here() {
   # Searches and the like need no turn.
   case "${1##*/}" in rg|grep|find|git|ls|cat|jq|sed|awk|du|wc) exec "$@" ;; esac
@@ -259,7 +272,8 @@ run_here() {
   export NODE_COMPILE_CACHE="${NODE_COMPILE_CACHE:-$state/cache/node}"
   temporary=''
   case "${HAPPIER_STACK_TEST_ISOLATED_ROOT:+own }$*" in "own "*) ;; *vitest*|*--test*) temporary=$(mktemp -d /tmp/hs.XXXXXX) && export TMPDIR="$temporary" ;; esac
-  run_scoped "$limit" "$temporary" "$@"
+  name_tests "$root" "$@"
+  run_scoped "$limit" "$temporary" "${command[@]}"
 }
 
 # One line per file: path, size, time, mode, and what every edit changes: the exact change time and the inode.
@@ -516,8 +530,9 @@ serve() { # checkout-id folder wait size places needs command...
   trap 'exit 143' TERM
   # 4 GB less than what had to be free.
   limit=$((needed - 4))G
+  name_tests "$run" "$@"
   run_scoped "$limit" "$run
-$temporary" "$@" </dev/null
+$temporary" "${command[@]}" </dev/null
   status=$?
   # 255 is how ssh reports a lost connection.
   [ "$status" != 255 ] || status=1
@@ -563,7 +578,7 @@ run_there() {
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs after_me end_run link_modules lock free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory gives_way lacks probe_worker list_files list_mirror names run_scoped build_native serve)
+  functions=$(declare -f say discard end_programs after_me end_run link_modules lock free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory gives_way lacks probe_worker list_files list_mirror names name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then

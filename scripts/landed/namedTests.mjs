@@ -1,0 +1,53 @@
+// A Vitest reporter. The launcher adds it to every `vitest run`: Vitest itself ends green when it left out a file
+// that was named, or when no test has the name asked for with -t.
+import { readFileSync } from 'node:fs';
+
+/** Whether no case of a file ran. A file that failed to load has no cases and counts as failed, not here. */
+export const noneRan = states => !states.some(state => state === 'passed' || state === 'failed');
+
+/** The setups a package names for the tests its usual setup leaves out, in the order it runs them. */
+export const integrationSetups = packageJson => [...(JSON.parse(packageJson).scripts?.['test:integration:local'] ?? '')
+  .matchAll(/(?:-c|--config)[ =](\S+)/gu)].map(([, setup]) => setup);
+
+/** What was asked for and did not run, one line each. */
+export function notRun({ names, pattern, files, setups = () => [] }) {
+  const lines = [];
+  for (const name of names.filter(name => /\.(?:test|spec)\.[cm]?[jt]sx?(?::\d+)?$/u.test(name))) {
+    const path = name.replace(/^(?:\.\/)+|:\d+$/gu, '');
+    const found = files.filter(file => file.path.includes(path));
+    const others = path.includes('.integration.') ? setups() : [];
+    if (!found.length) lines.push(`${name}: this configuration leaves it out${others.length ? `; name another one: --config ${others.join(' or --config ')}` : ''}`);
+    else if (!pattern && found.every(({ failed, states }) => !failed && noneRan(states))) lines.push(`${name}: every test in it is skipped`);
+  }
+  if (pattern && files.length && files.every(({ failed, states }) => !failed && noneRan(states))) lines.push(`no test has a name that matches -t ${pattern.source}`);
+  return lines;
+}
+
+export default class NamedTests {
+  async onInit(vitest) {
+    this.vitest = vitest;
+    // Naming a reporter on the command line turns the usual one off. This is the one Vitest would have taken.
+    if (vitest.reporters.length > 1) return;
+    const [{ configDefaults }, { ReportersMap }] = await Promise.all([import('vitest/config'), import('vitest/node')]);
+    const usual = configDefaults.reporters.map(name => new ReportersMap[name]({}));
+    vitest.reporters.push(...usual);
+    await Promise.all(usual.map(reporter => reporter.onInit?.(vitest)));
+  }
+
+  onTestRunEnd(modules, _errors, reason) {
+    const { config, filenamePattern } = this.vitest;
+    // Whoever allows a run without tests, or runs one part of many, expects files that are left out.
+    if (reason === 'interrupted' || config.passWithNoTests || config.shard) return;
+    const lines = notRun({
+      names: filenamePattern ?? [], pattern: config.testNamePattern,
+      files: modules.map(module => ({ path: module.moduleId, failed: module.state() === 'failed', states: [...module.children.allTests()].map(test => test.result().state) })),
+      setups: () => { try { return integrationSetups(readFileSync('package.json', 'utf8')); } catch { return []; } },
+    });
+    if (!lines.length) return;
+    // At the very end, below the summary that says "passed".
+    process.once('exit', () => {
+      process.exitCode = process.exitCode || 1;
+      for (const line of lines) process.stderr.write(`[hstack-exec] NOT RUN: ${line}\n`);
+    });
+  }
+}

@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { integrationSetups, noneRan } from './namedTests.mjs';
 import { writeOwnLine } from './ownLine.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -428,7 +429,7 @@ export async function tests({ entry, sha, tell }) {
   // The usual setup leaves integration tests out. A package names the setups for them, one after the other, in its own script.
   const named = new Map();
   const setupsOf = folder => {
-    if (!named.has(folder)) named.set(folder, [...(known.has(`${folder}/vitest.config.ts`) && JSON.parse(git('show', `${sha}:${folder}/package.json`)).scripts?.['test:integration:local'] || '').matchAll(/(?:-c|--config)[ =](\S+)/gu)].map(([, setup]) => setup));
+    if (!named.has(folder)) named.set(folder, known.has(`${folder}/vitest.config.ts`) ? integrationSetups(git('show', `${sha}:${folder}/package.json`)) : []);
     return named.get(folder);
   };
   const kindOf = file => /^apps\/server\/.*\.dbcontract\./u.test(file) ? 'database' : file.includes('.integration.') && setupsOf(packageOf(file)).length ? 'integration' : /^packages\/tests\/suites\/core-e2e\/.*\.slow\.e2e\.test\.ts$/u.test(file) ? 'slow' : 'usual';
@@ -466,7 +467,7 @@ export async function tests({ entry, sha, tell }) {
         if (lost && !red.length) continue;
         if (!suite) { leftOut.push(file); continue; }
         for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
-        if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'passed')) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
+        if (suite.status !== 'failed' && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
         if (!lost) {
           seen.add(file);
           delete open[file];

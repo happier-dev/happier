@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { freemem, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -449,6 +449,34 @@ test('a run that names its test files does not wait for a large one', { skip }, 
   assert.match(small.stdout, /\/runs\/small-1\n/, small.stderr);
   large.kill('SIGKILL');
   await gone(marker);
+});
+
+test('a run is red when a test file it names was left out, or no test has the name asked for', { skip }, t => {
+  const { repo, write, run } = checkout(t);
+  const main = join(dirname(launcher), '../../..');
+  write('scripts/landed/namedTests.mjs', readFileSync(join(main, 'scripts/landed/namedTests.mjs'), 'utf8'));
+  write('a.test.mjs', "import { test } from 'vitest'; test('works', () => {});");
+  write('b.integration.test.mjs', "import { test } from 'vitest'; test('works', () => {});");
+  write('package.json', JSON.stringify({ name: 'root', private: true, scripts: { 'test:integration:local': 'vitest run --config other.config.mjs' } }));
+  write('vitest.config.mjs', "export default { test: { exclude: ['**/*.integration.*', '**/node_modules/**'] } };");
+  symlinkSync(realpathSync(join(main, 'node_modules/vitest')), join(repo, 'node_modules/vitest'));
+  write('tools/vitest', `#!/bin/sh\nexec node "${join(repo, 'node_modules/vitest/vitest.mjs')}" "$@"\n`, 0o755);
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
+  const vitest = (...args) => run('--', 'tools/vitest', 'run', ...args);
+  const shell = (...args) => run('--', 'bash', '-c', `tools/vitest run ${args.join(' ')}`);
+  for (const go of [vitest, shell]) {
+    const left = go('a.test.mjs', 'b.integration.test.mjs');
+    assert.equal(left.status, 1, left.stderr);
+    assert.match(left.stderr, /NOT RUN: b\.integration\.test\.mjs: .*--config other\.config\.mjs/u);
+    const nobody = go('a.test.mjs', '-t', 'nothing-like-it');
+    assert.equal(nobody.status, 1, nobody.stderr);
+    assert.match(nobody.stderr, /NOT RUN: no test .*nothing-like-it/u);
+    for (const args of [['a.test.mjs'], ['a.test.mjs', '-t', 'works'], []]) {
+      const good = go(...args);
+      assert.equal(good.status, 0, good.stderr);
+      assert.match(good.stdout, /1 passed/u);
+    }
+  }
 });
 
 test('a run that lost a process to its memory limit says so instead of failing like a test', { skip }, t => {
