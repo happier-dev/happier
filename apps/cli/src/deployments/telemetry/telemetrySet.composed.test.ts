@@ -4,20 +4,23 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { accountSettingsParse } from '@happier-dev/protocol';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { publishedMachineInstallationRow } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { createEnrolledAccountFixture } from '@/testkit/auth/enrolledAccount';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
@@ -37,16 +40,27 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
     try {
         const fixtureCredentials = await fixture.deps.readCredentialsFn?.();
         if (!fixtureCredentials) throw new Error('Missing credentials');
-        const encryption = mode === 'plain' ? null : { type: 'legacy' as const, secret: tweetnacl.randomBytes(32) };
+        const homeId = 'srv_fixture';
+        const accountId = 'account-cli-fixture';
+        const account = mode === 'e2ee' ? await createEnrolledAccountFixture({ homeId, accountId }) : null;
+        const encryption = account?.encryption ?? null;
         const credentials = { ...fixtureCredentials, encryption };
-        const currentness = createAccountEncryptionCurrentnessFixture({ mode, settingsVersion: 7,
-            ...(encryption ? { contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: encryption }).contentPublicKeyFingerprint) } : {}) });
+        const { data: currentness } = await createAccountEncryptionCurrentnessRequestFixture(credentials)();
+        const encryptedSettings = account && prepareAccountSettingsV2Content({
+            credentials, raw: {}, envelopeKind: 'encrypted',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        });
         const machineCodec = createMachineContentCodec(encryption
-            ? { encryptionMode: 'e2ee', encryptionKey: encryption.secret, encryptionVariant: 'legacy' } : { encryptionMode: 'plain' });
+            ? { encryptionMode: 'e2ee', encryptionKey: encryption.machineKey, encryptionVariant: 'dataKey' } : { encryptionMode: 'plain' });
         const artifactStore = createCredentialedAccountArtifactStore(credentials);
         const identity = await fixture.inHome(() => readOrCreateInstallationIdentity());
         const identityXWingPublicKey = await fixture.inHome(() => readInstallationXWingPublicKey(identity));
+        const target = { machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey,
+            xWingPublicKey: identityXWingPublicKey };
+        const targetInstallation = account && publishedMachineInstallationRow({
+            installation: target, owner: { accountId, displayName: 'Owner' },
+            boundBy: { homeId, accountId, contentRoot: account.encryption.contentRoot },
+        });
         const current = createDeploymentEnvironmentDetailV1();
         current.environment.owner = { kind: 'account', accountId: 'account-cli-fixture' };
         current.environment.projectSourceId = 'project';
@@ -61,29 +75,27 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
         current.environment.runtimeTargetLinkId = link.targetLink.id;
         link.targetLink.machines = ['target'];
         link.targetLink.members = [{ machineId: 'target', installationId: identity.installationId, state: 'active' }];
-        current.environment.projectSourceId = 'project';
         const rows = new Map<string, Record<string, unknown>>();
-        const seed = async (id: string, kind: string, content: unknown) => {
-            const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
-            const encode = resource.mode === 'plain' ? encodePlainArtifactStoredContent
-                : (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
-            rows.set(id, { id, ownerAccountId: 'account-cli-fixture', access: 'owner', publicAudience: 'none',
-                encryptionMode: resource.mode, dataEncryptionKey: resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : resource.dataEncryptionKey,
-                header: encode({ kind, title: 'Telemetry app' }), body: encode({ body: JSON.stringify(content) }),
-                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        const seedEnvironment = async (content: typeof current.content) => {
+            const id = current.environment.contentArtifactId;
+            const envelope = await fixture.inHome(() => artifactStore.prepareStoredEnvelope({
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Telemetry app', environmentId: current.environment.id },
+                body: JSON.stringify(content),
+            }));
+            rows.set(id, { ...envelope, id, ownerAccountId: 'account-cli-fixture', access: 'owner', publicAudience: 'none',
+                encryptionMode: mode, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         };
         expect(link.targetLink.source.kind).toBe('host');
-        await seed(current.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, current.content);
-        await seed(link.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, link.content);
         const originalGet = axios.get.bind(axios);
         const originalPost = axios.post.bind(axios);
         const originalRequest = axios.request.bind(axios);
         let roleOn = false;
         const deniedLinkReads: string[] = [];
         const writes: Record<string, unknown>[] = [];
-        const collectorKeys = new Map(['target', 'other'].map((id, index) => [
-            id, tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(index + 1)).publicKey,
-        ]));
+        const collectorKeys = new Map([
+            ['target', decodeBase64(identity.publicKey, 'base64url')],
+            ['other', tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2)).publicKey],
+        ]);
         const pinOf = (machineId: string) => ({ machineId,
             installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(collectorKeys.get(machineId)!) });
         const persistedContent = async (write: Record<string, unknown>) => {
@@ -97,9 +109,16 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
         // Home admits the Environment Artifact under the telemetry root. This
         // native journey needs no private runtime Link read, in either mode.
         vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
-            const path = new URL(url).pathname;
+            const endpoint = new URL(url);
+            const path = endpoint.pathname;
+            if (encryptedSettings && path === '/v2/account/settings') {
+                return { status: 200, data: { content: encryptedSettings, version: 7 } };
+            }
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
-            if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: { ...currentness, settingsVersion: 7,
+                ...(account && endpoint.searchParams.has('recipient') ? {
+                    recipientEd25519Pk: account.recipient.recipientEd25519Pk, signedXWingRecipient: account.recipient.signedXWingRecipient,
+                } : {}) } };
             if (path.startsWith('/v1/machines/')) {
                 const machineId = path.split('/').at(-1)!;
                 const installationPublicKey = encodeBase64(collectorKeys.get(machineId)!, 'base64url');
@@ -121,7 +140,19 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
             return row ? { status: 200, data: row } : originalGet(url, config);
         });
         vi.spyOn(axios, 'post').mockImplementation(async (url, raw, config) => {
-            if (!url.endsWith('/v1/artifacts')) return originalPost(url, raw, config);
+            const path = new URL(url).pathname;
+            if (path === '/v1/machines/read-batch') {
+                const { machineIds } = MachineReadBatchRequestV1Schema.parse(raw);
+                return { status: 200, data: MachineReadBatchResponseV1Schema.parse({
+                    results: machineIds.map(machineId => targetInstallation?.id === machineId
+                        ? { machineId, status: 'found', machine: targetInstallation }
+                        : { machineId, status: 'not_found' }),
+                }) };
+            }
+            if (account && (path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH || path === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH)) {
+                return account.census(raw);
+            }
+            if (path !== '/v1/artifacts') return originalPost(url, raw, config);
             const mutation = readCarrierMutation(raw);
             const id = String(mutation.id);
             rows.set(id, { ...mutation, id, ownerAccountId: 'account-cli-fixture', access: 'owner', publicAudience: 'none',
@@ -136,8 +167,7 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
             if (request.method === 'GET' && path.endsWith('/deployment-defaults')) return { status: 200,
                 data: { ok: true, projectSourceId: 'project', sourceRevision: 1, revision: 0, content: null } };
             if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [], bindingPreparation: {
-                runtimeInstallations: [{ machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey, xWingPublicKey: identityXWingPublicKey }],
-                buildInstallation: { machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey, xWingPublicKey: identityXWingPublicKey } } } };
+                runtimeInstallations: [target], buildInstallation: target } } };
             if (request.method === 'GET' && path.includes('/v1/deployments/environments/')) return { status: 200,
                 data: { ok: true, environment: current.environment, targetLinks: [link.targetLink], secretScope: current.secretScope } };
             if (path.endsWith('/bindings')) {
@@ -150,6 +180,7 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
             }
             return originalRequest(request);
         });
+        await seedEnvironment(current.content);
         const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
                 scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] }, isCurrent: async () => true });
@@ -244,7 +275,7 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
                 source: { kind: 'secret', ref: 'happier:shared-secret:v1:resource-id', resourceRevision: 37 } }),
                 managedBy: 'telemetry', valueFormat: 'otelAuthorizationHeader' },
         ] });
-        await seed(current.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, copiedContent);
+        await seedEnvironment(copiedContent);
         expect(await set()).toMatchObject({ ok: true });
         expect(fixture.writes).toHaveLength(4);
         expect(fixture.writes[3]!.resourceId).not.toBe('resource-id');
