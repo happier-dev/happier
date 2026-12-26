@@ -75,6 +75,7 @@ import { createProjectWorkerAction } from '@/workspaces/execution/projectWorkerA
 import * as machineRpcBoundary from '@/session/transport/rpc/machineRpc';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { createLightSqliteHarness } from '../../../../../../../apps/server/sources/testkit/lightSqliteHarness';
 import { createProjectServiceMoveHome } from './projectServiceMoveHome.composed.testkit';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -95,6 +96,10 @@ class ObservedSetupPty implements PtyProcess {
     onExit(listener: (event: PtyExitEvent) => void) { this.exits.add(listener); this.observed?.(); return { dispose: () => this.exits.delete(listener) }; }
     exit(exitCode: number) { for (const listener of this.exits) listener({ exitCode, signal: 0 }); }
 }
+
+// Prepare the migration template during file setup. Each case still gets its own database copy.
+const template = await createLightSqliteHarness({ tempDirPrefix: 'service-move-template-', homeIdentity: false });
+await template.close();
 
 describe('Project Service Move to another Machine', () => {
     const cleanups: Array<() => Promise<void>> = [];
