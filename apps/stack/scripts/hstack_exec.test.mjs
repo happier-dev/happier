@@ -1017,6 +1017,26 @@ test('runs with an installed copy do not wait for the installation of another ru
   assert.equal(places, '', 'the sources taken along are gone');
 });
 
+test('runs do not wait while another one copies all its files', { skip, timeout: 90_000 }, async t => {
+  const { base, repo, run, start } = checkout(t);
+  assert.equal(run('--target=w', '--', 'echo', 'installed').stdout, 'installed\n');
+  const tar = execFileSync('sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'worker-bin/tar'),
+    `#!/bin/sh\ncase "$*" in *runs/large-1*) touch ${base}/held; while [ -e ${base}/hold ]; do sleep 0.1; done ;; esac\nexec ${tar} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(base, 'hold'), '');
+  const waiting = () => readdirSync(join(repo, '.git/direct-tests/answers/turn.large.-.0')).length;
+  const copying = start('--worker', '--', 'sh', '-c', 'echo copied');
+  t.after(() => copying.kill());
+  const ended = new Promise(resolve => copying.stdout.on('data', chunk => resolve(String(chunk))));
+  while (!existsSync(join(base, 'held'))) await sleep(50, null, { signal: t.signal });
+  assert.equal(waiting(), 0, 'a run with a place has left the line');
+  const other = start('--worker', '--', 'echo', 'other', 'a.test.js');
+  t.after(() => other.kill());
+  assert.equal(await Promise.race([new Promise(resolve => other.stdout.once('data', chunk => resolve(String(chunk)))), sleep(30_000, 'still waiting')]), 'other a.test.js\n');
+  rmSync(join(base, 'hold'));
+  assert.equal(await ended, 'copied\n');
+});
+
 test('a command that writes into a source file changes it for itself only', { skip }, async t => {
   const { base, run, start, write, worker } = checkout(t);
   write('a.test.js', `const fs = require('fs'); console.log('started');

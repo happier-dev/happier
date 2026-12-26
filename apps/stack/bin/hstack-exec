@@ -412,10 +412,12 @@ serve() { # checkout-id folder wait size places needs command...
     said=1 before=$SECONDS; read -r -t 3 _; [ $((SECONDS - before)) -ge 2 ] || exit 1
   done
   [ -z "$first" ] || rm -f "places/$size.first"
+  # Said before the wait for the copy: the caller leaves the line now, so that the next one can take another place.
+  echo ready
   exec 6>"$mirror/lock"; lock 6
   # The caller names every file with a mark of its content. It has to send those whose mark differs from what was
   # sent last, and those that are no longer here as they were left.
-  echo ready; read -r bytes; head -c "$bytes" | gzip -dc >"$mirror/files"
+  read -r bytes; head -c "$bytes" | gzip -dc >"$mirror/files"
   touch "$mirror/sent" "$mirror/kept"
   list_mirror "$mirror" >"$mirror/have"
   names <"$mirror/files" >"$mirror/names"
@@ -431,17 +433,21 @@ serve() { # checkout-id folder wait size places needs command...
   awk -F'|' -v late="$mirror/late" 'BEGIN { while ((getline name <late) > 0) skip[name] } !($1 in skip)' "$mirror/files" >"$mirror/sent"
   list_mirror "$mirror" >"$mirror/kept"
   if cp --version >/dev/null 2>&1; then link='cp -alf'; else link='cp -Rpc'; fi
+  # This run takes its sources along at once. An installation takes minutes, a full copy up to two, and all others wait for the lock.
+  aside=$base/places/$place.sources; discard "$aside"
+  mkdir "$aside" && $link "$mirror/src" "$aside/" && mv "$mirror/names" "$aside/" || exit 1
+  exec 6>&-
   # Dependencies: one installed copy per state of the files that decide them, shared by all runs with that state.
   # Of a package.json, the exports and the scripts that no installation runs do not count.
-  native=$(cd "$mirror/src" && {
+  native=$(cd "$aside/src" && {
     declare -f build_native
-    grep -E '^(apps/cli/native|packages/iroh-native)/.*\.(rs|go|toml|lock|mod|sum|mjs)$' "$mirror/names" | tr '\n' '\0' | xargs -0 cksum
+    grep -E '^(apps/cli/native|packages/iroh-native)/.*\.(rs|go|toml|lock|mod|sum|mjs)$' "$aside/names" | tr '\n' '\0' | xargs -0 cksum
   } | cksum | tr ' ' -)
-  state=$(cd "$mirror/src" && {
+  state=$(cd "$aside/src" && {
     echo "$native"
     grep -E '^pnpm-(lock|workspace)\.yaml$|^patches/|^apps/server/prisma/schema\.prisma$' \
-      "$mirror/names" | tr '\n' '\0' | xargs -0 cksum
-    grep -E '(^|/)package\.json$' "$mirror/names" | node -e 'const fs = require("fs");
+      "$aside/names" | tr '\n' '\0' | xargs -0 cksum
+    grep -E '(^|/)package\.json$' "$aside/names" | node -e 'const fs = require("fs");
       for (const file of fs.readFileSync(0, "utf8").trim().split("\n")) {
         let text = fs.readFileSync(file, "utf8");
         try {
@@ -461,12 +467,8 @@ serve() { # checkout-id folder wait size places needs command...
     old=${old%/}; [ ! -d "$old" ] || [ -e "$old.ok" ] || (lock -n 7 && [ ! -e "$old.ok" ] && discard "$old") 7>"$old.lock"
   done
   exec 7>"$installed.lock"
-  sources=$mirror aside=$base/places/$place.sources; discard "$aside"
   if ! lock -s -n 7 || [ ! -f "$installed.ok" ]; then
-    # An installation takes minutes. This run takes its sources along, so that runs with an installed copy can go on.
     lock -n 7 && first=1 || first=''
-    mkdir "$aside" && $link "$mirror/src" "$aside/" && cp "$mirror/names" "$aside/" || exit 1
-    sources=$aside; exec 6>&-
     if [ -z "$first" ]; then
       say 'another run is installing the same dependencies; waiting'
       lock -s 7; [ -f "$installed.ok" ] || lock 7
@@ -505,8 +507,8 @@ serve() { # checkout-id folder wait size places needs command...
   if [ -e "$run" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
   $link "$installed/files" "$run" || exit 1
   (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | tar -cf - -T -) | tar -C "$run" -xf -
-  $link "$sources/src/." "$run/" || exit 1
-  grep -iE "$copied" "$sources/names" | sed 's,^,./,' | tar -C "$sources/src" -cf - -T - | tar -C "$run" -xf -
+  $link "$aside/src/." "$run/" || exit 1
+  grep -iE "$copied" "$aside/names" | sed 's,^,./,' | tar -C "$aside/src" -cf - -T - | tar -C "$run" -xf -
   # Deleted files leave their folders behind in both copies. The checkout has none that are empty: Git keeps only files.
   find "$run" -type d -empty -delete
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
@@ -519,7 +521,6 @@ serve() { # checkout-id folder wait size places needs command...
   fi
   # For commands that ask Git for the list of files.
   (cd "$run" && git init -q && git add -N .) >/dev/null 2>&1
-  exec 6>&-
   discard "$aside"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
   # Every run starts without Vitest's cache on disk: writing it takes 175 MB and saves no time.
