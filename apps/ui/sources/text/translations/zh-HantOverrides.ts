@@ -4182,7 +4182,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             connectSetupTokenTitle: '透過 setup-token 連線',
             connectSetupTokenSubtitle: '貼上 Claude 的 setup-token（來自 claude setup-token）',
             connectAccessTokenTitle: '透過存取權杖連線',
-            connectAccessTokenSubtitle: '貼上 GitHub personal access token',
+            connectAccessTokenSubtitle: '貼上 GitHub 個人存取權杖',
             openGithubTokenTemplateTitle: '建立 GitHub 權杖',
             openGithubTokenTemplateSubtitle: '開啟 GitHub，並預先填入 Happier 需要的權限',
             disconnectGroupCleanupConfirmBody: ({ service, profileId, groups }: { service: string; profileId: string; groups: string }) =>
@@ -4195,7 +4195,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 setupTokenBody: '貼上你的 Claude setup-token（來自 claude setup-token）。',
                 setupTokenPlaceholder: '例如 sk-ant-oat01-…',
                 accessTokenTitle: '存取權杖',
-                accessTokenBody: '貼上你的 GitHub personal access token。請使用將 Contents、Pull requests 和 Administration 設為讀寫的 fine-grained token，讓 PR 與儲存庫發布流程可以執行。',
+                accessTokenBody: '貼上你的 GitHub 個人存取權杖。請使用將 Contents、Pull requests 和 Administration 設為讀寫的細粒度權杖，讓 PR 與儲存庫發布流程可以執行。',
                 accessTokenPlaceholder: 'github_pat_…',
 
                 personalAccessTokenTitle: '個人存取權杖',
@@ -5844,7 +5844,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         commitMessageGenerator: {
             title: '提交訊息產生器',
-            footer: '可選：透過一次性 LLM 任務產生提交訊息建議。需要 daemon 支援 execution runs。',
+            footer: '可選：透過一次性 LLM 任務產生提交訊息建議。需要 常駐程式支援背景執行。',
             backendItemTitle: ({ backendId }: { backendId: string }) => `產生後端：${backendId}`,
             backendItemSubtitle: '用於一次性產生提交訊息的後端 ID。',
             backendPromptTitle: '提交訊息後端',
@@ -6099,7 +6099,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 		        sourceTitle: '寵物來源',
 		        builtInSubtitle: '內建於 Happier。',
 		        builtInBlinkSubtitle: '把工作階段訊號變成安靜的小狀態燈。',
-		        builtInFurySubtitle: '在進入 production 前壓力測試棘手流程。',
+		        builtInFurySubtitle: '在上線前對棘手的流程進行壓力測試。',
 		        builtInMiloSubtitle: '保持 UI 整潔，並趴在失敗測試上打盹。',
 		        builtInOliSubtitle: '在建置察覺前悄悄送出修復。',
 		        builtInTitiSubtitle: '以資深 staff 的專注整理發布說明。',
@@ -8190,7 +8190,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             installTitle: '安裝 GitHub CLI？',
             updateTitle: '更新 GitHub CLI？',
             reinstallTitle: '重新安裝 GitHub CLI？',
-            description: '這會安裝 GitHub CLI，以便 Happier 在 pull request 流程中使用你的本機 GitHub 驗證。',
+            description: '這會安裝 GitHub CLI，以便 Happier 在拉取請求流程中使用你的本機 GitHub 驗證。',
         },
     },
 
@@ -10667,16 +10667,16 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 subtitle: '在清單中包含遠端分支',
             },
             pullRequests: {
-                checkoutLocalTitle: '簽出 pull request',
-                checkoutLocalSubtitle: '貼上 PR 或 merge request URL、編號或 checkout 指令。',
-                openWorktreeTitle: '在工作樹中開啟 pull request',
-                openWorktreeSubtitle: '在獨立的工作樹中準備 pull request，並在那裡開始工作階段。',
+                checkoutLocalTitle: '簽出拉取請求',
+                checkoutLocalSubtitle: '貼上 PR 或合併請求 URL、編號或 checkout 指令。',
+                openWorktreeTitle: '在工作樹中開啟拉取請求',
+                openWorktreeSubtitle: '在獨立的工作樹中準備拉取請求，並在那裡開始工作階段。',
                 promptTitle: 'Pull request 參照',
-                promptBody: '貼上 pull request 或 merge request URL、編號或 checkout 指令。',
+                promptBody: '貼上拉取請求或合併請求 URL、編號或 checkout 指令。',
                 promptPlaceholder: 'https://github.com/owner/repo/pull/123',
-                invalidReferenceBody: '請輸入有效的 pull request 或 merge request 參照。',
-                checkoutFailed: '簽出 pull request 失敗。',
-                worktreeFailed: '準備 pull request 工作樹失敗。',
+                invalidReferenceBody: '請輸入有效的拉取請求或合併請求參照。',
+                checkoutFailed: '簽出拉取請求失敗。',
+                worktreeFailed: '準備拉取請求工作樹失敗。',
             },
             indexLock: {
                 title: '移除過期的 Git 鎖定？',
@@ -11217,7 +11217,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },},
 
         indexLockRecovery: {
-            title: '移除過期的 Git index lock？',
+            title: '移除過期的 Git 索引鎖？',
             body: 'Happier 可以移除 Git 為此儲存庫解析出的 index.lock 檔案，並且只重試一次失敗的原始碼控制操作。這不會執行 reset、clean、restore 或任何廣泛修復。',
             confirm: '移除鎖並重試',
             failed: ({ error }: { error: string }) => `index lock 復原失敗：${error}`,
@@ -12559,7 +12559,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 allowModelOverride: { title: '模型', subtitle: '允許選擇模型，而不是繼承父工作階段模型。' },
                 allowPermissionModeOverride: { title: '權限模式', subtitle: '允許相同或較低權限的覆寫。權限提升仍會被拒絕。' },
                 allowAgentModeOverride: { title: '代理模式', subtitle: '允許選擇代理或工作階段模式。' },
-                allowConfigOptionOverrides: { title: '設定選項', subtitle: '允許思考強度和 workflow 等提供者選項。' },
+                allowConfigOptionOverrides: { title: '設定選項', subtitle: '設定思考強度等選項。' },
                 allowProfileOverride: { title: '預設', subtitle: '允許依 id 選擇預設，且不暴露秘密。' },
                 allowEnvironmentVariables: { title: '環境變數', subtitle: '允許在新工作階段中明確設定環境變數。' },
                 allowConnectedServicesOverride: { title: '已連接服務', subtitle: '允許依參照選擇已連接服務綁定。' },
@@ -12929,7 +12929,7 @@ settingsSession: {
         },
         composer: { title: '輸入與傳送', entrySubtitle: 'Enter 傳送、歷史記錄、輸入列外觀，以及代理忙碌時的傳送行為。' },
         providerLimits: { title: '限制和用量', entrySubtitle: '用量限制恢復和輸入列旁的用量指示器。' },
-        resume: { title: '恢復和交接', entrySubtitle: '透過 transcript 重放恢復，以及在機器之間移動工作階段的預設值。' },
+        resume: { title: '恢復和交接', entrySubtitle: '設定重播對話記錄以恢復工作階段和在機器之間移動工作階段時使用的預設選項。' },
         runtime: { title: '執行環境和終端機', entrySubtitle: '在你的機器上用 tmux 啟動工作階段。' },
         banners: {
             title: '橫幅',
@@ -14589,7 +14589,7 @@ settingsSession: {
                 },
                 cockpit: {
                     wideTitle: "你的程式設計駕駛艙。\n一點即達。",
-                    body: "不需離開工作階段，就能從對話切換到檔案、diff、分支或即時 Shell。每個工具都有專注的介面，大小適配你手中的裝置。",
+                    body: "不需離開工作階段，就能從對話切換到檔案、差異、分支或即時 Shell。每個工具都有專注的介面，大小適配你手中的裝置。",
                 },
                 sessionTeam: {
                     wideTitle: "像團隊一樣\n協作的工作階段。",
@@ -14604,7 +14604,7 @@ settingsSession: {
                     body: "等待核准的請求和問題會浮到最前，正在工作的工作階段則歸在一起。同時執行許多代理，也不用反覆開啟每個對話記錄查看狀態。",
                 },
                 review: {
-                    wideTitle: "審查 diff。\n傳送精準意見。",
+                    wideTitle: "審查差異。\n傳送精準意見。",
                     body: "在具體的變更行上附加意見回饋，選擇要包含的留言，再把結構化的審查內容傳回目前代理，或用它開啟一個有針對性的後續工作階段。",
                 },
                 agentSwitching: {
@@ -14645,7 +14645,7 @@ settingsSession: {
                 },
                 automations: {
                     wideTitle: "你的代理，\n依排程工作。",
-                    body: "把重複的任務變成排程工作階段：監控拉取請求、檢查 Issue 佇列，或執行維護提示詞。結果會和你的其他工作一起顯示。",
+                    body: "把重複的任務變成排程工作階段：監控拉取請求、檢查議題佇列，或執行維護提示詞。結果會和你的其他工作一起顯示。",
                 },
                 prompts: {
                     wideTitle: "留住\n好用的提示詞。",
@@ -14669,24 +14669,24 @@ settingsSession: {
                         "existingBody": "任何在你機器上執行的 Claude、Codex 或 OpenCode 工作階段，都可以在 Happier 中即時開啟。",
                         "voiceTitle": "可以一起腦力激盪的語音助理",
                         "voiceBody": "詢問工作階段的情況並透過語音傳送訊息。讓語音代理代你核准請求，或在語音設定中關閉此選項。",
-                        "reviewTitle": "檢視 diff 並留下評論",
-                        "reviewBody": "在檔案或 diff 的特定行做標記，選擇要傳送的備註，並直接交給代理。",
-                        "subagentsTitle": "跨 provider 的 subagents",
-                        "subagentsBody": "從 Claude 工作階段啟動 Codex subagents。把工作拆給多個代理。讓訊息在工作階段之間流轉。",
+                        "reviewTitle": "檢視差異並留下評論",
+                        "reviewBody": "在檔案或差異的特定行做標記，選擇要傳送的備註，並直接交給代理。",
+                        "subagentsTitle": "跨供應商的子代理",
+                        "subagentsBody": "從 Claude 工作階段啟動 Codex 子代理。把工作拆給多個代理。讓訊息在工作階段之間流轉。",
                         "tuisTitle": "使用你喜歡的 TUI",
                         "tuisBody": "在原生終端機 UI 中執行 Claude Code、Codex 或 OpenCode。Happier 會擷取它，並同步到每台裝置。",
-                        "inboxTitle": "一個 inbox。所有工作階段。",
+                        "inboxTitle": "一個收件匣。所有工作階段。",
                         "inboxBody": "所有待核准事項、權限請求與未讀活動，跨所有工作階段和機器，集中在一個地方。",
-                        "mcpTitle": "一個 MCP 設定。所有 provider。",
-                        "mcpBody": "MCP 伺服器只需定義一次。它們可用於所有 backend，包括不原生支援 MCP 的 provider。",
-                        "controlTitle": "排隊、steer、fork、rollback",
-                        "controlBody": "代理忙碌時先排隊訊息。Steer 正在執行的 turn。從任意訊息 fork。需要時回滾。",
+                        "mcpTitle": "一個 MCP 設定。所有供應商。",
+                        "mcpBody": "MCP 伺服器只需定義一次。它們可用於所有後端，包括不原生支援 MCP 的供應商。",
+                        "controlTitle": "排隊、調整指令、建立分支、回復",
+                        "controlBody": "代理忙碌時，可以將訊息加入佇列。你可以調整目前回合的指令，從任意訊息建立工作階段分支，也可以在需要時回復。",
                         "automationsTitle": "自動化",
-                        "automationsBody": "定期排程代理工作階段，用於監控 PR、檢查 issue，或按固定頻率執行任何任務。",
+                        "automationsBody": "定期排程代理工作階段，用於監控 PR、檢查議題，或按固定頻率執行任何任務。",
                         "accountsTitle": "多帳號與配額追蹤",
                         "accountsBody": "連結多個 Claude 或 OpenAI 帳號：個人、工作、團隊。直接在應用程式中監控每個帳號的使用量。",
-                        "promptsTitle": "Prompts、skills 和 profiles",
-                        "promptsBody": "可重複使用的 prompts、skill bundles 和 backend profiles，在每個工作階段與裝置之間同步。",
+                        "promptsTitle": "提示詞、技能和設定檔",
+                        "promptsBody": "可重複使用的提示詞、技能套件和後端設定檔會在所有工作階段和裝置之間同步。",
                         "privacyTitle": "開源。端對端加密。可自行託管。",
                         "privacyBody": "你的工作階段保持私密。原始碼開放。一個指令即可自行託管。",
                         "petsTitle": "認識 Pets",
@@ -14713,7 +14713,7 @@ settingsSession: {
                     "cockpit": {
                         "title": "你需要的一切。一點即達。",
                         "wideTitle": "你需要的一切。\n一點即達",
-                        "body": "聊天、檔案、Git、編輯器、終端機。和代理互動，瀏覽並編輯檔案，檢視 diff，管理 Git 分支，開啟 PR，並開啟即時終端機。",
+                        "body": "聊天、檔案、Git、編輯器、終端機。和代理互動，瀏覽並編輯檔案，檢視差異，管理 Git 分支，開啟 PR，並開啟即時終端機。",
                         "alt": "行動 cockpit 的抽象佔位圖。"
                     ,
                         row1Title: "Cockpit 模式",
@@ -14725,7 +14725,7 @@ settingsSession: {
                     "existingSessions": {
                         "title": "既有 Claude、Codex、OpenCode 工作階段？已經在那裡。",
                         "body": "瀏覽任何 Claude、Codex 或 OpenCode 工作階段，無論目前是否執行。",
-                        "alt": "既有 provider 工作階段的抽象佔位圖。"
+                        "alt": "既有供應商工作階段的抽象佔位圖。"
                     },
                     "voiceAssistant": {
                         "title": "一位可以交談的同事",
@@ -14735,39 +14735,39 @@ settingsSession: {
                     },
                     "reviewComments": {
                         "title": "檢視程式碼並留下評論",
-                        "body": "瀏覽代理的修改和 diff。標記你想處理的精確行。把它們傳送給目前工作階段中的代理，或傳送到一個新工作階段。",
+                        "body": "瀏覽代理的修改和差異。標記你想處理的精確行。把它們傳送給目前工作階段中的代理，或傳送到一個新工作階段。",
                         "alt": "檢視評論的抽象佔位圖。"
                     ,
                         row1Title: "評論精確行",
-                        row1Body: "直接在檔案和 diff 行上留下回饋。",
+                        row1Body: "直接在檔案和差異行上留下回饋。",
                         row2Title: "選擇要送出的內容",
                         row2Body: "在提示代理前，審查、編輯、移除或包含評論。",
                         row3Title: "保留結構化上下文",
-                        row3Body: "把結構化 review 上下文送到目前工作階段或新的工作階段。",},
+                        row3Body: "把結構化審查上下文送到目前工作階段或新的工作階段。",},
                     "subagents": {
-                        "title": "一個工作階段，多 provider subagents",
-                        "body": "在任何工作階段中啟動 Codex、Claude 或其他 subagents。運用每一個的優勢，讓它們一起在同一個工作階段中工作。",
-                        "alt": "跨 provider subagents 的抽象佔位圖。"
+                        "title": "一個工作階段，多供應商子代理",
+                        "body": "在任何工作階段中啟動 Codex、Claude 或其他子代理。運用每一個的優勢，讓它們一起在同一個工作階段中工作。",
+                        "alt": "跨供應商子代理的抽象佔位圖。"
                     },
                     "inbox": {
                         "title": "再也不會失去脈絡",
-                        "body": "同時執行 10 個工作階段，不知道哪裡需要你關注？Inbox 會顯示所有工作階段和機器上的全部活動。",
-                        "alt": "全域 inbox 的抽象佔位圖。"
+                        "body": "同時執行 10 個工作階段，不知道哪裡需要你關注？收件匣會顯示所有工作階段和機器上的全部活動。",
+                        "alt": "全域收件匣的抽象佔位圖。"
                     },
                     "mcp": {
-                        "title": "一個設定。所有 provider。",
-                        "wideTitle": "一個設定。\n所有 provider。",
-                        "body": "在 Happier 中定義一次 MCP，它們即可跨所有 backend 工作，甚至包括不原生支援 MCP 的 backend。管理 skills、prompts 等等！",
+                        "title": "一個設定。所有供應商。",
+                        "wideTitle": "一個設定。\n所有供應商。",
+                        "body": "在 Happier 中定義一次 MCP，它們即可跨所有後端工作，甚至包括不原生支援 MCP 的後端。管理技能、提示詞等等！",
                         "alt": "共享 MCP 設定的抽象佔位圖。"
                     },
                     "queue": {
-                        "title": "排隊、steer、fork、rollback",
-                        "body": "代理忙碌時先排隊訊息。Steer 正在執行的工作階段。從任意訊息 fork。情況不對就 rollback。",
+                        "title": "排隊、調整指令、建立分支、回復",
+                        "body": "代理忙碌時，可以將訊息加入佇列。你可以調整執行中的工作階段的指令，從任意訊息建立分支，也可以在出現問題時回復。",
                         "alt": "工作階段控制工具的抽象佔位圖。"
                     },
                     "automations": {
                         "title": "你的代理，按排程執行",
-                        "body": "排程週期性工作階段來監控 pull request、檢查 issue，或定期執行任何任務。",
+                        "body": "排程週期性工作階段來監控拉取請求、檢查議題，或定期執行任何任務。",
                         "alt": "排程代理自動化的抽象佔位圖。"
                     },
                     "accounts": {
@@ -14778,14 +14778,14 @@ settingsSession: {
                     "privacy": {
                         "title": "開源。端對端加密。",
                         "wideTitle": "開源。\n端對端加密。",
-                        "body": "你的程式碼、prompts 和工作階段內容會先在裝置上加密，才會到達任何伺服器。Private by design. Open by default.",
+                        "body": "你的程式碼、提示詞和工作階段內容會先在裝置上加密，才會到達任何伺服器。從設計上保護隱私，預設開放原始碼。",
                         "alt": "隱私與自行託管的抽象佔位圖。"
                     },
                     "worktrees": {
-                        "title": "每個工作階段一個 worktree。或者不用。",
-                        "wideTitle": "每個工作階段一個 worktree。\n或者不用。",
-                        "body": "在專屬的 Git worktree 中啟動工作階段，讓多個代理在同一個儲存庫中作業而互不干擾；也可以直接在目前資料夾開始。",
-                        "alt": "Git worktree 的抽象預留位置圖片。"
+                        "title": "每個工作階段一個工作樹。或者不用。",
+                        "wideTitle": "每個工作階段一個工作樹。\n或者不用。",
+                        "body": "在專屬的 Git 工作樹中啟動工作階段，讓多個代理在同一個儲存庫中作業而互不干擾；也可以直接在目前資料夾開始。",
+                        "alt": "Git 工作樹的抽象預留位置圖片。"
                     },
                     "handoff": {
                         "title": "在機器之間搬移工作階段。",
@@ -14808,11 +14808,11 @@ settingsSession: {
                 ,
                     sourceControl: {
                     title: "建置，然後發布",
-                    body: "無需離開 Happier，即可建立和發布分支、管理遠端、審查變更檔案並開啟 pull request。",
+                    body: "無需離開 Happier，即可建立和發布分支、管理遠端、審查變更檔案並開啟拉取請求。",
                     alt: "原始碼控制抽象佔位圖。",
                     row1Title: "分支和發布",
                     row1Body: "無需離開 Happier，即可建立分支、管理遠端並推送修改。",
-                    row2Title: "開啟 pull request",
+                    row2Title: "開啟拉取請求",
                     row2Body: "重用既有 PR，或從工作階段建立新的 PR。",
                     row3Title: "審查變更檔案",
                     row3Body: "當變更集很大時，專注查看選定檔案。",
@@ -14837,18 +14837,18 @@ settingsSession: {
                     row2Title: "內嵌預覽",
                     row2Body: "生成的圖片直接出現在 Happier 對話中。",
                     row3Title: "隨工作階段保存",
-                    row3Body: "媒體和你的工作使用同一套工作階段 pipeline。",
+                    row3Body: "媒體和你的工作使用同一套工作階段處理流程。",
                 },
                     desktop: {
                     title: "更精緻的桌面應用程式",
-                    body: "更乾淨的桌面外殼，更精緻的 chrome，更安全的間距，以及放在合適位置的更新狀態。",
+                    body: "更簡潔的桌面介面採用更精緻的視窗邊框和更安全的間距，更新狀態也會顯示在合適的位置。",
                     alt: "桌面應用程式抽象佔位圖。",
                     row1Title: "更乾淨的介面",
                     row1Body: "側邊欄控制和更新狀態更自然。",
                     row2Title: "更專注",
                     row2Body: "視窗和工作階段介面更少打擾工作。",
                     row3Title: "更安全的版面",
-                    row3Body: "桌面間距更好處理平台 chrome 和瀏海螢幕。",
+                    row3Body: "桌面版的間距能更好地配合各平台的視窗裝飾和瀏海螢幕。",
                 },}
             },
     },

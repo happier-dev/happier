@@ -14130,7 +14130,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     group_and_port: "程序群組與連接埠",
                 },
                 reasons: {
-                    linux_scope: "它在 Happier 為它建立的 scope 中執行",
+                    linux_scope: "它在 Happier 為它建立的範圍中執行",
                     linux_container: "它在服務的容器中執行",
                     windows_job: "它在擁有者的工作物件中執行",
                     macos_no_fence: "macOS 無法隔離工作階段啟動的內容",
@@ -18075,7 +18075,7 @@ const zhHant: typeof en = {
             failed: "無法復原該提交",
         },
         lease: {
-            push: "強制推送（with lease）…",
+            push: "強制推送（僅在遠端分支未變更時）…",
             description: "取代已擷取到的遠端歷程記錄",
             fetchFirst: "請先擷取，以查看遠端分支的狀態",
         },

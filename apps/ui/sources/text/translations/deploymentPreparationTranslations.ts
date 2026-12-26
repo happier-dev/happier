@@ -691,7 +691,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     addsVariables: '變數名稱',
     addsVariablesDetail: '列出應用程式讀取的變數，絕不包含其值',
     askAgent: '讓代理來設定',
-    askAgentBody: "沒有 Compose 檔案？代理會根據此儲存庫撰寫一個並開啟 pull request。",
+    askAgentBody: "沒有 Compose 檔案？代理會根據此儲存庫撰寫一個並開啟拉取請求。",
     noRepository: "此專案需要儲存庫。請先在專案來源中新增儲存庫，再準備部署。",
     askAgentNeedsRepository: "代理會以拉取請求的形式提交檔案，因此此專案需要先新增儲存庫。",
     addRepository: "新增儲存庫",
