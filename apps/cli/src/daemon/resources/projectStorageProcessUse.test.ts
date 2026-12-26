@@ -14,6 +14,7 @@ import { createMinuteHistoryStore } from '@/daemon/vitals/history/minuteHistoryS
 import { createStorageService } from '@/storage/storageService';
 import { projectStorageProcessUse } from './projectStorageProcessUse';
 import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
+import { createHappierLinuxScopeName, formatProcessOwnerTag, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
 import { readLinuxProcFile } from '@/processes/census/linuxProcfs';
 import type { ProcessOwnerRef } from '@/daemon/processes/ownership/types';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
@@ -73,7 +74,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         let workspacePath: string | undefined;
         let rootPid: number | undefined;
         let enumerations = 0;
-        let unreadableEnvironPid: number | undefined;
+        let unreadablePathsPid: number | undefined;
         let managedContainerActive = false;
         let omittedProcessActive = false;
         const censusPids = new Set([process.pid]);
@@ -98,11 +99,17 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                     if (path === `/proc/${omittedPid}/stat`) throw Object.assign(new Error('process identity denied'), { code: 'EACCES' });
                     if (path === `/proc/${foreignPid}/stat`) return `${foreignPid} (foreign) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 4096 1`;
                     if (path === `/proc/${foreignPid}/status`) return `Uid:\t${process.getuid?.() === 0 ? 1001 : 0}\n`;
-                    if (path === `/proc/${unreadableEnvironPid}/environ`) throw Object.assign(new Error('same-principal environ denied'), { code: 'EACCES' });
+                    if (path === `/proc/${unreadablePathsPid}/environ`) throw Object.assign(new Error('same-principal environ denied'), { code: 'EACCES' });
                     if (managedContainerActive && path === `/proc/${ambient.pid}/cgroup`) return '0::/fixture-container\n';
                     if (path === `/proc/${foreignPid}/cgroup`) throw Object.assign(new Error('foreign cgroup denied'), { code: 'EACCES' });
                     return readLinuxProcFile(path, encoding);
-                }, readlink,
+                },
+                readlink: async path => {
+                    if (path === `/proc/${unreadablePathsPid}/cwd` || path === `/proc/${unreadablePathsPid}/exe`) {
+                        throw Object.assign(new Error('same-principal path denied'), { code: 'EACCES' });
+                    }
+                    return readlink(path);
+                },
                 readdir: async path => {
                     const entries = await readdir(path);
                     if (path !== '/proc') return entries;
@@ -236,26 +243,29 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 expect(unusedChild.items[0]).toMatchObject({ verdict: 'caution', reason: { code: 'not_rebuildable' } });
             }
             if (process.platform === 'linux' && incompleteEvidence === 'same-principal') {
-                // The exact child has no matching cwd/argument hold. Missing observations
-                // must still survive ownership and projection into cleanup admission.
+                // A Linux ambient process can hide its cwd, executable and environment.
                 holder = childProcess.spawn(testHostExecutable, ['-e', "process.send('ready'); setInterval(() => {}, 60_000);"],
                     { cwd: home, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
                 await once(holder, 'message');
                 censusPids.add(holder.pid!);
                 expect((await service.itemsCheck(collected.items, { actor })).items[0]).toMatchObject({ verdict: 'safe' });
-                unreadableEnvironPid = holder.pid;
+                unreadablePathsPid = holder.pid;
                 const unreadable = await ownership.readOwners({ freshness: 'fresh' });
                 expect(unreadable.status === 'ok' && unreadable.rows.find(row => row.pid === holder!.pid)?.level).toBe('unknown');
                 const unreadableUse = projectStorageProcessUse(unreadable);
                 expect([...unreadableUse.paths, ...(unreadableUse.cwdPaths ?? [])]).not.toContain(held);
-                const unreadableReview = await service.itemsCheck(collected.items, { actor });
-                expect(unreadableReview.items[0]).toMatchObject({ verdict: 'check', reason: { code: 'facts_unavailable' } });
-                expect((await service.deleteNow({ machineId: 'machine', items: unreadableReview.items.map(item => ({
+                expect((await service.itemsCheck(collected.items, { actor })).items[0]).toMatchObject({ verdict: 'safe' });
+                // The same missing evidence still blocks cleanup for an admitted live root.
+                rootPid = holder.pid;
+                const managedReview = await service.itemsCheck(collected.items, { actor });
+                expect(managedReview.items[0]).toMatchObject({ verdict: 'check', reason: { code: 'facts_unavailable' } });
+                expect((await service.deleteNow({ machineId: 'machine', items: managedReview.items.map(item => ({
                     ref: item.ref, expect: item.expect,
                 })) }, { actor })).outcomes).toMatchObject([{ status: 'skipped', reason: { code: 'facts_unavailable' } }]);
                 expect(await readFile(join(held, 'bytes'), 'utf8')).toBe(expectedHeldBytes);
-                unreadableEnvironPid = undefined;
-                expect((await service.itemsCheck(collected.items, { actor })).items[0]).toMatchObject({ verdict: 'safe' });
+                rootPid = undefined;
+                unusedChild = await service.itemsCheck(collected.items, { actor });
+                expect(unusedChild.items[0]).toMatchObject({ verdict: 'safe' });
                 holder.kill('SIGKILL'); await once(holder, 'exit'); censusPids.delete(holder.pid!); holder = undefined;
             }
             if (process.platform === 'linux' && incompleteEvidence !== 'same-principal') {
@@ -307,15 +317,37 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
 
 // Constructed census observations exercise the real ownership resolver; no internal owner is mocked.
 describe('Storage process census scope', () => {
-    it('preserves unknown ownership and incomplete same-principal observations while excluding proven foreign processes', async () => {
-        const ownership = createProcessOwnershipRuntime({ daemonScopeKey: 'fixture-scope', platform: 'linux', listRoots: () => [] });
+    it('allows Linux ambient path denials while keeping identity and managed membership uncertainty', async () => {
+        const happierHomeDir = '/storage-census-fixture';
+        const daemonScopeKey = resolveProcessOwnerScopeKey(happierHomeDir, 'linux');
+        const ownership = createProcessOwnershipRuntime({ daemonScopeKey, platform: 'linux', listRoots: () => [] });
         const self = { pid: process.pid, ppid: null, start: { startTimeMs: 1 },
             principal: { kind: 'uid' as const, value: '1000' }, name: 'daemon', memory: null, cpuTimeUs: null };
-        const target = { ...self, pid: process.pid + 1, name: 'target' };
+        const target = { ...self, pid: process.pid + 1, name: 'target', cgroup: '/ambient' };
         // Same-UID PR_SET_DUMPABLE=0 host processes (e.g. Chromium, ssh-agent) cannot expose cwd/exe/environ.
         const nonDumpable = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
-            rows: [self, target], partial: [{ pid: target.pid, missing: ['cwd', 'exe', 'environ'] }] });
-        expect(projectStorageProcessUse(nonDumpable).reliable).toBe(false);
+            rows: [self, target], partial: [{ pid: target.pid, missing: ['cmdline', 'cwd', 'exe', 'environ'] }] });
+        expect(projectStorageProcessUse(nonDumpable).reliable).toBe(true);
+        const visibleCwd = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+            rows: [self, { ...target, cwd: '/held-folder' }], partial: [{ pid: target.pid, missing: ['exe', 'environ'] }] });
+        expect(projectStorageProcessUse(visibleCwd)).toMatchObject({ reliable: true, cwdPaths: ['/held-folder'] });
+        const exited = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+            rows: [self, { ...target, cgroup: undefined, state: 'zombie' }],
+            partial: [{ pid: target.pid, missing: ['cmdline', 'cwd', 'exe', 'environ'] }] });
+        expect(projectStorageProcessUse(exited)).toMatchObject({ reliable: true, cwdPaths: [] });
+        const scopeName = createHappierLinuxScopeName(formatProcessOwnerTag({
+            happierHomeDir, platform: 'linux', owner: { kind: 'session', sessionId: 'unresolved-session' },
+        }));
+        const unresolvedFence = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+            rows: [self, { ...target, cgroup: `/ambient/${scopeName}` }],
+            partial: [{ pid: target.pid, missing: ['cwd', 'exe', 'environ'] }] });
+        expect(projectStorageProcessUse(unresolvedFence).reliable).toBe(false);
+        for (const platform of ['darwin', 'win32'] as const) {
+            const platformOwnership = createProcessOwnershipRuntime({ daemonScopeKey, platform, listRoots: () => [] });
+            const snapshot = await platformOwnership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+                rows: [self, target], partial: [{ pid: target.pid, missing: ['cwd'] }] });
+            expect(projectStorageProcessUse(snapshot).reliable).toBe(false);
+        }
         // Unidentified principal still fails closed.
         const unidentified = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
             rows: [self, { ...target, principal: null }], partial: [{ pid: target.pid, missing: ['environ', 'cwd'] }] });

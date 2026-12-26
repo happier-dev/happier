@@ -75,6 +75,12 @@ describe('Linux census freshness', () => {
         expect(unsupportedCgroup.status === 'ok' ? unsupportedCgroup.partial ?? [] : []).toContainEqual({ pid: 100, missing: ['cgroup'] });
         const identityOnly = await reader({ ...input, fields: [] });
         expect(identityOnly.status === 'ok' && identityOnly.partial?.some(row => row.missing.includes('cgroup'))).not.toBe(true);
+        files.delete('/proc/100/cgroup');
+        files.delete('/proc/100/cmdline');
+        const vanishedDuringEnrichment = await reader({ ...input, fields: ['cgroup', 'argv'] });
+        if (vanishedDuringEnrichment.status !== 'ok') throw new Error('Remaining census unavailable');
+        expect(vanishedDuringEnrichment.rows.some(row => row.pid === 100)).toBe(false);
+        expect(vanishedDuringEnrichment.partial ?? []).not.toContainEqual(expect.objectContaining({ pid: 100 }));
         files.set('/proc/100/cgroup', '0::/user.slice\n');
         expect(first.status === 'ok' && first.rows.find(row => row.pid === 100)).toMatchObject({
             ownerTag: 'owner', ownershipEnvironment: { HAPPIER_HOME_DIR: '/home/user' },

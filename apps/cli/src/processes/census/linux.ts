@@ -387,14 +387,15 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 if (row) rows.push(row);
             }
         }
-        if (!rows.some(row => row.pid === selfPid)) return { status: 'unavailable', reason: 'self_absent' };
         const index = indexCensus(rows);
         const missingByPid = new Map(partial.map(item => [item.pid, item.missing]));
         const commandPids = input.commandRoots ? new Set(input.commandRoots.flatMap(pid => [pid, ...ancestorsOf(index, pid).map(row => row.pid)])) : null;
         const cwdPids = input.cwdPids?.length ? new Set(input.cwdPids) : null;
         // A process that ended during this census is in no cgroup any more; only a hidden one stays unknown.
-        const noteUnread = (missing: string[], name: string, error: unknown): void => {
-            if (name !== 'cgroup' || !isProcessGone(error)) missing.push(name);
+        const exitedPids = new Set<number>();
+        const noteUnread = (pid: number, missing: string[], name: string, error: unknown): void => {
+            if (name === 'cgroup' && isProcessGone(error)) exitedPids.add(pid);
+            else missing.push(name);
         };
         const finishEnrichedRow = (
             row: ProcessCensusRow,
@@ -432,7 +433,7 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 const optionalTextSync = (enabled: boolean, name: string): string | undefined => {
                     if (!enabled) return undefined;
                     try { return textSync!(`${root}/${row.pid}/${name}`); }
-                    catch (error) { noteUnread(missing, name, error); return undefined; }
+                    catch (error) { noteUnread(row.pid, missing, name, error); return undefined; }
                 };
                 const optionalLinkSync = (enabled: boolean, name: string): string | undefined => {
                     if (!enabled) return undefined;
@@ -461,7 +462,7 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 async function optional(enabled: boolean, name: string, link = false) {
                     if (!enabled) return undefined;
                     try { return link ? await boundary.readlink(`${root}/${row.pid}/${name}`) : await text(`${root}/${row.pid}/${name}`); }
-                    catch (error) { noteUnread(missing, name, error); return undefined; }
+                    catch (error) { noteUnread(row.pid, missing, name, error); return undefined; }
                 }
                 const [cgroup, cmdline, cwd, executablePath, environ] = await Promise.all([
                     optional(readCgroup && wants('cgroup'), 'cgroup'),
@@ -472,9 +473,12 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 ]);
                 return finishEnrichedRow(row, missing, { cgroup, cmdline, cwd, executablePath, environ });
             });
-        return { status: 'ok', capturedAtMs: input.capturedAtMs, rows: enriched,
+        const observed = exitedPids.size ? enriched.filter(row => !exitedPids.has(row.pid)) : enriched;
+        if (!observed.some(row => row.pid === selfPid)) return { status: 'unavailable', reason: 'self_absent' };
+        const incomplete = exitedPids.size ? partial.filter(entry => !exitedPids.has(entry.pid)) : partial;
+        return { status: 'ok', capturedAtMs: input.capturedAtMs, rows: observed,
             ...(wants('cpuTimeUs') ? { logicalCpus: input.logicalCpus ?? cpus().length } : {}),
-            ...(partial.length ? { partial: partial.sort((a, b) => a.pid - b.pid) } : {}) };
+            ...(incomplete.length ? { partial: incomplete.sort((a, b) => a.pid - b.pid) } : {}) };
     };
 }
 

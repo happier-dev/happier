@@ -19,13 +19,22 @@ export function projectStorageProcessUse(owners: ProcessOwnershipRead): StorageP
     const sessions: { path: string; sessionId: string; tree?: boolean }[] = [];
     const byPid = new Map(owners.snapshot.rows.map(row => [row.pid, row]));
     const daemonPrincipal = byPid.get(process.pid)?.principal ?? null;
-    // A definitive foreign-principal exclusion can ignore unreadable paths.
-    // Unknown ownership and same-principal partial rows remain incomplete;
-    // missing observations never establish that they are unrelated.
-    const unrelatedPartialPids = new Set(owners.rows.filter(owner => owner.owner === null
-        && owner.level === 'not_happier'
-        && compareProcessPrincipals(byPid.get(owner.pid)?.principal ?? null, daemonPrincipal) === 'other')
-        .map(owner => owner.pid));
+    const partialByPid = new Map(owners.snapshot.partial?.map(entry => [entry.pid, entry.missing]));
+    const unrelatedPartialPids = new Set(owners.rows.filter(owner => {
+        const row = byPid.get(owner.pid);
+        const principal = compareProcessPrincipals(row?.principal ?? null, daemonPrincipal);
+        if (principal === 'other') return owner.owner === null && owner.level === 'not_happier';
+        if (principal !== 'self' || owners.processBirthClock.platform !== 'linux') return false;
+        const missing = partialByPid.get(owner.pid);
+        // Linux may withhold links and text for an ambient process as a group.
+        // Keep observed holds and any uncertainty about managed custody.
+        if (!missing?.length || !missing.every(field => field === 'cwd' || field === 'exe' || field === 'environ' || field === 'cmdline'))
+            return false;
+        // A Linux zombie has released its cwd and executable, even if its owner still has a live root.
+        return row?.state === 'zombie' || (owner.owner === null
+            && owner.evidence.some(fact => fact.kind === 'fence' && fact.reason === 'outside_fence')
+            && owner.evidence.some(fact => fact.kind === 'marker' && fact.state === 'not_met'));
+    }).map(owner => owner.pid));
     const liveSessions = new Set(owners.roots.flatMap(root => root.live && root.owner.kind === 'session' ? [root.owner.sessionId] : []));
     for (const owner of owners.rows) {
         const row = byPid.get(owner.pid);

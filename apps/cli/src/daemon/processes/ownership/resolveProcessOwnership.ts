@@ -160,6 +160,7 @@ export function resolveProcessOwnership(input: Readonly<{
                 if (!candidate) markerUnknown = true;
             }
             if (fence) evidence[0] = { kind: 'fence', state: 'met', reason: platform === 'win32' ? 'windows_job' : 'linux_scope' };
+            else if (platform === 'linux' && markerUnknown) evidence[0] = { kind: 'fence', state: 'not_available', reason: 'required_fields_unreadable' };
             else if (row.cgroup || row.jobs) evidence[0] = { kind: 'fence', state: 'not_met', reason: 'outside_fence' };
             // The nearest live root decides. A session host carries one live root per hosted
             // Session, so it is no single Session's chain: its own tag and each Agent's
