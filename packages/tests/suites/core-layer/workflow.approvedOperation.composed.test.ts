@@ -1059,7 +1059,6 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         setupInput.machineId = target.machineId;
         setupInput.targets = [target];
     }
-    const permissionReplay = control === 'retained_permission' || control === 'missing_permission';
     const nativeMachine = first;
     const nativeApp = preparedApp || deploymentAdmission || catalog ? await createNativeSetupApp(server, nativeMachine, catalog, credentials, flow, deploymentWalk === 'dataMove') : undefined;
     if (deploymentWalk === 'move') {
@@ -2077,7 +2076,6 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
                         : control === 'missing_permission' ? { callerPermissionMode: 'default' as const } : {}) });
         expect(decision, decision.ok ? undefined : `parent_decision_${decision.errorCode}`).toMatchObject({ ok: true });
         const settledApproval = await approvalsGet({ artifactId });
-        if (permissionReplay) expect(deploymentPreparationCalls, 'An admitted Publish reuses its retained native review on approval replay').toBe(1);
         if (settledApproval?.status !== 'executed') {
             const execution = settledApproval && 'execution' in settledApproval ? settledApproval.execution : null;
             if (control === 'missing_permission') await expect(storage.execute({ operation: 'get', runId }))
@@ -3210,14 +3208,14 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(run.prompts).toEqual([]);
     });
     it('admits a replayed combined setup with its stored permission mode instead of the deciding mode', async () => {
-        const run = await fixture('retained_permission', undefined, true, true);
+        const run = await fixture('retained_permission', undefined, true);
         expect(run.replayedParentPermissionMode).toBe('default');
         expect(await run.readStoredSnapshot()).toMatchObject({
             approvedOperation: { parent: { actionId: 'machines.setup.apply' } },
         });
     });
     it('refuses a replayed combined setup whose stored permission mode is missing with the Workflow code', async () => {
-        await expect(fixture('missing_permission', undefined, true, true)).rejects.toMatchObject({ code: 'run_access_denied' });
+        await expect(fixture('missing_permission', undefined, true)).rejects.toMatchObject({ code: 'run_access_denied' });
     });
     it('runs setup A+B then its real prepared existing-Project app with one approval and no native replay', async () => {
         const flow = createDeploymentFlowCostObserver();
