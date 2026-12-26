@@ -1145,15 +1145,13 @@ describe('mounted Design panel result', () => {
         await implement(drawnOnReopen);
         expect(values.size).toBe(1);
 
-        const deviceReads = () => deviceState.mock.calls.filter(([request]) => request.operation === 'read').length;
-        const beforeDetails = deviceReads();
+        const staleCard = await mount('widget', launchInput);
         await act(async () => button(drawnOnReopen, 'Open in Details').click());
         await act(async () => button(drawnOnReopen, 'As drawn').click());
         await act(async () => drawnOnReopen.close());
         const details = await mount('detailsTab', openSurface.mock.lastCall![1]);
-        expect.soft(deviceReads() - beforeDetails).toBe(1);
         const rendered = details.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent;
-        expect(rendered).toContain('My revision');
+        expect.soft(rendered).toContain('As drawn');
         const implementInDetails = [...details.element.querySelectorAll('button')]
             .find(item => /^Implement(?: #\d+)?$/.test(item.textContent?.trim() ?? ''));
         expect(implementInDetails).toBeDefined();
@@ -1162,22 +1160,30 @@ describe('mounted Design panel result', () => {
         const handoffs = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff);
         expect(handoffs).toHaveLength(handoffsBeforeDetails + 1);
         expect(handoffs.at(-1)?.[1]).toMatchObject({
-            destination: { ref, revision: saved, frameId: 'f1', frameRevision: savedFrame.frameRevision },
+            destination: { ref, revision: original, frameId: 'f1', frameRevision: frame.frameRevision },
         });
         // A separate card adopts the new head without changing these already-mounted Details bytes.
         const other = await mount('widget', launchInput);
         await act(async () => button(other, 'Refine').click());
         await act(async () => button(other, 'Refine latest').click());
-        expect(details.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent).toContain('My revision');
-        const chatsBeforeDetails = openSideChat.mock.calls.length;
-        await act(async () => button(details, 'Refine').click());
-        expect(button(details, 'Refine latest')).toBeDefined();
-        expect(openSideChat).toHaveBeenCalledTimes(chatsBeforeDetails);
+        const newest = revision();
+        const latestFrame = home.rows.get(ref.artifactId)!.frames.f1!;
+        await act(async () => button(staleCard, 'As drawn').click());
+        await act(async () => button(staleCard, 'Your refinement').click());
+        expect(staleCard.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Their revision');
+        const handoffCount = () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).length;
+        const beforeRefresh = handoffCount();
         await act(async () => implementInDetails!.click());
-        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).at(-1)?.[1]).toMatchObject({
-            destination: { ref, revision: saved, frameId: 'f1', frameRevision: savedFrame.frameRevision },
+        expect(handoffCount()).toBe(beforeRefresh);
+        expect(details.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent).toContain('Their revision');
+        const updatedImplement = [...details.element.querySelectorAll('button')]
+            .find(item => /^Implement(?: #\d+)?$/.test(item.textContent?.trim() ?? ''))!;
+        await act(async () => updatedImplement.click());
+        expect(handoffCount()).toBe(beforeRefresh + 1);
+        expect(await deliveredFrame(home)).toMatchObject({
+            destination: { ref, revision: newest, frameId: 'f1', frameRevision: latestFrame.frameRevision },
+            bundle: { destination: { frame: { layerTree: latestFrame.layerTree } } },
         });
-        expect(details.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent).toContain('My revision');
     });
 
     it('saves Keep unchanged from the mounted card part menu and adopts the saved revision', async () => {

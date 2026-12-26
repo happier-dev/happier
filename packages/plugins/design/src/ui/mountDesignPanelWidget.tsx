@@ -471,8 +471,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             onFeedback={input.feedbackPresentation && canPick ? id => { void actOn(find(id), candidate => setFeedbackOn(candidate)); } : undefined}
             onLockPart={input.onRefine && canPick ? (id, part, locked) => { void actOn(find(id), candidate => refine(candidate, { part, locked })); } : undefined}
             onShowDrawn={input.onShowDrawn ? (id, drawn) => {
-                const candidate = find(id);
-                if (candidate) void runControl(async () => {
+                void actOn(find(id), async candidate => {
                     const shown = await input.onShowDrawn?.(candidate, drawn);
                     if (shown) await refreshSelected(candidate.index, shown);
                 });

@@ -568,11 +568,10 @@ export async function mountDesignPage(context: RenderContext) {
         diagnostics?: readonly unknown[];
         originalRevision?: ArtifactRevisionV1;
         round?: DesignImprovementRoundIdentity;
-        displayedRevision?: ArtifactRevisionV1;
         refinement?: Awaited<ReturnType<typeof readWork>>;
         refinementNote?: DesignRefinementNote;
         proposal?: DesignEditorMountInput['initialProposalRef'];
-    }> = {}): Promise<DesignArtifactEditorOpened | undefined> {
+    }> = {}, panelChoice?: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened | undefined> {
         const { followLocation = false, revision, frameId, panelRunId, diagnostics = [], originalRevision } = input;
         const ref = { serverId, artifactId };
         openRequest?.abort();
@@ -588,7 +587,8 @@ export async function mountDesignPage(context: RenderContext) {
         let selectedRevision = revision;
         try {
             if (originalRevision && revision) {
-                selectedRevision = input.displayedRevision ?? (await displayed.read(ref, originalRevision, { ...readOptions, round: input.round })).revision;
+                selectedRevision = input.refinement?.artifact.revision ?? panelChoice
+                    ?? (await displayed.read(ref, originalRevision, { ...readOptions, round: input.round })).revision;
             }
             basis = input.refinement ?? await readWork(artifactId, selectedRevision, readOptions, breakpointReadsForOpen);
             if (readSignal.aborted) return;
@@ -655,15 +655,22 @@ export async function mountDesignPage(context: RenderContext) {
         retryOpen = recover;
         const sourceId = typeof basis.artifact.header.projectSourceId === 'string'
             ? basis.artifact.header.projectSourceId : projectSource.projectSourceId;
+        async function refreshPanelChoice(shown: ArtifactRevisionV1) {
+            if (!originalRevision || !revision || input.refinement) return false;
+            const choice = await displayed.read(ref, originalRevision, { ...options, round: input.round });
+            if (sameDesignRevision(choice.revision, shown)) return false;
+            await open(artifactId, input, choice.revision);
+            return true;
+        }
         async function refine(shown: ArtifactRevisionV1, note?: DesignRefinementNote) {
             try {
+                if (!note && await refreshPanelChoice(shown)) return;
                 const latest = await checkRefine(artifactId, shown, async head => {
                     if (note && !Object.hasOwn(head.work.frames[note.frameId]?.layerTree.nodes ?? {}, note.nodeId)) {
                         throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This part of the design is unavailable in the latest version.'));
                     }
                     if (head.artifact.access === 'view') throw new Error(say('plugins.design.ui.youNeedEditAccessTo', 'You need edit access to refine this Design.'));
-                    await open(artifactId, { ...input, refinement: head, refinementNote: note,
-                        displayedRevision: head.artifact.revision });
+                    await open(artifactId, { ...input, refinement: head, refinementNote: note });
                 }, { round: input.round, original: originalRevision });
                 if (latest) showStatus(say('plugins.design.ui.thisDesignChangedSinceYou', 'This design changed since you reviewed it'),
                     () => { void latest().catch(unavailable); }, false, say('plugins.design.ui.refineLatest', 'Refine latest'));
@@ -682,9 +689,9 @@ export async function mountDesignPage(context: RenderContext) {
                         await displayed.write(ref, saved, { ...options, round: input.round }, 'refined', originalRevision);
                     },
                 } : {}),
-                ...(frameId || !sessionId && !frozen && !signedInLink ? { onImplement: (saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, id: string) =>
-                    sendToAgent(saved, id),
-                } : {}),
+                ...(frameId || !sessionId && !frozen && !signedInLink ? { onImplement: async (saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, id: string) => {
+                    if (!await refreshPanelChoice(saved.revision)) await sendToAgent(saved, id);
+                } } : {}),
                 ...(sourceId ? { readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId) } : {}),
                 ...(basis.breakpointProjection ? {
                     initialBreakpointProjection: basis.breakpointProjection,
@@ -894,7 +901,6 @@ export async function mountDesignPage(context: RenderContext) {
             },
             onOpenInDetails: candidate => hostApi.openSurface(DESIGN_DETAILS_ID, {
                 artifactId: candidate.ref.artifactId, revision: candidate.ref.revision, frameId: candidate.frameId,
-                displayedRevision: candidate.ref.revision,
                 ...(candidate.original ? { originalRevision: candidate.original } : {}),
                 ...(candidate.round ? { round: candidate.round } : {}),
                 ...(panelRunId ? { panelRunId } : {}),
@@ -1126,9 +1132,8 @@ export async function mountDesignPage(context: RenderContext) {
         const frameId = typeof launch?.frameId === 'string' ? launch.frameId : undefined;
         const panelRunId = typeof launch?.panelRunId === 'string' ? launch.panelRunId : undefined;
         const originalRevision = ArtifactRevisionV1Schema.safeParse(launch?.originalRevision).data;
-        const displayedRevision = ArtifactRevisionV1Schema.safeParse(launch?.displayedRevision).data;
         const round = DesignImprovementRoundIdentitySchema.safeParse(launch?.round).data;
-        await open(artifactId, { followLocation: true, revision, frameId, panelRunId, originalRevision, displayedRevision, round });
+        await open(artifactId, { followLocation: true, revision, frameId, panelRunId, originalRevision, round });
     } else if (route?.kind === 'system') {
         showSavedSystem(route.artifactId, readDesignStudioSystemTab(launchInput), route.scope);
     } else if (route?.kind === 'import') {
