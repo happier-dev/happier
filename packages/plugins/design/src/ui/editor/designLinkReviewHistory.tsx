@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import type { DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectDesignCommentParts } from '../../actions/designCommentActions.js';
 import { formatDesignTime } from '../designIntlCache.js';
-import type { DesignCommentThread } from './designCollaboration.js';
+import type { DesignCommentMessage, DesignCommentPart, DesignCommentThread } from './designCollaboration.js';
 import { say, sayCount } from '../designText.js';
 
 const GUEST_RELATION = say('plugins.design.ui.guestUnverified', 'Guest (unverified)');
@@ -72,11 +72,13 @@ export function projectHistoricalLinkReviewMessages(
         messages: threadMessages.map(message => {
             const isGuest = message.producer?.kind === 'public_share_guest';
             const name = message.content?.publicReview?.name ?? (isGuest ? say('plugins.design.ui.guest', 'Guest') : say('plugins.design.ui.owner', 'Owner'));
-            const text = projectDesignCommentParts(message.content?.parts ?? []).map(part => part.text).join('')
+            const parts = projectDesignCommentParts(message.content?.parts ?? []);
+            const text = parts.map(part => part.text).join('')
                 || (isGuest ? say('plugins.design.ui.unreadableGuestComment', 'Unreadable guest comment') : say('plugins.design.ui.unreadableReply', 'Unreadable reply'));
             return {
                 id: message.id,
                 text,
+                ...(parts.some(part => part.expression?.kind === 'pack_asset') ? { parts } : {}),
                 author: {
                     name,
                     initials: initialsOf(name),
@@ -195,8 +197,16 @@ export function DesignPreviousLinkReviews(props: Readonly<{
     loading: boolean;
     error?: string | null;
     onLoadMore?: () => void;
+    renderPackAsset?: (part: DesignCommentPart, index: number) => ReactNode;
 }>) {
     const [expandedId, setExpandedId] = useState<string | null>(null);
+    const { renderPackAsset } = props;
+    function renderMessage(message: DesignCommentMessage) {
+        return message.parts && renderPackAsset
+            ? message.parts.map((part, index) => part.expression?.kind === 'pack_asset'
+                ? renderPackAsset(part, index) : part.text)
+            : message.text;
+    }
     const totalThreads = props.entries.reduce((sum, entry) => sum + entry.threads.length, 0);
     if (totalThreads === 0 && !props.loading && !props.hasMore && !props.error) return null;
 
@@ -229,7 +239,7 @@ export function DesignPreviousLinkReviews(props: Readonly<{
                                     {first.author.relation ? <span className="rel">{first.author.relation}</span> : null}
                                     <span className="tm">{first.at}</span>
                                 </span>
-                                <span className="p">{first.text}</span>
+                                <span className="p">{renderMessage(first)}</span>
                                 <span className="f">
                                     {thread.where}
                                     {replyCount > 0 ? <><i>·</i>{sayCount(replyCount, ['plugins.design.ui.1Reply', '1 reply'], ['plugins.design.ui.replies', '{count} replies'])}</> : null}
@@ -247,7 +257,7 @@ export function DesignPreviousLinkReviews(props: Readonly<{
                                                 {reply.author.relation ? <span className="rel">{reply.author.relation}</span> : null}
                                                 <span className="tm">{reply.at}</span>
                                             </span>
-                                            <span className="p">{reply.text}</span>
+                                            <span className="p">{renderMessage(reply)}</span>
                                         </span>
                                     </div>
                                 ))}

@@ -478,6 +478,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       (input.fetchPublicReviewDiscussions || previousLinkReviewEntries.length > 0 || previousLinkReviewLoading || previousLinkReviewError)
         ? {
             entries: previousLinkReviewEntries,
+            expressionHost: input.expressionHost,
             hasMore,
             loading: previousLinkReviewLoading,
             error: previousLinkReviewError,

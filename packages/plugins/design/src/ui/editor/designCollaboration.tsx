@@ -201,6 +201,7 @@ export const DesignDiscussionDemand = createContext<Readonly<{
     /** Read-only review history from rotated/revoked preview links (`public-review-discussions`). */
     previousLinkReviews?: Readonly<{
         entries: readonly DesignLinkReviewHistoryEntry[];
+        expressionHost?: DesignCommentExpressionHost;
         hasMore: boolean;
         loading: boolean;
         error?: string | null;
@@ -270,6 +271,7 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
                     loading={previousReviews.loading}
                     error={previousReviews.error}
                     onLoadMore={previousReviews.loadMore}
+                    renderPackAsset={(part, index) => <DesignCommentPartView key={index} part={part} expressionHost={previousReviews.expressionHost} />}
                 />
             ) : null}
         </div>

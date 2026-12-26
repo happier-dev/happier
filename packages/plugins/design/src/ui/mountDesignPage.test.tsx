@@ -20,6 +20,7 @@ import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { createDesignMixFixture, parentMessageRef, revision, selection } from '../../testkit/designMixFixture.js';
 import { DesignProposalCreateResultSchema } from '../actions/designProposalContracts.js';
+import { buildDesignCommentParts } from './editor/designCollaboration.js';
 
 /** The Project facts the native Project tab passes when it opens a Work in the Studio. */
 const STUDIO_PROJECT = { project: { projectKey: 'project', name: 'Project' } };
@@ -942,8 +943,16 @@ it('H-R4-1 inserts a PNG and its new layer through one own-Account Design edit',
     expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.assetsAdd)).toBe(false);
 });
 
-it('wires fetchPublicReviewDiscussions through owner-admitted discussion.list so rotated/revoked link history loads in Studio', async () => {
+it.each([true, false])('opens revoked link review in Studio with retained stickers (pack readable: %s)', async (packReadable) => {
     const { root, artifact, context, discussions } = studioFixture(1440);
+    const content = {
+        v: 1,
+        parts: buildDesignCommentParts({ text: packReadable ? '' : 'Tighten hero spacing', expressions: [
+            { kind: 'pack_asset', packId: 'old-review', version: '1', assetId: 'party-cat', label: 'Party cat' },
+        ] }),
+        publicReview: { name: 'Samira' },
+    };
+    const contentBase64 = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
     const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
         if (id === 'artifact.get') return { artifact };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
@@ -974,7 +983,7 @@ it('wires fetchPublicReviewDiscussions through owner-admitted discussion.list so
                             authorAccountId: null,
                             accountActor: null,
                             producerV1: { v: 1, kind: 'public_share_guest', shareId: 'share-old' },
-                            content: { v: 1, parts: [{ t: 'text', text: 'Tighten hero spacing' }], publicReview: { name: 'Samira' } },
+                            content,
                             createdAt: 1_700_000_000_000,
                         },
                         messageSeq: 1,
@@ -1016,7 +1025,7 @@ it('wires fetchPublicReviewDiscussions through owner-admitted discussion.list so
                         producerV1: { v: 1, kind: 'public_share_guest', shareId: 'share-old' },
                         mentionedAccountIds: [],
                         messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'disc-revoked-1' }, messageId: 'm1' },
-                        content: { v: 1, parts: [{ t: 'text', text: 'Tighten hero spacing' }], publicReview: { name: 'Samira' } },
+                        content,
                         createdAt: 1_700_000_000_000,
                     },
                 ],
@@ -1024,14 +1033,25 @@ it('wires fetchPublicReviewDiscussions through owner-admitted discussion.list so
         }
         throw new Error(`unexpected action: ${id} (${JSON.stringify(input)})`);
     });
-    await act(() => mountDesignPageFixture({ ...context, hostApi: { executeAction } }));
+    await act(() => mountDesignPageFixture({ ...context, hostApi: {
+        executeAction,
+        version: () => ({ methods: ['resolveExpression'] }),
+        resolveExpression: async () => packReadable
+            ? { kind: 'pack_asset', mediaType: 'image/gif', contentBase64, alt: 'Party cat' }
+            : { kind: 'unavailable', label: 'Party cat' },
+    } }));
     const commentsTab = [...root.querySelectorAll<HTMLButtonElement>('button[role="tab"]')]
         .find(btn => btn.textContent?.includes('Comments'));
     expect(commentsTab).toBeTruthy();
     await act(async () => { commentsTab!.click(); });
     await vi.waitFor(() => {
         expect(root.textContent).toContain('Previous link reviews');
-        expect(root.textContent).toContain('Tighten hero spacing');
+        if (packReadable) {
+            expect(root.querySelector<HTMLImageElement>('img[alt=":Party cat:"]')?.src).toBe(`data:image/gif;base64,${contentBase64}`);
+        } else {
+            expect(root.textContent).toContain('Tighten hero spacing :Party cat:');
+            expect(root.querySelector('img[alt=":Party cat:"]')).toBeNull();
+        }
     });
     expect(executeAction).toHaveBeenCalledWith('discussion.list', expect.objectContaining({ state: 'active' }), expect.anything());
     expect(executeAction).toHaveBeenCalledWith('discussion.read', expect.objectContaining({ discussionId: 'disc-revoked-1' }), expect.anything());
