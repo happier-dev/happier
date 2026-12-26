@@ -87,7 +87,7 @@ const routeBoundary = vi.hoisted(() => ({
     params: {} as Record<string, string | undefined>,
     push: vi.fn(),
     replace: vi.fn(),
-    setOptions: vi.fn(),
+    setPickerOptions: undefined as ((options: Record<string, unknown>) => void) | undefined,
 }));
 
 vi.mock('@/text', async () => createTextModuleMock({ translate: (key, params) => key === 'errors.errorWithCode'
@@ -117,11 +117,11 @@ vi.mock('expo-router', async () => {
         Stack: Object.assign(router.module.Stack, { Screen: function Screen({ options }: { options: Record<string, unknown> }) {
             const navigation = React.useContext(NavigationContext);
             const isFocused = navigation?.isFocused();
+            const setPickerOptions = routeBoundary.setPickerOptions;
             React.useLayoutEffect(() => {
-                if (!navigation) return;
-                routeBoundary.setOptions(options);
-                navigation.setOptions(options);
-            }, [navigation, isFocused, options]);
+                if (setPickerOptions) setPickerOptions(options);
+                else navigation?.setOptions(options);
+            }, [navigation, isFocused, options, setPickerOptions]);
             return null;
         } }),
         useNavigation: () => React.useContext(NavigationContext) ?? router.module.useNavigation(),
@@ -747,6 +747,74 @@ describe('multi-Home Session creation composition', () => {
         homeBScopeId = profiles.resolveServerProfileScopeId(homeB);
     }
 
+    // Expo's screen SDK chooses its layout effect at import time. Start the real
+    // router in a browser before the Node-only cases load any of its modules.
+    it('leaves a cold Machine picker for a Project without remounting it in an options loop', async () => {
+        const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        const browser = await installBrowserRuntimeForTests({ url: 'https://happier.test/new/pick/machine' });
+        try {
+            ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+            routeBoundary.params = { serverId: homeAScopeId };
+            const { default: MachinePickerScreen } = await import('@/app/(app)/new/pick/machine');
+            const { createRootStackRouteOptions } = await import('@/components/navigation/root/rootStackRouteOptions');
+            const { ExpoRoot } = await import('expo-router/build/ExpoRoot');
+            const { getMockContext } = await import('expo-router/build/testing-library/mock-config');
+            const { withLayoutContext } = await import('expo-router/build/layouts/withLayoutContext');
+            const { createNavigatorFactory, useNavigationBuilder, StackRouter } = await import('expo-router/build/react-navigation/core/index');
+            const { splitWebRouteModalState } = await import('@/components/navigation/root/routeModal/routeModalPresentation');
+            const options = createRootStackRouteOptions('auto');
+            let leavePicker: (() => void) | undefined;
+            let publishPickerOptions: ((options: Record<string, unknown>) => void) | undefined;
+            let pickerOptions: object | undefined;
+            let optionWrites = 0;
+            function Navigator(props: Parameters<typeof useNavigationBuilder>[1]) {
+                const { state, descriptors, navigation, NavigationContent } = useNavigationBuilder(StackRouter, props);
+                leavePicker = () => navigation.navigate('project');
+                const pickerRoute = state.routes.find(route => route.name === 'new/pick/machine');
+                const picker = pickerRoute ? descriptors[pickerRoute.key] : undefined;
+                publishPickerOptions = picker && ((options) => picker.navigation.setOptions(options));
+                pickerOptions = picker?.options;
+                // These are the web root stack's actual partitions. Crossing partitions
+                // unmounts SceneView, which clears dynamically installed options.
+                const { pageRoutes: cards, modalRoutes: overlays } = splitWebRouteModalState(state, route => descriptors[route.key]!.options);
+                return <NavigationContent>
+                    <View key="cards">{cards.map(route => <React.Fragment key={route.key}>{descriptors[route.key]!.render()}</React.Fragment>)}</View>
+                    <View key="overlays">{overlays.map(route => <React.Fragment key={route.key}>{descriptors[route.key]!.render()}</React.Fragment>)}</View>
+                </NavigationContent>;
+            }
+            const Stack = withLayoutContext(createNavigatorFactory(Navigator)().Navigator);
+            function RootLayout() {
+                return <Stack initialRouteName="new/pick/machine">
+                    <Stack.Screen name="new/pick/machine" options={options['new/pick/machine']} />
+                    <Stack.Screen name="project" />
+                </Stack>;
+            }
+            const context = getMockContext({ _layout: RootLayout, 'new/pick/machine': { default: MachinePickerScreen },
+                project: () => <View testID="project-destination" /> });
+            routeBoundary.setPickerOptions = (options) => {
+                optionWrites++;
+                publishPickerOptions!(options);
+            };
+            const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+                <ExpoRoot context={context} location={new URL('https://happier.test/new/pick/machine')} />
+            </InjectedAuthProvider>);
+            try {
+                expect(screen.findByTestId('new-session-picker-route-frame')).toBeTruthy();
+                await vi.waitFor(() => expect(pickerOptions).toMatchObject({ title: 'newSession.selectMachineTitle' }));
+                const callsBeforeNavigation = optionWrites;
+                expect(callsBeforeNavigation).toBeGreaterThan(0);
+                await act(async () => { leavePicker!(); });
+                expect(screen.findByTestId('project-destination')).toBeTruthy();
+                // One real focus change may update chrome; it cannot remount a picker
+                // repeatedly after its modal has left the visible stack.
+                expect(optionWrites - callsBeforeNavigation).toBeLessThanOrEqual(1);
+            } finally { await screen.unmount(); }
+        } finally {
+            routeBoundary.setPickerOptions = undefined;
+            browser.restore();
+        }
+    });
+
     it('reveals the cold /new loading rows when its exact draft read is pending and Home becomes unavailable', async () => {
         const draftId = '00000000-0000-4000-8000-000000000920';
         const heldRead = createDeferred<void>();
@@ -1275,7 +1343,15 @@ describe('multi-Home Session creation composition', () => {
 
     it('keeps the mounted embedded composer quiet across unrelated Machine and Session arrivals', async () => {
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
-        sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
+        const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+        const { getPromptLibraryCatalogValue } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        const catalog = createPromptLibraryCatalogBoundary();
+        sessionHttpBoundary = async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === '/v2/cursor' || path === '/v2/changes') return createEmptyAccountBootstrapHttpResponse(path, init);
+            if (path === '/v2/teams/label-envelopes') return Response.json({ teams: [], usageNames: [] });
+            return coreHttp(path) ?? await catalog.handle(path, init);
+        };
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('composer-publication-locality', { applyConnectionManager: true }));
         const { storage } = await import('@/sync/domains/state/storage');
         const { createMachineFixture, createSessionFixture, flushHookEffects } = await import('@/dev/testkit');
@@ -1312,7 +1388,12 @@ describe('multi-Home Session creation composition', () => {
         try {
             // Join the focus effect's existing refresh, so its selected-row
             // hydration is not confused with the unrelated-arrival window.
-            await act(async () => { await sync.refreshMachinesThrottled({ staleMs: 15_000 }); });
+            await act(async () => {
+                await sync.resumeSync('server-reachable');
+                await sync.refreshMachinesThrottled({ staleMs: 15_000 });
+            });
+            await vi.waitFor(() => expect(getPromptLibraryCatalogValue({ serverId: homeAScopeId, accountId: 'account-a' },
+                'role-overrides').status).toBe('ready'));
             await flushHookEffects();
             expect(storage.getState().machineListByServerId[homeAScopeId]?.find(machine => machine.id === selected.id))
                 .toMatchObject({ metadata: { displayName: 'Selected', homeDir: '/selected' }, availability: { kind: 'available' } });
@@ -6208,57 +6289,6 @@ describe('multi-Home Session creation composition', () => {
         } finally {
             await createHook.unmount();
         }
-    });
-
-    it('leaves a cold Machine picker for a Project without remounting it in an options loop', async () => {
-        const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
-        const browser = await installBrowserRuntimeForTests({ url: 'https://happier.test/new/pick/machine' });
-        try {
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
-        routeBoundary.params = { serverId: homeAScopeId };
-        const { default: MachinePickerScreen } = await import('@/app/(app)/new/pick/machine');
-        const { createRootStackRouteOptions } = await import('@/components/navigation/root/rootStackRouteOptions');
-        const { ExpoRoot } = await import('expo-router/build/ExpoRoot');
-        const { getMockContext } = await import('expo-router/build/testing-library/mock-config');
-        const { createNavigatorFactory, useNavigationBuilder } = await import('expo-router/build/react-navigation/native/index');
-        const { StackRouter } = await import('expo-router/build/react-navigation/routers/index');
-        const { splitWebRouteModalState } = await import('@/components/navigation/root/routeModal/routeModalPresentation');
-        const options = createRootStackRouteOptions('auto');
-        let leavePicker: (() => void) | undefined;
-        function Navigator(props: Parameters<typeof useNavigationBuilder>[1]) {
-            const { state, descriptors, navigation, NavigationContent } = useNavigationBuilder(StackRouter, props);
-            leavePicker = () => navigation.navigate('project');
-            // These are the web root stack's actual partitions. Crossing partitions
-            // unmounts SceneView, which clears dynamically installed options.
-            const { pageRoutes: cards, modalRoutes: overlays } = splitWebRouteModalState(state, route => descriptors[route.key]!.options);
-            return <NavigationContent>
-                <View key="cards">{cards.map(route => <React.Fragment key={route.key}>{descriptors[route.key]!.render()}</React.Fragment>)}</View>
-                <View key="overlays">{overlays.map(route => <React.Fragment key={route.key}>{descriptors[route.key]!.render()}</React.Fragment>)}</View>
-            </NavigationContent>;
-        }
-        const Stack = createNavigatorFactory(Navigator)();
-        routeBoundary.setOptions.mockClear();
-        function RootLayout() {
-            return <Stack.Navigator initialRouteName="new/pick/machine">
-                <Stack.Screen name="new/pick/machine" component={MachinePickerScreen} options={options['new/pick/machine']} />
-                <Stack.Screen name="project">{() => <View testID="project-destination" />}</Stack.Screen>
-            </Stack.Navigator>;
-        }
-        const context = getMockContext({ _layout: RootLayout, 'new/pick/machine': MachinePickerScreen,
-            project: () => <View testID="project-destination" /> });
-        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
-            <ExpoRoot context={context} location={new URL('https://happier.test/new/pick/machine')} />
-        </InjectedAuthProvider>);
-        try {
-            const callsBeforeNavigation = routeBoundary.setOptions.mock.calls.length;
-            expect(callsBeforeNavigation).toBeGreaterThan(0);
-            await act(async () => { leavePicker!(); });
-            expect(screen.findByTestId('project-destination')).toBeTruthy();
-            // One real focus change may update chrome; it cannot remount a picker
-            // repeatedly after its modal has left the visible stack.
-            expect(routeBoundary.setOptions.mock.calls.length - callsBeforeNavigation).toBeLessThanOrEqual(1);
-        } finally { await screen.unmount(); }
-        } finally { browser.restore(); }
     });
 
     it('reopens the Machine picker from Sync inventory without a new HTTP census', async () => {
