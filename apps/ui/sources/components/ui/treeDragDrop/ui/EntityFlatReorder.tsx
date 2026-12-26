@@ -507,12 +507,12 @@ export function EntityFlatReorderRow(props: Readonly<{
     reorderable?: boolean;
     /** The row's owner has a write for this row in flight: it waits half-dimmed, as a released move does. */
     pending?: boolean;
-    children: React.ReactNode | ((args: Readonly<{ renderHandle: (testID?: string) => React.ReactNode; isDragging: boolean; moveBy: (delta: number) => Promise<EntityDropOutcomeV1 | null> }>) => React.ReactNode);
+    children: React.ReactNode | ((args: Readonly<{ renderHandle: (testID?: string) => React.ReactNode; isDragging: boolean; isOrganizing: boolean; moveBy: (delta: number) => Promise<EntityDropOutcomeV1 | null> }>) => React.ReactNode);
 }>) {
     const context = React.useContext(FlatContext);
     if (!context) throw new Error('EntityFlatReorderRow requires its list owner');
     return context.binding.scope ? <MountedFlatRow {...props} context={context} />
-        : <View>{typeof props.children === 'function' ? props.children({ renderHandle: () => null, isDragging: false, moveBy: async () => null }) : props.children}</View>;
+        : <View>{typeof props.children === 'function' ? props.children({ renderHandle: () => null, isDragging: false, isOrganizing: false, moveBy: async () => null }) : props.children}</View>;
 }
 
 /** Semantic membership follows the list inventory; recycling a row removes only its geometry. */
@@ -774,7 +774,7 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
         return position ? runtime.perform(sourceId, rowTargetId(context, position.anchorId ?? id), position, 'chooser') : Promise.resolve(null);
     };
     const showHandle = reorderable && (context.organizing || context.pointerInteraction);
-    const contents = typeof props.children === 'function' ? props.children({ renderHandle: showHandle ? handle : () => null, isDragging: reorderable && active.phase === 'carrying', moveBy })
+    const contents = typeof props.children === 'function' ? props.children({ renderHandle: showHandle ? handle : () => null, isDragging: reorderable && active.phase === 'carrying', isOrganizing: reorderable && context.organizing, moveBy })
         : <View style={{ flexDirection: 'row', alignItems: 'center' }}>{showHandle ? handle() : null}<View style={{ flex: 1 }}>{props.children}</View></View>;
     const body = <View ref={setRowNode} onLayout={(event: LayoutChangeEvent) => {
         latest.current.invalidateRowBounds(id);

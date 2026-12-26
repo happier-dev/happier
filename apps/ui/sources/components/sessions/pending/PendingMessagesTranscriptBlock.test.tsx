@@ -86,6 +86,7 @@ async function expectSendNowAction(input: Readonly<{ localId: string; deliveryIn
         body: { requestedAction: { v: 1, kind: input.deliveryIntent === 'steer_now' ? 'steer_now' : 'send_now' } } })));
 }
 
+const pendingOrganizeMode = vi.hoisted(() => ({ active: false }));
 vi.mock('./PendingMessagesDragReorderList', () => ({
     PendingMessagesDragReorderList: (props: any) => {
         const children = Array.isArray(props.messages)
@@ -94,6 +95,7 @@ vi.mock('./PendingMessagesDragReorderList', () => ({
                     message: m,
                     index,
                     isDragging: false,
+                    isOrganizing: pendingOrganizeMode.active,
                     renderDragHandle: ({ testID, accessibilityLabel }: { testID?: string; accessibilityLabel?: string }) => React.createElement('View', { testID, accessibilityLabel }),
                 }),
             )
@@ -1482,6 +1484,23 @@ describe('PendingMessagesTranscriptBlock', () => {
             screen.findHostByTestId('pendingMessages.row:p1')!.props.onPointerLeave();
         });
         expect(overlayPointerEvents()).toBe('none');
+    });
+
+    it('keeps the move handle touchable in Organize list without hovering the row', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        pendingOrganizeMode.active = true;
+        try {
+            const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1',
+                pendingMessages: [queuedMessage('p1', 1), queuedMessage('p2', 2)],
+                discardedMessages: [],
+            }));
+            expect(screen.findByTestId('pendingMessages.reorder:p1')).toBeTruthy();
+            const overlay = screen.findHostByTestId('pendingMessages.actionsOverlay:p1')!;
+            expect(overlay.props.pointerEvents ?? flattenStyle(overlay.props.style).pointerEvents).toBe('auto');
+        } finally {
+            pendingOrganizeMode.active = false;
+        }
     });
 
     it('copies the visible pending-message text', async () => {

@@ -30,6 +30,7 @@ export type PendingMessagesDragReorderListProps = Readonly<{
         message: PendingMessage;
         index: number;
         isDragging: boolean;
+        isOrganizing: boolean;
         renderDragHandle: (args: Readonly<{ children: React.ReactNode; testID?: string; accessibilityLabel?: string }>) => React.ReactNode;
     }) => React.ReactNode;
 }>;
@@ -143,7 +144,7 @@ export const PendingMessagesDragReorderList = React.memo<PendingMessagesDragReor
     const { renderItem } = props;
     const renderListItem = React.useCallback(({ item: { message, index, canReorder } }: { item: PendingMessagePresentation }) => (
         <EntityFlatReorderRow id={durableId(message)} reorderable={props.scope !== null && canReorder}>
-            {({ renderHandle, isDragging }) => renderItem({ message, index, isDragging,
+            {({ renderHandle, isDragging, isOrganizing }) => renderItem({ message, index, isDragging, isOrganizing,
                 renderDragHandle: args => renderHandle(args.testID) })}
         </EntityFlatReorderRow>
     ), [props.scope, renderItem]);

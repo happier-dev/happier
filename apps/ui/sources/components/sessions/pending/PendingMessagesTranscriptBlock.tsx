@@ -651,9 +651,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const renderMessage = React.useCallback((args: {
         message: PendingMessage;
         index: number;
+        isOrganizing: boolean;
         renderDragHandle: (args: Readonly<{ children: React.ReactNode; testID?: string; accessibilityLabel?: string }>) => React.ReactNode;
     }) => {
-        const { message, index, renderDragHandle } = args;
+        const { message, index, isOrganizing, renderDragHandle } = args;
         if (!visiblePendingMessageIds.has(message.id)) return null;
         const presentation = pendingPresentation.rowsById.get(message.id)!;
         if (presentation.folded) return null;
@@ -1117,7 +1118,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 // that needs the person keeps its recovery in view.
                                 <RowActionRevealSlot
                                     testID={`pendingMessages.actionsOverlay:${message.id}`}
-                                    revealed={hoveredMessageId === message.id || menuOpen || (!isHostOnboarding && (visualState.kind === 'send_failed' || launchFailedDraftId !== null || usesDeliveryResolutionActions || isUncertainDelivery))}
+                                    revealed={isOrganizing || hoveredMessageId === message.id || menuOpen || (!isHostOnboarding && (visualState.kind === 'send_failed' || launchFailedDraftId !== null || usesDeliveryResolutionActions || isUncertainDelivery))}
                                     style={styles.messageActionContainer}
                                 >
                                     <PendingRowActionStrip
