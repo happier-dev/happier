@@ -1550,6 +1550,7 @@ describe('multi-Home Session creation composition', () => {
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { fetchAndApplySessionOrganizationSnapshot } = await import('@/sync/ops/sessionOrganization');
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
         const { profileDefaults } = await import('@/sync/domains/profiles/profile');
         const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true }, folders: { enabled: true } } } });
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
@@ -1566,8 +1567,13 @@ describe('multi-Home Session creation composition', () => {
             if (pathname === '/v1/account/profile') return Response.json({ ...profileDefaults, id: `account-${home}` });
             if (pathname === '/v2/account/session-drafts/list') return Response.json({ items: [] });
             if (pathname === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
+            if (pathname === '/v1/account/project-rows/list') {
+                return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [{
+                    id: `checkout-${home}`, serverId, machineId: 'machine-b', rootPath: '/workspace/project', createdAtMs: 1,
+                }] }));
+            }
             if (pathname === '/v2/session-organization') {
-                const workspace = { t: 'workspaceScope', serverId, machineId: 'machine-b', rootPath: '/workspace/project' };
+                const workspace = { t: 'workspaceRef', serverId, workspaceRefId: `checkout-${home}` };
                 const folder = (folderId: string, parentFolderId: string | null, name: string) => ({
                     folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId, sortKey: null, archivedAt: null,
                     display: { t: 'plain', v: { name, workspace } }, createdAt: 1, updatedAt: 1,
@@ -1591,7 +1597,8 @@ describe('multi-Home Session creation composition', () => {
         const workspace = { t: 'workspaceScope' as const, serverId: targetServerId, machineId: 'machine-b', rootPath: '/workspace/project' };
         routeBoundary.params = buildNewSessionInFolderRouteParams({ draftId,
             folder: { serverId: targetServerId, folderId: placement.folderId,
-                folderWorkspace: workspace, workspace: undefined, workspaceScopeHint: undefined } });
+                folderWorkspace: { t: 'workspaceRef', serverId: targetServerId, workspaceRefId: `checkout-${target}` },
+                workspace: undefined, workspaceScopeHint: workspace } });
         const mount = () => renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId, draftId });
         const readChip = (screen: Awaited<ReturnType<typeof mount>>, key: string) => {
             const current = screen.getCurrent();
@@ -1607,6 +1614,18 @@ describe('multi-Home Session creation composition', () => {
                         requestAtEndpoint: account.request, request: { includeTags: true } });
                 } finally { account.dispose(); }
             }
+            const { useNewSessionOrganizationPlacement } = await import('../organization/useNewSessionOrganizationPlacement');
+            const selection = await renderHook(() => useNewSessionOrganizationPlacement({
+                serverId: targetServerId, executionTarget: { serverId: targetServerId, machineId: 'machine-b' },
+                directory: '/workspace/project', initialPlacement: placement,
+            }));
+            try {
+                await vi.waitFor(() => {
+                    expect(selection.getCurrent().sections.find(section => section.address.sectionId === placement.folderId)?.project)
+                        .toMatchObject({ t: 'workspaceRef', workspaceRefId: `checkout-${target}` });
+                    expect(selection.getCurrent().folderTargets.some(folder => folder.folderId === placement.folderId)).toBe(true);
+                });
+            } finally { await selection.unmount(); }
             await vi.waitFor(() => expect(readChip(screen, 'organization-folder')?.label).toBe(`Nested ${target}`));
             await act(async () => {
                 const tags = readChip(screen, 'organization-tags');

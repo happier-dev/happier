@@ -7,7 +7,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { createDefaultCollectionSpaceV1, getDefaultCollectionSpaceIdV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { useSessionOrganizationProjection } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSessionOrganizationProjection } from '@/sync/domains/state/storage';
+import { useAddressedProjectCheckoutCensus } from '@/components/projects/detail/useAddressedProjectCheckoutCensus';
 import { resolveSessionSectionProjects } from '@/sync/domains/session/organization/sections';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { buildSessionOrganizationTagLabelById } from '@/sync/domains/session/organization/tagLabels';
@@ -119,9 +120,18 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
     const viewState = React.useMemo(() => buildSessionOrganizationListViewState({ serverId, projection }), [projection, serverId]);
     const sections = viewState.sections;
     const machineId = params.executionTarget && 'machineId' in params.executionTarget ? params.executionTarget.machineId : null;
-    const projectRows = useProjectAccountRows(rows => rows?.coverage === 'complete'
-        && areServerAccountScopesEqual(rows.scope, binding?.scope) ? rows : null,
-    enabled && params.directoryKind !== 'managed' && Boolean(machineId && params.directory));
+    const readsProjectRows = enabled && params.directoryKind !== 'managed'
+        && Boolean(machineId && params.directory) && sections.some(section => Boolean(section.project));
+    const activeScope = useActiveServerAccountScope(undefined, readsProjectRows);
+    const addressedBinding = readsProjectRows && binding && !areServerAccountScopesEqual(activeScope, binding.scope)
+        ? binding : null;
+    const localProjectRows = useProjectAccountRows(rows => rows?.coverage === 'complete'
+        && areServerAccountScopesEqual(rows.scope, binding?.scope) ? rows : null, readsProjectRows && !addressedBinding);
+    const { result: addressedProjectRows } = useAddressedProjectCheckoutCensus(addressedBinding);
+    const addressedSnapshot = addressedProjectRows?.snapshot;
+    const projectRows = addressedBinding
+        ? (addressedSnapshot?.coverage === 'complete' ? addressedSnapshot : null)
+        : localProjectRows;
     const projectDisplay = React.useMemo(() => projectRows ? buildSessionFolderProjectDisplay(projectRows) : undefined, [projectRows]);
     const folderTargets = React.useMemo(() => {
         const metadata = { machineId, path: params.directory };

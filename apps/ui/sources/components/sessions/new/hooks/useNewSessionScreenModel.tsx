@@ -1759,7 +1759,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         projectionInputs: currentProjectionInputs,
         serverId: targetServerId,
         machineId: selectedMachineId,
-        accountLifetime,
+        accountLifetime: targetAccountLifetime ?? null,
         enabled: backgroundDetailsReady && projectionCurrent,
     });
     const selectedAgentPluginSettings = selectedAgentScopedPluginSettings.snapshot;
