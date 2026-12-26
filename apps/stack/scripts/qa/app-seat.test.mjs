@@ -1,10 +1,12 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 
 const launcher = new URL('./app-seat.sh', import.meta.url).pathname;
 const worker = new URL('./app-seat-worker.sh', import.meta.url).pathname;
@@ -628,7 +630,7 @@ function seatWorkerFixture(t, files = {}) {
   execFileSync('git', ['clone', '--quiet', '--bare', source, join(state, 'source.git')]);
   const revision = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const env = {
-    ...process.env, PATH: bin + ':' + process.env.PATH, XDG_CONFIG_HOME: config,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: root }), PATH: bin + ':' + process.env.PATH, XDG_CONFIG_HOME: config,
     pnpm_config_store_dir: store,
   };
   return {
@@ -666,7 +668,7 @@ test('a failed seat install passes the worker store and retires its partial chec
   assert.match(readFileSync(join(fixture.state, 'demo', 'install.log'), 'utf8'), /fixture-install-failed/);
 });
 
-test('a refresh moves the running seat in place; a seat that is down starts again with its ports and flags', { skip: process.platform !== 'linux' }, t => {
+test('a refresh moves the running seat in place; a seat that is down starts again with its ports and flags', { skip: process.platform !== 'linux' }, async t => {
   const reservations = new URL('../stack/port_reservation.mjs', import.meta.url).href;
   const stackCommand = `
     import { appendFileSync, mkdirSync } from 'node:fs';
@@ -679,19 +681,55 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
       if (process.argv[5] === 'set') appendFileSync(join(dir, 'env'), process.argv.slice(6).map(pair => pair + '\\n').join(''));
     }
   `;
+  const computerRefresh = new URL('./app-seat-computers.mjs', import.meta.url);
+  // Run the real computer refresh entry point from the fixture checkout.
+  // Substitute the daemon probe and launch at the process boundary.
+  const daemonProbe = `
+    import { existsSync } from 'node:fs';
+    export const checkDaemonState = () => ({ status: 'stopped' });
+    export const checkDaemonStatePingAware = async (_home, { env }) =>
+      env.HAPPIER_STACK_CLI_IDENTITY === 'fixture' && existsSync(process.env.TEST_COMPUTER_REFUSAL)
+        ? { status: 'unreachable', reason: 'ping_failed' } : { status: 'running' };
+  `;
+  const daemonLaunch = `
+    import { appendFileSync } from 'node:fs';
+    import { execFileSync } from 'node:child_process';
+    export async function runStackDaemonCommand({ argv }) {
+      const loaded = execFileSync(process.execPath, ['apps/cli/src/index.js'], { encoding: 'utf8' }).trim();
+      appendFileSync(process.env.TEST_DAEMON_LAUNCHES, argv.join(' ') + ' ' + loaded + '\\n');
+      return { started: true };
+    }
+  `;
   const fixture = seatWorkerFixture(t, {
     'apps/stack/scripts/stack/port_reservation.mjs': `export * from ${JSON.stringify(reservations)};`,
     'apps/stack/scripts/repo_local.mjs': stackCommand,
     'apps/stack/bin/hstack.mjs': stackCommand,
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': '',
-    'packages/cli-common/registerSourceRuntime.mjs': '',
-    'apps/stack/scripts/qa/app-seat-computers.mjs': `
-      import { appendFileSync, existsSync } from 'node:fs';
-      appendFileSync(process.env.TEST_STACK_CALLS, 'computers ' + process.argv.slice(2).join(' ') + '\\n');
-      if (existsSync(process.env.TEST_COMPUTER_REFUSAL)) process.exitCode = 1;`,
+    'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
+    'apps/cli/src/index.js': "console.log('first')\n",
+    'apps/stack/scripts/qa/app-seat-computers.mjs': readFileSync(computerRefresh, 'utf8'),
+    'packages/cli-common/registerSourceRuntime.mjs': `
+      import { appendFileSync } from 'node:fs';
+      import { registerHooks } from 'node:module';
+      import { pathToFileURL } from 'node:url';
+      if (process.argv[1]?.endsWith('/app-seat-computers.mjs')) {
+        await import(${JSON.stringify(new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href)});
+        appendFileSync(process.env.TEST_STACK_CALLS, 'computers ' + process.argv.slice(2).join(' ') + '\\n');
+        const fixtureScript = pathToFileURL(process.argv[1]).href;
+        registerHooks({ resolve(specifier, context, nextResolve) {
+          if (specifier === '../daemon.mjs') return nextResolve(${JSON.stringify('data:text/javascript,' + encodeURIComponent(daemonProbe))}, context);
+          if (specifier === '../stack/stack_daemon_command.mjs') return nextResolve(${JSON.stringify('data:text/javascript,' + encodeURIComponent(daemonLaunch))}, context);
+          if (context.parentURL === fixtureScript && specifier.startsWith('../')) {
+            return nextResolve(new URL(specifier, ${JSON.stringify(computerRefresh.href)}).href, context);
+          }
+          return nextResolve(specifier, context);
+        } });
+      }
+    `,
   });
   Object.assign(fixture.env, {
     TEST_COMPUTER_REFUSAL: join(fixture.root, 'computer-refusal'),
+    TEST_DAEMON_LAUNCHES: join(fixture.root, 'daemon-launches'),
     TEST_STACK_CALLS: join(fixture.root, 'stack-calls'),
     TEST_SERVICE_ARGS: join(fixture.root, 'service-args'),
     TEST_STOPS: join(fixture.root, 'stops'),
@@ -714,15 +752,20 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   const startedPorts = readFileSync(join(seat, 'ports'), 'utf8');
   const source = join(fixture.root, 'source');
   const first = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(source, 'apps/cli/src/index.js'), "console.log('next')\n");
   execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
-    'commit', '--quiet', '--allow-empty', '-m', 'next']);
+    'commit', '--quiet', '-am', 'next']);
   const next = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(source, 'apps/cli/src/index.js'), "console.log('newer')\n");
   execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
-    'commit', '--quiet', '--allow-empty', '-m', 'newer']);
+    'commit', '--quiet', '-am', 'newer']);
   const newer = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   execFileSync('git', ['-C', source, 'push', '--quiet', join(fixture.state, 'source.git'), 'HEAD:refs/heads/next']);
   writeFileSync(fixture.env.TEST_STACK_CALLS, '');
   const stackDir = join(fixture.root, 'stack-state', 'app-seat-demo');
+  writeFileSync(join(stackDir, 'stack.runtime.json'), JSON.stringify({
+    daemon: { desiredStateByIdentity: { fixture: 'running', off: 'stopped' } },
+  }));
   // The running Stack answers each request: the file goes when the reload is over.
   const loaded = join(fixture.root, 'loaded');
   const stack = spawn('bash', ['-c', `while :; do if [ -e "$1/reload-now" ]; then
@@ -745,12 +788,18 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   const lastComputerCall = () => readFileSync(fixture.env.TEST_STACK_CALLS, 'utf8').trimEnd().split('\n').at(-1);
   // An existing seat can enter its first refresh without a saved baseline.
   execFileSync('git', ['-C', join(seat, 'checkout'), 'update-ref', '-d', 'refs/worktree/happier-last-successful-refresh']);
+  writeFileSync(fixture.env.TEST_DAEMON_LAUNCHES, '');
   writeFileSync(fixture.env.TEST_COMPUTER_REFUSAL, '');
-  assert.notEqual(refresh('lane-a', first).status, 0);
+  const unreachable = refresh('lane-a', first);
+  assert.notEqual(unreachable.status, 0);
+  assert.match(unreachable.stderr, /identity daemon fixture refused.*ping_failed/u);
+  assert.equal(readFileSync(fixture.env.TEST_DAEMON_LAUNCHES, 'utf8'), '');
   rmSync(fixture.env.TEST_COMPUTER_REFUSAL);
   const retry = refresh('lane-a', first);
   assert.equal(retry.status, 0, retry.stderr);
   assert.equal(lastComputerCall(), `computers app-seat-demo ${next}`, 'same revision retries the failed computer cut');
+  assert.match(retry.stderr, /identity daemon off skipped.*owner_stopped/u);
+  assert.equal(readFileSync(fixture.env.TEST_DAEMON_LAUNCHES, 'utf8'), 'restart --identity=fixture first\n');
 
   writeFileSync(fixture.env.TEST_COMPUTER_REFUSAL, '');
   assert.notEqual(refresh('lane-a', next).status, 0);
@@ -768,6 +817,9 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   assert.equal(recovered.status, 0, recovered.stderr);
   assert.equal(lastComputerCall(), `computers app-seat-demo ${newer}`, 'failed Home reload leaves the last successful baseline intact');
 
+  const stackExited = once(stack, 'exit');
+  stack.kill('SIGTERM');
+  await stackExited;
   writeFileSync(fixture.env.TEST_DOWN, '');
   writeFileSync(fixture.env.TEST_SERVICE_ARGS, '');
   const revived = refresh('lane-a');

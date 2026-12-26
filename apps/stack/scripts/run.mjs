@@ -1030,9 +1030,10 @@ async function main() {
       ? await readStackRuntimeStateFile(runtimeStatePath) : null;
     const sourceLaunch = sourceRuntime?.sourceRuntimeLaunch;
     const skipped = [];
+    const failures = [];
     const identities = sourceLaunch
       ? await readRunningStackIdentityDaemons({
-        runtimeState: sourceRuntime, cliHomeDir, skipped,
+        runtimeState: sourceRuntime, cliHomeDir, skipped, failures,
         stackName, serverUrl: effectiveInternalServerUrl, env: daemonScopeEnv,
       }) : [];
     const launchOptions = {
@@ -1073,7 +1074,7 @@ async function main() {
     });
     ownedDaemonPid = typeof daemonState?.pid === 'number' ? daemonState.pid : null;
     if (daemonState?.status === 'running') {
-      await restartStackIdentityDaemons({ stackName, identities, skipped, stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath) : null }, {
+      await restartStackIdentityDaemons({ stackName, identities, skipped, failures, stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath) : null }, {
         startIdentityDaemonImpl: identity => startLocalDaemonWithAuth({
           ...launchOptions,
           cliHomeDir: resolveCliHomeDirForIdentity({ cliHomeDir, identity }),

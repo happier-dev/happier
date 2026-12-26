@@ -13,9 +13,9 @@ const UNUSED_SINCE_RELOAD = 'unused_since_reload';
  * nothing. A test computer without work for this long belongs to somebody who has left. */
 const UNUSED_STOP_MS = 6 * 60 * 60 * 1000;
 
-function typedReason(value) {
+function typedReason(value, fallback = 'daemon_start_failed') {
   const candidate = String(value ?? '').trim();
-  return /^[a-zA-Z][a-zA-Z0-9_:-]{1,80}$/.test(candidate) ? candidate : 'daemon_start_failed';
+  return /^[a-zA-Z][a-zA-Z0-9_:-]{1,80}$/.test(candidate) ? candidate : fallback;
 }
 
 export async function readRunningStackIdentityDaemons({
@@ -25,6 +25,7 @@ export async function readRunningStackIdentityDaemons({
   serverUrl,
   env,
   skipped = [],
+  failures = [],
 } = {}, {
   checkDaemonStateImpl = checkDaemonStatePingAware,
 } = {}) {
@@ -48,7 +49,7 @@ export async function readRunningStackIdentityDaemons({
         }),
       });
       if (observation?.status === 'unreachable') {
-        return { identity, kind: 'skip', reason: typedReason(observation.reason) };
+        return { identity, kind: 'refused', reason: typedReason(observation.reason, 'unreachable') };
       }
       if (observation?.status === 'running') {
         if (observation.startupSource === 'self-restart' && observation.workObserved === false) {
@@ -56,14 +57,18 @@ export async function readRunningStackIdentityDaemons({
         }
         return { identity, kind: 'running' };
       }
+      // A stale PID or an absent daemon does not establish a participant to refresh.
       return { identity, kind: 'skip', reason: typedReason(observation?.status ?? 'not_running') };
     } catch (error) {
-      return { identity, kind: 'skip', reason: typedReason(error?.code ?? error?.reason) };
+      return { identity, kind: 'refused', reason: typedReason(error?.code ?? error?.reason, 'unreachable') };
     }
   }));
   for (const item of outcomes) {
     if (item.kind === 'running') {
       running.push(item.identity);
+    } else if (item.kind === 'refused') {
+      failures.push({ identity: item.identity, reason: item.reason });
+      console.warn(`[stack] ${stackName}: identity daemon ${item.identity} refused (reason=${item.reason})`);
     } else if (item.reason === UNUSED_SINCE_RELOAD) {
       skipped.push({ identity: item.identity, reason: item.reason });
     } else {
@@ -78,6 +83,7 @@ export async function restartStackIdentityDaemons({
   stackName,
   identities = [],
   skipped = [],
+  failures = [],
   stackBaseDir,
   env,
 } = {}, {
@@ -116,7 +122,6 @@ export async function restartStackIdentityDaemons({
     identities = [...identities, item.identity];
   }
   const started = [];
-  const failures = [];
   const refusal = (identity, value) => ({
     identity,
     ...(value?.code ? { code: typedReason(value.code) } : {}),
@@ -170,7 +175,7 @@ export async function restartStackIdentityDaemons({
   }
   const result = { started, failures };
   // Diagnostics extend the existing reload record, never its readiness decision.
-  if (recordPath && (identities.length || skipped.length)) {
+  if (recordPath && (identities.length || skipped.length || failures.length)) {
     try {
       const previous = await readJsonIfExists(recordPath);
       await writeJsonAtomic(recordPath, { ...previous, identityRestore: { ...result, skipped, unusedSince } });

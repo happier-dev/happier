@@ -39,9 +39,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await withStackEnv({ stackName, fn: async ({ env, runtimeState }) => {
       const { internalServerUrl: serverUrl } = await resolveStackServerEndpoint({ env, stackName, runtimeState });
       const skipped = [];
-      const identities = await readRunningStackIdentityDaemons({ runtimeState, stackName, serverUrl, env, skipped,
+      const failures = [];
+      const identities = await readRunningStackIdentityDaemons({ runtimeState, stackName, serverUrl, env, skipped, failures,
         cliHomeDir: getCliHomeDirFromEnvOrDefault({ stackBaseDir, env }) });
-      const { failures } = await restartStackIdentityDaemons({ rootDir, stackName, identities, skipped, stackBaseDir, env }, {
+      await restartStackIdentityDaemons({ rootDir, stackName, identities, skipped, failures, stackBaseDir, env }, {
         startIdentityDaemonImpl: identity => runStackDaemonCommand({ rootDir, stackName, env, json: true, emitResult: false,
           argv: ['restart', `--identity=${identity}`] }),
       });

@@ -416,9 +416,10 @@ export function createHappyCliReloadExecutor({
 
   async function launchPreparedDaemon() {
     const skipped = [];
+    const failures = [];
     const identities = runtimeStatePath && cliIdentity === 'default'
       ? await readRunningStackIdentityDaemons({
-        runtimeState: await readStackRuntimeStateFileImpl(runtimeStatePath), cliHomeDir, skipped,
+        runtimeState: await readStackRuntimeStateFileImpl(runtimeStatePath), cliHomeDir, skipped, failures,
         stackName, serverUrl: internalServerUrl, env,
       }) : [];
     const settleReplacement = async result => {
@@ -428,7 +429,7 @@ export function createHappyCliReloadExecutor({
           logger.warn(`[local] daemon replaced; source selection publication failed (${error.code ?? error.name})`);
         });
       }
-      await restartStackIdentityDaemons({ stackName, identities, skipped,
+      await restartStackIdentityDaemons({ stackName, identities, skipped, failures,
         stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath) : null }, {
         startIdentityDaemonImpl: identity => launchSuccessor({
           cliHomeDir: resolveCliHomeDirForIdentity({ cliHomeDir, identity }),

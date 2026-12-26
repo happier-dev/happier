@@ -1076,6 +1076,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
       delete env.HAPPIER_STACK_DEV_PREPARED_RESTART;
       let restartIdentityDaemons = [];
       const skippedIdentityDaemons = [];
+      const identityDaemonFailures = [];
 
       try {
         // If this is an ephemeral-port stack and it's already running, avoid spawning a second copy.
@@ -1245,6 +1246,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               && preserveDaemonForRestart;
             restartIdentityDaemons = runnerRefreshesIdentities ? [] : await readRunningStackIdentityDaemons({
               skipped: skippedIdentityDaemons,
+              failures: identityDaemonFailures,
               runtimeState,
               cliHomeDir: getCliHomeDirFromEnvOrDefault({ stackBaseDir: baseDir, env }),
               stackName,
@@ -1645,7 +1647,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             }
             stoppedDaemonForRestart = first.readiness?.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
             if (first.readiness?.status === 'sign-in-required') startOutcome.readinessDetail = first.readiness.status;
-            await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env: childEnv });
+            await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, failures: identityDaemonFailures, stackBaseDir: baseDir, env: childEnv });
           } catch (e) {
             if (e?.code === STACK_START_RETIRED) throw e;
             // Attach some log context so failures are debuggable even when a higher-level
@@ -1834,7 +1836,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           }
           stoppedDaemonForRestart = first.readiness?.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
           if (first.readiness?.status === 'sign-in-required') startOutcome.readinessDetail = first.readiness.status;
-          await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env });
+          await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, failures: identityDaemonFailures, stackBaseDir: baseDir, env });
         } catch (e) {
           if (e?.code === STACK_START_RETIRED) throw e;
           e = await readBackgroundRunnerFailure(e, { logPath, env,
