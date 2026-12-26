@@ -17,13 +17,19 @@ on:
         description: Also time the Windows install without the packages' install scripts
         type: boolean
         default: false
+      package_run_id:
+        description: Try the package of this earlier run on Windows instead of building a new one
+        type: string
+        default: ''
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   # The npm package carries the Session holder of every system. `release-npm.yml` builds them the same way.
   session-holders:
+    if: ${{ !inputs.package_run_id }}
     timeout-minutes: 30
     strategy:
       matrix:
@@ -52,6 +58,7 @@ jobs:
 
   smoke-test-linux:
     needs: [session-holders]
+    if: ${{ !inputs.package_run_id }}
     timeout-minutes: 120
     runs-on: ubuntu-24.04
 
@@ -156,6 +163,8 @@ jobs:
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       with:
         name: cli-smoke-package
+        run-id: ${{ inputs.package_run_id || github.run_id }}
+        github-token: ${{ github.token }}
         path: ${{ runner.temp }}/cli-smoke-package
         merge-multiple: true
 
@@ -197,6 +206,7 @@ jobs:
 
   # The Agents' own processes, paths and Stop behave differently per system; the vendor is simulated.
   agent-engines:
+    if: ${{ !inputs.package_run_id }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
