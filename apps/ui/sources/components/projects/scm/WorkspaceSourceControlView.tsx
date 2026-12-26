@@ -496,6 +496,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
                 keyExtractor={workspaceScmFileKeyExtractor}
                 ListHeaderComponent={listHeaderComponent}
                 renderItem={renderChangedFileItem}
+                extraData={renderChangedFileItem}
                 contentContainerStyle={listContentContainerStyle}
                 ListFooterComponent={props.listFooter ?? null}
                 initialNumToRender={Math.min(WORKSPACE_CHANGED_FILES_INITIAL_RENDER_COUNT, filteredChangedFiles.length)}

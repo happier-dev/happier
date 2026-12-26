@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Platform, Pressable } from 'react-native';
+import { Platform } from 'react-native';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -19,7 +20,6 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { tracking } from '@/track';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 
 type OcticonName = IconName;
@@ -204,10 +204,12 @@ export const WorkspaceScmCommitSelectionToggleButton = React.memo((props: Worksp
     const testIdSafePath = React.useMemo(() => toTestIdSafeValue(props.file.fullPath), [props.file.fullPath]);
 
     return (
-        <Pressable
+        <HappierPressable
             testID={`scm-commit-selection-toggle-${testIdSafePath}`}
-            accessibilityRole="button"
+            accessibilityRole="checkbox"
             accessibilityLabel={accessibilityLabel}
+            checked={props.selectedForCommit}
+            busy={busy}
             disabled={disabled}
             onPress={(event) => {
                 const maybeEvent = event as unknown as {
@@ -251,11 +253,7 @@ export const WorkspaceScmCommitSelectionToggleButton = React.memo((props: Worksp
                 opacity: disabled ? 0.55 : 1,
             }}
         >
-            {busy ? (
-                <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-            ) : (
-                <Icon name={iconName} size={14} color={iconColor} />
-            )}
-        </Pressable>
+            <Icon name={iconName} size={14} color={iconColor} />
+        </HappierPressable>
     );
 });
