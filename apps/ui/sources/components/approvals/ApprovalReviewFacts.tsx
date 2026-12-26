@@ -7,13 +7,13 @@ import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRe
 import { MachineDeploymentReferencesResultV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
-import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PluginSessionHookInstallPreparedInputV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import { formatSessionHookInstallPreview } from '@/components/settings/externalSessions/formatSessionHookInstallPreview';
 import { WorkflowRepositoryRunReviewV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { BotTemplateReleaseV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplatePreview } from '@/components/sessions/bots/templates/BotTemplatePreview';
-import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { HandoffTargetReplacementApprovalV1Schema, type HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import { DeploymentEnvironmentCreationReviewV1Schema, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentNewProjectV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -48,6 +48,8 @@ import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useTeamsDirectoryRow } from '@/hooks/teams/useTeamsDirectoryRow';
+import { joinList } from '@/utils/text/joinList';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
@@ -68,7 +70,7 @@ const LazyPetImportConfirmationCard = React.lazy(() =>
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { ComputerActionApprovalCard, describeComputerActionApproval, type ComputerActionApproval } from './ComputerActionApprovalCard';
 import { ComputerApprovalCapture } from './ComputerApprovalCapture';
-import { describeDeploymentFolderReviewFiles, readDeploymentReviewMachineIds } from './DeploymentReviewApprovalFacts';
+import { describeDeploymentFolderReviewFiles, NamedMachines, readDeploymentReviewMachineIds } from './DeploymentReviewApprovalFacts';
 import { DeploymentRequestFacts, readDeploymentRequest } from './DeploymentRequestFacts';
 import { ProjectCommandApprovalFacts, readProjectCommandApproval } from './ProjectCommandApprovalFacts';
 import { ReviewApplyCoverageFact } from './ReviewApplyCoverageFact';
@@ -161,7 +163,9 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   // Hatch pet's import request: its preview card is the confirmation (Add to my pets is approving it).
   const petImport = React.useMemo(() => readPetImportConfirmationV1(request), [request]);
   const handoff = React.useMemo(() => HandoffTargetReplacementApprovalV1Schema.safeParse(readRecord(preview).handoffTargetReplacementApproval), [preview]);
-  const generic = !deploymentRequest && !template && !command && !computer && !edit && !resource && !props.resourceProposal && !petImport;
+  const sourceMove = readRecord(readRecord(preview).moveToTeam);
+  const hasSourceMove = actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 && typeof sourceMove.teamId === 'string';
+  const generic = !hasSourceMove && !deploymentRequest && !template && !command && !computer && !edit && !resource && !props.resourceProposal && !petImport;
   const language = usePreferredLanguage();
   const fields = React.useMemo(() => generic && props.fields === undefined ? describeApprovalRequestFields(request) : null, [generic, language, props.fields, request]);
   const reboot = readRecord(readRecord(preview).machineRebootReview);
@@ -175,6 +179,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   const storeCancellations = accountErasure?.success ? accountErasure.data.storeCancellations : undefined;
   return <>
     {botRelease ? <BotTemplatePreview content={botRelease.content} /> : null}
+    {hasSourceMove ? <ProjectSourceMoveFacts review={sourceMove} serverId={serverId} /> : null}
     {repositoryReview ? <ItemGroup title={t('workflows.destination.repository.title')}>
       {repositoryReview.files.map(file => <React.Fragment key={file.workflow}>
         <Item title={file.path} subtitle={t(`workflows.destination.repository.${file.consent}`)} />
@@ -240,9 +245,43 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
       : props.fields ? <ActionApprovalFieldsCard {...props.fields} /> : null : null}
     {reboot.kind === 'machineReboot' ? <PreparedMachineRebootFacts review={reboot} serverId={serverId} testID={`${testID}.reboot`} /> : null}
     {/* A previews switch's and a backup setup's own facts say what they do; their steps are mechanism, one press away. */}
-    <ApprovalIncludedSteps preview={preview} serverId={serverId} testID={`${testID}.included-steps`}
-      placement={deploymentRequest?.kind === 'environmentUpdate' && deploymentRequest.approval.previewTemplate !== undefined || actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? 'technical' : 'section'} />
+    {!hasSourceMove ? <ApprovalIncludedSteps preview={preview} serverId={serverId} testID={`${testID}.included-steps`}
+      placement={deploymentRequest?.kind === 'environmentUpdate' && deploymentRequest.approval.previewTemplate !== undefined || actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? 'technical' : 'section'} /> : null}
   </>;
+}
+
+function ProjectSourceMoveFacts({ review, serverId }: Readonly<{
+  review: Readonly<Record<string, unknown>>;
+  serverId: string | null;
+}>) {
+  const { binding } = useServerCredentialAccountScopeBinding(serverId);
+  const team = useTeamsDirectoryRow(binding?.scope, readNonEmptyString(review.teamId) ?? '')?.name ?? t('common.unknown');
+  const source = readNonEmptyString(readRecord(review.source).name) ?? t('common.unknown');
+  const machines = Array.isArray(review.machines) ? review.machines.map(readRecord) : [];
+  const machineIds = machines.map(machine => readNonEmptyString(machine.machineId)).filter(id => id !== undefined);
+  const environments = Array.isArray(review.environments)
+    ? review.environments.map(environment => readNonEmptyString(readRecord(environment).name)).filter(name => name !== undefined)
+    : [];
+  const documentCount = Array.isArray(review.artifactIds) ? review.artifactIds.length : 0;
+  const removesDirectMachineAccess = readRecord(review.withdrawal).removableMachineIds;
+  const related = [
+    Array.isArray(review.usedSecrets) && review.usedSecrets.length ? t('projects.sources.moveReview.secrets') : null,
+    Array.isArray(review.ciTokens) && review.ciTokens.length ? t('projects.sources.moveReview.tokens') : null,
+    Array.isArray(review.triggers) && review.triggers.length ? t('projects.sources.moveReview.triggers') : null,
+  ].filter(value => value !== null);
+  return <ItemGroup>
+    {machineIds.length ? <NamedMachines ids={machineIds} serverId={serverId}>{names =>
+      <Item mode="info" title={t('projects.sources.moveReview.computers', { team })}
+        subtitle={joinList(machineIds.map(id => names[id] ?? t('approvals.machineNotKnown')))} />
+    }</NamedMachines> : null}
+    {machines.some(machine => machine.encrypted === true) ? <Item mode="info" title={t('projects.sources.moveReview.encryptedComputers')} /> : null}
+    <Item mode="info" title={t('projects.sources.moveReview.app', { source, team })}
+      subtitle={[joinList(environments), t('projects.sources.moveReview.documents', { count: documentCount })].filter(Boolean).join(' · ')} />
+    {related.map(title => <Item key={title} mode="info" title={title} />)}
+    <Item mode="info" title={t('projects.sources.moveReview.yourAccess')}
+      subtitle={[t('projects.sources.moveReview.throughTeam'), Array.isArray(removesDirectMachineAccess) && removesDirectMachineAccess.length
+        ? t('projects.sources.moveReview.directComputerAccess') : null].filter(Boolean).join(' ')} />
+  </ItemGroup>;
 }
 
 function readDeploymentCreateMachineId(actionArgs: unknown, serverId: string | null): string | null {

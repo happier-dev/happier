@@ -2,11 +2,16 @@ import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1 as contextAction, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1 as contextAction, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { teamDirectoryQueryKeyV1 } from '@happier-dev/protocol/teams';
 import { TEAM_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { accountDisplayProfileFixture, homeAccountDetailFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { storage } from '@/sync/domains/state/storage';
+import { applyTeamsDirectoryPage } from '@/sync/store/teams/teamsSnapshots';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 
@@ -30,6 +35,46 @@ beforeEach(async () => { standardCleanup(); await harness.reset(); });
 afterEach(() => {
     setPreferredLanguageFromSettings('en');
     standardCleanup();
+});
+
+it('names what will move and groups document steps in the Source move confirmation', async () => {
+    const accountId = 'reviewer';
+    const serverId = await harness.addHome({ name: 'Review Home', serverUrl: 'https://governance-review.test', accountId, currentAccount: true });
+    const scope = { serverId, accountId };
+    const machineId = 'bakery-computer';
+    storage.getState().activateProfileScope(scope);
+    storage.setState({ settingsScope: scope });
+    storage.getState().applyMachines([createMachineFixture({ id: machineId,
+        metadata: createMachineMetadataFixture({ displayName: 'Bakery workstation' }) })], true,
+    { sourceServerId: serverId, sourceAccountId: accountId });
+    storage.getState().markMachineListSettled(serverId);
+    applyTeamsDirectoryPage({ scope, queryKey: teamDirectoryQueryKeyV1({ v: 1, scope: 'member', archived: 'active' }), observedAt: 1,
+        items: [teamSummaryFixture({ id: team.teamId, name: 'Bakery crew' })] });
+    const actionId = PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1;
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+        serverId, sourceId: 'bakery-app', expectedRevision: 1, teamId: team.teamId, requestKey: 'move-bakery',
+    });
+    const artifactIds = ['environment-document', 'target-document', 'receipt-document'];
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId={actionId} actionArgs={actionArgs}
+        preview={{ moveToTeam: { teamId: team.teamId, source: { name: 'Bakery app' },
+            machines: [{ machineId, roles: ['target'], encrypted: true }], environments: [{ name: 'Production' }], artifactIds,
+            withdrawal: { removableMachineIds: [] },
+        }, hostReviewedChildren: { children: artifactIds.map(artifactId => ({
+            action: 'artifact.access.grants.set', role: `artifact:${artifactId}`,
+        })) } }} serverId={serverId} testID="move-review" />);
+    try {
+        await vi.waitFor(() => {
+            const text = screen.getTextContent();
+            expect(text).toContain('Bakery app');
+            expect(text).toContain('Bakery crew');
+            expect(text).toContain('Bakery workstation');
+            expect(text).toContain('Production');
+            expect(text).toContain('plaintext accounts');
+            expect(text).toContain('3 documents');
+            expect(text).toContain('through the Team');
+            expect(text).not.toContain(t('approvals.includedStepMachineFromRequest'));
+        });
+    } finally { await screen.unmount(); }
 });
 
 it.each([

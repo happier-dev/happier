@@ -197,7 +197,8 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
         const access = MachineAccessGrantsListResultV1Schema.parse(response);
         if ('kind' in access) return refuse(access.code);
         if (!access.canManage) return refuse('access_denied');
-        return { machineId, roles: [...roles], withdrawDirectGrant: access.ownDirectGrant && access.custodian.accountId !== account.accountId };
+        return { machineId, roles: [...roles], encrypted: access.access.resourceMode === 'e2ee',
+            withdrawDirectGrant: access.ownDirectGrant && access.custodian.accountId !== account.accountId };
     }));
     const tokenInventory = headers.length ? await ports.readApiTokens(headers.map(header => header.id), context) : [];
     if ('errorCode' in tokenInventory) throw new ProjectSourceTeamMoveReadFailure(tokenInventory);
@@ -301,12 +302,12 @@ export function createProjectSourceTeamMovePreparationV1(account: ProjectSourceT
                 const inventory = await prepare(raw, context);
                 return { ...(defaultPreview && typeof defaultPreview === 'object' ? defaultPreview : {}), moveToTeam: {
                     teamId: inventory.input.teamId, source: inventory.source,
-                    environments: inventory.environments.map(({ environment, targetLinks, receipts }) => ({
-                        environmentId: environment.id, revision: environment.revision, purpose: environment.purpose,
+                    environments: inventory.environments.map(({ environment, content, targetLinks, receipts }) => ({
+                        environmentId: environment.id, name: content.name, revision: environment.revision, purpose: environment.purpose,
                         ...(environment.deletedAtMs === undefined ? {} : { deletedAtMs: environment.deletedAtMs }),
                         ...(environment.previewTemplateEnvironmentId ? { previewTemplateEnvironmentId: environment.previewTemplateEnvironmentId } : {}),
                         targetLinkIds: targetLinks.map(link => link.id), receiptIds: receipts.map(receipt => receipt.id),
-                    })), machines: inventory.machines.map(({ machineId, roles }) => ({ machineId, roles })),
+                    })), machines: inventory.machines.map(({ machineId, roles, encrypted }) => ({ machineId, roles, encrypted })),
                     withdrawal: { accountId: account.accountId, artifactIds: inventory.artifacts,
                         removableMachineIds: inventory.machines.filter(machine => machine.withdrawDirectGrant).map(machine => machine.machineId) },
                     usedSecrets: inventory.usedSecrets, artifactIds: inventory.artifacts,
