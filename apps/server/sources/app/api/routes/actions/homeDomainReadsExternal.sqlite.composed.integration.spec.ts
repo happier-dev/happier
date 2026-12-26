@@ -170,6 +170,39 @@ describe('External Home-domain reads on an encrypted Account', () => {
     const diagnosticCodes: string[] = [];
     let bearer: Readonly<{ authorization: string }>;
     let fullBearer: Readonly<{ authorization: string }>;
+    let classifyRuntimeIssue: Parameters<typeof createHomeCloudPublisherHost>[0]['operations']['host']['classifyRuntimeIssue'];
+
+    const createHomeCloud = () => createHomeCloudPublisherHost({
+        presence,
+        operations: { host: { classifyRuntimeIssue, logger: {
+            debug() {}, warn() {},
+            infoFile(_message, fields) {
+                if (fields && typeof fields === 'object' && 'phase' in fields && fields.phase === 'send_returned'
+                    && 'diagnosticCode' in fields && typeof fields.diagnosticCode === 'string') {
+                    diagnosticCodes.push(fields.diagnosticCode);
+                }
+            },
+        } } },
+        logSink: { write(record) {
+            const code = record.diagnostic?.code;
+            if (typeof code === 'string') diagnosticCodes.push(code);
+        } },
+        classifyTurnFailure: classifyRuntimeIssue,
+        reportCleanupFailure(error) {
+            hostFailures.push(isPluginError(error) ? error.code : error instanceof Error ? error.name : 'unknown');
+        },
+    });
+    const installHomeCloud = (host: ReturnType<typeof createHomeCloudPublisherHost>) => {
+        homeCloud = host;
+        app.openHomeCloudPublisher = host.openPublisher;
+        app.stopHomeCloudPublisher = host.stopPublisher;
+    };
+    const restartHomeCloud = async (afterClose?: () => void | Promise<void>) => {
+        await homeCloud.close();
+        await afterClose?.();
+        presence = createSessionPublisherPresence();
+        installHomeCloud(createHomeCloud());
+    };
 
     const issue = async (ids?: ActionId[]) => {
         const tokenId = randomUUID();
@@ -214,7 +247,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         app = server as unknown as AppFastify;
         enableAuthentication(app);
         presence = createSessionPublisherPresence();
-        const classifyRuntimeIssue = ({ diagnostic, emittedAtMs }: Parameters<Parameters<typeof createHomeCloudPublisherHost>[0]['operations']['host']['classifyRuntimeIssue']>[0]) => {
+        classifyRuntimeIssue = ({ diagnostic, emittedAtMs }: Parameters<Parameters<typeof createHomeCloudPublisherHost>[0]['operations']['host']['classifyRuntimeIssue']>[0]) => {
             diagnosticCodes.push(diagnostic.code);
             const failureCause = readSessionRuntimeFailureCause(diagnostic, 'turn');
             return {
@@ -223,26 +256,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 ...(failureCause ? { failureCause } : {}),
             } as const;
         };
-        homeCloud = createHomeCloudPublisherHost({
-            presence,
-            operations: { host: { classifyRuntimeIssue, logger: {
-                debug() {}, warn() {},
-                infoFile(_message, fields) {
-                    if (fields && typeof fields === 'object' && 'phase' in fields && fields.phase === 'send_returned'
-                        && 'diagnosticCode' in fields && typeof fields.diagnosticCode === 'string') {
-                        diagnosticCodes.push(fields.diagnosticCode);
-                    }
-                },
-            } } },
-            logSink: { write(record) {
-                const code = record.diagnostic?.code;
-                if (typeof code === 'string') diagnosticCodes.push(code);
-            } },
-            classifyTurnFailure: classifyRuntimeIssue,
-            reportCleanupFailure(error) {
-                hostFailures.push(isPluginError(error) ? error.code : error instanceof Error ? error.name : 'unknown');
-            },
-        });
+        homeCloud = createHomeCloud();
         app.decorate('openHomeCloudPublisher', homeCloud.openPublisher);
         app.decorate('stopHomeCloudPublisher', homeCloud.stopPublisher);
         // The socket-reported Machine association is the transport boundary.
@@ -319,6 +333,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
     it.each([
         { name: 'reopens Devin Cloud on Home', refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        { name: 'takes up an already-ended Devin turn after a new Home process starts', homeRestart: 'devin_completed', refusal: undefined,
+            agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        { name: 'takes up a running Devin turn after a new Home process starts', homeRestart: 'devin_running', refusal: undefined,
+            agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
         ...([
             { ends: 'finished', answer: { status: 'running', status_detail: 'finished' }, turn: 'completed' },
             { ends: 'failed', answer: { status: 'error' }, turn: 'failed' },
@@ -337,15 +355,60 @@ describe('External Home-domain reads on an encrypted Account', () => {
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
         { name: 'reopens Droid Cloud on Home', refusal: undefined, agent: 'droid', service: 'factory-cloud',
             environment: 'environment:env-one', origin: 'https://api.factory.ai' },
+        { name: 'takes up a completed Droid turn after a new Home process starts', homeRestart: 'droid_completed', refusal: undefined,
+            agent: 'droid', service: 'factory-cloud', environment: 'environment:env-one', origin: 'https://api.factory.ai' },
+        { name: 'fails a Droid turn Factory ended without an answer after a new Home process starts', homeRestart: 'droid_without_answer', refusal: undefined,
+            agent: 'droid', service: 'factory-cloud', environment: 'environment:env-one', origin: 'https://api.factory.ai' },
+        { name: 'stops a running Droid turn after a new Home process starts', homeRestart: 'droid_stop', refusal: undefined,
+            agent: 'droid', service: 'factory-cloud', environment: 'environment:env-one', origin: 'https://api.factory.ai' },
     ] as const)('$name', async ({ agent, service, environment, origin, refusal, ...delivery }) => {
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
         const recovery = 'recovery' in delivery && delivery.recovery;
+        const homeRestart = 'homeRestart' in delivery ? delivery.homeRestart : undefined;
+        const restartingDevin = homeRestart === 'devin_completed' || homeRestart === 'devin_running';
+        const devinCompletedBeforeTakeUp = homeRestart === 'devin_completed';
+        const restartingDroid = homeRestart === 'droid_completed' || homeRestart === 'droid_without_answer' || homeRestart === 'droid_stop';
         let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
         let devinState: Readonly<Record<string, string>> = startAnswer?.answer ?? { status: 'running' };
-        const devinReplies: { message: string; createdAt: number }[] = [];
-        const devinSays = (message: string) => devinReplies.push({ message, createdAt: Math.floor(Date.now() / 1000) });
+        let devinPostState: Readonly<Record<string, string>> | undefined;
+        const devinPrompts: { message: string; createdAt: number }[] = [];
+        const devinReplies = new Map<number, { message: string; createdAt: number }>();
+        const devinSays = (message: string) => devinReplies.set(devinPrompts.length - 1, { message, createdAt: Math.floor(Date.now() / 1000) });
+        const devinTranscript = () => devinPrompts.flatMap(({ message, createdAt }, index) => {
+            const reply = devinReplies.get(index);
+            return [
+                { event_id: `prompt-${index}`, source: 'user', origin: 'api', message, created_at: createdAt },
+                ...(reply ? [{ event_id: `reply-${index}`, source: 'devin', message: reply.message, created_at: reply.createdAt }] : []),
+            ];
+        });
+        let droidStatus: 'idle' | 'running' = restartingDroid ? 'running' : 'idle';
+        const droidReplies: string[] = [];
+        const droidSays = (message: string) => droidReplies.push(message);
+        type FactoryTranscriptMessage = {
+            id: string;
+            role: 'user' | 'assistant';
+            visibility?: 'llm_only';
+            createdAt: number;
+            updatedAt: number;
+            content: { type: 'text'; text: string }[];
+        };
+        const droidTranscript = (): FactoryTranscriptMessage[] => {
+            const messages = submissions.flatMap<FactoryTranscriptMessage>((_submission, index) => {
+                const createdAt = 10 * (index + 1);
+                const reply = droidReplies[index];
+                return [
+                    { id: `prompt-${index + 1}`, role: 'user', createdAt, updatedAt: createdAt,
+                        content: [{ type: 'text', text: index === 0 ? 'first prompt' : 'next prompt' }] },
+                    ...(reply === undefined ? [] : [{ id: `droid-reply-${index + 1}`, role: 'assistant', createdAt: createdAt + 1,
+                        updatedAt: createdAt + 1, content: [{ type: 'text', text: reply }] }]),
+                    ...(homeRestart === 'droid_without_answer' && droidStatus === 'idle' && index === 0 ? [{ id: 'factory-ended', role: 'user', visibility: 'llm_only',
+                        createdAt: 11, updatedAt: 11, content: [{ type: 'text', text: 'Request interrupted by user' }] }] : []),
+                ];
+            });
+            return messages;
+        };
         let devinAnswers = true;
         let devinStops = false;
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -383,15 +446,23 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 status: 'running', tags: [], created_at: 1700000000, updated_at: 1700000010, acus_consumed: 1.25, pull_requests: [],
             };
             if (method === 'POST' && [devinSessions, vendorPath + '/messages', droidExecute].includes(url.pathname)) {
-                submissions.push(input instanceof Request ? await input.json() : await new Response(init?.body).json());
-                return agent === 'devin' ? Response.json({
-                    ...devin, ...devinState, ...(recovery ? { session_id: vendorId + '-' + i } : {}),
-                })
-                    : Response.json({ sessionId: vendorId, computerId: 'factory-computer', messageId: `prompt-${i + 1}` }, { status: 202 });
+                const submission = input instanceof Request ? await input.json() : await new Response(init?.body).json();
+                submissions.push(submission);
+                if (agent === 'devin') {
+                    devinPrompts.push({ message: submission.prompt ?? submission.message, createdAt: Math.floor(Date.now() / 1000) });
+                    const responseState = devinPostState ?? devinState;
+                    if (devinPostState) {
+                        devinPostState = undefined;
+                        devinState = { status: 'running', status_detail: 'working' };
+                    }
+                    return Response.json({ ...devin, ...responseState, ...(recovery ? { session_id: vendorId + '-' + i } : {}) });
+                }
+                return Response.json({ sessionId: vendorId, computerId: 'factory-computer', messageId: `prompt-${i + 1}` }, { status: 202 });
             }
             if (method === 'POST' && url.pathname === vendorPath + '/sleep') {
                 return devinStops ? Response.json({ ...devin, status: 'suspended' }) : new Response(null, { status: 403 });
             }
+            if (restartingDroid && method === 'POST' && url.pathname === vendorPath + '/interrupt') return Response.json({ status: 'idle' });
             if (!devinAnswers) return new Response(null, { status: 503 });
             if (recovery && [vendorPath + '-0', vendorPath + '-1'].includes(url.pathname)) {
                 await beforeObservation?.(url.pathname);
@@ -400,10 +471,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (recovery && [vendorPath + '-0/messages', vendorPath + '-1/messages'].includes(url.pathname)) {
                 return Response.json({ items: [], has_next_page: false });
             }
-            if ((startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({ ...devin, ...devinState });
-            if ((startAnswer || sendThrows) && url.pathname === vendorPath + '/messages') return Response.json({
-                items: devinReplies.map(({ message, createdAt }, index) => ({ event_id: `late-${index}`, source: 'devin', message,
-                    created_at: createdAt })), has_next_page: false,
+            if (restartingDroid && url.pathname === vendorPath) {
+                return Response.json({ sessionId: vendorId, computerId: 'factory-computer', status: droidStatus });
+            }
+            if (restartingDroid && url.pathname === vendorPath + '/messages') {
+                return Response.json({ messages: droidTranscript(), pagination: { hasMore: false, nextCursor: null } });
+            }
+            if (restartingDroid && url.pathname === vendorPath + '/elicitations') return Response.json({ elicitations: [] });
+            if ((restartingDevin || startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({ ...devin, ...devinState });
+            if ((restartingDevin || startAnswer || sendThrows) && url.pathname === vendorPath + '/messages') return Response.json({
+                items: devinTranscript(), has_next_page: false,
             });
             if (url.pathname === vendorPath) return Response.json(agent === 'devin'
                 ? { ...devin, status_detail: 'finished' }
@@ -567,13 +644,17 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const compatibility = evaluateAccountStoredContentSocketCompatibility(
                 buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
             ).evaluation;
-            const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
-                clientType: 'user-scoped', accountStoredContentCompatibility: compatibility,
-            } }), { handshake: { auth: { token } } });
-            registerSocketRpcHandlers({
-                userId: owner.id, socket: socket as unknown as Socket, io: new Server(),
-                sessionPublisherPresence: presence, observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
-            });
+            const createObservationSocket = () => {
+                const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                    clientType: 'user-scoped', accountStoredContentCompatibility: compatibility,
+                } }), { handshake: { auth: { token } } });
+                registerSocketRpcHandlers({
+                    userId: owner.id, socket: socket as unknown as Socket, io: new Server(),
+                    sessionPublisherPresence: presence, observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
+                });
+                return socket;
+            };
+            let socket = createObservationSocket();
             const readTurns = async () => (await db.sessionTurn.findMany({ where: { sessionId }, orderBy: { startedAt: 'asc' },
                 select: { status: true } })).map(turn => turn.status);
             const readWaiting = () => db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' },
@@ -589,6 +670,110 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(result).toHaveBeenCalledExactlyOnceWith({ ok: true, result: observed });
             };
             const texts = () => submissions.map(body => Object.values(body as Record<string, unknown>)[0]);
+            const droidPrompts = () => submissions.map(body => (body as { prompt?: unknown }).prompt);
+            if (restartingDroid) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                expect(submissions).toHaveLength(1);
+                await restartHomeCloud(() => {
+                    if (homeRestart === 'droid_without_answer') {
+                        droidStatus = 'idle';
+                    }
+                });
+                await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true, latestTurnStatus: true } }))
+                    .resolves.toEqual({ active: false, latestTurnStatus: 'in_progress' });
+                socket = createObservationSocket();
+                await homeCloud.takeUpRunningTurns([sessionId]);
+                await vi.waitFor(async () => expect(await db.session.findUnique({ where: { id: sessionId }, select: { active: true } }))
+                    .toEqual({ active: true }), { timeout: 30_000 });
+
+                if (homeRestart === 'droid_stop') {
+                    expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['cancelled']), { timeout: 30_000 });
+                    expect(requests.filter(request => request === `POST ${vendorPath}/interrupt`)).toHaveLength(1);
+                    expect(submissions).toHaveLength(1);
+                    return;
+                }
+
+                await refresh();
+                if (homeRestart === 'droid_without_answer') {
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['failed']), { timeout: 30_000 });
+                    const failed = await db.sessionTurn.findFirstOrThrow({ where: { sessionId }, select: { lastRuntimeIssueJson: true } });
+                    expect(JSON.parse(failed.lastRuntimeIssueJson ?? '{}')).toMatchObject({
+                        code: 'agent_session_error', failureCause: { phase: 'turn', code: 'factory_cloud_turn_without_answer' },
+                    });
+                    expect(submissions).toHaveLength(1);
+                    return;
+                }
+
+                expect(await readTurns()).toEqual(['in_progress']);
+                droidSays('The recovered Droid answer is complete.');
+                droidStatus = 'idle';
+                await refresh();
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
+                const recovered = (await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } }))
+                    .filter(({ content }) => JSON.stringify(content).includes(JSON.stringify('The recovered Droid answer is complete.')));
+                expect(recovered).toHaveLength(1);
+                expect(submissions).toHaveLength(1);
+
+                droidStatus = 'running';
+                await send('next prompt');
+                await vi.waitFor(() => expect(droidPrompts()).toEqual(['first prompt', 'next prompt']), { timeout: 30_000 });
+                droidSays('The next Droid answer is complete.');
+                droidStatus = 'idle';
+                await refresh();
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'completed']), { timeout: 30_000 });
+                const recoveredAndNext = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                expect(recoveredAndNext.filter(({ content }) => JSON.stringify(content)
+                    .includes(JSON.stringify('The recovered Droid answer is complete.')))).toHaveLength(1);
+                expect(recoveredAndNext.filter(({ content }) => JSON.stringify(content)
+                    .includes(JSON.stringify('The next Droid answer is complete.')))).toHaveLength(1);
+                expect(submissions).toHaveLength(2);
+                return;
+            }
+            if (restartingDevin) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                expect(submissions).toHaveLength(1);
+                await restartHomeCloud(async () => {
+                    if (devinCompletedBeforeTakeUp) {
+                        devinSays('The recovered Devin answer is complete.');
+                        devinState = { status: 'running', status_detail: 'finished' };
+                    }
+                });
+                await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true, latestTurnStatus: true } }))
+                    .resolves.toEqual({ active: false, latestTurnStatus: 'in_progress' });
+                socket = createObservationSocket();
+                await homeCloud.takeUpRunningTurns([sessionId]);
+                await vi.waitFor(async () => expect(await db.session.findUnique({ where: { id: sessionId }, select: { active: true } }))
+                    .toEqual({ active: true }), { timeout: 30_000 });
+                await refresh();
+                if (!devinCompletedBeforeTakeUp) {
+                    expect(await readTurns()).toEqual(['in_progress']);
+                    devinSays('The recovered Devin answer is complete.');
+                    devinState = { status: 'running', status_detail: 'finished' };
+                    await refresh();
+                }
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
+                const recovered = (await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } }))
+                    .filter(({ content }) => JSON.stringify(content).includes(JSON.stringify('The recovered Devin answer is complete.')));
+                expect(recovered).toHaveLength(1);
+                expect(submissions).toHaveLength(1);
+
+                devinState = { status: 'suspended', status_detail: 'inactivity' };
+                devinPostState = { status: 'claimed' };
+                await send('next prompt');
+                await vi.waitFor(() => expect(texts()).toEqual(['first prompt', 'next prompt']), { timeout: 30_000 });
+                devinSays('The next Devin answer is complete.');
+                devinState = { status: 'running', status_detail: 'waiting_for_user' };
+                await refresh();
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'completed']), { timeout: 30_000 });
+                const recoveredAndNext = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                expect(recoveredAndNext.filter(({ content }) => JSON.stringify(content)
+                    .includes(JSON.stringify('The recovered Devin answer is complete.')))).toHaveLength(1);
+                expect(recoveredAndNext.filter(({ content }) => JSON.stringify(content)
+                    .includes(JSON.stringify('The next Devin answer is complete.')))).toHaveLength(1);
+                expect(submissions).toHaveLength(2);
+                return;
+            }
             if (sendThrows) {
                 await vi.waitFor(async () => expect(await readWaiting()).toEqual([uncertain]), { timeout: 30_000 });
                 await send('throws as well');
@@ -972,6 +1157,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
 
     it.each([
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
+        { name: 'takes up a running Cursor turn after a new Home publisher starts', branch: 'take_up' },
+        { name: 'refuses a withdrawn Cursor credential on Home take-up and explicit reopen', branch: 'take_up_withdrawn' },
         { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
         { name: 'Cursor sends again after key and consent change', branch: 'renewed' },
         { name: 'asks for consent before Cursor uses a key after its owner turns encryption on', branch: 'encryption_turned_on' },
@@ -992,6 +1179,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'files a Cursor Home Start into the chosen Section and answers its replay with that Session', branch: 'filed' },
     ] as const)('$name', async ({ branch }) => {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
+        const takesUp = branch === 'take_up' || branch === 'take_up_withdrawn';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
             ?? (branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' ? await createRotatedE2eeAccount() : null);
@@ -1023,6 +1211,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const usedOwnerCredential: boolean[] = [];
         const vendorSubmissions: Array<{ path: string; input: unknown }> = [];
         const submissionsWithRotatedKey: boolean[] = [];
+        let firstRunFinished = false;
         const priorFetch = globalThis.fetch;
         const fetchVendor: typeof globalThis.fetch = async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : input);
@@ -1053,10 +1242,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ id: 'run-1' }, { status: 202 });
             }
             const stream = new RegExp(`^${agentPath}/runs/(run-[123])/stream$`).exec(url.pathname);
+            if (takesUp && url.pathname === agentPath + '/runs/run-1') {
+                return Response.json({ id: 'run-1', agentId: vendorAgentId,
+                    ...(firstRunFinished ? { status: 'FINISHED', result: 'reply from run-1' } : { status: 'RUNNING' }) });
+            }
             if (url.pathname === agentPath + '/runs/run-2') {
                 return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
             }
-            if (stream && branch === 'cancel') {
+            if (stream && (branch === 'cancel' || (takesUp && stream[1] === 'run-1'))) {
                 const signal = init?.signal;
                 const { readable, writable } = new TransformStream<Uint8Array>();
                 const writer = writable.getWriter();
@@ -1304,6 +1497,72 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const ended = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, startHeaders, targetApp);
                 expect(ended.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
             };
+            if (takesUp) {
+                const runPath = agentPath + '/runs/run-1';
+                const readTurns = () => db.sessionTurn.findMany({ where: { sessionId }, orderBy: { startedAt: 'asc' },
+                    select: { agentTurnId: true, status: true, lastRuntimeIssueJson: true } });
+                const running = { agentTurnId: 'run-1', status: 'in_progress', lastRuntimeIssueJson: null };
+                const readReplies = async () => (await db.sessionMessage.findMany({ where: { sessionId, messageRole: 'agent' },
+                    orderBy: { seq: 'asc' }, select: { content: true } })).map(({ content }) => content);
+                await vi.waitFor(async () => {
+                    expect(vendorRequests).toContain(runPath + '/stream');
+                    expect(await readTurns()).toEqual([running]);
+                }, { timeout: 30_000 });
+                await restartHomeCloud();
+                await expect(readSession()).resolves.toMatchObject({ active: false });
+                await expect(readTurns()).resolves.toEqual([running]);
+
+                if (branch === 'take_up_withdrawn') {
+                    const updated = prepareSavedSecretResourceUpdateContentV1({ resourceId, resourceMode: 'plain',
+                        accountMode: 'plain', storedContent, withdrawHostedWorkerConsent: cloudConsent });
+                    const withdrawal = await app.inject({
+                        method: 'POST', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], headers: startHeaders,
+                        payload: { resourceId, expectedRevision: 1, displayName: 'Cursor Cloud', kind: 'token',
+                            storedContent: { t: 'plain', v: updated?.content } },
+                    });
+                    expect(withdrawal.statusCode, withdrawal.body).toBe(200);
+                    expect(withdrawal.json()).toMatchObject({ resourceId, revision: 2 });
+                    const beforeTakeUp = vendorRequests.length;
+                    const beforeFailures = hostFailures.length;
+                    await homeCloud.takeUpRunningTurns([sessionId]);
+                    expect(hostFailures.slice(beforeFailures)).toEqual(['cloud_credential_missing']);
+                    const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders);
+                    expect(reopened.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+                    expect(vendorRequests).toHaveLength(beforeTakeUp);
+                    expect(vendorSubmissions).toHaveLength(1);
+                    return;
+                }
+
+                const beforeTakeUp = vendorRequests.length;
+                await homeCloud.takeUpRunningTurns([sessionId]);
+                await vi.waitFor(() => expect(vendorRequests.slice(beforeTakeUp)).toContain(runPath), { timeout: 30_000 });
+                await expect(readSession()).resolves.toMatchObject({ active: true });
+                await expect(readTurns()).resolves.toEqual([running]);
+                expect(vendorSubmissions).toHaveLength(1);
+                firstRunFinished = true;
+                await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
+                    { agentTurnId: 'run-1', status: 'completed' },
+                ]), { timeout: 30_000 });
+                expect(JSON.stringify(await readReplies())).toContain('"reply from run-1"');
+                expect(await readReplies()).toHaveLength(1);
+                expect(vendorSubmissions).toHaveLength(1);
+
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, reopenHeaders);
+                expect(sent.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
+                    { agentTurnId: 'run-1', status: 'completed' }, { agentTurnId: 'run-2', status: 'completed' },
+                ]), { timeout: 30_000 });
+                const answers = await readReplies();
+                expect(answers).toHaveLength(2);
+                expect(JSON.stringify(answers[0])).toContain('"reply from run-1"');
+                expect(JSON.stringify(answers[1])).toContain('"reply from run-2"');
+                expect(vendorSubmissions).toEqual([
+                    { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt' } }) },
+                    { path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text: 'follow-up prompt' } }) },
+                ]);
+                await endRuntime();
+                return;
+            }
             if (losesFirst) {
                 const uncertainFirst = [expect.objectContaining({ deliveryStatus: expect.objectContaining({
                     status: 'blocked', reason: 'delivery_outcome_uncertain',
