@@ -420,9 +420,13 @@ describe('Discussion Composer installed-plugin contributions', () => {
             typeof node.type === 'string' && node.props.testID === `plugin-composer-control:${PLUGIN_ID}/review`).length).toBeGreaterThan(0));
         expect(referenceRequests).toEqual([]);
         const input = () => rendered.tree.root.findByType('HappierComposerInput');
-        await act(async () => { input().props.onComposerFocus?.(); changeTextTestInstance(input(), '@issue'); });
+        await act(async () => input().props.onComposerFocus?.());
+        expect(referenceRequests).toEqual([]);
+        await act(async () => changeTextTestInstance(input(), '@issue'));
         await waitForHomeGovernance(() => expect(rendered.tree.root.findAll(node => node.props.children === 'Issue 42').length).toBeGreaterThan(0));
-        expect(referenceRequests).toEqual([SELECTED_MACHINE]);
+        expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_PLUGIN_COMPOSER_REFERENCE_SEARCH)
+            .map(request => ({ machine: request.targetId, query: (request.payload as { query?: string }).query })))
+            .toEqual([{ machine: SELECTED_MACHINE, query: 'issue' }]);
         const candidate = rendered.tree.root.findAll(node => typeof node.type === 'string'
             && typeof node.props.onPress === 'function'
             && node.findAll(child => child.props.children === 'Issue 42').length > 0).at(-1);
