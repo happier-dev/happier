@@ -9,6 +9,7 @@ import { CANDIDATE_VERSION_PRODUCTS } from './lib/rolling-version-allocation.mjs
 import { resolvePublicReleaseSourceRef, resolveRollingReleaseTagSuffix } from './lib/public-release-rings.mjs';
 import { projectReleaseStatus, renderReleaseStatusMarkdown } from './project-release-status.mjs';
 import { selectNpmGraphTargets } from './release-npm-node.mjs';
+import { parsePublicSdkReleaseApproval } from './validate-release-dispatch.mjs';
 import { executeHostedDelivery, executeHostedNpm, executeHostedProduct } from './run-release-operation.mjs';
 
 const channel = 'alpha';
@@ -53,6 +54,7 @@ export async function checkAlphaPublication({ sourceSha, resumeRunId, read, read
 
 async function prepareAlpha(env) {
   if (env.SOURCE_REF !== sourceRef) throw new Error(`[release] alpha source must be ${sourceRef}`);
+  parsePublicSdkReleaseApproval(env.PUBLIC_SDK_RELEASE_APPROVAL);
   const rehearsal = env.REHEARSAL === 'true';
   if (rehearsal && env.RESUME_RUN_ID) throw new Error('[release] alpha rehearsal requires a fresh run');
   const sourceSha = env.RESUME_SOURCE_SHA || env.CONTROL_SHA;
@@ -113,6 +115,7 @@ export async function recordAlphaStart({ source_sha: sourceSha, verification_ris
     })),
     DOCKER_RESULT: 'pending', DOCKER_RESUME_COMPLETE: String(completed.docker === true),
     NPM_RESULT: 'pending', NPM_RESUME_COMPLETE: String(completed.npm === true),
+    PUBLIC_SDK_REFUSAL: completed.publicSdkRefusal,
   }, sourceSha, env);
 }
 
@@ -201,10 +204,16 @@ async function finalizeAlpha(request, env) {
   }
 
   const plan = { source_ref: sourceRef };
-  const npm = publish('npm', () => executeHostedNpm({ ...request, plan,
-    candidates: { cli: { version: candidates.cli.version, sourceSha: request.sourceSha, verified: true } },
-    targets: selectNpmGraphTargets({ plan, environment: channel }), launcherRunId: candidates.cli.buildRunId || candidates.stack.buildRunId,
-  }, env));
+  let sdkRefusal = completed.publicSdkRefusal || '';
+  const { pluginSdk, sdk } = parsePublicSdkReleaseApproval(env.PUBLIC_SDK_RELEASE_APPROVAL);
+  const npm = publish('npm', async () => {
+    const results = await executeHostedNpm({ ...request, plan,
+      approvePublicSdkRelease: env.APPROVE_PUBLIC_SDK_RELEASE === 'true', publicSdkApproval: { pluginSdk, sdk },
+      candidates: { cli: { version: candidates.cli.version, sourceSha: request.sourceSha, verified: true } },
+      targets: selectNpmGraphTargets({ plan, environment: channel }), launcherRunId: candidates.cli.buildRunId || candidates.stack.buildRunId,
+    }, env);
+    sdkRefusal = results['npm:publish'].npm.public_sdk_refusal || '';
+  });
   const docker = publish('docker', () => executeHostedDelivery({ ...request, product: 'docker',
     promotionSourceRef: sourceRef, cliVersion: candidates.cli.version, serverVersion: candidates.server.version,
     pushLatest: false, buildRelay: true, buildDevBox: true, buildSqliteHelper: true,
@@ -243,9 +252,12 @@ async function finalizeAlpha(request, env) {
         [`${key}_RESULT`, promotions[product].result]];
     })),
     DOCKER_RESULT: dockerResult, NPM_RESULT: npmResult, RELEASE_VERIFY_RESULT: releaseVerifyResult,
+    PUBLIC_SDK_REFUSAL: sdkRefusal,
   }, request.sourceSha, env);
   await appendFile(env.GITHUB_STEP_SUMMARY, renderReleaseStatusMarkdown(status, 'standard'));
+  if (sdkRefusal) await appendFile(env.GITHUB_STEP_SUMMARY, `\nSDK packages **not published**: ${sdkRefusal}\n`);
   if (!['complete', 'published'].includes(status.terminal)) throw new Error(`[release] alpha ended ${status.terminal}`);
+  if (sdkRefusal) throw new Error(`[release] alpha published without its SDK packages: ${sdkRefusal}`);
 }
 
 export async function main([phase], env = process.env) {

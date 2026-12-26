@@ -183,7 +183,7 @@ export async function executeHostedProduct(input, env = process.env) {
 
 function npmPublicationIdentity(npm) {
   if (!npm) return undefined;
-  const { launcherRunId, sourceContractsResult, promotionSourceRef, ...identity } = npm;
+  const { launcherRunId, sourceContractsResult, promotionSourceRef, approvePublicSdkRelease, publicSdkApproval, ...identity } = npm;
   return identity;
 }
 

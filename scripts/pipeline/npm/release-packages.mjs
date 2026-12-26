@@ -20,6 +20,7 @@ import { resolveRollingPublishVersion } from '../release/lib/rolling-version-all
 import {
   admitNpmPublication,
   admitPublicSdkPublication,
+  resolvePackedSdkRefusal,
   admitPublicSdkRelease,
   publicSdkReleaseApprovalRequired,
 } from '../release/admit-release.mjs';
@@ -772,6 +773,8 @@ async function main() {
 
     /** @type {Record<string, string>} */
     const publicTarballs = {};
+    /** @type {Parameters<typeof resolvePackedSdkRefusal>[0]['packages'][number][]} */
+    const packedSdks = [];
     for (const pkg of publicSdkPackages) {
       console.log(`\n==> ${pkg.packageRelDir} (${pkg.key})`);
       console.log(`version: ${pkg.version} (sandbox only)`);
@@ -791,6 +794,7 @@ async function main() {
       });
       publicTarballs[pkg.key] = path.join(withinRepo(repoRoot, pkg.outDir), metadata.tarball.name);
       const apiGovernance = metadata.publication?.apiGovernance ?? null;
+      if (pkg.key !== 'channels_protocol') packedSdks.push({ key: pkg.key, version: pkg.version, apiGovernance });
       if (pkg.key === 'channels_protocol' && pkg.sourceReleasePolicy && (authorizedSha || mode === 'pack+publish')) {
         admitPublicSdkRelease({
           packageName: String(metadata.publication?.name ?? ''),
@@ -805,7 +809,18 @@ async function main() {
       }
     }
 
-    if (!dryRun && (publishPluginSdk || publishSdk)) {
+    // The channel plan admits the SDKs of other channels before this job starts. An alpha has no such plan.
+    const sdkRefusal = channelId === 'alpha' && mode === 'pack' && packedSdks.length > 0 ? resolvePackedSdkRefusal({
+      channel, npmTag: resolveNpmDistTagForChannel(channelId), approved: approvePublicSdkRelease, packages: packedSdks,
+      pluginSdk: { ready: pluginSdkReady, apiClassification: pluginSdkApiClassification, migrationNotes: pluginSdkMigrationNotes },
+      sdk: { authReadiness: sdkAuthReadiness, authWaiver: sdkAuthWaiver, apiClassification: sdkApiClassification, migrationNotes: sdkMigrationNotes },
+    }) : '';
+    if (sdkRefusal) {
+      console.error(`[pipeline] SDK packages not published: ${sdkRefusal}`);
+      if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `public_sdk_refusal=${sdkRefusal}\n`);
+    }
+
+    if (!dryRun && !sdkRefusal && (publishPluginSdk || publishSdk)) {
       await validatePublicSdkPublicationTarballs({
         repoRoot,
         pluginSdkTarball: publishPluginSdk ? publicTarballs.plugin_sdk : null,

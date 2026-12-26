@@ -3,6 +3,9 @@ name: RELEASE — npm publish (cli/stack/server/plugin-sdk/sdk)
 on:
   workflow_call:
     outputs:
+      public_sdk_refusal:
+        description: "Why an alpha left the SDK packages out"
+        value: ${{ jobs.release.outputs.public_sdk_refusal }}
       cli_result:
         value: ${{ jobs.publish-cli.outputs.cli_result }}
       cli_version:
@@ -92,6 +95,11 @@ on:
         required: false
         default: false
         type: boolean
+      public_sdk_approval:
+        description: "Alpha — admitted SDK release detail JSON; other channels admit it in their plan"
+        required: false
+        default: "null"
+        type: string
       publish_cli:
         description: "Publish (CLI) — Publish CLI to npm"
         required: false
@@ -337,6 +345,7 @@ jobs:
       plugin_sdk_version: ${{ steps.meta.outputs.plugin_sdk_version }}
       sdk_version: ${{ steps.meta.outputs.sdk_version }}
       channels_protocol_version: ${{ steps.meta.outputs.channels_protocol_version }}
+      public_sdk_refusal: ${{ steps.pack.outputs.public_sdk_refusal }}
       publish_plugins: ${{ steps.select_plugins.outputs.publish_plugins }}
       plugin_versions: ${{ steps.select_plugins.outputs.plugin_versions }}
     steps:
@@ -535,6 +544,7 @@ jobs:
         if: inputs.publish_cli
         run: chmod 755 packages/iroh-native/native/happier-session-holder.* packages/iroh-native/native/targets/happier-session-holder.*
       - name: npm pack (pipeline)
+        id: pack
         if: inputs.publish_cli || inputs.publish_stack || inputs.publish_server || inputs.publish_plugin_sdk || inputs.publish_sdk || inputs.publish_channels_protocol
         env:
           RELEASE_CHANNEL: ${{ inputs.channel }}
@@ -553,6 +563,13 @@ jobs:
           SERVER_RUNNER_DIR: ${{ steps.server_runner.outputs.dir }}
           AUTHORIZED_SHA: ${{ steps.release_inputs.outputs.authorized_sha }}
           APPROVE_PUBLIC_SDK_RELEASE: ${{ inputs.approve_public_sdk_release }}
+          PLUGIN_SDK_READY: ${{ fromJSON(inputs.public_sdk_approval).pluginSdk.ready || false }}
+          PLUGIN_SDK_API_CLASSIFICATION: ${{ fromJSON(inputs.public_sdk_approval).pluginSdk.apiClassification }}
+          PLUGIN_SDK_MIGRATION_NOTES: ${{ fromJSON(inputs.public_sdk_approval).pluginSdk.migrationNotes }}
+          SDK_AUTH_READINESS: ${{ fromJSON(inputs.public_sdk_approval).sdk.authReadiness }}
+          SDK_AUTH_WAIVER: ${{ fromJSON(inputs.public_sdk_approval).sdk.authWaiver }}
+          SDK_API_CLASSIFICATION: ${{ fromJSON(inputs.public_sdk_approval).sdk.apiClassification }}
+          SDK_MIGRATION_NOTES: ${{ fromJSON(inputs.public_sdk_approval).sdk.migrationNotes }}
         run: |
           set -euo pipefail
           node scripts/pipeline/run.mjs npm-release \
@@ -573,6 +590,13 @@ jobs:
             --run-tests false \
             --authorized-sha "${AUTHORIZED_SHA}" \
             --approve-public-sdk-release "${APPROVE_PUBLIC_SDK_RELEASE}" \
+            --plugin-sdk-ready "${PLUGIN_SDK_READY}" \
+            --plugin-sdk-api-classification "${PLUGIN_SDK_API_CLASSIFICATION}" \
+            --plugin-sdk-migration-notes "${PLUGIN_SDK_MIGRATION_NOTES}" \
+            --sdk-auth-readiness "${SDK_AUTH_READINESS}" \
+            --sdk-auth-waiver "${SDK_AUTH_WAIVER}" \
+            --sdk-api-classification "${SDK_API_CLASSIFICATION}" \
+            --sdk-migration-notes "${SDK_MIGRATION_NOTES}" \
             --mode pack
       - name: Upload npm pack artifact (cli)
         if: inputs.publish_cli
@@ -832,7 +856,7 @@ jobs:
 
   publish-plugin-sdk-pair:
     name: npm publish (plugin SDK pair)
-    if: ${{ !cancelled() && needs.release.result == 'success' && inputs.publish_plugin_sdk }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && inputs.publish_plugin_sdk && needs.release.outputs.public_sdk_refusal == '' }}
     needs:
       - release
     runs-on: ubuntu-24.04
@@ -1040,7 +1064,7 @@ jobs:
 
   publish-sdk:
     name: npm publish (SDK)
-    if: ${{ !cancelled() && needs.release.result == 'success' && inputs.publish_sdk }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && inputs.publish_sdk && needs.release.outputs.public_sdk_refusal == '' }}
     needs:
       - release
     runs-on: ubuntu-24.04

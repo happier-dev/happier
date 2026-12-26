@@ -58,6 +58,7 @@ export function projectNpmGraphInputs(request, targets = selectNpmGraphTargets(r
     sdkVersion: (publishSdk && plan.sdk_version) || '',
     pluginVersions: selectPluginVersions(request.pluginVersions ?? {}, publishPlugins),
     approvePublicSdkRelease: request.approvePublicSdkRelease === true,
+    ...(request.publicSdkApproval && { publicSdkApproval: request.publicSdkApproval }),
     sourceContractsResult: request.sourceContractsResult ?? '',
     promotionSourceRef: plan.source_ref,
     launcherRunId: (publish.cli || publish.stack) ? request.launcherRunId || '' : '',
@@ -65,13 +66,15 @@ export function projectNpmGraphInputs(request, targets = selectNpmGraphTargets(r
 }
 
 export function admitNpmGraphResult(inputs, results) {
+  // The npm job names why it left the SDK packages out; its other packages still have to be there.
+  const sdksAdmitted = !results.public_sdk_refusal;
   const packages = {
     cli: inputs.publishCli && inputs.cliVersion,
     stack: inputs.publishStack && inputs.stackVersion,
     server_runner: inputs.publishServer && inputs.serverVersion,
-    plugin_sdk: inputs.publishPluginSdk && (inputs.pluginSdkVersion || true),
-    plugin_ui: inputs.publishPluginSdk && (inputs.pluginSdkVersion || true),
-    sdk: inputs.publishSdk && (inputs.sdkVersion || true),
+    plugin_sdk: sdksAdmitted && inputs.publishPluginSdk && (inputs.pluginSdkVersion || true),
+    plugin_ui: sdksAdmitted && inputs.publishPluginSdk && (inputs.pluginSdkVersion || true),
+    sdk: sdksAdmitted && inputs.publishSdk && (inputs.sdkVersion || true),
     channels_protocol: inputs.publishChannelsProtocol && true,
   };
   for (const [id, version] of Object.entries(packages)) {

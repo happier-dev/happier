@@ -217,3 +217,25 @@ test('the alpha workflow saves the starting record before any candidate can be p
   assert.match(start.if, /release_needed == 'true' && steps\.prepare\.outputs\.rehearsal == 'false'/u);
   assert.ok(jobs.candidates.needs.includes('resolve_resume'));
 });
+
+test('refused SDKs are named in the alpha status and stay named when the run is resumed', async () => {
+  const { projectReleaseStatus } = await import('./project-release-status.mjs');
+  const { resolveReleaseResume } = await import('./resolve-release-resume.mjs');
+  const sourceSha = 'a'.repeat(40);
+  const slug = 'happier-dev/happier';
+  const url = `https://github.com/${slug}/actions/runs/61`;
+  const refusal = 'public SDK publication requires explicit maintainer approval';
+  const status = projectReleaseStatus('standard', { RELEASE_RUN: '61', RELEASE_RUN_URL: url, RELEASE_RUN_NAME: 'alpha', RELEASE_CHANNEL: 'alpha',
+    SOURCE_SHA: sourceSha, REQUEST_NPM: 'true', NPM_RESULT: 'success', PUBLIC_SDK_REFUSAL: refusal });
+  const npm = status.surfaces.find(({ id }) => id === 'npm');
+  assert.deepEqual([npm.state, npm.identity.publicSdkRefusal], ['published', refusal]);
+  const digest = `sha256:${'b'.repeat(64)}`;
+  const full = { full_name: slug };
+  const resumed = resolveReleaseResume({ status, downloadedDigest: digest,
+    originRun: { id: 61, run_number: 1, path: '.github/workflows/nightly-alpha.yml', event: 'workflow_dispatch', status: 'completed',
+      conclusion: 'failure', head_sha: sourceSha, head_branch: 'v0.3', html_url: url, repository: full, head_repository: full },
+    artifacts: [{ id: 5, name: 'happier-release-status-alpha', expired: false, digest, workflow_run: { id: 61, head_sha: sourceSha } }],
+    expected: { repository: slug, workflowPath: '.github/workflows/nightly-alpha.yml', channel: 'alpha' } });
+  assert.equal(resumed.completed.npm, true, 'the packages that were published are not published again');
+  assert.equal(resumed.publicSdkRefusal, refusal);
+});

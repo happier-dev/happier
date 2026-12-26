@@ -215,3 +215,45 @@ for (const [name, firstResults, expected] of [
     assert.deepEqual(results['npm:publish'].npm, publishedResults);
   });
 }
+
+const alphaApproval = {
+  approved: true,
+  pluginSdk: { ready: true, apiClassification: 'first_publication', migrationNotes: 'not_required' },
+  sdk: { authReadiness: 'ready', authWaiver: '', apiClassification: 'first_publication', migrationNotes: 'not_required' },
+};
+const packedAlphaSdks = ['plugin_sdk', 'plugin_ui', 'sdk'].map((key) => ({ key, version: '0.3.0-alpha.4',
+  apiGovernance: { status: 'dormant_pre_baseline', removedSymbolsAreBreaking: false, humanReviewRequired: false } }));
+
+test('the alpha asks the existing SDK admission about the packages it packed', async () => {
+  const { resolvePackedSdkRefusal } = await import('./admit-release.mjs');
+  const ask = (change = {}) => resolvePackedSdkRefusal({ channel: 'alpha', npmTag: 'alpha', packages: packedAlphaSdks, ...alphaApproval, ...change });
+  assert.equal(ask(), '');
+  assert.match(ask({ approved: false }), /explicit maintainer approval/u);
+  assert.match(ask({ pluginSdk: { ...alphaApproval.pluginSdk, ready: false } }), /readiness/u);
+  assert.match(ask({ sdk: { ...alphaApproval.sdk, authReadiness: 'not_ready' } }), /auth readiness/u);
+  const published = packedAlphaSdks.map((entry) => ({ ...entry,
+    apiGovernance: { status: 'compared', removedSymbols: 2, removedSymbolsAreBreaking: true, humanReviewRequired: true } }));
+  assert.match(ask({ packages: published }), /classification=breaking/u);
+});
+
+test('an SDK refusal leaves the CLI result standing, and a missing SDK result without one still fails', () => {
+  const inputs = operation.projectNpmGraphInputs(alphaRequest, alphaTargets());
+  const cliOnly = Object.fromEntries(Object.entries(publishedResults).map(([key, value]) =>
+    [key, /^(plugin_sdk|plugin_ui|sdk)_/u.test(key) ? '' : value]));
+  assert.throws(() => operation.admitNpmGraphResult(inputs, cliOnly), /npm plugin_sdk publication/u);
+  const refused = { ...cliOnly, public_sdk_refusal: 'not approved' };
+  assert.equal(operation.admitNpmGraphResult(inputs, refused), refused);
+  assert.throws(() => operation.admitNpmGraphResult(inputs, { ...refused, cli_result: 'failed' }), /npm cli publication/u);
+});
+
+test('an SDK refusal stops only the SDK publishers and reaches the npm result', async () => {
+  const { parse } = await import('yaml');
+  const read = async (name) => parse(await readFile(new URL(`../../../.github/workflows/${name}`, import.meta.url), 'utf8'), { merge: true });
+  const { on, jobs } = await read('release-npm.yml');
+  for (const [id, { if: condition = '' }] of Object.entries(jobs)) {
+    assert.equal(condition.includes("needs.release.outputs.public_sdk_refusal == ''"), ['publish-plugin-sdk-pair', 'publish-sdk'].includes(id), id);
+  }
+  assert.equal(on.workflow_call.outputs.public_sdk_refusal.value, '${{ jobs.release.outputs.public_sdk_refusal }}');
+  const alpha = await read('nightly-alpha.yml');
+  assert.equal(alpha.on.workflow_dispatch.inputs.approve_public_sdk_release.default, false);
+});

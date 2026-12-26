@@ -126,6 +126,43 @@ export function admitPublicSdkPublication(input) {
 }
 
 /**
+ * Asks the admission above about SDK packages that are already packed. The alpha has no plan that could ask before,
+ * and a refusal must not stop its other packages, so the reason is returned instead of thrown.
+ *
+ * @param {{
+ *   channel: string; npmTag: string; approved: boolean;
+ *   packages: ReadonlyArray<{ key: string; version: string; apiGovernance?: { status?: string; removedSymbolsAreBreaking?: boolean; humanReviewRequired?: boolean } | null }>;
+ *   pluginSdk?: { ready?: boolean; apiClassification?: string; migrationNotes?: string };
+ *   sdk?: { authReadiness?: string; authWaiver?: string; apiClassification?: string; migrationNotes?: string };
+ * }} input
+ */
+export function resolvePackedSdkRefusal({ channel, npmTag, approved, packages, pluginSdk = {}, sdk = {} }) {
+  const facts = (/** @type {string[]} */ keys) => {
+    const selected = packages.filter(({ key }) => keys.includes(key));
+    return { version: selected[0]?.version, selected: selected.length > 0,
+      first: selected.length > 0 && selected.every(({ apiGovernance }) => apiGovernance?.status === 'dormant_pre_baseline'),
+      removed: selected.some(({ apiGovernance }) => apiGovernance?.removedSymbolsAreBreaking === true),
+      review: selected.some(({ apiGovernance }) => apiGovernance?.humanReviewRequired === true) };
+  };
+  const pair = facts(['plugin_sdk', 'plugin_ui']);
+  const external = facts(['sdk']);
+  try {
+    admitPublicSdkPublication({
+      channel, npmTag, approved, releaseNotesId: '',
+      publishPluginSdk: pair.selected, pluginSdkReady: pluginSdk.ready === true, pluginSdkVersion: pair.version,
+      pluginSdkFirstPublication: pair.first, pluginSdkRemovedSymbols: pair.removed, pluginSdkHumanReviewRequired: pair.review,
+      pluginSdkClassification: pluginSdk.apiClassification, pluginSdkMigrationNotes: pluginSdk.migrationNotes,
+      publishSdk: external.selected, sdkAuthReadiness: sdk.authReadiness, sdkAuthWaiver: sdk.authWaiver, sdkVersion: external.version,
+      sdkFirstPublication: external.first, sdkRemovedSymbols: external.removed, sdkHumanReviewRequired: external.review,
+      sdkClassification: sdk.apiClassification, sdkMigrationNotes: sdk.migrationNotes,
+    });
+    return '';
+  } catch (error) {
+    return (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').trim();
+  }
+}
+
+/**
  * Publication approval belongs to the actual release dispatch. API governance
  * may independently require a maintainer decision for a breaking public change.
  *

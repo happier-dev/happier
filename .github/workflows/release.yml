@@ -1936,6 +1936,7 @@ jobs:
       promotion_source_ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.promotionSourceRef || '' }}
       authorized_sha: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.authorizedSha }}
       approve_public_sdk_release: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.approvePublicSdkRelease }}
+      public_sdk_approval: ${{ toJSON(fromJSON(needs.admit_cli_graph_node.outputs.request).npm.publicSdkApproval) }}
       source_contracts_result: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.sourceContractsResult }}
       npm_tag: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.npmTag }}
       launcher_run_id: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.launcherRunId }}

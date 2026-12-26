@@ -19,6 +19,7 @@ if [ "$1" = rev-parse ] && [ "$2" = HEAD ]; then
   printf '%s\\n' "\${HAPPIER_TEST_GIT_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
   exit 0
 fi
+if [ "$1" = --no-optional-locks ]; then shift; fi
 if [ "$1" = status ] && [ "$2" = --porcelain=v1 ]; then
   printf '%s\\n' "\${HAPPIER_TEST_GIT_STATUS:-}"
   exit 0
@@ -47,7 +48,7 @@ syncBuiltinESMExports();
   return { trapPath, invokedPath };
 }
 
-test('npm-release dry-run validates all publication arguments before it can load Keychain secrets', async () => {
+for (const channel of ['preview', 'alpha']) test(`npm-release dry-run for ${channel} validates all publication arguments before it can load Keychain secrets`, async () => {
   const temporaryRoot = await mkdtemp(join(tmpdir(), 'happier-npm-release-dry-run-'));
   const securityPath = join(temporaryRoot, 'security');
   const invokedPath = join(temporaryRoot, 'security-invoked');
@@ -58,7 +59,7 @@ test('npm-release dry-run validates all publication arguments before it can load
     const result = spawnSync(process.execPath, [
       'scripts/pipeline/run.mjs',
       'npm-release',
-      '--channel', 'preview',
+      '--channel', channel,
       '--publish-cli', 'not-a-boolean',
       '--dry-run',
       '--secrets-source', 'keychain',

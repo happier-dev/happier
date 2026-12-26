@@ -214,7 +214,8 @@ export function projectReleaseStatus(mode, env) {
       accepted('deploy_website', 'DEPLOY_WEBSITE_RESULT', 'DEPLOY_WEBSITE_RESUME_COMPLETE', { job: 'deploy_website' }),
       accepted('deploy_docs', 'DEPLOY_DOCS_RESULT', 'DEPLOY_DOCS_RESUME_COMPLETE', { job: 'deploy_docs' }),
       accepted('docker', 'DOCKER_RESULT', 'DOCKER_RESUME_COMPLETE', { job: 'publish_docker' }),
-      accepted('npm', 'NPM_RESULT', 'NPM_RESUME_COMPLETE', { job: 'publish_npm' }),
+      accepted('npm', 'NPM_RESULT', 'NPM_RESUME_COMPLETE', { job: 'publish_npm' },
+        env.PUBLIC_SDK_REFUSAL ? { publicSdkRefusal: env.PUBLIC_SDK_REFUSAL } : {}),
       ...(devDelivery ? [
         accepted('ui_mobile', 'MOBILE_RESULT', 'UI_MOBILE_RESUME_COMPLETE', { job: 'ui_mobile' }),
         accepted('ui_desktop', 'DESKTOP_RESULT', 'UI_DESKTOP_RESUME_COMPLETE', { job: 'ui_desktop', action: 'Rerun the separate BUILD — Desktop workflow if it failed; or resume the exact-source release.' }, { candidateOriginRunId: desktopOriginRunId }),

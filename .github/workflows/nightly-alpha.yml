@@ -18,6 +18,16 @@ on:
         required: false
         default: ""
         type: string
+      approve_public_sdk_release:
+        description: Publish the SDK packages with this alpha; without it the alpha leaves them out and names that
+        required: false
+        default: false
+        type: boolean
+      public_sdk_release_approval:
+        description: 'SDK release detail JSON — {"pluginSdk": {"ready", "apiClassification", "migrationNotes"}, "sdk": {"authReadiness", "authWaiver", "apiClassification", "migrationNotes"}}'
+        required: false
+        default: "{}"
+        type: string
       rehearsal:
         description: Build unsigned alpha candidates without publication
         required: false
@@ -70,7 +80,8 @@ jobs:
           "runner": ${{ toJSON(steps.resolve.outputs.runner_rolling_complete == 'true') }},
           "ui-web": ${{ toJSON(steps.resolve.outputs.ui_web_rolling_complete == 'true') }},
           "npm": ${{ toJSON(steps.resolve.outputs.npm_complete == 'true') }},
-          "docker": ${{ toJSON(steps.resolve.outputs.docker_complete == 'true') }}
+          "docker": ${{ toJSON(steps.resolve.outputs.docker_complete == 'true') }},
+          "publicSdkRefusal": ${{ toJSON(steps.resolve.outputs.public_sdk_refusal) }}
         }
     steps:
       - name: Reject cross-repository or untrusted nightly control
@@ -125,6 +136,7 @@ jobs:
           REHEARSAL: ${{ inputs.rehearsal }}
           RESUME_SOURCE_SHA: ${{ steps.resolve.outputs.source_sha }}
           RESUME_VERIFICATION_RISKS: ${{ steps.resolve.outputs.verification_risks_json }}
+          PUBLIC_SDK_RELEASE_APPROVAL: ${{ inputs.public_sdk_release_approval }}
           RESUME_VERSIONS: *alpha_resume_versions
           RESUME_COMPLETION: *alpha_resume_completion
         run: node scripts/pipeline/release/release-alpha.mjs prepare
@@ -292,6 +304,8 @@ jobs:
           SOURCE_SHA: ${{ needs.resolve_resume.outputs.source_sha }}
           SOURCE_CONTRACTS_RESULT: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+          APPROVE_PUBLIC_SDK_RELEASE: ${{ inputs.approve_public_sdk_release }}
+          PUBLIC_SDK_RELEASE_APPROVAL: ${{ inputs.public_sdk_release_approval }}
           ALPHA_CANDIDATES: ${{ needs.candidates.outputs.candidates }}
           ALPHA_RELEASE_EVIDENCE: *alpha_evidence
           ALPHA_RESUME_COMPLETION: ${{ needs.resolve_resume.outputs.resume_completion }}

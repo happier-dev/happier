@@ -1535,8 +1535,8 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
     });
 
     const channel = String(values.channel ?? '').trim();
-    if (!isReleaseDeployEnvironment(channel)) {
-      fail(`--channel must be 'dev', 'preview', or 'production' (got: ${channel || '<empty>'})`);
+    if (channel !== 'alpha' && !isReleaseDeployEnvironment(channel)) {
+      fail(`--channel must be 'dev', 'alpha', 'preview', or 'production' (got: ${channel || '<empty>'})`);
     }
 
     const publishCli = String(values['publish-cli'] ?? '').trim();

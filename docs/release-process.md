@@ -163,7 +163,12 @@ consumes the admitted origin and can finish interrupted graph nodes.
 
 The alpha graph publishes those five rolling releases, the CLI, SDK, Plugin SDK
 and Plugin UI under the npm `alpha` dist-tag, and the rolling relay, dev-box, and
-SQLite helper images. The npm job allocates the SDK versions. When npm publication
+SQLite helper images. The npm job allocates the SDK versions and asks the public
+SDK admission about the packed SDK packages. Dispatch the alpha with
+`approve_public_sdk_release` and the same `public_sdk_release_approval` JSON as other
+releases. A refusal leaves out only the SDK packages: the CLI and everything else is
+published, and the run ends as failed with the reason in its summary and status. A
+resume of that run keeps the reason; the next alpha can publish them. When npm publication
 broke off after a package was published, a resume reruns the failed jobs of that
 npm run: they publish the files it already packed, so no package is published
 twice. Pass the run ID of the attempt that started it. Its
@@ -1106,8 +1111,12 @@ publish with npm trusted publishing in the `release-shared` environment. Configu
 They publish tarballs for the exact authorized candidate versions. The npm node
 reports the resulting versions and integrities in the existing release status.
 
-The SDK, Plugin SDK/UI pair, plugins and Channels Protocol retain their existing
-token-backed publication and approval rules. Plugins use the same-run Plugin SDK
+The SDK, Plugin SDK/UI pair, plugins and Channels Protocol keep their approval
+rules. Their jobs use `NPM_TOKEN` when that secret exists and npm trusted publishing
+otherwise. npm accepts a trusted publisher only for a package that already exists, and
+a new one expires unless it publishes within two days. An npm organization member
+therefore publishes the first version of each package by hand, then registers
+`release.yml` and `release-shared` for it shortly before the release. Plugins use the same-run Plugin SDK
 version when the pair is selected and the channel's published SDK version for a
 plugin-only release.
 

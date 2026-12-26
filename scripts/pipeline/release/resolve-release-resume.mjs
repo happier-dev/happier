@@ -434,6 +434,7 @@ export function resolveReleaseResume(input) {
   };
   const seenCompletionSurfaces = new Set();
   let completedNpmAccepted = false;
+  let publicSdkRefusal = '';
   let expandedNpmIntegrityRequested = false;
   let uiIntentRecorded = false;
   const resumeInputs = { deployUi: { deployWeb: false, expoAction: 'none', desktopMode: 'none' } };
@@ -470,7 +471,10 @@ export function resolveReleaseResume(input) {
         throw new Error(`[release] completed ${surfaceId} source SHA does not match the release`);
       }
       if (identity.verified !== false) throw new Error(`[release] completed ${surfaceId} must carry accepted, non-verified identity evidence`);
-      if (completionKey === 'npm') completedNpmAccepted = true;
+      if (completionKey === 'npm') {
+        completedNpmAccepted = true;
+        if (identity.publicSdkRefusal !== undefined) publicSdkRefusal = requiredString(identity.publicSdkRefusal, 'npm SDK refusal');
+      }
       else completed[/** @type {'deployDocs'|'deployServer'|'deployUi'|'deployWebsite'|'docker'|'uiMobile'|'uiDesktop'} */ (completionKey)] = true;
     }
     if (surface.id === 'deploy_ui' && surface.requested === true) {
@@ -547,6 +551,7 @@ export function resolveReleaseResume(input) {
     ? Object.fromEntries(RELEASE_VERIFICATION_RISK_IDS.map(id => [id, true]))
     : parseReleaseVerificationRisks(snapshot);
   return { sourceSha: statusSourceSha, verificationRisks, versions: validated.versions, verifiedVersions, requested, completed, uiExpoAction,
+    ...(publicSdkRefusal ? { publicSdkRefusal } : {}),
     sourceValidationGates: resolveSourceGateCompletion(input.jobs, {
       runId: Number(originRun.id), workflowSha: inspected.workflowSha, workflowPath,
       savedGates: status.surfaces.find(surface => surface?.id === 'immutable_candidate_verification'
@@ -747,6 +752,7 @@ export async function main(argv = process.argv.slice(2)) {
       deploy_website_complete: String(resolved.completed.deployWebsite),
       docker_complete: String(resolved.completed.docker),
       npm_complete: String(resolved.completed.npm),
+      public_sdk_refusal: resolved.publicSdkRefusal ?? '',
       ui_mobile_complete: String(resolved.completed.uiMobile ?? false),
       ui_desktop_complete: String(resolved.completed.uiDesktop ?? false),
       cli_rolling_complete: String(resolved.completed.cliRolling),

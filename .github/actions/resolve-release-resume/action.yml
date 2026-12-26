@@ -126,6 +126,9 @@ outputs:
   npm_complete:
     description: npm complete
     value: ${{ (steps.resume.outputs.npm_complete || steps.empty.outputs.npm_complete) }}
+  public_sdk_refusal:
+    description: Why the origin left the SDK packages out of its npm publication
+    value: ${{ steps.resume.outputs.public_sdk_refusal || '' }}
   cli_rolling_complete:
     description: cli rolling complete
     value: ${{ (steps.resume.outputs.cli_rolling_complete || steps.empty.outputs.cli_rolling_complete) }}
