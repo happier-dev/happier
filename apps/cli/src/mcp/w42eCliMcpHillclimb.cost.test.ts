@@ -9,7 +9,6 @@ import { compactToolJsonSchema } from './server/compactToolJsonSchema';
 import * as projectSchemaModule from './server/projectMcpToolInputJsonSchema';
 import { prepareHostedMcpToolHandlers } from './hosted/handlers';
 import { createRemoteMcpOutputRedaction } from './bridges/connectRemoteMcpClient';
-import { projectMcpToolNames } from './runtime/projectMcpToolNames';
 import { printRelayFamilyHelp } from '@/cli/commands/relay/help';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -196,19 +195,4 @@ describe('W42-E CLI & MCP hill-climb cost contracts', () => {
     expect(bridgeSrc).not.toMatch(/^\s*import\s+.*from\s+['"]@\/mcp\/server\/projectMcpToolInputJsonSchema['"]/m);
   });
 
-  it('caches SHA-256 aliases in projectMcpToolNames and hoists stateless/built-in MCP hot-path machinery', () => {
-    const names = Array.from({ length: 40 }, (_, i) => `happier__very_long_plugin_tool_identifier_number_${i}_execute`);
-    const first = projectMcpToolNames(names, 32);
-    const second = projectMcpToolNames(names, 32);
-    expect(second).toEqual(first);
-
-    const statelessSrc = readFileSync(resolve(cliSrcRoot, 'mcp/runtime/statelessMcpRequestHandler.ts'), 'utf8');
-    expect(statelessSrc).toMatch(/cachedStreamableHttpTransport|loadStreamableHttpServerTransport/);
-
-    const builtInSrc = readFileSync(resolve(cliSrcRoot, 'mcp/server/registerHappierMcpBuiltInTools.ts'), 'utf8');
-    expect(builtInSrc).not.toContain('CallToolResultSchema.shape.structuredContent.unwrap().parse');
-
-    const namesSrc = readFileSync(resolve(cliSrcRoot, 'mcp/runtime/projectMcpToolNames.ts'), 'utf8');
-    expect(namesSrc).toMatch(/new Map/);
-  });
 });

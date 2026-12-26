@@ -4,7 +4,8 @@ import chalk from 'chalk';
 import { readProviderConnectionFlag } from '@/cli/commands/session/shared/readProviderConnectionFlag';
 
 import type { AgentId } from '@happier-dev/agents';
-import { DEFAULT_AGENT_ID, areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
 import type { AgentCliSessionCommandBuildInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';

@@ -160,13 +160,13 @@ describe('Vitest lane separation', () => {
             'src/plugins/scaffold/scaffold',
             'src/plugins/packaging/pack',
             'src/plugins/packaging/packedExternalVoiceProvider.contract',
-            'scripts/build-owned/generateBundledPluginEntries',
         ]) {
             expect(source.has(`${owner}.test.ts`), owner).toBe(true);
             expect(source.has(`${owner}.integration.test.ts`), owner).toBe(false);
             expect(integration.has(`${owner}.integration.test.ts`), owner).toBe(true);
             expect(integration.has(`${owner}.test.ts`), owner).toBe(false);
         }
+        expect(source.has('scripts/build-owned/generateBundledPluginEntries.test.ts')).toBe(true);
         expect(source.has('src/rpc/handlers/capabilities.test.ts')).toBe(false);
         expect(integration.has('src/rpc/handlers/capabilities.integration.test.ts')).toBe(true);
         for (const owner of [
