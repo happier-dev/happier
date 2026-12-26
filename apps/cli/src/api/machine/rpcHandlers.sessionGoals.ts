@@ -14,14 +14,14 @@ import {
   readStoredCredentials,
   type StoredCredentials,
 } from '@/persistence';
-import {
+import type {
   createCliActionDeps,
-  type CancelConnectedServiceRuntimeAuthRecovery,
-  type CancelInactiveSessionUsageLimitRecoveryCheck,
-  type ReadInactiveSessionUsageLimitRecovery,
-  type ResumeInactiveSessionWhenUsageLimitReady,
-  type RetryTemporaryThrottleNow,
-  type ScheduleInactiveSessionUsageLimitRecoveryCheck,
+  CancelConnectedServiceRuntimeAuthRecovery,
+  CancelInactiveSessionUsageLimitRecoveryCheck,
+  ReadInactiveSessionUsageLimitRecovery,
+  ResumeInactiveSessionWhenUsageLimitReady,
+  RetryTemporaryThrottleNow,
+  ScheduleInactiveSessionUsageLimitRecoveryCheck,
 } from '@/session/actions/createCliActionDeps';
 import {
   resolveSessionTransportContext,
@@ -276,13 +276,15 @@ async function withActionDeps(params: Parameters<typeof withOpenedSession>[0],
             stageDaemonWorkStateMutation({ mutation, rawSession: custody.rawSession, signal: options?.signal }) }
         : {}),
     };
+    const createActionDeps = params.deps?.createCliActionDeps
+      ?? (await import('@/session/actions/createCliActionDeps')).createCliActionDeps;
     const actionDeps = transport.mode === 'plain'
-      ? (params.deps?.createCliActionDeps ?? createCliActionDeps)({
+      ? createActionDeps({
           ...common,
           mode: transport.mode,
           ctx: transport.ctx,
         })
-      : (params.deps?.createCliActionDeps ?? createCliActionDeps)({
+      : createActionDeps({
           ...common,
           mode: transport.mode,
           ctx: transport.ctx,
