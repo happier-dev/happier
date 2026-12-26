@@ -3,7 +3,7 @@ import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/pro
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { CallerInputConstraintsV1, ModelSelectionApplyPolicy, ProviderBoundModelRef, ProviderRuntimeBindingBasisV1, SessionModelTransitionResultV1, SessionProviderBindingMetadataV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { areConnectedAccountSessionModelRefsEqual, SessionModelRefSchema, type ConnectedAccountSessionModelRefV2, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatSessionModelTransitionFailureCode, projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -93,6 +93,7 @@ function projectSessionModelTransitionReason(
 function projectSessionModelTransitionException(error: unknown, fallback: string): Readonly<{
   reason: string;
   failureCause: SessionRuntimeIssueV1['failureCause'];
+  offersRestart: boolean;
 }> {
   const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'turn_start' });
   const providerCode = ProviderErrorCodeV1Schema.safeParse(issue.code);
@@ -101,6 +102,7 @@ function projectSessionModelTransitionException(error: unknown, fallback: string
       ? providerCode.data
       : projectSessionModelTransitionReason(error instanceof Error ? error.message : null, fallback),
     failureCause: issue.failureCause,
+    offersRestart: providerCode.success && createProviderErrorV1(providerCode.data).action === 'review_and_restart',
   };
 }
 
@@ -792,10 +794,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     try {
       return await params.applyRuntime(target);
     } catch (error) {
+      const { reason, failureCause } = projectSessionModelTransitionException(error, 'runtime_apply_failed');
       return {
         status: 'unproven',
         readbackAfterCompletion: true,
-        ...projectSessionModelTransitionException(error, 'runtime_apply_failed'),
+        reason,
+        failureCause,
       };
     }
   };
@@ -1694,10 +1698,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           applied = await safelyApply(target);
         } catch (error) {
           const lifetimeEnded = restart.getRuntimeLifetimeSignal?.()?.aborted === true;
+          const { offersRestart, reason, failureCause } = projectSessionModelTransitionException(error, 'runtime_apply_failed');
           applied = {
             status: 'unproven',
             readbackAfterCompletion: !lifetimeEnded,
-            ...projectSessionModelTransitionException(error, 'runtime_apply_failed'),
+            reason, failureCause,
           };
           if (lifetimeEnded) {
             observedAppliedTarget = null;
@@ -1708,7 +1713,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
               // keep later input behind reconciliation. It must reopen first.
               replacementLifetimeEnded = true;
               runtimeObservedDriftModelId = null;
-              applied = { ...applied, status: 'failed' };
+              applied = { ...applied, status: offersRestart ? 'requires_restart' : 'failed' };
             } catch {
               // Keep the model fence when withdrawing old active proof fails;
               // retain the original replacement cause for the failed prompt.

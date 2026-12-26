@@ -1,6 +1,6 @@
-import { isDeepStrictEqual } from 'node:util';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 
@@ -36,7 +36,7 @@ export async function prepareRunnerProviderTransition(
     }
     if (prepared.managedPurpose) {
         const purpose = prepared.managedPurpose;
-        if (!input.connectedAccountBinding || !isDeepStrictEqual(purpose.connectedAccountBinding, input.connectedAccountBinding)) {
+        if (!sameStrictJsonValue(purpose.connectedAccountBinding, input.connectedAccountBinding)) {
             throw createProviderErrorV1('provider_binding_changed');
         }
         const materialized = await purpose.materialize(

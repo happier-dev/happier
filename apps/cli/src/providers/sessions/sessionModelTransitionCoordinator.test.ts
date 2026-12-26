@@ -390,31 +390,37 @@ function createHarness(params?: Readonly<{
   };
 }
 
-it('preserves the daemon compatibility refusal when a replacement closes the native runtime', async () => {
+it.each([
+  { code: 'provider_compatibility_unverified', status: 'apply_failed', rejected: true },
+  { code: 'provider_binding_changed', status: 'restart_required', rejected: undefined },
+  { code: 'provider_switch_unsupported', status: 'restart_required', rejected: undefined },
+] as const)('settles $code after a replacement closes the native runtime', async ({ code, status, rejected }) => {
   const initialTarget = authorized(native('old'));
   const selection = provider('pc_replacement', 'next');
   const authorize = createSessionModelTransitionAuthorizer({ sessionId: 'session-1', machineId: 'machine-1', agentId: 'claude',
     agentTargetKey: selection.agentTargetKey, nativeModelApplyPolicy: 'restart_session', readActiveTarget: () => initialTarget });
   const { coordinator, publishActive } = createHarness({ initialTarget, authorize });
   const runtime = new AbortController();
-  const code = 'provider_compatibility_unverified';
   const runWithActiveSelection = vi.fn(async () => {
     throw new Error('The refused prompt must never dispatch');
   });
   try {
-    await expect(coordinator.submit(selection, {
+    const result = await coordinator.submit(selection, {
       source: 'prompt',
       runWithActiveSelection,
       restartRuntime: { required: true, getRuntimeLifetimeSignal: () => runtime.signal, async run() {
         runtime.abort();
         throw new PluginError({
           code, retryable: false, details: { cause: { stage: 'invocation_projection', code } },
-          message: 'Runner PluginServices preparation failed (invocation_projection: provider_compatibility_unverified)',
+          message: `Runner PluginServices preparation failed (invocation_projection: ${code})`,
         });
       } },
-    })).resolves.toMatchObject({ ok: false, status: 'apply_failed', reason: code,
-      activeSelection: initialTarget.selection, promptInputRejectedBeforeDispatch: true,
     });
+    expect(result).toMatchObject({ ok: false, status, reason: code,
+      activeSelection: initialTarget.selection,
+    });
+    expect(result.promptInputRejectedBeforeDispatch).toBe(rejected);
+    expect(coordinator.readArmedSelection()).toEqual(status === 'restart_required' ? selection : null);
     expect(runWithActiveSelection).not.toHaveBeenCalled();
     expect(publishActive).not.toHaveBeenCalled();
   } finally { await coordinator.dispose(); }
