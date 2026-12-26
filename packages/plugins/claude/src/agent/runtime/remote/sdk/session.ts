@@ -991,6 +991,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
 }>;
 
 export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Readonly<{
+    awaitEagerStartup?: AgentSessionRuntime['awaitEagerStartup'];
     setGoal?: ReturnType<typeof createClaudeUnifiedGoalRuntime>['setGoal'];
     clearGoal?: ReturnType<typeof createClaudeUnifiedGoalRuntime>['clearGoal'];
     compact: NonNullable<AgentSessionRuntime['compact']>;
@@ -3161,7 +3162,7 @@ export function createClaudeAgentSdkTurnOperations(
      * retained Agent. A launch-setting change disposes it before that prompt (the turn launches a
      * fresh one, as before); a resume id or a local terminal start retires it.
      */
-    async function startAgentBeforeFirstPrompt(): Promise<void> {
+    async function startAgentBeforeFirstPrompt(): Promise<ClaudeSdkQuery | undefined> {
         const hookPluginDir = await ensureSessionHookPluginDir();
         if (runtimeDisposed || readCurrentResumeProviderSessionId() || turnInFlight || pendingSubmission
             || disposeQuery || readLiveRetainedQuery()) return;
@@ -3175,6 +3176,7 @@ export function createClaudeAgentSdkTurnOperations(
         }, () => currentTurnId);
         disposeQuery = query;
         retainedIdleQuery = { query, unpublishedLaunchEffort: launchEffort, startedAtOpen: true };
+        return query;
     }
 
     const readCurrentResumeProviderSessionId = () => params.enableSessionResumability === true
@@ -3986,9 +3988,14 @@ export function createClaudeAgentSdkTurnOperations(
 
     // Opened now, not when watched: the host watches only after its own remaining startup.
     if (sessionContext?.agentRuntime.startsRemote === true && sessionContext.agentRuntime.adoptsHeldAgent !== true) {
-        agentStartAtOpen = startAgentBeforeFirstPrompt().catch((error: unknown) => {
+        const opening = startAgentBeforeFirstPrompt();
+        agentStartAtOpen = opening.then(() => undefined).catch((error: unknown) => {
             params.ctx.logger.warn('[ClaudeAgentSdk] Agent start before the first prompt failed', { error });
         });
+        const initialized = opening.then(query => query?.awaitInitialization());
+        // A first open overlaps host startup. A replacement consumes this same result directly.
+        void initialized.catch(() => undefined);
+        return { ...operations, awaitEagerStartup: () => initialized };
     }
     return operations;
 }

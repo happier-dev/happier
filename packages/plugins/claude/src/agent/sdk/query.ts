@@ -316,18 +316,17 @@ export function createClaudeSdkNoResultError(
     const status = result ? ` (${formatExitStatus(result)})` : '';
     if (initializing && result) {
         const tail = trimBugReportTextToMaxBytes(redactStderr(result.stderr), STDERR_PREVIEW_MAX_LENGTH).trim();
-        if (tail) {
-            const cause = {
-                code: 'agent_startup_transport_failed',
-                phase: 'client_start',
-                failureReason: 'unclassified_provider_error',
-                providerErrorCode: result.exitCode ?? result.signal ?? undefined,
-                providerErrorMessage: projectPluginFailureText(new Error(tail)),
-            } as const;
-            return Object.assign(new Error(`Claude Agent SDK process exited during initialization${status}`), {
-                failureCause: projectProviderSessionFailureCause({ failureCause: cause }, cause.phase, { authenticationEvidence: tail }) ?? cause,
-            });
-        }
+        const error = new Error(`Claude Agent SDK process exited during initialization${status}`);
+        const cause = {
+            code: 'agent_startup_transport_failed',
+            phase: 'client_start',
+            failureReason: 'unclassified_provider_error',
+            providerErrorCode: result.exitCode ?? result.signal ?? undefined,
+            providerErrorMessage: projectPluginFailureText(tail ? new Error(tail) : error),
+        } as const;
+        return Object.assign(error, {
+            failureCause: projectProviderSessionFailureCause({ failureCause: cause }, cause.phase, { authenticationEvidence: tail }) ?? cause,
+        });
     }
     const stderr = result ? sanitizeStderrPreview(result.stderr) : '';
     const detail = stderr.length > 0 ? `: ${stderr}` : '';
@@ -467,6 +466,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
 
     next(): Promise<IteratorResult<SDKMessage>> {
         return this.messages.next();
+    }
+
+    async awaitInitialization(): Promise<void> {
+        await this.handlePromise;
     }
 
     settleForegroundResult(message: SDKMessage) {
@@ -738,10 +741,11 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 await cleanup().catch(() => undefined);
                 const failure = formatProcessExitFailure(result, clientStartup, Boolean(options.resume));
                 this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
-                this.config.onProcessExited?.(result);
                 this.rejectPendingControlResponses(
-                    (startupFailure || isClaudeResumeStateMissing(failure) ? failure : null) ?? new Error('Claude SDK process exited before control response.'),
+                    (startupFailure ? failure ?? createClaudeSdkNoResultError(result, true)
+                        : isClaudeResumeStateMissing(failure) ? failure : null) ?? new Error('Claude SDK process exited before control response.'),
                 );
+                this.config.onProcessExited?.(result);
                 if (failure) {
                     this.messages.fail(failure);
                     return;
@@ -752,6 +756,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 await cleanup().catch(() => undefined);
                 const failure = error instanceof Error ? error : new Error(String(error));
                 this.closePromptSubmissions(failure);
+                this.rejectPendingControlResponses(failure);
                 this.messages.fail(failure);
             },
         );

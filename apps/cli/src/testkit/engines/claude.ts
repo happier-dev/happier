@@ -14,6 +14,7 @@ import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 export type ClaudeQuestion = Readonly<{ question: string; header: string; multiSelect: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
 export type ClaudeVendor = SimulatedVendor & {
+  refuseInitialization(reason: string | null): void;
   /** The model asks the person; resolves with the answers Claude was given, or null for a refusal. */
   askQuestions(questions: readonly ClaudeQuestion[]): Promise<Readonly<Record<string, string>> | null>;
 };
@@ -42,6 +43,7 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
   let recordedPermission: string | undefined;
   let started = false;
   let refusal: string | null = null;
+  let initializationRefusal: string | null = null;
   let answerLost = false;
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
@@ -126,7 +128,14 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
     const client = await base.clients.spawn(request as never);
     running += 1;
     void client.wait().then(() => { running -= 1; });
-    return client;
+    return { ...client, client: { ...client.client, async write(value: unknown) {
+      const record = value as WireRecord;
+      if (initializationRefusal !== null && record.type === 'control_request' && record.request?.subtype === 'initialize') {
+        await sdk.exitWith({ exitCode: 47, signal: null, stderr: initializationRefusal });
+        return;
+      }
+      await client.client.write(value as Parameters<typeof client.client.write>[0]);
+    } } };
   }) as typeof base.clients.spawn } };
   const unreadEvents = createUnreadEventReport('Claude');
   const { logger, settings, storage } = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
@@ -195,6 +204,7 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
       return answers;
     },
     refuseStart(reason) { refusal = reason; },
+    refuseInitialization(reason) { initializationRefusal = reason; },
     loseNextAnswer() { answerLost = true; },
     reportUnreadEvents: unreadEvents.report,
     async replay(frames, onStop) {

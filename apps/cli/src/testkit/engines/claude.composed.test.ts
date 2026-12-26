@@ -9,6 +9,45 @@ import { describeEngine } from './engineContract';
 
 describeEngine('Claude', withClaudeEngine, recording);
 
+const startupRefusal = 'The Agent launcher refused to initialize';
+
+it.each([
+  { route: '/clear', stderr: startupRefusal, expectedDetail: startupRefusal },
+  { route: '/clear', stderr: '', expectedDetail: 'exitCode=47' },
+  { route: 'ordinary send', stderr: startupRefusal, expectedDetail: startupRefusal },
+])('reports a startup exit on $route ($expectedDetail) and keeps the Session usable', ({ route, stderr, expectedDetail }) => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const reset = route === '/clear';
+  if (!reset) vendor.refuseInitialization(stderr);
+  const conversation = await openSession(engine, 'First message');
+  try {
+    if (reset) {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('The first reply');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      vendor.refuseInitialization(stderr);
+      await conversation.send('/clear');
+    }
+
+    await vi.waitFor(() => expect(conversation.shown()).toContain(expectedDetail));
+    const reasons = conversation.readTranscriptSources().rows.filter(row => row.role === 'agent'
+      && row.content.some(content => content.type === 'text' && content.text.includes(expectedDetail)));
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]?.meta?.runtimeIssueV1?.failureCause).toMatchObject({
+      code: 'agent_startup_transport_failed', providerErrorCode: 47,
+    });
+    expect(vendor.prompts).toHaveLength(reset ? 1 : 0);
+
+    vendor.refuseInitialization(null);
+    await conversation.send('Message after recovery');
+    await vi.waitFor(() => expect(vendor.prompts.at(-1)?.text).toContain('Message after recovery'));
+    await vendor.say('The recovered reply');
+    await vendor.finishTurn();
+    await vi.waitFor(() => expect(conversation.shown()).toContain('The recovered reply'));
+  } finally { await conversation.dispose(); }
+}));
+
 const programNotice = 'A project hook could not load';
 const programNoticeFrame = {
   type: 'system', subtype: 'informational', level: 'warning',

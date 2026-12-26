@@ -902,6 +902,8 @@ export type AgentSessionDisposeReason =
 
 export interface AgentSessionRuntime extends Disposable {
   dispose(reason?: AgentSessionDisposeReason): void | Promise<void>;
+  /** Settles a launch already started by open. The host awaits it before admitting a replacement. */
+  awaitEagerStartup?(): Promise<void>;
   /**
    * Bounded Agent-owned runtime identity resolved while this Session opened.
    * The host publishes it through its canonical Session identity owner before

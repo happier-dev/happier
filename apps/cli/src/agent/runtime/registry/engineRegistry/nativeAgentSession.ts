@@ -4241,6 +4241,15 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         } } : {}),
                 },
                 configuration: openInputs.configuration,
+                ...(session.awaitEagerStartup ? {
+                    async awaitEagerStartup() {
+                        try {
+                            await session.awaitEagerStartup?.();
+                        } catch (error) {
+                            throw sanitizeBoundaryError(error);
+                        }
+                    },
+                } : {}),
                 ...(session.skillsDelivered !== undefined ? { skillsDelivered: session.skillsDelivered } : {}),
                 ...(session.runtimeDescriptorV1
                     ? { runtimeDescriptorV1: session.runtimeDescriptorV1 }

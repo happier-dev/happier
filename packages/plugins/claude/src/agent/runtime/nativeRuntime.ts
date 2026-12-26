@@ -154,6 +154,7 @@ type ClaudeNativePromptCustodyOperations =
   }>;
 
 export type ClaudeNativeSessionOperations = ClaudeRuntimeTurnOperations & Readonly<{
+  awaitEagerStartup?: AgentSessionRuntime['awaitEagerStartup'];
   codeModeActive?: boolean;
   conversationRollback?: AgentSessionRuntime['conversationRollback'];
   compact?: AgentSessionRuntime['compact'];
@@ -969,6 +970,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     describeExternalTranscriptSource: ({ providerSessionId, nativeSessionLogPath }) => nativeSessionLogPath
       ? describeOpenedClaudeTranscriptSource(configDir, providerSessionId, nativeSessionLogPath)
       : undefined,
+    ...(operations.awaitEagerStartup ? { awaitEagerStartup: operations.awaitEagerStartup } : {}),
     nativeGoalControlsSupported: typeof operations.setGoal === 'function' && typeof operations.clearGoal === 'function',
     ...(operations.conversationRollback ? { conversationRollback: operations.conversationRollback } : {}),
     ...(operations.compact ? { compact: operations.compact } : {}),

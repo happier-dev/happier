@@ -95,6 +95,7 @@ type NativeAgentSessionOpenIntent =
 
 type NativeAgentSessionRuntimeCreation = Readonly<{
     operations: PluginRuntimeHookOperations;
+    awaitEagerStartup?: () => Promise<void>;
     runtimeDescriptorV1?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['runtimeDescriptorV1'];
     daemonOpenIdentityPublication?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['daemonOpenIdentityPublication'];
     publishOwnerRuntimeFacts?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['publishOwnerRuntimeFacts'];
@@ -325,6 +326,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         if (!nextRuntime) return false;
         const nextOperations = nextRuntime.operations;
         try {
+            await nextRuntime.awaitEagerStartup?.();
             if (nextRuntime.admittedProviderBindingHandoff) {
                 await replacementLifecycle?.onSuccessorProviderBindingAdmitted?.(
                     nextRuntime.admittedProviderBindingHandoff,
