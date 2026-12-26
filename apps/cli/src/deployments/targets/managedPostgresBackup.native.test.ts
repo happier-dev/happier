@@ -85,6 +85,8 @@ it.skipIf(!liveClientRequested).each(['scoped', 'unscoped'] as const)(
                     GRANT USAGE ON SCHEMA public TO reader;
                     SET ROLE "owner with spaces";
                     CREATE SCHEMA "Report "" One"; CREATE SCHEMA "Archive "" One";
+                    CREATE SCHEMA a; CREATE SCHEMA "a b"; CREATE SCHEMA aa;
+                    CREATE TABLE "a b".kept (id integer); INSERT INTO "a b".kept VALUES (11);
                     CREATE TABLE "Report "" One".orders (id integer PRIMARY KEY);
                     INSERT INTO "Report "" One".orders VALUES (1);
                     CREATE TABLE "Archive "" One".archived (id integer);
@@ -92,7 +94,8 @@ it.skipIf(!liveClientRequested).each(['scoped', 'unscoped'] as const)(
                     CREATE TABLE public.orders (id integer PRIMARY KEY); INSERT INTO public.orders VALUES (2);
                     CREATE EXTENSION hstore;`);
                 const dump = run(['exec', id, 'pg_dump', '-U', 'owner with spaces', '-d', 'app', '-Fc', '--no-owner', '--no-acl',
-                    ...(scope === 'scoped' ? ['--schema="public"', '--schema="Report "" One"', '--schema="Archive "" One"', '--extension=hstore'] : [])]);
+                    ...(scope === 'scoped' ? ['--schema="public"', '--schema="Report "" One"', '--schema="Archive "" One"',
+                        '--schema="a"', '--schema="a b"', '--schema="aa"', '--extension=hstore'] : [])]);
                 const schemaRights = () => sql("SELECT oid, nspacl FROM pg_namespace WHERE nspname = 'public'");
                 const publicBefore = schemaRights();
                 expect(publicBefore).toContain('reader=U');
@@ -142,12 +145,14 @@ it.skipIf(!liveClientRequested).each(['scoped', 'unscoped'] as const)(
                 sql(`SET ROLE "owner with spaces"; UPDATE public.orders SET id = 9;
                     UPDATE "Report "" One".orders SET id = 8; CREATE TABLE "Report "" One".later (id integer);
                     INSERT INTO "Report "" One".later VALUES (3); DROP SCHEMA "Archive "" One" CASCADE;
+                    DROP SCHEMA "a b" CASCADE; DROP SCHEMA aa;
                     CREATE SCHEMA "Line break
 Archive "" One";`);
                 await assertRestored();
                 expect(sql(`SELECT id FROM public.orders UNION ALL SELECT id FROM "Report "" One".orders
-                    UNION ALL SELECT id FROM "Report "" One".later UNION ALL SELECT id FROM "Archive "" One".archived ORDER BY 1`))
-                    .toBe('1\n2\n3\n7');
+                    UNION ALL SELECT id FROM "Report "" One".later UNION ALL SELECT id FROM "Archive "" One".archived
+                    UNION ALL SELECT id FROM "a b".kept ORDER BY 1`)).toBe('1\n2\n3\n7\n11');
+                expect(sql("SELECT nspname FROM pg_namespace WHERE nspname IN ('a', 'a b', 'aa') ORDER BY 1")).toBe('a\na b\naa');
                 expect(sql("SELECT extname FROM pg_extension WHERE extname = 'hstore'")).toBe('hstore');
                 expect(defaultAcl()).toBe(grants);
                 expect(schemaRights()).toBe(publicBefore);
