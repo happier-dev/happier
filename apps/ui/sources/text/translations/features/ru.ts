@@ -1162,7 +1162,7 @@ const deploymentSettingsTranslations = {
     scheduleTitle: 'Ночные копии',
     scheduleOff: 'Выключено · каждую ночь в 02:00 копирует, проверяет и хранит заданное число',
     scheduleOffAt: ({ schedule }) => `Выключено · ${schedule} · запускается без запроса`,
-    scheduleAsks: 'Спрашивает перед каждой резервной копией. Отключить можно в Workflows.',
+    scheduleAsks: 'Спрашивает перед каждой резервной копией. Отключить можно в разделе «Рабочие процессы».',
     scheduleOn: 'Включено · каждую ночь в 02:00',
     scheduleTurnOn: 'Включить',
     scheduleReadFailed: 'Не удалось прочитать расписание резервных копий',
@@ -4946,7 +4946,7 @@ const slavicPlural = Shared_automationPageTranslations.slavicPlural;
 const automationPageTranslations = { ru: translated({
         automationPages: {
             index: {
-                description: 'Работа, которая запускается сама: по расписанию, из Event или когда завершается ход сессии.',
+                description: 'Работа, которая запускается сама: по расписанию, при событии или когда завершается ход сессии.',
             },
             settings: {
                 description: 'Сколько работы рабочих процессов берёт каждая машина и как долго хранятся завершённые запуски.',
@@ -5171,10 +5171,10 @@ const ru: BoardsTranslations = {
         subtitle: "Снимок доски в момент отправки.",
         pickSubtitle: ({ count }) => (count === 1 ? "У этой доски 1 сводка." : `У этой доски сводок: ${count}. Выберите одну, чтобы изменить.`),
         newDigest: "Новая сводка",
-        editedTitle: "Изменено в Workflows",
-        editedSubtitle: "Эта сводка изменена в редакторе Workflow.",
+        editedTitle: "Изменено в разделе «Рабочие процессы»",
+        editedSubtitle: "Эта сводка изменена в редакторе рабочих процессов.",
         editedBody: "В ней есть шаги или настройки, которых этот лист не показывает, поэтому она откроется там, где её изменили.",
-        openWorkflow: "Открыть в Workflows",
+        openWorkflow: "Открыть в разделе «Рабочие процессы»",
         loadFailed: "Не удалось загрузить сводки этой доски.",
         runsOnDescription: "Читает доску и отправляет сводку с этой машины.",
         reasonText: "Отправит текст из ваших данных, в нём могут быть имена",
@@ -5188,7 +5188,7 @@ const ru: BoardsTranslations = {
         contentHidden: "В зависимости от настроек уведомлений некоторые получатели могут не видеть текст сообщения",
         removedTitle: "Удалённый виджет",
         removedSubtitle: "Его больше нет на доске. При сохранении он не войдёт.",
-        note: "Сохраняется как Workflow, который можно изменить",
+        note: "Сохраняется как рабочий процесс, который можно изменить",
         sendTest: "Отправить тест",
         start: "Начать отправку",
         testSent: "Тестовая сводка отправлена",
@@ -9176,7 +9176,7 @@ const ru: typeof en = {
     reload: 'Перезагрузить',
     person: {
         you: 'вы',
-        roleDescription: 'Участники пользуются Home; администраторы также управляют людьми и Teams.',
+        roleDescription: 'Участники пользуются Home; администраторы также управляют людьми и командами.',
         roleChangeTitle: ({ account, role }: { account: string; role: string }) => `Назначить ${account} роль «${role}»?`,
         roleChangeBody: 'Доступ к этому Home изменится сразу. Это будет записано в журнале действий с вашим именем.',
         roleChangeConfirm: 'Изменить роль',
@@ -9520,8 +9520,8 @@ const ru: typeof en = {
         advanced: 'Дополнительно',
         appliesAfterRestart: 'Изменения здесь вступят в силу после перезапуска Home.',
         privateEndpointsOffHere: 'Выключено для этого Home',
-        teamRules: 'Правила входа для Teams',
-        teamRulesDescription: 'Что Teams могут добавить к провайдерам Home.',
+        teamRules: 'Правила входа для команд',
+        teamRulesDescription: 'Что команды могут добавить к провайдерам Home.',
         activity: {
             addedProvider: ({ name }: { name: string }) => `добавил(а) провайдера удостоверений ${name}`,
             changedProvider: ({ name }: { name: string }) => `изменил(а) провайдера удостоверений ${name}`,
@@ -10413,7 +10413,7 @@ const ru: typeof en = {
         areaPeople: 'Люди',
         fieldRole: 'Роль',
         fieldStatus: 'Статус',
-        fieldTeamProviders: 'Поставщики входа для Teams',
+        fieldTeamProviders: 'Поставщики входа для команд',
         valueEmpty: '—',
         valueChanged: 'изменено',
         valueOn: 'Вкл.',
@@ -10803,7 +10803,7 @@ const ru: typeof en = {
         light: 'Облегчённый',
         full: 'Полный',
         api: 'Только API',
-        worker: 'Только worker',
+        worker: 'Только фоновый процесс',
         fatal: 'Критические',
         error: 'Ошибки',
         warn: 'Предупреждения',
@@ -11172,7 +11172,7 @@ const homeSetupTranslations = { ru: {
         pairingPhoneStepScan: 'Отсканируйте этот код в приложении Happier',
         pairingPhoneStepInstallDetail: 'Пропустите этот шаг, если приложение уже есть.',
         codeExpiredTitle: 'Срок действия кода истёк',
-        phoneJoinedBody: 'Откройте на нём Happier — ваши Sessions уже там.',
+        phoneJoinedBody: 'Откройте на нём Happier — ваши сессии уже там.',
         pairingComputerTitle: 'Подключить другую машину',
         pairingComputerBody: ({ home }) => `Отправьте эту ссылку на другую машину. Если открыть её в Happier, машина подключится к ${home}.`,
         pairingComputerStepInstall: 'Установите приложение на другую машину.',
@@ -11233,7 +11233,7 @@ const homeWidgetTranslations = { ru: {
         latestRunsTitle: 'Процессы',
         latestRunsLoading: 'Загрузка последних запусков',
         latestRunsEmptyTitle: 'Запусков пока нет',
-        latestRunsEmptyReason: 'Каждый запуск workflow появится здесь вместе с результатом.',
+        latestRunsEmptyReason: 'Каждый запуск рабочего процесса появится здесь вместе с результатом.',
         latestRunsErrorTitle: 'Не удалось загрузить последние запуски',
         latestRunsErrorReason: 'Ваш Home не ответил. Проверьте подключение и повторите попытку.',
         yourHomeTitle: 'Ваш Home',
@@ -11510,7 +11510,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcDiscoveryFailed: "Home не удалось прочитать конфигурацию OpenID Connect провайдера.",
     } };
 
-const identityAdministrationTranslations = { ru: build({ ...en, companySignInReadFailed: "Не удалось прочитать корпоративный вход", githubAppsReadFailed: "Не удалось прочитать GitHub Apps", homeTeamsUsingIt: "Команды, которые его используют", homeTeamsUsingItNone: "Пока ни одна команда его не принимает", mappedGroupNotVisible: "группа, которую вы не можете видеть", homeWorkosChooseDetail: "Выберите подключение WorkOS для входа в этот Home.", workosRequiredForTeamWork: "Обязательно для работы в команде", workosTeamPolicyHint: "Измените разрешённые способы входа в разделе Как участники входят.", workosLifecycleFootnote: "Отключение запрещает вход через это подключение до его повторного включения. Удаление убирает подключение из этого Home; организация WorkOS сохраняется.", homeWorkosAdd: "Вход компании через WorkOS", homeWorkosCompanyName: "Название компании", homeWorkosPurpose: "Сотрудники вашей компании могут войти в этот Home с рабочей учётной записью.", homeWorkosEnableDetail: "Люди смогут входить в этот Home с учётной записью компании.", homeWorkosOffboarding: "Сам по себе SSO не удаляет людей, покинувших компанию.", homeWorkosPlatformRequired: "Сначала настройте WorkOS в платформах входа.",  title: 'Поставщики идентификации', subtitle: 'Подключения Home для входа в Teams.', homeConnections: 'Подключения Home', add: 'Добавить подключение', empty: "Вход для компании ещё не настроен", active: 'Активно', disabled: 'Отключено', configuration: 'Конфигурация', issuer: 'URL издателя', clientSecret: 'Секрет клиента', secretSet: 'Задан', secretNotSet: 'Не задан', secretRetain: 'Оставьте пустым, чтобы сохранить текущий секрет.', advanced: 'Показать дополнительные настройки', hideAdvanced: 'Скрыть дополнительные настройки', actions: 'Действия', test: 'Проверить вход', testing: 'Открывается проверка…', edit: 'Изменить подключение', save: 'Сохранить подключение', saving: 'Сохранение…', enable: 'Включить подключение', disable: 'Отключить подключение', remove: 'Удалить подключение', createTitle: 'Добавить поставщика идентификации', editTitle: 'Изменить поставщика идентификации', displayName: 'Название', required: 'Заполните обязательные поля.', invalidIssuer: 'Введите корректный URL HTTPS.', secretRequired: 'Введите секрет клиента.', error: 'Изменение не применено.', accounts: 'Затронутые Accounts', connections: 'Подключения Team', errorForbidden: 'У вас больше нет прав на это действие. Ничего не изменено.', errorConflict: 'Кто-то изменил это раньше. Ваши правки сохранены — обновите и повторите.', errorMissing: 'Этого больше нет. Возможно, объект удалили.', errorInUse: 'От этого что-то ещё зависит. Сначала удалите зависимости.', errorProviderUnavailable: 'Служба идентификации не ответила. Ничего не изменено.', errorRateLimited: 'Поставщик просит подождать перед повторной попыткой.', errorInvalid: 'Home отклонил эти значения. Проверьте конфигурацию и повторите.', errorImmutable: 'Это значение фиксируется после начала использования. Создайте новую запись.', errorAuthenticationRequired: 'Войдите в этот Team снова и повторите попытку. Ничего не изменено.', errorPolicyUnavailable: 'Политику аутентификации Team сейчас невозможно оценить. Ничего не изменено.', errorPolicyInUse: 'Политика аутентификации Team всё ещё зависит от этого подключения.', errorNotAllowed: 'Этот Home не разрешает Team настраивать это. Ничего не изменено.', errorNeedsAttention: 'Синхронизация каталога требует внимания. Запустите полную синхронизацию.', errorSyncPaused: 'Этот источник приостановлен. «Возобновить синхронизацию» запускает новую полную синхронизацию.', alternateLogins: 'Accounts, которым нужен другой способ входа', recoveryAuthenticationPolicy: 'Открыть аутентификацию Team', recoveryAlternateLogin: 'Сначала дайте этим Accounts другой способ входа', recoveryDirectory: 'Открыть каталог', recoveryGroupMappings: 'Открыть сопоставления Групп', recoveryTeamAuthentication: 'Войти снова', callbackUrl: 'URL обратного вызова', callbackUrlHint: 'Зарегистрируйте этот URL у поставщика идентификации.' , workosSetupSso: 'Открыть портал администратора WorkOS', workosSetupDirectory: 'Настроить WorkOS Directory Sync', workosCheckSetup: 'Проверить настройку WorkOS', workosChooseConnection: 'Выбрать подключение', workosPortalConfirmBody: 'Вы завершите настройку в WorkOS, а затем вернётесь сюда, чтобы выбрать подключение.', workosDirectoryPortalConfirmBody: 'Вы завершите настройку в WorkOS, а затем вернётесь сюда, чтобы выбрать каталог.', workosSetupSection: 'Настройка', workosSetupFooter: 'Можно уйти и вернуться: настройка продолжится с достигнутого шага.', workosStepPortalDetail: 'Подключите там своего поставщика удостоверений. Когда вернётесь, настройка продолжится здесь.', workosStepPortalDone: 'Портал администратора', workosStepPortalDoneDetail: 'Ваша организация связана.', workosOpenPortal: 'Открыть портал', workosOpenPortalAgain: 'Открыть снова', workosNothingCreatedYet: "При открытии портала сначала сохраняется подключение. Настройку можно завершить позже.", workosPortalProviderUnavailable: "WorkOS не ответил. Подключение сохранено.", workosStepChooseDetail: 'Выберите, через какое подключение WorkOS входят участники.', workosStepChooseDone: 'Подключение', workosFindConnections: 'Найти подключения', workosUseConnection: ({ name }: { name: string }) => `Использовать ${name}`, workosCandidateDraft: 'Черновик в WorkOS. Сначала завершите его там.', workosStepTestDetail: 'Войдите один раз сами. Ни в чьей учётной записи ничего не сохраняется.', workosTestPassed: 'Ваш тестовый вход сработал.', workosTestAgain: 'Проверить снова', workosStepEnable: 'Включить', workosStepEnableDetail: 'После этого участники смогут входить через него. Чтобы сделать его обязательным, выберите его в разделе «Как входят участники».', workosTurnOn: 'Включить', workosConnectionSection: 'Подключение', workosConnectionRow: 'Подключение WorkOS', workosConnectionNotChosen: 'Ещё не выбрано', workosChange: 'Изменить', errorWorkosPlatformUnavailable: 'WorkOS ещё не настроен в этом Home.', errorSetupRequired: 'Это нужно настроить, прежде чем использовать.', removeTitle: ({ name }: { name: string }) => `Удалить ${name}?`, removeBody: ({ name }: { name: string }) => `${name} больше не предлагается для входа. Учётные записи, которые его использовали, сохраняются.`, removeBlocked: ({ accounts, connections }: { accounts: number; connections: number }) => `Всё ещё используется: подключения команды — ${connections}, учётные записи — ${accounts}. Сначала удалите их.`, disableTitle: ({ name }: { name: string }) => `Выключить ${name}?`, disableBody: ({ name }: { name: string }) => `Никто не сможет войти через ${name}, пока его снова не включат. Ничего не удаляется.`, githubRemoveInstallationTitle: ({ name }: { name: string }) => `Удалить установку в ${name}?`, githubRemoveInstallationBody: ({ name }: { name: string }) => `Этот Home перестаёт использовать приложение в ${name}. В GitHub ничего не меняется; удалите его там, если оно больше не нужно.`, removalPending: 'Вход отключён, но удаление не завершено. Администратор может повторить удаление подключения.', removeBlockedTitle: ({ name }: { name: string }) => `${name} пока нельзя удалить`, removeImpactPeople: ({ count }: { count: number }) => `Входят в эту команду через него: ${count}.`, removeImpactNobody: 'Через него пока никто не входит в эту команду.', removeImpactKept: 'Их учётные записи и членство в команде сохраняются.', removeBlockedAlternateLogins: ({ count }: { count: number }) => `Людей без другого способа входа: ${count}.`, removeBlockedDirectories: ({ count }: { count: number }) => `Его всё ещё используют источники каталога: ${count}.`, removeBlockedGroups: ({ count }: { count: number }) => `Его всё ещё используют сопоставления групп: ${count}.`, unreadable: "Не удалось прочитать некоторые записи провайдеров.", needsTest: "Нужна проверка", tested: "Проверено", staleTest: "Нужна повторная проверка", clientId: "ID клиента", secretNeedsAttention: "Требует внимания", secretRepair: "Замените секрет клиента, чтобы восстановить это подключение.", scopes: "Области доступа", loginClaim: "Атрибут логина", emailClaim: "Атрибут почты", groupsClaim: "Атрибут групп", fetchUserInfo: "Запрашивать UserInfo", validate: "Проверить конфигурацию", validating: "Проверка конфигурации…", validated: "Конфигурация верна", directoryGroups: "Группы каталога", searchGroups: "Поиск групп в каталоге", mapCreate: "Создать группу команды и управлять ею", mapExisting: "Связать с существующей группой команды", mappedTo: "Связана с", unmapped: "Не связана", chooseGroup: "Выберите группу команды", loadMore: "Загрузить ещё группы", removeMapping: "Удалить сопоставление группы", workosStrategyOther: "Другой способ входа", workosStatusUnknown: "Статус недоступен", githubAppsSubtitle: "Приложения GitHub этого Home и их проверенные установки в организациях.", githubAppsEmpty: "Приложения GitHub не настроены", githubAppAdd: "Добавить приложение GitHub", githubAppCreateTitle: "Добавить приложение GitHub", githubAppEditTitle: "Изменить приложение GitHub", githubHost: "Хост GitHub", githubAppId: "ID приложения GitHub", githubClientId: "ID клиента", githubAppSlug: "Слаг приложения", githubOwnerLogin: "Логин владельца", githubPrivateKey: "Закрытый ключ", githubWebhookSecret: "Секрет вебхука", githubSecretsRetain: "Оставьте поля секретов пустыми, чтобы сохранить текущие значения.", githubInstallations: "Установки в организациях", githubInstallationsEmpty: "Нет проверенных установок", githubAllRepositories: "Все репозитории", githubSelectedRepositories: "Выбранные репозитории", githubConsumers: "Использовать это приложение", githubConsumersSubtitle: "Вход и синхронизация каталога настраиваются отдельно, после проверки установки.", teamConsumers: "Команды, которые его используют", teamConsumersSubtitle: "Каждая привязка команды включает только показанную здесь функцию входа или каталога.", githubRequiredAccess: "Необходимый доступ", githubRequiredAccessSubtitle: "Что GitHub должен разрешить для команд, использующих это приложение. Измените приложение на GitHub, затем снова проверьте установку.", githubRequiredAccessSatisfied: "Эта установка уже даёт всё, что нужно её командам.", githubRequiredEvent: "Событие вебхука", githubRequirementGranted: "Разрешено", githubRequirementMissing: "Отсутствует", githubFacetSignIn: "Вход через GitHub", githubFacetSignInSubtitle: "Выберите эту установку в подключениях для входа, которыми управляет её владелец.", githubFacetDirectory: "Синхронизация каталога", githubFacetDirectorySubtitle: "Создайте источник каталога из этой проверенной установки.", githubFacetConfigure: "Настроить отдельно", githubVerifyInstallation: "Проверить установку", githubInstallationId: "ID установки GitHub", githubOrganizationId: "ID организации GitHub", githubOpeningVerification: "Открываем проверку GitHub…", githubRemoveInstallation: "Удалить установку", githubInstallationInUse: "Эту установку всё ещё использует подключение для входа или источник каталога.", githubDraft: "Черновик", githubVerified: "Проверено", githubNeedsAttention: "Требует внимания", githubRequired: "Заполните обязательные поля приложения GitHub.", githubInstallationIdRequired: "Введите ID установки GitHub числом.", githubOrganizationIdRequired: "Введите ID организации GitHub числом.", githubInstallationIdsRequired: "Введите ID установки и ID организации GitHub числами.", githubVerifyInstallationHint: "Когда вы установите приложение, настроенное через GitHub, он вернёт вас сюда для проверки. Чтобы проверить другую установку, возьмите её ID — число в конце адреса её настроек на GitHub. ID организации — это поле «id» по адресу api.github.com/orgs/<organization>.", githubVerificationOpened: "Продолжите на GitHub. Вы вернётесь сюда, когда установка будет проверена.", githubManifestCreatedTitle: "Приложение GitHub создано", githubManifestCreatedElsewhere: "Оно в разделе приложений GitHub в настройках Home или команды, где вы начали настройку.", githubInstallationVerifiedTitle: "Установка проверена", githubInstallationVerifiedElsewhere: "GitHub подтвердил установку, и Home её сохранил. Приложение — в разделе приложений GitHub в настройках Home или команды, где вы начали проверку.", githubEnterpriseOriginNotApproved: "Этот Home не одобрил этот хост GitHub Enterprise. Ваши изменения сохранены здесь. Откройте политики Home, одобрите точный адрес HTTPS, затем вернитесь и повторите попытку.", githubManifestSetup: "Настроить через GitHub", githubManifestSetupSubtitle: "Создайте и зарегистрируйте приложение на GitHub — вы вернётесь сюда автоматически.", githubAppName: "Название приложения", githubOrganizationOwner: "Создать для организации", githubOrganizationLogin: "Логин организации", githubOpeningSetup: "Открываем настройку GitHub…", githubManualSetup: "Ручная настройка", eligibleProviders: "Добавить подключение", providerOwnerHome: "Управляется Home", providerOwnerTeam: "Управляется командой", providerUnavailable: "Недоступно", providerContactAdmin: "Обратитесь к администратору Home", settingsChangedElsewhere: "Это подключение изменилось в Home, пока вы его редактировали. Ваши изменения сохранены — проверьте их и сохраните снова.", groupsAny: "Любая из этих групп", groupsAll: "Все эти группы", diagnosticsTitle: "Результат последней проверки", diagnosticsSubject: "Идентификатор субъекта", diagnosticsPresent: "Есть", diagnosticsMissing: "Отсутствует", diagnosticsLogin: "Имя для входа", diagnosticsEmail: "Адрес почты", diagnosticsProvided: "Указано", diagnosticsNotProvided: "Не указано", diagnosticsEmailVerified: "Указан и подтверждён", diagnosticsEmailUnverified: "Указан, не подтверждён", diagnosticsGroups: "Атрибут групп", diagnosticsGroupsIncomplete: "Неполный", diagnosticsEligibility: "Право на вход", diagnosticsEligible: "Есть право", diagnosticsIneligible: "Нет права", diagnosticsNoRules: "Ограничения не настроены", diagnosticsRuleUsers: "Разрешённые пользователи", diagnosticsRuleEmailDomains: "Разрешённые домены почты", diagnosticsRuleMatched: "Совпадает", diagnosticsRuleUnmatched: "Не совпадает", diagnosticsMappedGroups: "Связанные группы команды", diagnosticsMappedGroupsEmpty: "Сопоставлений не найдено", diagnosticsMappedGroupsUnavailable: "Не проверялось", diagnosticsFooter: "Эта проверка ничего не изменила. Аккаунты, участники и группы не записывались.", githubRequiredPermission: ({ level }: { level: string }) => `Разрешение: ${level}`, diagnosticsGroupsCount: ({ count }: { count: number }) => `Получено: ${count}` }, githubAccessWords.ru, oidcEditorWords.ru) };
+const identityAdministrationTranslations = { ru: build({ ...en, companySignInReadFailed: "Не удалось прочитать корпоративный вход", githubAppsReadFailed: "Не удалось прочитать GitHub Apps", homeTeamsUsingIt: "Команды, которые его используют", homeTeamsUsingItNone: "Пока ни одна команда его не принимает", mappedGroupNotVisible: "группа, которую вы не можете видеть", homeWorkosChooseDetail: "Выберите подключение WorkOS для входа в этот Home.", workosRequiredForTeamWork: "Обязательно для работы в команде", workosTeamPolicyHint: "Измените разрешённые способы входа в разделе Как участники входят.", workosLifecycleFootnote: "Отключение запрещает вход через это подключение до его повторного включения. Удаление убирает подключение из этого Home; организация WorkOS сохраняется.", homeWorkosAdd: "Вход компании через WorkOS", homeWorkosCompanyName: "Название компании", homeWorkosPurpose: "Сотрудники вашей компании могут войти в этот Home с рабочей учётной записью.", homeWorkosEnableDetail: "Люди смогут входить в этот Home с учётной записью компании.", homeWorkosOffboarding: "Сам по себе SSO не удаляет людей, покинувших компанию.", homeWorkosPlatformRequired: "Сначала настройте WorkOS в платформах входа.",  title: 'Поставщики идентификации', subtitle: 'Подключения Home для входа в команды.', homeConnections: 'Подключения Home', add: 'Добавить подключение', empty: "Вход для компании ещё не настроен", active: 'Активно', disabled: 'Отключено', configuration: 'Конфигурация', issuer: 'URL издателя', clientSecret: 'Секрет клиента', secretSet: 'Задан', secretNotSet: 'Не задан', secretRetain: 'Оставьте пустым, чтобы сохранить текущий секрет.', advanced: 'Показать дополнительные настройки', hideAdvanced: 'Скрыть дополнительные настройки', actions: 'Действия', test: 'Проверить вход', testing: 'Открывается проверка…', edit: 'Изменить подключение', save: 'Сохранить подключение', saving: 'Сохранение…', enable: 'Включить подключение', disable: 'Отключить подключение', remove: 'Удалить подключение', createTitle: 'Добавить поставщика идентификации', editTitle: 'Изменить поставщика идентификации', displayName: 'Название', required: 'Заполните обязательные поля.', invalidIssuer: 'Введите корректный URL HTTPS.', secretRequired: 'Введите секрет клиента.', error: 'Изменение не применено.', accounts: 'Затронутые Accounts', connections: 'Подключения Team', errorForbidden: 'У вас больше нет прав на это действие. Ничего не изменено.', errorConflict: 'Кто-то изменил это раньше. Ваши правки сохранены — обновите и повторите.', errorMissing: 'Этого больше нет. Возможно, объект удалили.', errorInUse: 'От этого что-то ещё зависит. Сначала удалите зависимости.', errorProviderUnavailable: 'Служба идентификации не ответила. Ничего не изменено.', errorRateLimited: 'Поставщик просит подождать перед повторной попыткой.', errorInvalid: 'Home отклонил эти значения. Проверьте конфигурацию и повторите.', errorImmutable: 'Это значение фиксируется после начала использования. Создайте новую запись.', errorAuthenticationRequired: 'Войдите в этот Team снова и повторите попытку. Ничего не изменено.', errorPolicyUnavailable: 'Политику аутентификации Team сейчас невозможно оценить. Ничего не изменено.', errorPolicyInUse: 'Политика аутентификации Team всё ещё зависит от этого подключения.', errorNotAllowed: 'Этот Home не разрешает Team настраивать это. Ничего не изменено.', errorNeedsAttention: 'Синхронизация каталога требует внимания. Запустите полную синхронизацию.', errorSyncPaused: 'Этот источник приостановлен. «Возобновить синхронизацию» запускает новую полную синхронизацию.', alternateLogins: 'Accounts, которым нужен другой способ входа', recoveryAuthenticationPolicy: 'Открыть аутентификацию Team', recoveryAlternateLogin: 'Сначала дайте этим Accounts другой способ входа', recoveryDirectory: 'Открыть каталог', recoveryGroupMappings: 'Открыть сопоставления Групп', recoveryTeamAuthentication: 'Войти снова', callbackUrl: 'URL обратного вызова', callbackUrlHint: 'Зарегистрируйте этот URL у поставщика идентификации.' , workosSetupSso: 'Открыть портал администратора WorkOS', workosSetupDirectory: 'Настроить WorkOS Directory Sync', workosCheckSetup: 'Проверить настройку WorkOS', workosChooseConnection: 'Выбрать подключение', workosPortalConfirmBody: 'Вы завершите настройку в WorkOS, а затем вернётесь сюда, чтобы выбрать подключение.', workosDirectoryPortalConfirmBody: 'Вы завершите настройку в WorkOS, а затем вернётесь сюда, чтобы выбрать каталог.', workosSetupSection: 'Настройка', workosSetupFooter: 'Можно уйти и вернуться: настройка продолжится с достигнутого шага.', workosStepPortalDetail: 'Подключите там своего поставщика удостоверений. Когда вернётесь, настройка продолжится здесь.', workosStepPortalDone: 'Портал администратора', workosStepPortalDoneDetail: 'Ваша организация связана.', workosOpenPortal: 'Открыть портал', workosOpenPortalAgain: 'Открыть снова', workosNothingCreatedYet: "При открытии портала сначала сохраняется подключение. Настройку можно завершить позже.", workosPortalProviderUnavailable: "WorkOS не ответил. Подключение сохранено.", workosStepChooseDetail: 'Выберите, через какое подключение WorkOS входят участники.', workosStepChooseDone: 'Подключение', workosFindConnections: 'Найти подключения', workosUseConnection: ({ name }: { name: string }) => `Использовать ${name}`, workosCandidateDraft: 'Черновик в WorkOS. Сначала завершите его там.', workosStepTestDetail: 'Войдите один раз сами. Ни в чьей учётной записи ничего не сохраняется.', workosTestPassed: 'Ваш тестовый вход сработал.', workosTestAgain: 'Проверить снова', workosStepEnable: 'Включить', workosStepEnableDetail: 'После этого участники смогут входить через него. Чтобы сделать его обязательным, выберите его в разделе «Как входят участники».', workosTurnOn: 'Включить', workosConnectionSection: 'Подключение', workosConnectionRow: 'Подключение WorkOS', workosConnectionNotChosen: 'Ещё не выбрано', workosChange: 'Изменить', errorWorkosPlatformUnavailable: 'WorkOS ещё не настроен в этом Home.', errorSetupRequired: 'Это нужно настроить, прежде чем использовать.', removeTitle: ({ name }: { name: string }) => `Удалить ${name}?`, removeBody: ({ name }: { name: string }) => `${name} больше не предлагается для входа. Учётные записи, которые его использовали, сохраняются.`, removeBlocked: ({ accounts, connections }: { accounts: number; connections: number }) => `Всё ещё используется: подключения команды — ${connections}, учётные записи — ${accounts}. Сначала удалите их.`, disableTitle: ({ name }: { name: string }) => `Выключить ${name}?`, disableBody: ({ name }: { name: string }) => `Никто не сможет войти через ${name}, пока его снова не включат. Ничего не удаляется.`, githubRemoveInstallationTitle: ({ name }: { name: string }) => `Удалить установку в ${name}?`, githubRemoveInstallationBody: ({ name }: { name: string }) => `Этот Home перестаёт использовать приложение в ${name}. В GitHub ничего не меняется; удалите его там, если оно больше не нужно.`, removalPending: 'Вход отключён, но удаление не завершено. Администратор может повторить удаление подключения.', removeBlockedTitle: ({ name }: { name: string }) => `${name} пока нельзя удалить`, removeImpactPeople: ({ count }: { count: number }) => `Входят в эту команду через него: ${count}.`, removeImpactNobody: 'Через него пока никто не входит в эту команду.', removeImpactKept: 'Их учётные записи и членство в команде сохраняются.', removeBlockedAlternateLogins: ({ count }: { count: number }) => `Людей без другого способа входа: ${count}.`, removeBlockedDirectories: ({ count }: { count: number }) => `Его всё ещё используют источники каталога: ${count}.`, removeBlockedGroups: ({ count }: { count: number }) => `Его всё ещё используют сопоставления групп: ${count}.`, unreadable: "Не удалось прочитать некоторые записи провайдеров.", needsTest: "Нужна проверка", tested: "Проверено", staleTest: "Нужна повторная проверка", clientId: "ID клиента", secretNeedsAttention: "Требует внимания", secretRepair: "Замените секрет клиента, чтобы восстановить это подключение.", scopes: "Области доступа", loginClaim: "Атрибут логина", emailClaim: "Атрибут почты", groupsClaim: "Атрибут групп", fetchUserInfo: "Запрашивать UserInfo", validate: "Проверить конфигурацию", validating: "Проверка конфигурации…", validated: "Конфигурация верна", directoryGroups: "Группы каталога", searchGroups: "Поиск групп в каталоге", mapCreate: "Создать группу команды и управлять ею", mapExisting: "Связать с существующей группой команды", mappedTo: "Связана с", unmapped: "Не связана", chooseGroup: "Выберите группу команды", loadMore: "Загрузить ещё группы", removeMapping: "Удалить сопоставление группы", workosStrategyOther: "Другой способ входа", workosStatusUnknown: "Статус недоступен", githubAppsSubtitle: "Приложения GitHub этого Home и их проверенные установки в организациях.", githubAppsEmpty: "Приложения GitHub не настроены", githubAppAdd: "Добавить приложение GitHub", githubAppCreateTitle: "Добавить приложение GitHub", githubAppEditTitle: "Изменить приложение GitHub", githubHost: "Хост GitHub", githubAppId: "ID приложения GitHub", githubClientId: "ID клиента", githubAppSlug: "Слаг приложения", githubOwnerLogin: "Логин владельца", githubPrivateKey: "Закрытый ключ", githubWebhookSecret: "Секрет вебхука", githubSecretsRetain: "Оставьте поля секретов пустыми, чтобы сохранить текущие значения.", githubInstallations: "Установки в организациях", githubInstallationsEmpty: "Нет проверенных установок", githubAllRepositories: "Все репозитории", githubSelectedRepositories: "Выбранные репозитории", githubConsumers: "Использовать это приложение", githubConsumersSubtitle: "Вход и синхронизация каталога настраиваются отдельно, после проверки установки.", teamConsumers: "Команды, которые его используют", teamConsumersSubtitle: "Каждая привязка команды включает только показанную здесь функцию входа или каталога.", githubRequiredAccess: "Необходимый доступ", githubRequiredAccessSubtitle: "Что GitHub должен разрешить для команд, использующих это приложение. Измените приложение на GitHub, затем снова проверьте установку.", githubRequiredAccessSatisfied: "Эта установка уже даёт всё, что нужно её командам.", githubRequiredEvent: "Событие вебхука", githubRequirementGranted: "Разрешено", githubRequirementMissing: "Отсутствует", githubFacetSignIn: "Вход через GitHub", githubFacetSignInSubtitle: "Выберите эту установку в подключениях для входа, которыми управляет её владелец.", githubFacetDirectory: "Синхронизация каталога", githubFacetDirectorySubtitle: "Создайте источник каталога из этой проверенной установки.", githubFacetConfigure: "Настроить отдельно", githubVerifyInstallation: "Проверить установку", githubInstallationId: "ID установки GitHub", githubOrganizationId: "ID организации GitHub", githubOpeningVerification: "Открываем проверку GitHub…", githubRemoveInstallation: "Удалить установку", githubInstallationInUse: "Эту установку всё ещё использует подключение для входа или источник каталога.", githubDraft: "Черновик", githubVerified: "Проверено", githubNeedsAttention: "Требует внимания", githubRequired: "Заполните обязательные поля приложения GitHub.", githubInstallationIdRequired: "Введите ID установки GitHub числом.", githubOrganizationIdRequired: "Введите ID организации GitHub числом.", githubInstallationIdsRequired: "Введите ID установки и ID организации GitHub числами.", githubVerifyInstallationHint: "Когда вы установите приложение, настроенное через GitHub, он вернёт вас сюда для проверки. Чтобы проверить другую установку, возьмите её ID — число в конце адреса её настроек на GitHub. ID организации — это поле «id» по адресу api.github.com/orgs/<organization>.", githubVerificationOpened: "Продолжите на GitHub. Вы вернётесь сюда, когда установка будет проверена.", githubManifestCreatedTitle: "Приложение GitHub создано", githubManifestCreatedElsewhere: "Оно в разделе приложений GitHub в настройках Home или команды, где вы начали настройку.", githubInstallationVerifiedTitle: "Установка проверена", githubInstallationVerifiedElsewhere: "GitHub подтвердил установку, и Home её сохранил. Приложение — в разделе приложений GitHub в настройках Home или команды, где вы начали проверку.", githubEnterpriseOriginNotApproved: "Этот Home не одобрил этот хост GitHub Enterprise. Ваши изменения сохранены здесь. Откройте политики Home, одобрите точный адрес HTTPS, затем вернитесь и повторите попытку.", githubManifestSetup: "Настроить через GitHub", githubManifestSetupSubtitle: "Создайте и зарегистрируйте приложение на GitHub — вы вернётесь сюда автоматически.", githubAppName: "Название приложения", githubOrganizationOwner: "Создать для организации", githubOrganizationLogin: "Логин организации", githubOpeningSetup: "Открываем настройку GitHub…", githubManualSetup: "Ручная настройка", eligibleProviders: "Добавить подключение", providerOwnerHome: "Управляется Home", providerOwnerTeam: "Управляется командой", providerUnavailable: "Недоступно", providerContactAdmin: "Обратитесь к администратору Home", settingsChangedElsewhere: "Это подключение изменилось в Home, пока вы его редактировали. Ваши изменения сохранены — проверьте их и сохраните снова.", groupsAny: "Любая из этих групп", groupsAll: "Все эти группы", diagnosticsTitle: "Результат последней проверки", diagnosticsSubject: "Идентификатор субъекта", diagnosticsPresent: "Есть", diagnosticsMissing: "Отсутствует", diagnosticsLogin: "Имя для входа", diagnosticsEmail: "Адрес почты", diagnosticsProvided: "Указано", diagnosticsNotProvided: "Не указано", diagnosticsEmailVerified: "Указан и подтверждён", diagnosticsEmailUnverified: "Указан, не подтверждён", diagnosticsGroups: "Атрибут групп", diagnosticsGroupsIncomplete: "Неполный", diagnosticsEligibility: "Право на вход", diagnosticsEligible: "Есть право", diagnosticsIneligible: "Нет права", diagnosticsNoRules: "Ограничения не настроены", diagnosticsRuleUsers: "Разрешённые пользователи", diagnosticsRuleEmailDomains: "Разрешённые домены почты", diagnosticsRuleMatched: "Совпадает", diagnosticsRuleUnmatched: "Не совпадает", diagnosticsMappedGroups: "Связанные группы команды", diagnosticsMappedGroupsEmpty: "Сопоставлений не найдено", diagnosticsMappedGroupsUnavailable: "Не проверялось", diagnosticsFooter: "Эта проверка ничего не изменила. Аккаунты, участники и группы не записывались.", githubRequiredPermission: ({ level }: { level: string }) => `Разрешение: ${level}`, diagnosticsGroupsCount: ({ count }: { count: number }) => `Получено: ${count}` }, githubAccessWords.ru, oidcEditorWords.ru) };
 
 return { githubAccessWords, oidcEditorWords, identityAdministrationTranslations };
 })();
@@ -13847,7 +13847,7 @@ const machineDetailPageTranslations = { ru: translated({
             },
             leftBehind: {
                 title: "Оставшиеся процессы",
-                description: "То, что сессия или терминал запустили и оставили работать после завершения: watcher, dev-сервер, запуск тестов.",
+                description: "То, что сессия или терминал запустили и оставили работать после завершения: наблюдатель за файлами, сервер разработки, запуск тестов.",
                 modeTitle: "Очищать после завершения сессии",
                 off: "Выкл.",
                 ask: "Спрашивать",
@@ -14284,7 +14284,7 @@ const machineDetailPageTranslations = { ru: translated({
                 leftBehindWhy: "Его владелец завершился, а он продолжил работать: Happier спросит, прежде чем его остановить.",
                 memoryKinds: {
                     rss: "Память (резидентная)",
-                    footprint: "Память (footprint)",
+                    footprint: "Память (физический объём)",
                     private: "Память (частная)",
                     working_set: "Память (рабочий набор)",
                 },
@@ -14401,8 +14401,8 @@ const machineDetailPageTranslations = { ru: translated({
             when: "Когда",
             now: "Сейчас",
             later: "Позже",
-            laterNote: "Позже сохраняет это развёртывание как workflow; когда он запускается, выберите на его странице.",
-            saveForLater: "Сохранить как workflow",
+            laterNote: "Позже сохраняет это развёртывание как рабочий процесс; когда он запускается, выберите на его странице.",
+            saveForLater: "Сохранить как рабочий процесс",
             rollOutTo: ({ count }: { count: number }) => `Развернуть на машинах: ${count}`,
             prepare: ({ count }: { count: number }) => `Подготовить машины: ${count}`,
             rollingOut: ({ count }: { count: number }) => `Развёртывание на машинах: ${count}…`,
@@ -14415,7 +14415,7 @@ const machineDetailPageTranslations = { ru: translated({
         },
         machineFleetActivity: {
             title: "Активность",
-            description: "Что люди, агенты и workflow делали на ваших машинах и сервисах. То, что ждёт вас, остаётся во входящих.",
+            description: "Что люди, агенты и рабочие процессы делали на ваших машинах и сервисах. То, что ждёт вас, остаётся во входящих.",
             partial: "Некоторые машины или окружения не удалось прочитать; их истории здесь нет.",
             partialEmptyTitle: "Часть истории не удалось прочитать",
             emptyTitle: "Пока ничего не произошло",
@@ -14533,7 +14533,7 @@ const machineDetailPageTranslations = { ru: translated({
             error: { title: 'Не удалось прочитать сервисы', body: ({ machine }) => `${machine} не ответила. Сервисы продолжают работать; ничего не изменилось.` },
             back: 'Сервисы',
             deployHere: 'Развернуть приложение здесь',
-            roles: { title: 'Роли в развёртываниях', description: ({ machine }: { machine: string }) => `Что ${machine} делает для ваших Environment, помимо запуска их сервисов.`, unavailable: ({ machine }: { machine: string }) => `Happier не удалось прочитать, какие Environment используют ${machine}.`, forEnvironments: ({ count }: { count: number }) => `Environment: ${count}`, role: { controller: 'Управляет развёртываниями', build: 'Собирает', edge: 'Обслуживает домены' } },
+            roles: { title: 'Роли в развёртываниях', description: ({ machine }: { machine: string }) => `Что ${machine} делает для ваших окружений, помимо запуска их сервисов.`, unavailable: ({ machine }: { machine: string }) => `Happier не удалось прочитать, какие окружения используют ${machine}.`, forEnvironments: ({ count }: { count: number }) => `Environment: ${count}`, role: { controller: 'Управляет развёртываниями', build: 'Собирает', edge: 'Обслуживает домены' } },
             healthSince: ({ state, since }) => `${state} с ${since}.`,
             watch: { action: 'Отслеживать сервис', confirmNone: 'Отслеживать', search: 'Искать сервисы', alreadyWatched: 'Уже отслеживается', reading: ({ machine }) => `Ищу сервисы на ${machine}…`, none: ({ machine }) => `На ${machine} больше нечего отслеживать.`, unavailable: ({ machine }) => `${machine} не смогла показать свои сервисы. Попробуйте ещё раз чуть позже.`, confirm: ({ count }) => `Отслеживать: ${count}`, note: 'Отслеживание ничего не меняет в сервисе: он появится здесь с состоянием и логами.', approval: 'Ожидаю одобрения для отслеживания.', failed: ({ count }) => `Не удалось отслеживать: ${count}. Откройте список снова, чтобы увидеть изменения.` },
             environmentRow: { disclosure: ({ environment }: { environment: string }) => `Сервисы в ${environment}`, services: ({ count }: { count: number }) => count % 10 === 1 && count % 100 !== 11 ? `${count} сервис` : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? `${count} сервиса` : `${count} сервисов` },
@@ -14937,13 +14937,13 @@ const nativePasswordTranslations = { ru: {
         resetInstructionsSent: ({ email }: { email: string }) => `Если ${email} может здесь войти, инструкции по сбросу уже отправлены.`,
         verificationPending: ({ email }: { email: string }) => `Подтверждение отправлено на ${email}`,
         verifyDestination: ({ email }: { email: string }) => `Эта ссылка подтверждает ${email}.`,
-        passwordNeedsEmail: 'Сначала добавьте email для входа',
-        passwordNeedsEmailHint: 'Начинается с email для входа',
+        passwordNeedsEmail: 'Сначала добавьте адрес электронной почты для входа',
+        passwordNeedsEmailHint: 'Начинается с адреса электронной почты для входа',
         setupStepConfirm: 'Подтверждение',
         setupProgress: ({ step, total, label }: { step: number; total: number; label: string }) => `Шаг ${step} из ${total}: ${label}`,
-        setupEmailHint: 'Email для входа и пароль добавляются вместе. Сначала мы отправим ссылку для подтверждения адреса.',
+        setupEmailHint: 'Адрес электронной почты для входа и пароль добавляются вместе. Сначала мы отправим ссылку для подтверждения адреса.',
         setupConfirmHint: 'Откройте ссылку из этого письма, чтобы задать пароль.',
-        setupPasswordHint: 'Введите подтверждённый email, затем задайте пароль.',
+        setupPasswordHint: 'Введите подтверждённый адрес электронной почты, затем задайте пароль.',
     } } as const;
 
 return { nativePasswordTranslations };
@@ -16997,7 +16997,7 @@ const ru: SecretsSettingsCopy = {
     keepPersonal: 'Личный',
     keepShared: 'Общий',
     keepPersonalDescription: 'Хранится в вашем аккаунте. Использовать его можете только вы.',
-    keepSharedDescription: 'Хранится на этом Home, чтобы им можно было поделиться с людьми, Teams или группами.',
+    keepSharedDescription: 'Хранится на этом Home, чтобы им можно было поделиться с людьми, командами или группами.',
     accessTitle: 'Кто может использовать',
     accessOnlyYou: 'Только вы',
     accessRecipients: ({ count }: { count: number }) => `Вы и получатели: ${count}`,
@@ -18438,10 +18438,10 @@ const ru: GitPullRequestCopy = {
     },
     settings: {
         resourceOpenTitle: "Открывать ссылки GitHub",
-        resourceOpenDescription: "Pull requests, задачи, запуски CI и оповещения безопасности. Неподдерживаемые ссылки открываются на GitHub.",
+        resourceOpenDescription: "Пул-реквесты, задачи, запуски CI и оповещения безопасности. Неподдерживаемые ссылки открываются на GitHub.",
         inHappier: "В Happier",
         onGitHub: "На GitHub",
-        placementTitle: 'Открывать новые pull requests в', placementDescription: 'На телефоне форма всегда открывается отдельной страницей.',
+        placementTitle: 'Открывать новые пул-реквесты в', placementDescription: 'На телефоне форма всегда открывается отдельной страницей.',
         sidebar: 'Боковой панели', details: 'Панели деталей',
     },
 };
@@ -18869,7 +18869,7 @@ const ru: typeof en = {
     hideOlderSessions: "Скрыть старые",
     scheduled: {
         writesHere: "Пишет сюда",
-        empty: "Нет workflow, запланированных для записи сюда.",
+        empty: "Нет рабочих процессов, запланированных для записи сюда.",
         step: ({ title }) => title,
         provenanceWorkflowStep: ({ source, step }) => `От ${source} · шаг ${step}`,
         notifyOnlyReported: "Только если агент что-то сообщил",
@@ -19295,7 +19295,7 @@ const ru = {
         effortUnsupportedDescription: "Выберите уровень рассуждения, который поддерживают эта модель и агент, или сбросьте эту настройку.",
          pluginRuntimeUnavailableTitle: "Среда выполнения плагинов недоступна на этой машине",
          pluginRuntimeUnavailableDescription: "Проверьте журнал демона Happier на выбранной машине и повторите попытку.",
-         machineOfflineTitle: "Эта машина не в сети", machineOfflineDescription: "Провайдеры проверяются на машине. Выберите другую машину или запустите эту и повторите попытку.", machineTimeoutTitle: "Эта машина не ответила", machineTimeoutDescription: "Эта машина не ответила при проверке провайдеров. Повторите попытку.", runCredentialRequiredTitle: "Выберите учётные данные для этого Run", runCredentialRequiredDescription: "Этот Run не может унаследовать прямые учётные данные сессии. Выберите учётные данные Team для Run.", secretMissingTitle: 'Требуется ключ API', saveFailedTitle: "Сервер не смог сохранить провайдера", saveFailedDescription: "Ваши изменения сохранены в форме. Попробуйте сохранить ещё раз.", restrictedMachineSavedConnectionDescription: "Машина с ограниченным доступом не может использовать вход в ваш аккаунт для проверки этого сохранённого подключения, поэтому выберите машину с полным доступом.", ownComputerNeededDescription: "Список моделей твоих аккаунтов ИИ получает один из твоих собственных компьютеров. Включи любой из них и попробуй снова.", ownMachineRequiredDescription: "Данные для входа этого провайдера не отправляются на компьютер с ограниченным доступом или на чужой компьютер. Выбери один из своих компьютеров с полным доступом.", hostNotFoundDescription: "Имя хоста в адресе не найдено. Проверьте базовый URL.", secretMissingDescription: 'Выберите Сохранённый секрет перед включением этого провайдера.', notEnabledOnMachineTitle: 'Не включён на этой машине', notEnabledOnMachineDescription: 'Включите провайдера на машине, где будет запущена сессия.', disabledTitle: 'Провайдер выключен', disabledDescription: 'Включите провайдера перед использованием его моделей.', unreachableTitle: 'Провайдер недоступен', unreachableDescription: 'Проверьте, что служба работает и конечная точка указана правильно, затем повторите попытку.', notFoundTitle: 'Провайдер не найден', notFoundDescription: 'Этот провайдер удалён. Выберите другого провайдера или модель.', accountScopeRequiredTitle: "Включить для аккаунта", accountScopeRequiredDescription: "Этот провайдер использует публичный адрес. Включите его для аккаунта, а не только для этой машины.", secretUnavailableTitle: "Сохранённый секрет недоступен", secretUnavailableDescription: "Обновите сохранённые секреты и повторите попытку.", keyUnreadableOwn: ({ connection }: { connection: string }) => `Сейчас не удаётся прочитать ключ подключения ${connection}. Повторите попытку или сохраните ключ заново в настройках.`, sharedModelNotOpenedNamed: ({ owner }: { owner: string }) => `Компьютеру ${owner} сейчас не удалось открыть эту общую модель. Повторите попытку или обратитесь к ${owner}.`, sharedModelNotOpened: 'Компьютеру того, кто делится этой моделью, сейчас не удалось её открыть. Повторите попытку или обратитесь к этому человеку.', keyUnreadableSharedNamed: ({ connection, owner }: { connection: string; owner: string }) => `Сейчас не удаётся прочитать ключ подключения ${connection}. Повторите попытку или обратитесь к ${owner}.`, keyUnreadableShared: ({ connection }: { connection: string }) => `Сейчас не удаётся прочитать ключ подключения ${connection}. Повторите попытку или обратитесь к тому, кто им делится.`, sourceUnavailableTitle: 'Плагин провайдера недоступен', sourceUnavailableDescription: 'Снова включите или установите плагин, предоставляющий это подключение.', featureDisabledTitle: 'Провайдеры недоступны', featureDisabledDescription: 'На этом Home подключения провайдеров не включены.', unauthorizedTitle: 'Ключ API отклонён', unauthorizedDescription: 'Замените Сохранённый секрет действительным ключом и снова проверьте подключение.', rateLimitedTitle: 'Провайдер ограничил частоту запросов', rateLimitedDescription: 'Немного подождите и снова проверьте подключение.', probeCapacityTitle: 'Слишком много проверок провайдера одновременно', probeCapacityDescription: 'Happier пока не смог запустить эту проверку на выбранной машине. Немного подождите и повторите попытку.', genericTitle: 'Провайдер требует внимания', genericDescription: 'Проверьте настройки провайдера и повторите попытку.' },
+         machineOfflineTitle: "Эта машина не в сети", machineOfflineDescription: "Провайдеры проверяются на машине. Выберите другую машину или запустите эту и повторите попытку.", machineTimeoutTitle: "Эта машина не ответила", machineTimeoutDescription: "Эта машина не ответила при проверке провайдеров. Повторите попытку.", runCredentialRequiredTitle: "Выберите учётные данные для этого запуска", runCredentialRequiredDescription: "Этот запуск не может унаследовать прямые учётные данные сессии. Выберите учётные данные команды для запуска.", secretMissingTitle: 'Требуется ключ API', saveFailedTitle: "Сервер не смог сохранить провайдера", saveFailedDescription: "Ваши изменения сохранены в форме. Попробуйте сохранить ещё раз.", restrictedMachineSavedConnectionDescription: "Машина с ограниченным доступом не может использовать вход в ваш аккаунт для проверки этого сохранённого подключения, поэтому выберите машину с полным доступом.", ownComputerNeededDescription: "Список моделей твоих аккаунтов ИИ получает один из твоих собственных компьютеров. Включи любой из них и попробуй снова.", ownMachineRequiredDescription: "Данные для входа этого провайдера не отправляются на компьютер с ограниченным доступом или на чужой компьютер. Выбери один из своих компьютеров с полным доступом.", hostNotFoundDescription: "Имя хоста в адресе не найдено. Проверьте базовый URL.", secretMissingDescription: 'Выберите Сохранённый секрет перед включением этого провайдера.', notEnabledOnMachineTitle: 'Не включён на этой машине', notEnabledOnMachineDescription: 'Включите провайдера на машине, где будет запущена сессия.', disabledTitle: 'Провайдер выключен', disabledDescription: 'Включите провайдера перед использованием его моделей.', unreachableTitle: 'Провайдер недоступен', unreachableDescription: 'Проверьте, что служба работает и конечная точка указана правильно, затем повторите попытку.', notFoundTitle: 'Провайдер не найден', notFoundDescription: 'Этот провайдер удалён. Выберите другого провайдера или модель.', accountScopeRequiredTitle: "Включить для аккаунта", accountScopeRequiredDescription: "Этот провайдер использует публичный адрес. Включите его для аккаунта, а не только для этой машины.", secretUnavailableTitle: "Сохранённый секрет недоступен", secretUnavailableDescription: "Обновите сохранённые секреты и повторите попытку.", keyUnreadableOwn: ({ connection }: { connection: string }) => `Сейчас не удаётся прочитать ключ подключения ${connection}. Повторите попытку или сохраните ключ заново в настройках.`, sharedModelNotOpenedNamed: ({ owner }: { owner: string }) => `Компьютеру ${owner} сейчас не удалось открыть эту общую модель. Повторите попытку или обратитесь к ${owner}.`, sharedModelNotOpened: 'Компьютеру того, кто делится этой моделью, сейчас не удалось её открыть. Повторите попытку или обратитесь к этому человеку.', keyUnreadableSharedNamed: ({ connection, owner }: { connection: string; owner: string }) => `Сейчас не удаётся прочитать ключ подключения ${connection}. Повторите попытку или обратитесь к ${owner}.`, keyUnreadableShared: ({ connection }: { connection: string }) => `Сейчас не удаётся прочитать ключ подключения ${connection}. Повторите попытку или обратитесь к тому, кто им делится.`, sourceUnavailableTitle: 'Плагин провайдера недоступен', sourceUnavailableDescription: 'Снова включите или установите плагин, предоставляющий это подключение.', featureDisabledTitle: 'Провайдеры недоступны', featureDisabledDescription: 'На этом Home подключения провайдеров не включены.', unauthorizedTitle: 'Ключ API отклонён', unauthorizedDescription: 'Замените Сохранённый секрет действительным ключом и снова проверьте подключение.', rateLimitedTitle: 'Провайдер ограничил частоту запросов', rateLimitedDescription: 'Немного подождите и снова проверьте подключение.', probeCapacityTitle: 'Слишком много проверок провайдера одновременно', probeCapacityDescription: 'Happier пока не смог запустить эту проверку на выбранной машине. Немного подождите и повторите попытку.', genericTitle: 'Провайдер требует внимания', genericDescription: 'Проверьте настройки провайдера и повторите попытку.' },
     models: { builtIn: 'Собственная настройка агента', experimental: 'Экспериментальная', stale: 'Может быть недоступна', hidden: 'Скрыта', manage: 'Управление моделями', empty: 'У этого провайдера пока нет доступных моделей.', add: 'Добавить модели', addPlaceholder: 'Введите по одному идентификатору модели в строке', resetVisibility: 'Сбросить видимость', showHidden: 'Показать скрытые модели', hideHidden: 'Скрыть скрытые модели', remove: 'Удалить модель', removeConfirmation: 'Удалить эту добавленную вручную модель?', enable: 'Показать модель', disable: 'Скрыть модель', load: 'Загрузить модель', retry: 'Повторить', connectionUnavailable: 'Этот провайдер недоступен на выбранной машине.' },
 };
 
@@ -19354,7 +19354,7 @@ const providerProbePathsTranslations = { ru: 'Пути к списку моде�
 
 const providerLocalAuthoringTranslations = { ru: { enableAfterSaving: 'Включить этого провайдера', enableOnCurrentMachine: 'После сохранения включить только на этой машине', enableAccountWide: 'Включить после сохранения', localAddressTitle: 'Локальный адрес', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `Включайте отдельно на каждой машине. ${machine} будет использовать ${endpoint}.` } } as const;
 
-const providerAuthoringReviewTranslations = { ru: { destinationReview: 'Назначение подключения', destinationLoading: 'Daemon определяет точное назначение…', destinationSelection: 'Выберите назначение', destinationSelectionDescription: 'Проверьте точный адрес перед подключением.', destinationScope: 'Область назначения', destinationMachine: 'Эта машина', destinationAccount: 'Учётная запись' } } as const;
+const providerAuthoringReviewTranslations = { ru: { destinationReview: 'Назначение подключения', destinationLoading: 'Демон определяет точное назначение…', destinationSelection: 'Выберите назначение', destinationSelectionDescription: 'Проверьте точный адрес перед подключением.', destinationScope: 'Область назначения', destinationMachine: 'Эта машина', destinationAccount: 'Учётная запись' } } as const;
 
 const providerCompatibilityTranslations = { ru: { title: 'Работает с', footer: 'Совместимость проверяется каждой интеграцией агента и может зависеть от модели.', verified: 'Проверено', experimental: 'Экспериментально', incompatible: 'Несовместимо', experimentalDescription: 'Может работать, но требует проверки перед первым использованием', incompatibleDescription: 'Этот агент не может безопасно использовать подключение' } } as const;
 
@@ -20559,9 +20559,9 @@ const russian: TeamsTranslationRoot = {
             },
             directory: {
                 actions: {
-                    section: '操作', sync: '今すぐ同期', pause: '同期を一時停止', resume: '同期を再開', remove: 'ディレクトリを削除…',
-                    pauseTitle: ({ source }: { source: string }) => `${source} を一時停止しますか？`, pauseBody: '新しいディレクトリ変更を停止します。既知の Team アクセスとグループへの寄与は再開まで保持されます。',
-                    removeTitle: ({ source }: { source: string }) => `${source} を削除しますか？`, removeMembers: ({ count }: { count: number }) => `Покинут команду пришедшие через этот каталог: ${count}.`, removeGroupMemberships: ({ count }: { count: number }) => `Будут удалены заданные им членства в группах: ${count}.`, removeNothing: "От него не зависит ни одно членство.", removeKept: "Учётные записи, созданные им группы и люди, добавленные иначе, сохраняются.",
+                    section: 'Действия', sync: 'Синхронизировать сейчас', pause: 'Приостановить синхронизацию', resume: 'Возобновить синхронизацию', remove: 'Удалить каталог…',
+                    pauseTitle: ({ source }: { source: string }) => `Приостановить синхронизацию с «${source}»?`, pauseBody: 'Новые изменения из каталога перестанут поступать. Текущий доступ к команде и членство в группах, заданное каталогом, сохранятся до возобновления синхронизации.',
+                    removeTitle: ({ source }: { source: string }) => `Удалить каталог «${source}»?`, removeMembers: ({ count }: { count: number }) => `Покинут команду пришедшие через этот каталог: ${count}.`, removeGroupMemberships: ({ count }: { count: number }) => `Будут удалены заданные им членства в группах: ${count}.`, removeNothing: "От него не зависит ни одно членство.", removeKept: "Учётные записи, созданные им группы и люди, добавленные иначе, сохраняются.",
                 },
                 section: "Каталог",
                 overviewSubtitle: "Источники каталога синхронизируют участников и группы Команды с внешней организацией.",
@@ -20578,7 +20578,7 @@ const russian: TeamsTranslationRoot = {
                     add: "Добавить источник",
                     options: "Выбрать источник каталога",
                     optionsFooter: "Ничего не изменится, пока не завершится первая синхронизация.",
-                    loadMore: "さらに読み込む",
+                    loadMore: "Загрузить ещё",
                     empty: "Проверенных источников пока нет",
                     workos: "Настроить синхронизацию каталога WorkOS",
                     workosSubtitle: "Откройте портал администратора WorkOS и вернитесь, чтобы выбрать проверенный каталог.",
@@ -20798,7 +20798,7 @@ const russian: TeamsTranslationRoot = {
             addMenu: {
                 existing: 'Добавить человека из этого Home',
                 existingBody: ({ home }: { home: string }) => `Выберите среди людей, у которых уже есть аккаунт в ${home}.`,
-                invite: 'Пригласить по ссылке или email',
+                invite: 'Пригласить по ссылке или электронной почте',
                 inviteBody: ({ team }: { team: string }) => `Для всех остальных. Они вступают в ${team}, приняв приглашение.`,
             },
             filterMembers: 'Участники',
@@ -22686,7 +22686,7 @@ const ru: VoiceSettingsPagesCopy = {
       onScreenTitle: 'На экране',
       onScreenDescription: 'Как выглядит идущий разговор.',
       showLiveAsTitle: 'Показывать Voice в разговоре как',
-      showLiveAsDescription: 'Только на этом устройстве. Раздел Voice в Companion остаётся в любом режиме.',
+      showLiveAsDescription: 'Только на этом устройстве. Раздел «Голос» в компаньоне остаётся в любом режиме.',
       scopeTitle: 'Начинать разговоры с',
       scopeGlobal: 'Всеми моими сессиями',
       scopeGlobalDescription: 'Один помощник для всего.',
@@ -23454,9 +23454,9 @@ type Copy = Shared_workflowAgentAuthoringTranslations.Copy;
 
 const en = Shared_workflowAgentAuthoringTranslations.en;
 
-const repeatable = { ru: { repeatable: 'Сделать повторяемым', repeatableDescription: 'Попросите агента превратить то, что сработало, в переиспользуемый workflow.', repeatablePrompt: 'Преврати то, что мы сделали здесь, в workflow, который я смогу запускать снова. Создай его, проверь через workflow.validate и сохрани, но не запускай.', repeatableMessagePrompt: 'Преврати то, что мы сделали в этом сообщении, в workflow, который я смогу запускать снова. Создай его, проверь через workflow.validate и сохрани, но не запускай.', repeatableMessageSource: ({ text }: RepeatableMessage) => `“${text}”` } };
+const repeatable = { ru: { repeatable: 'Сделать повторяемым', repeatableDescription: 'Попросите агента превратить то, что сработало, в рабочий процесс для повторного использования.', repeatablePrompt: 'Преврати то, что мы сделали здесь, в рабочий процесс, который я смогу запускать снова. Создай его, проверь через workflow.validate и сохрани, но не запускай.', repeatableMessagePrompt: 'Преврати то, что мы сделали в этом сообщении, в рабочий процесс, который я смогу запускать снова. Создай его, проверь через workflow.validate и сохрани, но не запускай.', repeatableMessageSource: ({ text }: RepeatableMessage) => `“${text}”` } };
 
-const workflowAgentAuthoringTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|'pl'|'ru'|'ja'|'zhHans'|'zhHant', Copy>, "ru"> = { ru: { ...repeatable.ru, create: 'Создать с агентом', edit: 'Изменить с агентом', agent: 'Агент', description: 'Новая сессия составит workflow вместе с вами, проверит и сохранит его. Ничего не запустится, пока вы не выберете «Запустить сейчас».', changedByAgent: 'Изменено агентом', saved: 'Только что сохранено агентом', savedAge: ({ age }) => `Сохранено агентом ${age}`, savedWorkflow: ({ name }) => `Workflow сохранён · ${name}`, updated: 'Workflow обновлён', changed: ({ count }) => `Workflow обновлён · изменено шагов: ${count}`, openEditor: 'Открыть в редакторе', openSession: 'Открыть в Сессиях', createPrompt: 'Составь со мной workflow, проверь его через workflow.validate, затем сохрани. Не запускай его.', createLead: 'Помоги мне создать workflow, который ', editPrompt: ({ name, definitionId, headerVersion, bodyVersion }) => `У сохранённого workflow «${name}» id ${definitionId} и ревизия: заголовок ${headerVersion}, тело ${bodyVersion}. Измени его через workflow.definition.edit, а workflow.definition.update используй только для полной замены. Перед сохранением проверь через workflow.validate. Не запускай его.`, editLead: ({ name }) => `Помоги мне изменить ${name}: ` } };
+const workflowAgentAuthoringTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|'pl'|'ru'|'ja'|'zhHans'|'zhHant', Copy>, "ru"> = { ru: { ...repeatable.ru, create: 'Создать с агентом', edit: 'Изменить с агентом', agent: 'Агент', description: 'Новая сессия составит рабочий процесс вместе с вами, проверит и сохранит его. Ничего не запустится, пока вы не выберете «Запустить сейчас».', changedByAgent: 'Изменено агентом', saved: 'Только что сохранено агентом', savedAge: ({ age }) => `Сохранено агентом ${age}`, savedWorkflow: ({ name }) => `Рабочий процесс сохранён · ${name}`, updated: 'Рабочий процесс обновлён', changed: ({ count }) => `Рабочий процесс обновлён · изменено шагов: ${count}`, openEditor: 'Открыть в редакторе', openSession: 'Открыть в Сессиях', createPrompt: 'Составь со мной рабочий процесс, проверь его через workflow.validate, затем сохрани. Не запускай его.', createLead: 'Помоги мне создать рабочий процесс, который ', editPrompt: ({ name, definitionId, headerVersion, bodyVersion }) => `У сохранённого рабочего процесса «${name}» id ${definitionId} и ревизия: заголовок ${headerVersion}, тело ${bodyVersion}. Измени его через workflow.definition.edit, а workflow.definition.update используй только для полной замены. Перед сохранением проверь через workflow.validate. Не запускай его.`, editLead: ({ name }) => `Помоги мне изменить ${name}: ` } };
 
 return { repeatable, workflowAgentAuthoringTranslations };
 })();
@@ -23631,7 +23631,7 @@ const ru: WorkflowEditorPageTranslations = {
         compareSavedBy: ({ name, age }: { name: string; age: string }) => `Сохранено пользователем ${name} ${age}`,
         compareSame: 'У ваших изменений и более новой версии одинаковые название, шаги и настройки.',
         compareName: 'Название',
-        compareSettings: 'Настройки workflow',
+        compareSettings: 'Настройки рабочего процесса',
         compareChanged: 'Отличается',
         previousSavedVersion: 'Предыдущая сохранённая версия',
         compareOnlyPrevious: 'Только в предыдущей версии',
@@ -23845,7 +23845,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         checkForDrift: { title: "Проверить расхождения", description: "Сравните развёрнутый сервис с ожидаемой конфигурацией. Ничего не изменяется." },
         runJobOnSchedule: { title: "Запускать задачу по расписанию", description: "Выберите сервис, измените команду в черновике и включите расписание. Без участия агента." },
         deploymentMove: { title: "Перенести на другую машину", description: "Перенесите приложение из репозитория или с сохранённой конфигурацией Compose без доменов и локальных данных. Перед переносом разверните сохранённые изменения." },
-        deploymentDataMove: { title: "Перенести базу данных", description: "Workflow приостанавливает запись, проверяет финальную копию, восстанавливает и проверяет целевую базу, затем подключает и развёртывает приложение. Старые данные сохраняются. При неопределённом переключении нужно ваше решение." },
+        deploymentDataMove: { title: "Перенести базу данных", description: "Рабочий процесс приостанавливает запись, проверяет финальную копию, восстанавливает и проверяет целевую базу, затем подключает и развёртывает приложение. Старые данные сохраняются. При неопределённом переключении нужно ваше решение." },
         backupVerify: { title: "Проверить резервную копию", description: "Проверяет один снимок резервной копии на выбранном уровне. Ничего не восстанавливается и не меняется." },
         nightlyBackups: { title: "Ночные резервные копии", description: "Создаёт резервную копию данных, проверяет каждый новый снимок и оставляет только то, что разрешает политика хранения. Включите расписание, чтобы запускать это каждую ночь." },
         restoreDrill: { title: "Проверка восстановления", description: "Проверяет, что копии восстанавливаются: восстанавливает копию в отдельное окружение, проверяет данные и останавливает его." },
@@ -24384,7 +24384,7 @@ const ru: WorkflowTriggersCopy = {
         environmentInfo: "Что запускается из этого окружения и что выполняется до и после его развёртываний в Happier.",
         environmentEmpty: "Пусть агент присматривает за этим окружением по расписанию или когда что-то идёт не так.",
         approvalProfileInfo: "Сценарии, которые выполняются до и после действий в сеансах с этим профилем.",
-        actionInfo: "Workflow, которые выполняются до или после этого действия, когда оно запускается из Happier, с любой поверхности.",
+        actionInfo: "Рабочие процессы, которые выполняются до или после этого действия, когда оно запускается из Happier, с любой поверхности.",
         databaseInfo: "Что запускается из этой базы данных и её резервных копий.",
         healthCheckInfo: "Что запускается, когда эта проверка не проходит или восстанавливается.",
         projectInfo: "Что запускается из этого проекта и его сеансов.",
@@ -24715,7 +24715,7 @@ const ru: WorkflowTriggersCopy = {
         rowTitle: "Доступ без участия",
         armedState: "Работает, пока вы не отключите или не измените его",
         offState: "Выключено",
-        offStateDescription: "Пока триггеры выключены, доступ этого workflow ничего не хранит, поэтому он не запускается сам. Включите триггер и сохраните, чтобы настроить его снова.",
+        offStateDescription: "Пока триггеры выключены, доступ этого рабочего процесса ничего не хранит, поэтому он не запускается сам. Включите триггер и сохраните, чтобы настроить его снова.",
         stepCannotRun: ({ step }: { step: string }) => `Этот триггер нельзя включить здесь из-за шага «${step}».`,
         olderVersion: "Запускается старая версия этого процесса или процесса внутри него либо используются прежние настройки его действий. Сохраните этот триггер ещё раз, чтобы использовать новейшие.",
         olderAccounts: "Некоторые ИИ-аккаунты или свои агенты этого триггера изменились с момента его сохранения. Сохраните его ещё раз, чтобы использовать их текущее состояние.",
@@ -24726,7 +24726,7 @@ const ru: WorkflowTriggersCopy = {
         computerSignInEnds: ({ account }: { account: string }) => `${account} — это вход через браузер. Через некоторое время он истекает, и его нельзя продлить, пока ваши устройства выключены. Откройте пресет и используйте вместо этого токен API.`,
         stepWithoutAccount: ({ step }: { step: string }) => `У шага «${step}» там нет ИИ-аккаунта. Выберите его, если настройка пресета сама не выполняет вход для агента.`,
         hostedUnavailable: "Недоступно на этом Home",
-        hostedUnavailableDescription: "Этот Home не может хранить зашифрованные workflow, пока ваши компьютеры офлайн. Выберите пресет, которым управляет один из ваших компьютеров.",
+        hostedUnavailableDescription: "Этот Home не может хранить зашифрованные рабочие процессы, пока ваши компьютеры офлайн. Выберите пресет, которым управляет один из ваших компьютеров.",
         ownComputers: "Ваши компьютеры",
         ownComputersDescription: "Работает на выбранном вами компьютере. Ключ восстановления не нужен, и Happier не может это прочитать.",
         teamComputer: "Компьютер вашей команды",
@@ -24784,11 +24784,11 @@ const ru: WorkflowTriggersCopy = {
             brokerChanged: "Этот Home теперь использует другой ключ для запуска зашифрованных процессов, поэтому ваше разрешение отключено и ничего не отправлено. Если ключ сменил тот, кто управляет этим Home, разрешите снова.",
             brokerUnavailable: "Сервис, который запускает этот облачный компьютер, не подтвердил процесс, поэтому ничего не сохранено. Повторите попытку. Если это повторится, возможно, тому, кто управляет этим Home, нужно обновить этот сервис.",
             brokerNotSetUp: "Этот Home не настроен для запуска облачного компьютера для этого процесса, поэтому ничего не сохранено. Выберите один из своих компьютеров или обратитесь к тому, кто управляет этим Home.",
-            presetManagedByOtherMember: "Компьютеры этого пресета создаёт компьютер другого участника, поэтому он не может запускать для вас запланированные workflow. Выберите свой пресет или другой компьютер.",
-            presetManagedByOtherMemberNamed: ({ preset }: { preset: string }) => `Компьютеры пресета «${preset}» создаёт компьютер другого участника, поэтому он не может запускать для вас запланированные workflow. Выберите свой пресет или другой компьютер.`,
+            presetManagedByOtherMember: "Компьютеры этого пресета создаёт компьютер другого участника, поэтому он не может запускать для вас запланированные рабочие процессы. Выберите свой пресет или другой компьютер.",
+            presetManagedByOtherMemberNamed: ({ preset }: { preset: string }) => `Компьютеры пресета «${preset}» создаёт компьютер другого участника, поэтому он не может запускать для вас запланированные рабочие процессы. Выберите свой пресет или другой компьютер.`,
             hostedEscrowNotEnabled: "Ваш аккаунт не разрешает этому Home хранить зашифрованные процессы, поэтому этот процесс не может работать, пока вас нет. Ничего не отправлено. Разрешите это в разделе «Процессы» > «Настройки запусков».",
             hostedEscrowUnavailable: "Happier не удалось проверить, разрешает ли ваш аккаунт этому Home хранить зашифрованные процессы. Ничего не отправлено. Повторите попытку.",
-            hostedEscrowNotSupported: "Этот Home не может хранить зашифрованные workflow, поэтому этот не может работать здесь, пока вас нет. Ничего не сохранено. Выберите пресет, которым управляет один из ваших компьютеров.",
+            hostedEscrowNotSupported: "Этот Home не может хранить зашифрованные рабочие процессы, поэтому этот процесс не может работать здесь, пока вас нет. Ничего не сохранено. Выберите пресет, которым управляет один из ваших компьютеров.",
         },
     },
     editor: {
@@ -24925,7 +24925,7 @@ const legacyTranslations = { ru: {
         conversionBoundary: 'После этого изменения она работает только на машинах с Happier 0.3 или новее.',
         reviewRequired: 'Требуется проверка',
         reviewReason: 'Сохраните снова: шифрование выключено',
-        reviewConversionNotice: 'При сохранении workflow хранится без сквозного шифрования, а его включённые триггеры возобновляются. Сеанс остаётся зашифрованным сквозным шифрованием.',
+        reviewConversionNotice: 'При сохранении рабочий процесс хранится без сквозного шифрования, а его включённые триггеры возобновляются. Сеанс остаётся зашифрованным сквозным шифрованием.',
         channelReplyRefusal: 'У этого рабочего процесса есть привязка ответа к каналу, которую нельзя перенести. Преобразование не выполнено; настройки и ваши изменения сохранены.',
         notAvailable: 'Этот рабочий процесс больше недоступен.',
     } };
@@ -25215,7 +25215,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
     },
 
     sentence: {
-        a11y: 'Workflow как предложение',
+        a11y: 'Рабочий процесс как предложение',
         when: 'Когда',
         or: 'или',
         in: 'в',
@@ -25249,12 +25249,12 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         orWhen: 'или когда…',
         addAnotherStep: 'Добавить ещё шаг',
         addFirstStep: 'Добавить первый шаг',
-        workflowOptions: 'Параметры workflow',
+        workflowOptions: 'Параметры рабочего процесса',
         resultNone: 'пока ничего',
         stepOf: ({ index, count }: { index: number; count: number }) => `Шаг ${index} из ${count}`,
         chooseMachine: 'выберите машину',
         aFolder: 'папку',
-        remoteWorkspaceProject: 'Этот проект находится в удалённом рабочем пространстве. Выберите машину и папку для этого workflow.',
+        remoteWorkspaceProject: 'Этот проект находится в удалённом рабочем пространстве. Выберите машину и папку для этого рабочего процесса.',
         changeTrigger: 'Изменить триггер',
         removeTrigger: 'Удалить этот триггер',
         reportsSheet: 'Возвращает',
@@ -25269,15 +25269,15 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             sessionMenu: 'Начать сессию',
             sessionSub: 'Агент возьмётся за это с вашим промптом',
             anotherMenu: 'Другой шаг',
-            anotherSub: 'Уведомить меня, создать задачу, развернуть, любой шаг workflow',
+            anotherSub: 'Уведомить меня, создать задачу, развернуть, любой шаг рабочего процесса',
         },
         builder: {
             title: 'Автоматизировать',
             titleFor: ({ resource }) => `Автоматизировать ${resource}`,
             openInEditor: 'Открыть в редакторе',
-            savesAs: 'Сохраняется как workflow',
+            savesAs: 'Сохраняется как рабочий процесс',
             savesAsShort: 'Сохранить как',
-            namePlaceholder: 'Назовите workflow',
+            namePlaceholder: 'Назовите рабочий процесс',
         },
     },
     tabs: {
@@ -25488,7 +25488,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         undo: 'Отменить',
         redo: 'Повторить',
         historyRestoreRequiresSetup: 'Это событие нужно настроить заново. Сохранённую приватную конфигурацию нельзя восстановить после удаления.',
-        history: { edited: 'Изменить workflow', agent: 'Изменение агента', description: 'Изменить описание', where: 'Изменить место запуска', target: 'Изменить выполнение шагов', triggers: 'Изменить триггеры', example: 'Вставить пример', document: 'Изменить запрос', renameWorkflow: 'Переименовать workflow', renameStep: 'Переименовать шаг', renameLane: 'Переименовать ветку', moveStep: "Переместить шаг" },
+        history: { edited: 'Изменить рабочий процесс', agent: 'Изменение агента', description: 'Изменить описание', where: 'Изменить место запуска', target: 'Изменить выполнение шагов', triggers: 'Изменить триггеры', example: 'Вставить пример', document: 'Изменить запрос', renameWorkflow: 'Переименовать рабочий процесс', renameStep: 'Переименовать шаг', renameLane: 'Переименовать ветку', moveStep: "Переместить шаг" },
         undoAction: ({ change }: { change: string }) => `Отменить: ${change}`,
         redoAction: ({ change }: { change: string }) => `Повторить: ${change}`,
         removedBlock: ({ block }) => `${block} удалён`,
@@ -25630,7 +25630,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         ifWhen: 'Если',
         whenTitle: 'Когда это запускать?',
         chooseValue: 'Выберите значение',
-        chooseValueHint: 'Выберите то, что вернул предыдущий шаг, или значение, которое запрашивается при запуске workflow.',
+        chooseValueHint: 'Выберите то, что вернул предыдущий шаг, или значение, которое запрашивается при запуске рабочего процесса.',
         unsetSentence: '… выберите значение',
         setUpTriggerForValues: 'Настройте триггер, чтобы использовать его значения.',
         listOr: ({ list, last }: { list: string; last: string }) => `${list} или ${last}`,
@@ -25888,7 +25888,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             agent: "Агент",
             repliesAsJson: ({ count }) => count === 1 ? `Отвечает в JSON · 1 поле` : `Отвечает в JSON · ${count} поля`,
             usesWorkflows: ({ value }) => `Как в процессе · ${value}`,
-            inheritedFromWorkflow: "Унаследовано от workflow",
+            inheritedFromWorkflow: "Унаследовано от рабочего процесса",
             moreOptions: "Другие параметры",
             insertValue: ({ label }) => `Вставить · ${label}`,
             codeReceives: "Получает input, steps, trigger, tools, happier и mcp. Возвращает JSON.",
@@ -26027,13 +26027,13 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         machineUnreachable: ({ machine }: { machine: string }) => `Happier не удалось связаться с ${machine}.`,
         noChoices: 'Этот шаг нельзя возобновить.',
         unconfirmedStop: 'Happier не может определить, остановился ли этот шаг, поэтому не запустит его снова.',
-        nextStop: 'Остановите запуск, а затем снова запустите workflow, когда будете готовы.',
-        nextRunAgain: 'Повторный запуск workflow начинает новый запуск.',
+        nextStop: 'Остановите запуск, а затем снова запустите рабочий процесс, когда будете готовы.',
+        nextRunAgain: 'Рабочий процесс запускается заново.',
         whatWentWrong: 'Что пошло не так',
         configureAdminAccess: 'Настроить доступ администратора',
         reviewMachineSetup: 'Проверить настройку машины',
         reloadSourceRuntime: 'Перезагрузите или перезапустите среду выполнения Happier из текущего исходного кода на этой машине, затем повторите попытку.',
-        nextOpenWorkflow: 'Чтобы попробовать снова, откройте workflow и запустите его.',
+        nextOpenWorkflow: 'Чтобы попробовать снова, откройте рабочий процесс и запустите его.',
         sameConversationTitle: 'Продолжить в том же разговоре',
         freshAgentBody: 'Новый Agent получит входные данные шага и рабочую область, но не этот разговор.',
         startFresh: 'Начать заново',
@@ -26059,7 +26059,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         storeUpdateReplaceEdits: "Обновление заменит вашу копию этой версией. Ваши изменения будут потеряны.",
         storeUpdateKeepCopy: "Сохранить копию",
         storeUpdateSaveFirst: "Сохраните изменения перед обновлением.",
-        storeUpdateTriggers: "Новые запуски от включённых триггеров используют обновлённый Workflow.",
+        storeUpdateTriggers: "Новые запуски от включённых триггеров используют обновлённый рабочий процесс.",
         conflictTitle: 'Сохранена более новая версия',
         conflictBody: 'Ваши правки на месте.',
         compare: 'Сравнить',

@@ -1170,7 +1170,7 @@
   "plugins.github.ui.preview.logs": "Логи",
   "plugins.github.ui.preview.viewLastDeployment": "Открыть последнее развёртывание",
   "plugins.github.ui.checkRerunFailed": "Перезапустить неудачные задания",
-  "plugins.github.ui.checkRerunWorkflow": "Перезапустить workflow",
+  "plugins.github.ui.checkRerunWorkflow": "Перезапустить рабочий процесс",
   "plugins.github.ui.checkRerunSubject": "этот перезапуск",
   "plugins.github.ui.preview.chooseController": "Выбрать другой контроллер",
   "plugins.github.ui.preview.controllerPaused": "Контроллер приостановлен",

@@ -2932,7 +2932,7 @@ export const ru: TranslationStructure = {
     pluginEnableFailed: "Не удалось включить. Попробуйте ещё раз.",
     pluginTurnOn: "Включить",
     pluginFallback: "Этот плагин",
-    resolvedReceipt: "Решено · убрано из Inbox",
+    resolvedReceipt: "Решено · убрано из входящих",
     nextItem: "Следующий элемент",
     stoppedResumeToAnswer: 'Остановлена — возобновите, чтобы ответить',
     messageWaitingResume: 'Сообщение ждёт — возобновите, чтобы доставить',
@@ -3634,8 +3634,8 @@ export const ru: TranslationStructure = {
         observationPlacementTitle: "Расположение наблюдения за событиями",
         endpointObservingSince: ({ time }: { time: string }) => `Принимает доставки с ${time}`,
         sourceStatusUnreported: "Ожидание первого отчёта",
-        webhookTerminated: "Подписка на webhook завершена.",
-        webhookRenewalMachineNeeded: "Подписка на webhook скоро истечёт. Подключите её машину к сети, чтобы продлить подписку.",
+        webhookTerminated: "Подписка на вебхук завершена.",
+        webhookRenewalMachineNeeded: "Подписка на вебхук скоро истечёт. Подключите её машину к сети, чтобы продлить подписку.",
         sourceStatusUnavailable: "Статус источника недоступен",
         sourceCatalogStatusUnavailable: "Актуальность источника недоступна",
         watcherMachineUnknown: "Этой машины больше нет в вашем аккаунте, поэтому этот наблюдатель не может отслеживать события.",
@@ -3869,7 +3869,7 @@ export const ru: TranslationStructure = {
 
   common: {
     preview: 'Предпросмотр',
-    demo: { label: "Демо", menuA11y: "Параметры демо", reset: "Сбросить демо", resetDetail: "Начать историю заново", getHappier: "Установить Happier", getHappierDetail: "Работайте со своими агентами", notInDemo: "Недоступно в демо", notInDemoReason: "Нужны своя машина и аккаунт.", tryThis: "Попробуйте", tryThisProgress: ({ done, total }: { done: number; total: number }) => `${done} из ${total}`, hideTryThis: "Скрыть «Попробуйте»", goalApprove: "Одобрить превью", goalInspect: "Открыть diff или терминал", goalCollaborate: "Открыть тред или Workflow", goalDone: ({ goal }: { goal: string }) => `${goal}, выполнено`, goalPalette: "Открыть палитру команд" },
+    demo: { label: "Демо", menuA11y: "Параметры демо", reset: "Сбросить демо", resetDetail: "Начать историю заново", getHappier: "Установить Happier", getHappierDetail: "Работайте со своими агентами", notInDemo: "Недоступно в демо", notInDemoReason: "Нужны своя машина и аккаунт.", tryThis: "Попробуйте", tryThisProgress: ({ done, total }: { done: number; total: number }) => `${done} из ${total}`, hideTryThis: "Скрыть «Попробуйте»", goalApprove: "Одобрить превью", goalInspect: "Открыть diff или терминал", goalCollaborate: "Открыть тред или рабочий процесс", goalDone: ({ goal }: { goal: string }) => `${goal}, выполнено`, goalPalette: "Открыть палитру команд" },
     apply: "Применить",
     hide: "Скрыть",
     stop: "Остановить",
@@ -4345,19 +4345,19 @@ export const ru: TranslationStructure = {
           issueNumber: number;
           reportId: string;
         }) =>
-          `Комментарий опубликован в issue #${issueNumber}.\n\nID отчёта: ${reportId}`,
+          `Комментарий опубликован в задаче #${issueNumber}.\n\nID отчёта: ${reportId}`,
         submittedNewIssueBody: ({
           issueNumber,
           reportId,
         }: {
           issueNumber: number;
           reportId: string;
-        }) => `Issue #${issueNumber} создан.\n\nID отчёта: ${reportId}`,
+        }) => `Задача #${issueNumber} создана.\n\nID отчёта: ${reportId}`,
         submitFailedTitle: "Отправка не удалась",
         submitFailedFallbackMessage: "Не удалось отправить этот отчёт.",
         submitFailedBody: ({ message }: { message: string }) =>
-          `${message}\n\nОткрыть вместо этого предварительно заполненное GitHub issue?`,
-        openFallbackIssueButton: "Открыть fallback issue",
+          `${message}\n\nОткрыть вместо этого предварительно заполненную задачу GitHub?`,
+        openFallbackIssueButton: "Открыть черновик задачи",
       },
       diagnostics: {
         title: "Диагностика",
@@ -4413,7 +4413,7 @@ export const ru: TranslationStructure = {
         titlePlaceholder: "Короткий заголовок",
         githubUsernameLabel: "Имя пользователя GitHub",
         githubUsernamePlaceholder:
-          "Используется как контактная информация в тексте issue",
+          "Используется как контактная информация в тексте задачи",
         summaryLabel: "Что произошло?",
         summaryPlaceholder: "Расскажите, что пошло не так.",
         currentBehaviorLabel: "Текущее поведение",
@@ -4434,15 +4434,15 @@ export const ru: TranslationStructure = {
       similarIssues: {
         title: "Возможные дубликаты",
         subtitle:
-          "Если один из этих вариантов подходит, вы можете оставить отчёт в комментарии вместо открытия нового issue.",
-        searching: "Поиск issues…",
+          "Если один из этих вариантов подходит, вы можете оставить отчёт в комментарии вместо создания новой задачи.",
+        searching: "Поиск задач…",
         selectedTitle: ({ number }: { number: number }) =>
-          `Используется issue #${number}`,
-        selectedSubtitle: "Нажмите, чтобы вернуться к созданию нового issue.",
-        useIssueA11y: ({ number }: { number: number }) => `Использовать issue #${number}`,
+          `Используется задача #${number}`,
+        selectedSubtitle: "Нажмите, чтобы вернуться к созданию новой задачи.",
+        useIssueA11y: ({ number }: { number: number }) => `Использовать задачу #${number}`,
         issueState: {
-          open: "Открытое issue",
-          closed: "Закрытое issue",
+          open: "Открытая задача",
+          closed: "Закрытая задача",
         },
       },
       frequencySeverity: {
@@ -4497,7 +4497,7 @@ export const ru: TranslationStructure = {
           "Заполните обязательные поля, чтобы включить отправку.",
         submitting: "Отправка отчёта…",
         addToIssue: ({ number }: { number: number }) =>
-          `Добавить в issue #${number}`,
+          `Добавить в задачу #${number}`,
         submitNew: "Отправить отчёт об ошибке",
       },
     },
@@ -4534,7 +4534,7 @@ export const ru: TranslationStructure = {
         "Макс. МБ для лёгкого (сводных шардов) индекса на этой машине.",
       deepTitle: "Лимит глубокого индекса",
       deepPromptBody:
-        "Макс. МБ для глубокого (chunk) индекса на этой машине.",
+        "Макс. МБ для глубокого индекса по фрагментам на этой машине.",
     },
     privacy: {
       groupTitle: "Конфиденциальность",
@@ -4932,7 +4932,7 @@ export const ru: TranslationStructure = {
     developerTools: "Инструменты разработчика",
     about: "О программе",
     actionsSettingsAboutSubtitle:
-      "Включайте или отключайте действия глобально, по поверхности (UI/голос/MCP) и по размещению (где они отображаются в интерфейсе). Отключённые действия блокируются по принципу fail‑closed во время выполнения.",
+      "Включайте или отключайте действия глобально, по поверхности (UI/голос/MCP) и по размещению (где они отображаются в интерфейсе). Отключённые действия блокируются при попытке выполнения.",
     whatsNew: "Что нового",
     whatsNewSubtitle: "Посмотреть последние обновления и улучшения",
     takeTour: 'Пройти обзор',
@@ -5841,7 +5841,7 @@ export const ru: TranslationStructure = {
         },
         behaviorTitle: 'Поведение',
         advancedTitle: 'Дополнительно',
-        advancedSubtitle: 'Настройте триггеры fallback и поведение восстановления.',
+        advancedSubtitle: 'Настройте условия переключения на запасной аккаунт и поведение восстановления.',
       },
       behavior: {
         switchOn: {
@@ -5853,7 +5853,7 @@ export const ru: TranslationStructure = {
       },
       delete: {
         title: 'Удалить пул',
-        subtitle: 'Удалить этот пул и его конфигурацию fallback.',
+        subtitle: 'Удалить этот пул и его настройки переключения на запасной аккаунт.',
         confirmTitle: 'Удалить пул?',
         confirmMessage: ({ name }: { name: string }) =>
           `Удалить ${name}? Сессии больше не будут использовать этот пул.`,
@@ -5976,18 +5976,18 @@ export const ru: TranslationStructure = {
         setupTokenBody: "Вставьте ваш setup-token Claude (из claude setup-token).",
         setupTokenPlaceholder: "например, sk-ant-oat01-…",
         accessTokenTitle: "Токен доступа",
-        accessTokenBody: "Вставьте ваш персональный токен доступа GitHub. Используйте fine-grained token с разрешениями Contents, Pull requests и Administration на чтение и запись, чтобы работали PR и публикация репозиториев.",
+        accessTokenBody: "Вставьте ваш персональный токен доступа GitHub. Используйте токен с точечной настройкой разрешений и доступом к Contents, Pull requests и Administration на чтение и запись, чтобы работали PR и публикация репозиториев.",
         accessTokenPlaceholder: "github_pat_…",
         profileLabelTitle: "Метка профиля",
         profileLabelBody: "Необязательно. Показывается в списках авторизации.",
         profileLabelPlaceholder: "Рабочий аккаунт",
 
         personalAccessTokenTitle: "Персональный токен доступа",
-        personalAccessTokenBody: "Вставьте fine-grained personal access token GitHub.",
+        personalAccessTokenBody: "Вставьте персональный токен доступа GitHub с точечной настройкой разрешений.",
         personalAccessTokenPlaceholder: "github_pat_…",
         apiTokenTitle: "API-токен",
-        apiTokenBody: "Вставьте API token провайдера или app password.",
-        apiTokenPlaceholder: "API token",},
+        apiTokenBody: "Вставьте токен API или пароль приложения провайдера.",
+        apiTokenPlaceholder: "Токен API",},
       alerts: {
         invalidProfileIdTitle: "Недопустимый ID профиля",
         invalidProfileIdBody:
@@ -6011,7 +6011,7 @@ export const ru: TranslationStructure = {
         subtitle: ({ count }: { count: number }) => `${count} аккаунтов`,
         actionsTitle: "Действия группы аккаунтов",
         createTitle: "Создать группу аккаунтов",
-        createSubtitle: "Группируйте подключённые профили для восстановления через fallback.",
+        createSubtitle: "Группируйте подключённые профили для восстановления с помощью запасного профиля.",
         invalidGroupTitle: "Недопустимый ID группы",
         invalidGroupBody: "Используйте буквы, цифры, точки, дефисы или подчёркивания (макс. 64).",
         statusReady: "Готово",
@@ -6066,7 +6066,7 @@ export const ru: TranslationStructure = {
         noProfilesAvailable: "Нет доступных подключённых профилей.",
         membersTitle: "Участники",
         membersSubtitle: "Отметьте профили, которые нужно включить в эту группу.",
-        accountFallbackDisabled: "Автоматический fallback отключён на этом Home.",
+        accountFallbackDisabled: "Автоматический переход на запасной аккаунт отключён на этом Home.",
         enableFallback: "Включить автоматический резерв",
         disableFallback: "Выключить автоматический резерв",
         makeActive: "Сделать активным",
@@ -6120,13 +6120,13 @@ export const ru: TranslationStructure = {
           `Пул "${groupId}" не существует для ${service}.`,
       },
 
-      connectPersonalAccessTokenTitle: "Подключить personal access token",
-      connectPersonalAccessTokenSubtitle: "Вставьте fine-grained personal access token",
-      connectApiTokenTitle: "Подключить API token",
-      connectApiTokenSubtitle: "Вставьте API token провайдера или app password",
+      connectPersonalAccessTokenTitle: "Подключить персональный токен доступа",
+      connectPersonalAccessTokenSubtitle: "Вставьте персональный токен доступа с точечной настройкой разрешений",
+      connectApiTokenTitle: "Подключить токен API",
+      connectApiTokenSubtitle: "Вставьте токен API или пароль приложения провайдера",
       openTokenSetupTitle: "Открыть настройку токена",
       openTokenSetupSubtitle: "Открыть страницу настройки провайдера",
-      openPersonalAccessTokenSetupTitle: "Создать personal access token",
+      openPersonalAccessTokenSetupTitle: "Создать персональный токен доступа",
       openPersonalAccessTokenSetupSubtitle: "Открыть настройку fine-grained токена GitHub",},
     profile: {
       profileId: "ID профиля",
@@ -6376,7 +6376,7 @@ export const ru: TranslationStructure = {
   trackAgentEditsDescription: 'Следите за файлом и областью, которые агент редактирует на этом устройстве.',
   markdownEditMode: {
     title: 'Режим редактирования Markdown по умолчанию',
-    footer: 'Выберите, как открываются файлы Markdown для редактирования. Rich - это WYSIWYG-редактор; raw редактирует исходный код Markdown напрямую. Файлы, которые нельзя безопасно преобразовать туда и обратно, всегда открываются как raw.',
+    footer: 'Выберите, как открываются файлы Markdown для редактирования. Визуальный режим использует редактор WYSIWYG, а режим исходного текста позволяет напрямую редактировать код Markdown. Файлы, которые нельзя безопасно преобразовать туда и обратно, всегда открываются как исходный текст.',
     options: {
       rich: {
         title: 'Расширенный (WYSIWYG)',
@@ -6389,8 +6389,8 @@ export const ru: TranslationStructure = {
     },
     disabledReason: {
       mdx: 'Редактирование как обычный текст, потому что это файл MDX.',
-      tooLarge: 'Редактирование как обычный текст, потому что этот файл слишком велик для редактора Rich.',
-      referenceLinks: 'Редактирование как обычный текст, потому что этот файл содержит ссылки в формате reference.',
+      tooLarge: 'Редактирование как обычный текст, потому что этот файл слишком велик для визуального редактора.',
+      referenceLinks: 'Редактирование как обычный текст, потому что этот файл содержит ссылки, заданные через определения.',
       footnotes: 'Редактирование как обычный текст, потому что этот файл содержит сноски.',
       htmlOrJsx: 'Редактирование как обычный текст, потому что этот файл содержит HTML или JSX.',
     },
@@ -6398,17 +6398,17 @@ export const ru: TranslationStructure = {
     commitStrategy: {
       title: "Стратегия коммита",
       footer:
-        "Атомарный коммит избегает взаимных помех в индексе при работе нескольких агентов. Staging в Git включает интерактивные сценарии include/exclude.",
+        "Атомарный коммит избегает взаимных помех в индексе при работе нескольких агентов. Индексирование в Git позволяет интерактивно выбирать, какие изменения включать и исключать.",
       options: {
         atomic: {
           title: "Атомарный коммит (рекомендуется)",
           subtitle:
-            "Без live‑staging в индексе репозитория. Коммитит все ожидающие изменения одной RPC‑операцией.",
+            "Без добавления изменений в индекс репозитория в реальном времени. Коммитит все ожидающие изменения одной RPC‑операцией.",
         },
         gitStaging: {
-          title: "Рабочий процесс staging в Git",
+          title: "Индексирование изменений в Git",
           subtitle:
-            "Включает include/exclude и частичный staging по строкам для репозиториев Git.",
+            "Позволяет включать и исключать изменения и добавлять отдельные строки в индекс Git.",
         },
       },
     },
@@ -6503,12 +6503,12 @@ export const ru: TranslationStructure = {
           pierre: {
             title: "Рендерер diff: Pierre",
             subtitle:
-              "Лучшее отображение diff на web/desktop. Использует worker‑pipeline и безопасно делает fallback при недоступности.",
+              "Улучшает отображение diff в браузере и настольном приложении. Обрабатывает данные в фоновом потоке и при его недоступности безопасно переключается на запасной режим.",
           },
           happier: {
             title: "Рендерер diff: Happier",
             subtitle:
-              "Fallback‑рендерер для совместимости и диагностики.",
+              "Запасной рендерер для совместимости и диагностики.",
           },
         },
       },
@@ -6540,7 +6540,7 @@ export const ru: TranslationStructure = {
           advanced: {
             title: "Подсветка синтаксиса: Расширенная",
             subtitle:
-              "Более точная подсветка на web/desktop; fallback на простую в native.",
+              "Более точная подсветка в браузере и настольном приложении. В нативном приложении используется простая подсветка.",
           },
         },
       },
@@ -6574,8 +6574,8 @@ export const ru: TranslationStructure = {
       partialSelectionTitle: 'Частичный выбор',
       git: {
         description: 'Бэкенд для локальных репозиториев Git.',
-        changeSetSubtitle: 'Использует индекс Git (включённые и ожидающие изменения), когда включён staging Git.',
-        partialSelectionSubtitle: 'Включать и исключать отдельные файлы и строки можно только в режиме staging Git.',
+        changeSetSubtitle: 'Использует индекс Git (включённые и ожидающие изменения), когда включено индексирование Git.',
+        partialSelectionSubtitle: 'Включать и исключать отдельные файлы и строки можно только в режиме индексирования Git.',
       },
       sapling: {
         description: 'Бэкенд для локального контроля версий Sapling.',
@@ -6762,7 +6762,7 @@ export const ru: TranslationStructure = {
     codexPetsTitle: 'Питомцы Codex',
     codexPetsDescription: 'Перенесите на это устройство питомцев, созданных в Codex.',
     detectedCodexPetsTitle: 'Найдено в Codex',
-    detectCodexPetsSubtitle: 'Искать совместимых питомцев в локальных Codex homes.',
+    detectCodexPetsSubtitle: 'Искать совместимых питомцев в локальных домашних каталогах Codex.',
     detectedCodexPetsTileSubtitle: 'Найден в Codex и готов присоединиться к этому устройству.',
     detectedCodexPetsEmptyTitle: 'Питомцы Codex не найдены',
     detectedCodexPetsEmptySubtitle: 'Создайте питомца в Codex, затем запустите обнаружение снова.',
@@ -6771,7 +6771,7 @@ export const ru: TranslationStructure = {
     detectedCodexPetsNoTargetTitle: 'Нет доступного daemon',
     detectedCodexPetsNoTargetSubtitle: 'Запустите Happier на этом компьютере, затем снова обнаружьте питомцев Codex.',
     detectedCodexPetsDaemonMismatchTitle: 'Обновите daemon для обнаружения питомцев',
-    detectedCodexPetsDaemonMismatchSubtitle: 'Этот daemon еще не предоставляет обнаружение питомцев. Обновите stack и попробуйте снова.',
+    detectedCodexPetsDaemonMismatchSubtitle: 'Этот демон ещё не поддерживает обнаружение питомцев. Обновите стек и попробуйте снова.',
     useOnThisDeviceTitle: 'Использовать на этом устройстве',
     useOnThisDeviceSubtitle: 'Выберите локального питомца без изменения значения аккаунта по умолчанию.',
     importedLocalSubtitle: 'Импортировано из Codex на этом устройстве.',
@@ -7802,7 +7802,7 @@ export const ru: TranslationStructure = {
                         }
                     },
                     claudeRemoteDebugEnabled: {
-                        title: "Режим debug",
+                        title: "Режим отладки",
                         subtitle: "Включает debug-логи Claude Code (эквивалент --debug)."
                     },
                     claudeRemoteVerboseEnabled: {
@@ -7810,8 +7810,8 @@ export const ru: TranslationStructure = {
                         subtitle: "Включает подробное логирование (эквивалент --verbose)."
                     },
                     claudeRemoteDebugCategories: {
-                        title: "Категории debug",
-                        subtitle: "Необязательный фильтр категорий. Если пусто, Claude логирует все категории debug.",
+                        title: "Категории отладки",
+                        subtitle: "Необязательный фильтр категорий. Если пусто, Claude записывает все категории отладки.",
                         options: {
                             api: {
                                 title: "API",
@@ -9457,7 +9457,7 @@ export const ru: TranslationStructure = {
       updateTitle: "Обновить сервер возобновления Codex?",
       reinstallTitle: "Переустановить сервер возобновления Codex?",
       description:
-        "Это установит экспериментальный wrapper MCP-сервера Codex, используемый только для операций возобновления.",
+        "Это установит экспериментальную обёртку MCP-сервера Codex, используемый только для операций возобновления.",
     },
     codexAcpBanner: {
       title: "Codex ACP",
@@ -9534,7 +9534,7 @@ export const ru: TranslationStructure = {
       signInAgainDescription: 'Это устройство вышло из этого Home, поэтому его сеансы и машины не могут загрузиться здесь.',
       accountModeDowngradeUnverifiedTitle: 'Эта учётная запись не зашифрована на этом Home',
       accountModeDowngradeUnverifiedDescription: 'На этом устройстве всё ещё есть её ключи шифрования. Если так и должно быть, продолжайте: старые промпты, навыки и задачи станут доступны для чтения на этом Home, а ключи останутся здесь для старой зашифрованной истории. Если вы ожидали шифрование, остановитесь.',
-      unencryptedAccountSignInDescription: 'Тот, кто управляет этим Home, может читать всё, что вы здесь делаете, включая ваши Sessions. Если вы ожидали шифрование, остановитесь.',
+      unencryptedAccountSignInDescription: 'Тот, кто управляет этим Home, может читать всё, что вы здесь делаете, включая ваши сессии. Если вы ожидали шифрование, остановитесь.',
       unavailableTitle: ({ name }: { name: string }) => `Не удаётся подключиться к ${name}`,
       unavailableDescription: 'Этот Home не ответил. Проверьте, что он запущен и доступен с этого устройства.',
       connectionDetails: 'Сведения о подключении',
@@ -9630,8 +9630,8 @@ export const ru: TranslationStructure = {
         authPairingSessions: "Сессии сопряжения авторизации",
         repeatKeys: "Ключи повторов",
         globalLocks: "Глобальные блокировки",
-        automationRuns: "Запуски workflow",
-        automationRunEvents: "События запусков workflow",
+        automationRuns: "Запуски рабочих процессов",
+        automationRunEvents: "События запусков рабочих процессов",
         homeAdministrationEvents: 'Активность (аудит этого Home)',
     },
     multiServerView: {
@@ -11049,11 +11049,11 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
 	          },
 	          conversation_and_code_with_stash: {
 	            title: 'Разговор и код, с Git stash',
-	            description: 'Создать checkpoint Happier, сохранить изменения в stash и применить обратный patch.',
+	            description: 'Создать контрольную точку Happier, сохранить изменения в stash и применить обратный патч.',
 	          },
 	          conversation_and_code_without_stash: {
 	            title: 'Разговор и код, без Git stash',
-	            description: 'Создать checkpoint Happier и применить обратный patch в этом worktree.',
+	            description: 'Создать контрольную точку Happier и применить обратный патч в этом рабочем дереве.',
 	          },
 	          code_only_with_stash: {
 	            title: 'Только код, с Git stash',
@@ -11061,7 +11061,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
 	          },
 	          code_only_without_stash: {
 	            title: 'Только код, без Git stash',
-	            description: 'Расширенно: оставить разговор без изменений и откатить файлы только с checkpoint Happier.',
+	            description: 'Расширенно: оставить разговор без изменений и откатить только файлы до контрольной точки Happier.',
 	          },
 	        },
 	      },},
@@ -11445,7 +11445,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           },
           deliveryBlockedReasons: {
             terminalComposerDraft: 'Задержано черновиком в терминале',
-            captureStyleUnavailable: 'Захват терминала не может проверить composer',
+            captureStyleUnavailable: 'Захват терминала не может проверить поле ввода',
             providerUnavailableBeforeAcceptance: 'Провайдер временно недоступен',
             ambiguousTerminalDelivery: 'Состояние доставки неоднозначно',
             terminalHostUnreachable: 'Хост терминала недоступен',
@@ -11531,7 +11531,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         },
         discardConfirm: {
           title: "Отбросить отложенную доставку?",
-          body: "Сообщение останется в transcript как отброшенное и не будет отправлено агенту.",
+          body: "Сообщение останется в истории сессии как отброшенное и не будет отправлено агенту.",
         },
         steerConfirm: {
           title: "Направить сейчас?",
@@ -11624,7 +11624,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       requireConsentDescription:
         "Запрашивать согласие перед тем, как логировать доступ.",
       consentDescription:
-        "Эта ссылка требует вашего согласия на запись IP-адреса и user agent.",
+        "Эта ссылка требует вашего согласия на запись IP-адреса и строки User-Agent.",
       acceptAndView: "Принять и просмотреть",
       sharedBy: ({ name }: { name: string }) => `Поделился ${name}`,
 
@@ -12295,7 +12295,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     showAll: ({ count }: { count: number }) =>
       `Показать все (${count} ${plural({ count, one: "путь", few: "пути", many: "путей" })})`,
     enterCustomPath: "Ввести свой путь",
-    offlineUnableToSpawn: "Невозможно создать сессию, машина offline",
+    offlineUnableToSpawn: "Невозможно создать сессию: машина не в сети",
   },
 
   sidebar: {
@@ -12871,7 +12871,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     checkpointUnavailable:
       'Содержимое контрольной точки недоступно для этого хода.',
     checkpointAttributionShared:
-      'Атрибуция контрольной точки разделена с другой активностью worktree.',
+      'Изменения контрольной точки нельзя отделить от других изменений в рабочем дереве.',
     checkpointAttributionUnknown:
       'Не удалось определить атрибуцию контрольной точки.',
     noSessionAttributedChanges:
@@ -13130,7 +13130,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       scm: "Git",
 
 	      agentReportedTurnView: "Ход по отчёту агента",
-	      checkpointTurnView: "Ход checkpoint",},
+	      checkpointTurnView: "Ход контрольной точки",},
     transfers: {
       uploadUnavailable: 'Передача файлов недоступна. Подключитесь к этой сессии заново или попросите владельца проверить машину.',
       preparingUpload: ({ count }: { count: number }) =>
@@ -13349,7 +13349,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             openFailed: "Не удалось открыть pull request.",
             branchNameRequired: "Введите имя feature-ветки.",
             createBranchFailed: "Не удалось создать feature-ветку.",
-            stackedFailed: "Не удалось завершить workflow pull request.",
+            stackedFailed: "Не удалось завершить операцию с пул-реквестом.",
           },
         },
 
@@ -13423,7 +13423,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     noAgentReportedTurnChanges:
       "Для этого хода не обнаружены изменения, о которых сообщил агент.",
     noCheckpointTurnChanges:
-      "Для этого хода не обнаружены изменения checkpoint.",},
+      "Для этого хода не обнаружены изменения контрольной точки.",},
 
   localServices: {
     inventory: {
@@ -14781,7 +14781,7 @@ deleteWarning: "Сохранённые входы и данные сайтов �
                 allowModelOverride: { title: "Модель", subtitle: "Разрешить выбрать модель вместо наследования родительской модели." },
                 allowPermissionModeOverride: { title: "Режим разрешений", subtitle: "Разрешить равные или более низкие переопределения. Повышение прав все равно отклоняется." },
                 allowAgentModeOverride: { title: "Режим агента", subtitle: "Разрешить выбрать режим агента или сессии." },
-                allowConfigOptionOverrides: { title: "Параметры конфигурации", subtitle: "Разрешить параметры провайдера, например усилие рассуждения и workflow." },
+                allowConfigOptionOverrides: { title: "Параметры конфигурации", subtitle: "Разрешить параметры провайдера, например усилие рассуждения и рабочий процесс." },
                 allowProfileOverride: { title: "Набор настроек", subtitle: "Разрешить выбор набора настроек по id без раскрытия секретов." },
                 allowEnvironmentVariables: { title: "Переменные окружения", subtitle: "Разрешить явные переменные окружения в новых сессиях." },
                 allowConnectedServicesOverride: { title: "Подключенные сервисы", subtitle: "Разрешить выбор привязок подключенных сервисов по ссылке." },
@@ -14794,7 +14794,7 @@ deleteWarning: "Сохранённые входы и данные сайтов �
                 options: {
                     inherit: { title: "Без дополнительного потолка", subtitle: "Использовать разрешения вызывающей сессии как единственный потолок." },
                     default: { title: "По умолчанию", subtitle: "Требует обычного поведения подтверждений или ниже." },
-                    acceptEdits: { title: "Принимать правки", subtitle: "Разрешает автоматические правки, но не полный bypass." },
+                    acceptEdits: { title: "Принимать правки", subtitle: "Разрешает автоматические правки, но не полный обход разрешений." },
                     bypassPermissions: { title: "Обход разрешений", subtitle: "Разрешает полный обход только если он есть у вызывающей сессии." },
                     plan: { title: "План", subtitle: "Не больше планирования. Некоторые агенты всё же могут вносить правки." },
                     "read-only": { title: "Только чтение", subtitle: "Не больше чтения и планирования. Некоторые агенты всё же могут вносить правки." },
@@ -15154,11 +15154,11 @@ settingsSession: {
             rowDetails: { title: 'Детали строк сессий', footer: 'Выберите, какие метки и визуальные детали показываются в каждой строке сессии.' },
             activitySignals: { title: 'Сигналы активности и статуса', footer: 'Настройте, как выделяются активные, выполняющиеся и требующие внимания сессии.' },
             mobileLayout: { title: 'Мобильная компоновка сессии', footer: 'Выберите компоновку телефона, используемую внутри сессий.' },
-            agentPersonalization: { title: 'Инструкции prompt для агента', footer: 'Настройте инструкции, которые просят агентов называть сессии и предлагать ответы.' },
+            agentPersonalization: { title: 'Инструкции промпта для агента', footer: 'Настройте инструкции, которые просят агентов называть сессии и предлагать ответы.' },
         },
         composer: { title: 'Ввод и отправка', entrySubtitle: 'Отправка по Enter, история, внешний вид ввода и отправка, когда агент занят.' },
         providerLimits: { title: 'Лимиты и использование', entrySubtitle: 'Восстановление после лимитов и индикатор использования рядом с вводом.' },
-        resume: { title: 'Возобновление и передача', entrySubtitle: 'Возобновление через повтор transcript и настройки переноса сессий между машинами.' },
+        resume: { title: 'Возобновление и передача', entrySubtitle: 'Возобновление через воспроизведение истории сессии и настройки переноса сессий между машинами.' },
         runtime: { title: 'Среда выполнения и терминал', entrySubtitle: 'Запуск сессий в tmux на ваших машинах.' },
     banners: {
         title: 'Баннеры',
@@ -15485,7 +15485,7 @@ settingsSession: {
             coalesceMaxBatchSubtitle: ({ value }: { value: string }) => `Текущее: ${value}`,
             coalesceMaxBatchPromptTitle: "Макс. размер пакета",
             coalesceMaxBatchPromptBody:
-              "Установите верхний предел сообщений, применяемых за один flush.",
+              "Установите верхний предел сообщений, применяемых за один сброс очереди.",
             streamingPartialOutputTitle: "Показывать частичный вывод при стриминге",
             streamingPartialOutputSubtitle:
               "Если выключено, сообщения ассистента появятся только после завершения.",
@@ -15647,7 +15647,7 @@ settingsSession: {
         wizardColumnsDisabledSubtitle: "Размещает все селекторы мастера в одной колонке.",
         wizardPresentationTitle: "Макет селекторов мастера",
         wizardPresentationFooter:
-          "Auto оставляет короткие разделы списками и переключает длинные разделы на выпадающие меню с поиском.",
+          "Автоматический режим оставляет короткие разделы списками и переключает длинные разделы на выпадающие меню с поиском.",
         wizardPresentationAutoTitle: "Авто",
         wizardPresentationAutoSubtitle:
           "Позвольте Happier выбрать лучший макет для объема содержимого.",
@@ -15936,7 +15936,7 @@ settingsSession: {
         sectionTitle: "Аккаунт Codex Live",
         accountTitle: "Глобальный голосовой аккаунт",
         accountSubtitle: "Выберите конкретный аккаунт или пул аккаунтов Подключённых сервисов для глобального Codex Voice. Прямой голосовой режим всегда использует открытую сессию.",
-        privacyDisclosure: "Аудио и разговор Codex Live отправляются с этого устройства в OpenAI через WebRTC. Выбранная сессия Codex и учётная запись Connected Services работают через выбранную машину. OpenAI может получать ограниченный контекст запуска и сессии и делегированные результаты Codex, чтобы разговор мог продолжаться, а ответы — озвучиваться. Сервер и relay Happier не передают аудио Codex Live; daemon/app-server Happier по-прежнему обеспечивает сигнализацию, жизненный цикл сессии, делегирование, инструменты и управление разрешениями. В передаче могут участвовать сетевые relay-серверы провайдера. Codex или OpenAI могут хранить инструкции разработчика, материалы разговора в реальном времени и связанные диагностические данные в собственном хранилище среды выполнения согласно политикам выбранной учётной записи и провайдера; Happier не удаляет и не переписывает эти данные провайдера.",
+        privacyDisclosure: "Аудио и разговор Codex Live отправляются с этого устройства в OpenAI через WebRTC. Выбранная сессия Codex и учётная запись подключённого сервиса работают через выбранную машину. OpenAI может получать ограниченный контекст запуска и сессии и делегированные результаты Codex, чтобы разговор мог продолжаться, а ответы — озвучиваться. Сервер и relay Happier не передают аудио Codex Live; daemon/app-server Happier по-прежнему обеспечивает сигнализацию, жизненный цикл сессии, делегирование, инструменты и управление разрешениями. В передаче могут участвовать сетевые relay-серверы провайдера. Codex или OpenAI могут хранить инструкции разработчика, материалы разговора в реальном времени и связанные диагностические данные в собственном хранилище среды выполнения согласно политикам выбранной учётной записи и провайдера; Happier не удаляет и не переписывает эти данные провайдера.",
       },
     },
     ui: {
@@ -16505,7 +16505,7 @@ settingsSession: {
         agentMachine: {
           title: "Машина агента",
           fallbackSubtitle: "Выберите, где запускать голосового агента.",
-          stayInVoiceHomeTitle: "Оставаться в voice home",
+          stayInVoiceHomeTitle: "Оставаться на главном экране голосового режима",
           stayInVoiceHomeEnabledSubtitle:
             "Оставлять агента в его домашней папке Voice.",
           stayInVoiceHomeDisabledSubtitle:
@@ -16653,16 +16653,16 @@ settingsSession: {
       chatBaseUrl: "Базовый URL чата",
       chatBaseUrlTitle: "Базовый URL чата",
       chatBaseUrlDescription:
-        "Базовый URL для OpenAI-совместимого chat completion эндпоинта (обычно заканчивается на /v1).",
+        "Базовый URL для совместимого с OpenAI эндпоинта ответов в чатах (обычно заканчивается на /v1).",
       chatApiKey: "Chat API-ключ",
       chatApiKeyTitle: "Chat API-ключ",
       chatApiKeyDescription:
-        "Необязательный API-ключ для chat сервера (хранится в зашифрованном виде). Оставьте пустым, чтобы очистить.",
+        "Необязательный API-ключ для сервера чата (хранится в зашифрованном виде). Оставьте пустым, чтобы очистить.",
       chatModel: "Модель чата",
       chatModelSubtitle: "Быстрая модель для живого голосового диалога",
       chatModelTitle: "Модель чата",
       chatModelDescription:
-        "Имя модели, отправляемое на chat сервер (OpenAI-совместимое поле).",
+        "Имя модели, отправляемое на сервер чата (OpenAI-совместимое поле).",
       modelCustomTitle: "Свой…",
       modelCustomSubtitle: "Введите ID модели",
       commitModel: "Модель коммита",
@@ -16734,7 +16734,7 @@ settingsSession: {
       testTtsSubtitle:
         'Воспроизводит короткую фразу выбранным выше движком.',
       testTtsSample: "Привет от Happier. Это тест вашего локального TTS.",
-      testTtsMissingBaseUrl: "Сначала укажите TTS Base URL.",
+      testTtsMissingBaseUrl: "Сначала укажите базовый URL сервера TTS.",
       testTtsFailed:
         "Не удалось воспроизвести пример. Проверьте голосовой движок выше и повторите попытку.",
       deviceTts: 'Голос этого устройства',
@@ -16880,14 +16880,14 @@ settingsSession: {
         hosted_out_of_credit: 'В этом Home закончились средства на Happier Voice.',
         agent_selection_unavailable: 'Выбранный агент недоступен. Выберите агента в настройках голоса.',
         provider_agent_unavailable: ({ service }: { service: string }) => `Агент ${service} недоступен. Проверьте его настройки голоса.`,
-        session_config_rejected: "Голосовой провайдер отклонил настройку этого разговора. Возможно, голосовые инструкции или Docs с промптами слишком длинные. Сократите их и начните заново.",
+        session_config_rejected: "Голосовой провайдер отклонил настройку этого разговора. Возможно, голосовые инструкции или документы с промптами слишком длинные. Сократите их и начните заново.",
       },},
     privacy: {
       title: "Передача контекста",
       footer: "Что голос может передавать провайдеру о ваших сессиях и этом приложении.",
       shareSessionSummary: "Передавать краткое описание сессии",
       shareSessionSummarySubtitle:
-        "Добавлять summary сессии в голосовой контекст",
+        "Добавлять сводку сессии в голосовой контекст",
       shareRecentMessages: "Передавать последние сообщения",
       shareRecentMessagesSubtitle:
         "Добавлять последние сообщения в голосовой контекст",
@@ -17452,8 +17452,8 @@ settingsSession: {
                     "welcome": {
                         "title": "Добро пожаловать в Happier",
                         "everywhereTitle": "Ваши AI-агенты везде, где вы работаете",
-                        "everywhereBody": "Claude Code, Codex, OpenCode, Pi и многое другое: на телефоне, планшете, в браузере или на desktop.",
-                        "cockpitTitle": "Ваш мобильный cockpit",
+                        "everywhereBody": "Claude Code, Codex, OpenCode, Pi и многое другое: на телефоне, планшете, в браузере или в настольном приложении.",
+                        "cockpitTitle": "Ваше мобильное рабочее пространство",
                         "cockpitBody": "Чат, файлы, Git, редактор, терминал. Всё, что нужно, чтобы собрать и отправить следующий проект, у вас под рукой.",
                         "existingTitle": "Существующие сессии уже здесь",
                         "existingBody": "Любую сессию Claude, Codex или OpenCode, запущенную на вашей машине, можно открыть в Happier вживую.",
@@ -17461,24 +17461,24 @@ settingsSession: {
                         "voiceBody": "Спрашивайте о сессиях и отправляйте сообщения голосом. Разрешите голосовому агенту одобрять запросы за вас или отключите это в настройках Голоса.",
                         "reviewTitle": "Проверяйте diff и оставляйте комментарии",
                         "reviewBody": "Отмечайте конкретные строки в файлах или diff, выбирайте заметки для отправки и передавайте их агенту.",
-                        "subagentsTitle": "Subagents между провайдерами",
-                        "subagentsBody": "Запускайте subagents Codex из сессии Claude. Делите работу между агентами. Маршрутизируйте сообщения между сессиями.",
+                        "subagentsTitle": "Субагенты разных провайдеров",
+                        "subagentsBody": "Запускайте субагентов Codex из сессии Claude. Делите работу между агентами. Маршрутизируйте сообщения между сессиями.",
                         "tuisTitle": "Используйте любимые TUI",
                         "tuisBody": "Запускайте Claude Code, Codex или OpenCode в их нативном терминальном UI. Happier захватывает его и синхронизирует на все устройства.",
-                        "inboxTitle": "Один inbox. Каждая сессия.",
+                        "inboxTitle": "Одни входящие для всех сессий.",
                         "inboxBody": "Все ожидающие одобрения, запросы разрешений и непрочитанная активность по всем сессиям и машинам в одном месте.",
                         "mcpTitle": "Один MCP-конфиг. Каждый провайдер.",
-                        "mcpBody": "Определите MCP-серверы один раз. Они работают во всех backend, включая провайдеров без нативной поддержки MCP.",
-                        "controlTitle": "Ставьте в очередь, направляйте, fork, rollback",
-                        "controlBody": "Ставьте сообщения в очередь, пока агент занят. Направляйте текущий turn. Делайте fork от любого сообщения. Откатывайте при необходимости.",
+                        "mcpBody": "Определите MCP-серверы один раз. Они работают во всех бэкендах, включая провайдеров без нативной поддержки MCP.",
+                        "controlTitle": "Ставьте в очередь, направляйте, разветвляйте и откатывайте",
+                        "controlBody": "Ставьте сообщения в очередь, пока агент занят. Направляйте текущий ход. Создавайте ветку от любого сообщения. Откатывайте при необходимости.",
                         "automationsTitle": "Автоматизации",
-                        "automationsBody": "Планируйте регулярные сессии агентов для мониторинга PR, проверки issues или выполнения любых задач по расписанию.",
+                        "automationsBody": "Планируйте регулярные сессии агентов для мониторинга PR, проверки задач или выполнения любых задач по расписанию.",
                         "accountsTitle": "Несколько аккаунтов и квоты",
                         "accountsBody": "Подключайте несколько аккаунтов Claude или OpenAI: личный, рабочий, командный. Отслеживайте использование каждого прямо в приложении.",
-                        "promptsTitle": "Prompts, skills и профили",
-                        "promptsBody": "Переиспользуемые prompts, bundles skills и backend-профили, синхронизированные между всеми сессиями и устройствами.",
-                        "privacyTitle": "Open-source. End-to-end encryption. Self-hostable.",
-                        "privacyBody": "Ваши сессии остаются приватными. Исходный код открыт. Self-host одной командой.",
+                        "promptsTitle": "Промпты, навыки и профили",
+                        "promptsBody": "Многоразовые промпты, наборы навыков и профили бэкендов, синхронизированные между всеми сессиями и устройствами.",
+                        "privacyTitle": "Открытый исходный код. Сквозное шифрование. Размещение на своей инфраструктуре.",
+                        "privacyBody": "Ваши сессии остаются приватными. Исходный код открыт. Разверните Happier у себя одной командой.",
                         "petsTitle": "Познакомьтесь с Pets",
                         "petsBody": "Маленький компаньон для долгих сессий. Полезный? Возможно. Очаровательный? Определённо."
                     ,
@@ -17491,7 +17491,7 @@ settingsSession: {
                     "anywhere": {
                         "title": "Начните где угодно. Продолжайте везде.",
                         "wideTitle": "Начните где угодно.\nПродолжайте везде.",
-                        "body": "Запустите сессию откуда угодно. Следите вживую, отправляйте сообщения и одобряйте разрешения с телефона, браузера или desktop.",
+                        "body": "Запустите сессию откуда угодно. Следите вживую, отправляйте сообщения и одобряйте разрешения с телефона, браузера или настольного приложения.",
                         "alt": "Абстрактное изображение-заглушка для сессий агентов между устройствами."
                     },
                     "terminalTuis": {
@@ -17504,14 +17504,14 @@ settingsSession: {
                         "title": "Всё, что нужно. В одно касание.",
                         "wideTitle": "Всё, что нужно.\nВ одно касание",
                         "body": "Чат, файлы, Git, редактор, терминал. Взаимодействуйте с агентом, просматривайте и редактируйте файлы, проверяйте diff, управляйте ветками Git, открывайте PR и живой терминал.",
-                        "alt": "Абстрактное изображение-заглушка для мобильного cockpit."
+                        "alt": "Абстрактное изображение-заглушка для мобильного рабочего пространства."
                     ,
-                        row1Title: "Режим cockpit",
+                        row1Title: "Режим мобильного рабочего пространства",
                         row1Body: "Следите за активными агентами в сфокусированном мобильном виде.",
                         row2Title: "Переход в одно касание",
                         row2Body: "Переключайтесь между чатом, файлами, Git, терминалом и деталями без десктопной раскладки.",
                         row3Title: "Быстрая отправка",
-                        row3Body: "Отвечайте из cockpit, когда агенту нужен небольшой толчок.",},
+                        row3Body: "Отвечайте из мобильного рабочего пространства, когда агенту нужен небольшой толчок.",},
                     "existingSessions": {
                         "title": "Сессии Claude, Codex, OpenCode? Уже здесь.",
                         "body": "Просматривайте любые сессии Claude, Codex или OpenCode, запущенные сейчас или нет.",
@@ -17526,7 +17526,7 @@ settingsSession: {
                     "reviewComments": {
                         "title": "Проверяйте код и оставляйте комментарии",
                         "body": "Просматривайте изменения и diff вашего агента. Отмечайте точные строки, которые хотите исправить. Отправляйте их агенту в текущей сессии или новой.",
-                        "alt": "Абстрактное изображение-заглушка для review comments."
+                        "alt": "Абстрактное изображение-заглушка для комментариев к ревью."
                     ,
                         row1Title: "Комментарии к точным строкам",
                         row1Body: "Оставляйте отзывы прямо на строках файлов и diff.",
@@ -17535,29 +17535,29 @@ settingsSession: {
                         row3Title: "Контекст сохраняется",
                         row3Body: "Отправляйте структурированный контекст ревью в текущую или новую сессию.",},
                     "subagents": {
-                        "title": "Одна сессия, subagents разных провайдеров",
-                        "body": "Запускайте Codex, Claude или других subagents в любой сессии. Используйте сильные стороны каждого и заставьте их работать вместе в одной сессии.",
-                        "alt": "Абстрактное изображение-заглушка для subagents между провайдерами."
+                        "title": "Одна сессия, субагенты разных провайдеров",
+                        "body": "Запускайте Codex, Claude или других субагентов в любой сессии. Используйте сильные стороны каждого и заставьте их работать вместе в одной сессии.",
+                        "alt": "Абстрактное изображение-заглушка для субагентов разных провайдеров."
                     },
                     "inbox": {
                         "title": "Больше не теряйте нить",
-                        "body": "Запущено 10 сессий, и непонятно, что требует вашего внимания? Inbox показывает всю активность по всем сессиям и машинам.",
-                        "alt": "Абстрактное изображение-заглушка для глобального inbox."
+                        "body": "Запущено 10 сессий, и непонятно, что требует вашего внимания? Во входящих видна вся активность по всем сессиям и машинам.",
+                        "alt": "Абстрактное изображение-заглушка для общих входящих."
                     },
                     "mcp": {
                         "title": "Один конфиг. Каждый провайдер.",
                         "wideTitle": "Один конфиг.\nКаждый провайдер.",
-                        "body": "Определите MCP один раз в Happier, и они работают во всех backend, даже тех, где нет нативной поддержки MCP. Управляйте skills, prompts и не только!",
+                        "body": "Определите MCP один раз в Happier, и они работают во всех бэкендах, даже тех, где нет нативной поддержки MCP. Управляйте навыками, промптами и не только!",
                         "alt": "Абстрактное изображение-заглушка для общей конфигурации MCP."
                     },
                     "queue": {
-                        "title": "Очередь, steering, fork, rollback",
-                        "body": "Ставьте сообщения в очередь, пока агент занят. Направляйте текущую сессию. Делайте fork от любого сообщения. Откатывайтесь, если всё пошло не туда.",
+                        "title": "Очередь, управление ходом, ветвление и откат",
+                        "body": "Ставьте сообщения в очередь, пока агент занят. Направляйте текущую сессию. Создавайте ветку от любого сообщения. Откатывайтесь, если всё пошло не туда.",
                         "alt": "Абстрактное изображение-заглушка для инструментов контроля сессии."
                     },
                     "automations": {
                         "title": "Ваш агент по расписанию",
-                        "body": "Планируйте регулярные сессии для мониторинга pull requests, проверки issues или выполнения любых задач по расписанию.",
+                        "body": "Планируйте регулярные сессии для мониторинга пул-реквестов, проверки задач или выполнения любых задач по расписанию.",
                         "alt": "Абстрактное изображение-заглушка для запланированных автоматизаций агентов."
                     },
                     "accounts": {
@@ -17566,10 +17566,10 @@ settingsSession: {
                         "alt": "Абстрактное изображение-заглушка для подключенных аккаунтов и квот."
                     },
                     "privacy": {
-                        "title": "Open-source. End-to-end encryption.",
+                        "title": "Открытый исходный код. Сквозное шифрование.",
                         "wideTitle": "Открытый исходный код.\nСквозное шифрование.",
-                        "body": "Ваш код, prompts и содержимое сессий шифруются на устройстве до отправки на любой сервер. Private by design. Open by default.",
-                        "alt": "Абстрактное изображение-заглушка для приватности и self-hosting."
+                        "body": "Ваш код, промпты и содержимое сессий шифруются на устройстве до отправки на любой сервер. Приватность заложена в архитектуру. Открытость — по умолчанию.",
+                        "alt": "Абстрактное изображение-заглушка для приватности и размещения на своей инфраструктуре."
                     },
                     "worktrees": {
                         "title": "Отдельный worktree для сессии. Или нет.",
@@ -17584,7 +17584,7 @@ settingsSession: {
                         "alt": "Абстрактное изображение-заглушка для переноса сессии между машинами."
                     },
                     "pets": {
-                        "title": "Никогда не оставайтесь одни. Meet Pets.",
+                        "title": "Никогда не оставайтесь одни. Познакомьтесь с Pets.",
                         "wideTitle": "Никогда не оставайтесь одни.\nПознакомьтесь с Pets.",
                         "body": "Маленький компаньон, который помогает держать фокус между сессиями. Полезный? Возможно. Очаровательный? Определённо.",
                         "alt": "Абстрактное изображение-заглушка для Pets."
@@ -17592,27 +17592,27 @@ settingsSession: {
                         row1Title: "Маленький спутник",
                         row1Body: "Помогает не терять фокус между сессиями.",
                         row2Title: "Следит за активностью",
-                        row2Body: "Показывает активность сессий на desktop и mobile.",
+                        row2Body: "Показывает активность сессий на компьютерах и мобильных устройствах.",
                         row3Title: "Полезно? Возможно.",
                         row3Body: "Очаровательно? Точно.",}
                 ,
                     sourceControl: {
             title: "Соберите и отправьте",
-            body: "Создавайте и публикуйте ветки, управляйте remotes, просматривайте изменённые файлы и открывайте pull request, не выходя из Happier.",
+            body: "Создавайте и публикуйте ветки, управляйте удалёнными репозиториями, просматривайте изменённые файлы и открывайте pull request, не выходя из Happier.",
             alt: "Абстрактное изображение-заглушка для системы контроля версий.",
             row1Title: "Ветки и публикация",
-            row1Body: "Создавайте ветки, управляйте remotes и отправляйте изменения, не выходя из Happier.",
+            row1Body: "Создавайте ветки, управляйте удалёнными репозиториями и отправляйте изменения, не выходя из Happier.",
             row2Title: "Открывайте pull request",
             row2Body: "Используйте существующий PR или создавайте новый из сессии.",
             row3Title: "Просмотр изменённых файлов",
-            row3Body: "Фокусируйтесь на выбранных файлах, когда changeset становится большим.",
+            row3Body: "Фокусируйтесь на выбранных файлах, когда изменений становится много.",
         },
                     markdown: {
-            title: "Плавнее streaming, богаче markdown",
-            body: "Streaming-ответы выглядят плавнее, а более богатый Markdown упрощает чтение длинных ответов, кода, списков и диаграмм.",
+            title: "Плавнее потоковый вывод, больше возможностей Markdown",
+            body: "Потоковые ответы выглядят плавнее, а более богатый Markdown упрощает чтение длинных ответов, кода, списков и диаграмм.",
             alt: "Абстрактное изображение-заглушка Markdown.",
             row1Title: "Вывод успевает",
-            row1Body: "Streaming-ответы выглядят плавнее, пока агенты пишут.",
+            row1Body: "Потоковые ответы выглядят плавнее, пока агенты пишут.",
             row2Title: "Markdown надёжнее",
             row2Body: "Блоки кода, списки, таблицы и длинные ответы отображаются стабильнее.",
             row3Title: "Компактация понятнее",
@@ -17627,18 +17627,18 @@ settingsSession: {
             row2Title: "Предпросмотр внутри",
             row2Body: "Сгенерированные изображения появляются прямо в беседах Happier.",
             row3Title: "Сохранено с сессией",
-            row3Body: "Медиа проходит через тот же session pipeline, что и ваша работа.",
+            row3Body: "Медиа обрабатываются так же, как остальные данные сессии.",
         },
                     desktop: {
-            title: "Более отполированное desktop-приложение",
-            body: "Более чистая desktop-оболочка с отполированным chrome, безопасными отступами и статусом обновлений на своём месте.",
-            alt: "Абстрактное изображение-заглушка desktop-приложения.",
-            row1Title: "Чище chrome",
-            row1Body: "Контролы sidebar и статус обновлений выглядят естественнее.",
+            title: "Улучшенное настольное приложение",
+            body: "Улучшенный интерфейс настольного приложения с безопасными отступами и статусом обновлений на своём месте.",
+            alt: "Абстрактное изображение-заглушка настольного приложения.",
+            row1Title: "Аккуратнее оформление окна",
+            row1Body: "Элементы управления боковой панели и статус обновлений выглядят естественнее.",
             row2Title: "Больше фокуса",
             row2Body: "Окна и поверхности сессии меньше мешают работе.",
-            row3Title: "Надёжнее layout",
-            row3Body: "Desktop-отступы лучше учитывают platform chrome и экраны с notch.",
+            row3Title: "Надёжнее компоновка",
+            row3Body: "Отступы в настольном приложении лучше учитывают элементы интерфейса системы и вырезы на экране.",
         },}
             },
   },
@@ -17669,11 +17669,11 @@ settingsSession: {
     howMachine: "Машина",
     howSealedYou: "запечатываете ключ секретом из ссылки",
     howSealedHome: "передаёт его дальше и не может открыть",
-    howSealedMachine: "открывает его, чтобы запускать ваши Sessions",
+    howSealedMachine: "открывает его, чтобы запускать ваши сессии",
     howSealedBody: "Секрет из ссылки никогда не отправляется вашему Home. Ваш Home видит, что машина подключилась, и когда.",
     howPlainYou: "соглашаетесь на этом устройстве",
-    howPlainHome: "хранит ваши Sessions и может их читать",
-    howPlainMachine: "получает вход, чтобы запускать ваши Sessions",
+    howPlainHome: "хранит ваши сессии и может их читать",
+    howPlainMachine: "получает вход, чтобы запускать ваши сессии",
     howBrowserTrust: "В браузере вы также доверяете сайту, который отдаёт Happier.",
     howHomeLabel: "Home",
     linkAddressUnchecked: ({ address }: { address: string }) => `В ссылке указано: ${address}. Это нельзя проверить.`,
@@ -17986,7 +17986,7 @@ settingsSession: {
     loginSubtitleKeyFirst: "Введите ключ восстановления или вставьте ссылку для связывания",
     loginSubtitleLinkFirst: "Вставьте ссылку для связывания или введите ключ восстановления",
     lastTimeKey: "Используйте свой ключ восстановления, как в прошлый раз",
-    lastTimeEmail: "Войдите по email, как в прошлый раз",
+    lastTimeEmail: "Войдите по электронной почте, как в прошлый раз",
     lastTimeCertificate: "Используйте свой сертификат, как в прошлый раз",
     lastTimeProvider: ({ provider }: { provider: string }) => `Продолжите через ${provider}, как в прошлый раз`,
 
@@ -18110,7 +18110,7 @@ settingsSession: {
       a14: {
         eyebrow: 'И ещё',
         title: 'Больше возможностей, когда они нужны.',
-        body: 'Цели, промпты, папки, передача сессий, совместный доступ, workflow, уведомления и работа на разных платформах ждут своего часа.',
+        body: 'Цели, промпты, папки, передача сессий, совместный доступ, рабочие процессы, уведомления и работа на разных платформах ждут своего часа.',
       },
       s1: {
         eyebrow: 'Настройка',
@@ -18375,7 +18375,7 @@ settingsSession: {
       planSubtitleMachine: "Этот план устанавливает удалённый CLI, подключает его к выбранному Home и устанавливает фоновую службу.",
       planSubtitleRelayHost: "Этот план устанавливает удалённый CLI и создаёт персональный Home через управляемую среду выполнения.",
       executionTitle: "Настройка удалённой машины",
-      executionSubtitle: "Чек‑лист ниже обновляется по мере выполнения удалённого bootstrap.",
+      executionSubtitle: "Чек‑лист ниже обновляется по мере выполнения начальной настройки удалённой машины.",
       completeTitle: "Удалённая машина готова",
       completeSubtitleMachine: "Настройка удалённой машины успешно завершена.",
       trustHostTitle: "Доверять SSH‑хосту",
@@ -18383,7 +18383,7 @@ settingsSession: {
       trustHostDetails: "Мы проверяем ключ SSH‑хоста и отклоняем неожиданные отпечатки, пока вы явно не подтвердите доверие.",
       installCliTitle: "Установить Happier CLI",
       installCliSubtitle: "Скопировать Happier CLI на удалённую машину.",
-      installCliDetails: "Удалённой машине нужна Happier CLI, чтобы выполнить остальные шаги bootstrap.",
+      installCliDetails: "Удалённой машине нужна Happier CLI, чтобы выполнить остальные шаги начальной настройки.",
       configureRelayTitle: "Подключиться к Home",
       configureRelaySubtitle: "Подключите удалённую машину к выбранному Home.",
       configureRelayDetails: "Удалённый CLI подключается к выбранному Home и аутентифицирует эту машину в вашей учётной записи.",
@@ -18453,7 +18453,7 @@ settingsSession: {
     stopDaemonFailed: "Не удалось остановить демон. Возможно, он не запущен.",
     renameTitle: "Переименовать машину",
     renameDescription:
-      "Дайте этой машине имя. Оставьте пустым, чтобы использовать hostname по умолчанию.",
+      "Дайте этой машине имя. Оставьте пустым, чтобы использовать имя хоста по умолчанию.",
       renamePlaceholder: "Введите имя машины",
       renamedSuccess: "Машина успешно переименована",
       renameFailed: "Не удалось переименовать машину",
@@ -20920,7 +20920,7 @@ settingsSession: {
         valueInputPlaceholder: "Значение",
         defaultValueInputPlaceholder: "Значение по умолчанию",
         fallbackDisabledForVault:
-          "Fallback отключён при использовании хранилища секретов.",
+          "Переключение на запасной вариант отключено при использовании хранилища секретов.",
         secretNotRetrieved:
           "Секретное значение — не извлекается из соображений безопасности",
         secretToggleLabel: "Скрыть значение в UI",
@@ -21106,7 +21106,7 @@ settingsSession: {
         folderUnusableHint: "Выберите другую папку на этой машине. Ваш выбор сохранён.",
         unsupported: "Эта машина не может подготовить проект.",
         cloneUnsupported: "Эта машина не может клонировать репозитории.",
-        hostingProviderUnavailable: "Хостинг-провайдер этой Source недоступен на этой машине.",
+        hostingProviderUnavailable: "Хостинг-провайдер этого источника недоступен на этой машине.",
         gitDeniedHint: "Подключите аккаунт Git, который может его прочитать, и откройте снова.",
         githubAccountNeeded: "Подключите аккаунт GitHub, который может прочитать этот репозиторий.",
         githubPrivateByName: "Чтобы найти приватный репозиторий, введите его полное имя, например owner/name.",
@@ -22226,7 +22226,7 @@ settingsSession: {
       addTitle: "Добавить сервис или базу данных",
       addRepositoryDefined: ({ connect }: { connect: string }) =>
         `У этого приложения нет файла Compose, который можно дополнить. То, что вы выберете здесь, будет работать рядом, в том же проекте. Когда база данных заработает, выберите «${connect}» на её странице.`,
-      addNeedsMachine: "Сначала подключите Machine к этому Environment.",
+      addNeedsMachine: "Сначала подключите машину к этому окружению.",
       addPreflight: "Место на Machine",
       addChecking: "Проверка…",
       addRoomOk: "Места достаточно",
@@ -22292,11 +22292,11 @@ settingsSession: {
       databaseConnectDestination: "Приложение",
       databaseConnectExport: "Адрес",
       databaseConnectVariable: "Имя переменной",
-      databaseConnectNeedsShare: "Откройте эту базу в частной сети или опубликуйте её, прежде чем другой Environment сможет её использовать.",
+      databaseConnectNeedsShare: "Откройте эту базу в частной сети или опубликуйте её, прежде чем другое окружение сможет её использовать.",
       databaseConnectConfirm: "Подключить",
       databaseConnectDone: ({ variable, name }: { variable: string; name: string }) => `${name} получит ${variable} при следующем развёртывании.`,
-      databaseConnectEmptyTitle: "Нет другого Environment для подключения",
-      databaseConnectEmptyBody: "Сначала создайте Environment приложения.",
+      databaseConnectEmptyTitle: "Нет другого окружения для подключения",
+      databaseConnectEmptyBody: "Сначала создайте окружение приложения.",
       databaseConnectRefused: "Не удалось подключить приложение",
       databaseConnectPasswordMustBeSecret: ({ variable }: { variable: string }) => `Сохраните ${variable} как сохранённый секрет в переменных этой базы данных перед подключением приложения.`,
       databaseConnectPasswordMustBeSecretTitle: ({ variable }: { variable: string }) => `${variable} ещё не является сохранённым секретом`,
@@ -22334,7 +22334,7 @@ settingsSession: {
       databaseBackupVerified: "проверена",
       databaseRestorePoints: "Точки восстановления",
       databaseUsedByTitle: "Используется",
-      databaseUsedByDescription: "Приложения подключаются к базе через свои Variables.",
+      databaseUsedByDescription: "Приложения подключаются к базе через свои переменные.",
       databaseBackupsDescription: "Копии этой базы в вашем хранилище резервных копий.",
       databaseLastBackup: "Последняя успешная копия",
       databaseNoBackupYet: "Пока нет",
@@ -22361,7 +22361,7 @@ settingsSession: {
       databaseMissedBody: ({ time }: { time: string }) => `Срок: ${time}.`,
       databaseStatusMissed: "Копия пропущена",
       databaseStatusFailed: "Ошибка копирования",
-      databaseGoneTitle: "Этой базы больше нет в этом Environment",
+      databaseGoneTitle: "Этой базы больше нет в этом окружении",
       databaseBackToOverview: "Назад к обзору",
       databaseQuery: {
         title: "Запрос только для чтения",
@@ -23424,7 +23424,7 @@ settingsSession: {
   modelOverrideSubtitle: 'Необязательный разрешенный runtime-профиль для сводок diff.',
   modelOverrideDefault: 'Использовать значение runtime по умолчанию',
   cacheTitle: 'Кэш сводок',
-  cacheSubtitle: 'Сводки checkpoint повторно используются по квитанции; сводки working tree остаются временными.',
+  cacheSubtitle: 'Сводки контрольных точек повторно используются по квитанции; сводки рабочего дерева остаются временными.',
   },
     updates: {
         pageDescription: 'Всё, что Happier может обновить на этом устройстве и ваших машинах.',
@@ -23704,7 +23704,7 @@ settingsSession: {
     pluginReactNative: {
     unavailable: "Не удалось открыть этот экран плагина",
     disabled: "React Native UI плагина отключен",
-    fallback: "Используется fallback плагина",
+    fallback: "Используется запасной вариант плагина",
   },
     pluginRuntime: {
       invalidParameters: "Запрос этого действия отклонён как недопустимый. Проверьте введённые данные и повторите попытку.",

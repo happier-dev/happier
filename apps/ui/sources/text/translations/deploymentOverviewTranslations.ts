@@ -1240,7 +1240,7 @@ export const deploymentOverviewTranslations = {
     ciTitle: "Развернуть из CI",
     ciAuthority: "Этот токен работает только в этом окружении и читает запущенные им операции.",
     ciCopyStep: "Скопировать шаг GitHub Actions",
-    ciStepHint: "Установите Happier CLI на runner, сохраните токен как HAPPIER_TOKEN в секретах Actions и добавьте этот шаг.",
+    ciStepHint: "Установите Happier CLI на машину выполнения, сохраните токен как HAPPIER_TOKEN в секретах Actions и добавьте этот шаг.",
     ciClientRequired: "CI не может развёртывать для зашифрованной учётной записи. Развёртывайте из приложения, через Happier CLI на своём компьютере или по расписанию.",
     ciDescription: ({ name }) => `Пусть ваш CI развёртывает точный коммит в ${name} после своих проверок.`,
     ciTokensTitle: "Токены CI",

@@ -51,7 +51,7 @@
   "plugins.database.insights.adviceUnavailable": "Рекомендации по индексам недоступны.",
   "plugins.database.insights.askInvestigation": "Запросить расследование",
   "plugins.database.insights.briefUnavailable": "Не удалось подготовить сводку по результату.",
-  "plugins.database.insights.composerUnavailable": "Не удалось открыть сводку в Composer.",
+  "plugins.database.insights.composerUnavailable": "Не удалось открыть сводку в редакторе сообщения.",
   "plugins.database.insights.prepareBrief": "Подготовить сводку",
   "plugins.database.insights.sendBrief": "Отправить сводку",
   "plugins.database.insights.setup.enable": "Включить статистику",

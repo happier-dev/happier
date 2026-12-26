@@ -46,7 +46,7 @@
   "plugins.devcontainer.text.resizeThisContainerQuestion": "Изменить размер этого контейнера?",
   "plugins.devcontainer.text.changeDevcontainerPower": "Изменить состояние питания Devcontainer",
   "plugins.devcontainer.text.deleteDevcontainer": "Удалить Devcontainer",
-  "plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources": "Удаляет этот контейнер, сохраняя исходники, подключённые через bind, и именованные тома.",
+  "plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources": "Удаляет этот контейнер, сохраняя исходники, подключённые из папки хоста, и именованные тома.",
   "plugins.devcontainer.text.rebuildDevcontainer": "Пересобрать Devcontainer",
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "Заменяет этот контейнер и выполняет проверенные хуки настройки хоста и дочернего окружения.",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "Выполнить регистрацию Devcontainer",
