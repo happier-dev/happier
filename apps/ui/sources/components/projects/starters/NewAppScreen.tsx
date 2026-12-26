@@ -90,7 +90,7 @@ import type { NewAppDeploySource } from './NewAppDeploySteps';
 import type { TransientQuestionAnswerState } from '@/components/appShell/plugins/TransientQuestionForm';
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
 import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 } from '@happier-dev/protocol/projects/starters/createV1';
-import { applyDeploySuggestion, openStarterBuildSession } from './applyDeploySuggestion';
+import { applyDeploySuggestion, openStarterBuildSession, readDeploySuggestionRoute } from './applyDeploySuggestion';
 import type { NewAppProjectCheckoutContext, NewAppStarterReceipt, NewAppSuggestionContext } from './newAppPresentation';
 import { forgePublishTargetKey, useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
@@ -283,11 +283,15 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
   }, [registrySearch]);
   const startsWithRailpack = Boolean(props.prepareRailpack && props.projectSourceId);
-  const [step, setStep] = React.useState<Step>(starterReceipt ? 'create' : startsWithRailpack || props.catalogApp ? 'deploy'
+  const [incomingSuggestionRoute] = React.useState(() => props.suggestion
+    ? readDeploySuggestionRoute(props.suggestion.recommendation, props.suggestion.catalog) : null);
+  const [step, setStep] = React.useState<Step>(starterReceipt ? 'create'
+    : startsWithRailpack || props.catalogApp || incomingSuggestionRoute?.kind === 'where' ? 'deploy'
+    : incomingSuggestionRoute?.kind === 'needsCreateInput' ? 'describe'
     : props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
   // Keep the selected starter available when its gallery stops reading or a search hides its tile.
   const [pickedStarter, setPickedStarter] = React.useState<StarterReference | RegistryCatalogItemSummary | null>(
-    props.starter ?? null,
+    props.starter ?? (props.suggestion ? suggestedStarterReference(props.suggestion) : null),
   );
   const [appliedSuggestion, setAppliedSuggestion] = React.useState<NewAppAutoChosen | null>(props.suggestion ?? null);
   const resolvingSuggestedStarter = step === 'describe' && pickedStarter !== null && !('title' in pickedStarter)
@@ -321,7 +325,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // What the deploy steps deploy, once the source step is answered; the draft frames each of its steps here.
   const [deploySource, setDeploySource] = React.useState<NewAppDeploySource | null>(() => props.prepareRailpack && props.projectSourceId
     ? { kind: 'repository', projectSourceId: props.projectSourceId, prepareRailpack: props.prepareRailpack }
-    : props.catalogApp ? catalogDeploySource(props.catalogApp) : null);
+    : props.catalogApp ? catalogDeploySource(props.catalogApp)
+    : incomingSuggestionRoute?.kind === 'where'
+      ? { kind: 'catalogApp', app: incomingSuggestionRoute.app, targetId: incomingSuggestionRoute.targetId }
+      : null);
   const [deployFrame, setDeployFrame] = React.useState<DeploymentDraftFrame | null>(null);
   const leaveDeploy = React.useCallback(() => {
     setStep('start');
@@ -458,7 +465,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     ...(item.description ? { description: leadSentence(item.description) } : {}),
     leading: <StoreItemMark facts={{ kind: item.kind, title: item.title, brand: item.brandMark }} size={ICON_SIZE.sm} />,
   })), [catalogApps]);
-  const [description, setDescription] = React.useState('');
+  const [description, setDescription] = React.useState(props.suggestion?.description ?? '');
   const [name, setName] = React.useState('');
   const initialMachineId = props.machine
     && (!explicitServerId || areServerProfileIdentifiersEquivalent(props.machine.serverId, explicitServerId))
@@ -769,12 +776,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
 
   // Use this setup (journey-deploy F4): the suggestion owner routes it. A starter continues in this flow's review, which
   // creates through the owner with the plan brief; a catalog app continues in this dialog's Where it runs.
-  const applyChosenSuggestion = async () => {
+  const applyChosenSuggestion = () => {
     const chosen = auto.chosen;
     if (!chosen || !scope) return;
-    const applied = await applyDeploySuggestion({ serverId: scope.serverId, suggestion: chosen.recommendation,
-      catalog: chosen.catalog, description: auto.description });
-    const source = chosen.recommendation.source;
+    const applied = readDeploySuggestionRoute(chosen.recommendation, chosen.catalog);
     if (applied.kind === 'where') {
       // A catalog app is a pure deploy: Where it runs in this dialog, its suggested target already chosen.
       startDeploy({ kind: 'catalogApp', app: applied.app, targetId: applied.targetId });
@@ -784,7 +789,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       // A starter or scratch setup builds code: it continues in this flow's review (Code lives on, Built by), then a Session.
       setAppliedSuggestion(chosen);
       setDescription(auto.description);
-      setPickedStarter(source.kind === 'starter' ? suggestedStarterReference(chosen) : null);
+      setPickedStarter(suggestedStarterReference(chosen));
       setProjectCheckoutSelected(false);
       setCodeSource(null);
       setDoor(null);

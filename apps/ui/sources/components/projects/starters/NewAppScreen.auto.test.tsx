@@ -1521,12 +1521,8 @@ it('a Session suggestion without the person\u2019s words opens with the descript
   const screen = await renderScreen(<NewAppScreen onClose={vi.fn()}
     suggestion={{ description: '', recommendation: recommendation as never, catalog }} />);
   try {
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.useSetup')?.props.disabled).toBe(false));
-    const { t } = await import('@/text');
-    expect(screen.getTextContent()).toContain(t('newApp.auto.suggestedInSession'));
-    expect(screen.getTextContent()).not.toContain(t('newApp.auto.sourceSession'));
-    await screen.pressByTestIdAsync('newApp.auto.useSetup');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.nameField')).toBeTruthy());
+    expect(screen.findByTestId('newApp.auto.useSetup')).toBeNull();
     expect(screen.findByTestId('newApp.description')?.props.value, 'never the model\u2019s whatToBuild').toBe('');
     await act(async () => screen.changeTextByTestId('newApp.nameField', 'Bakery'));
     await waitForHomeGovernance(() => expect(row(screen, 'newApp.repository')?.props.subtitle).toContain('alice/'));
@@ -1590,9 +1586,8 @@ it.each(['dialog', 'page'] as const)('opens the created Project with the build c
   const screen = await renderScreen(<NewAppScreen onClose={host === 'dialog' ? onClose : undefined}
     suggestion={{ description: 'A page for my bakery', recommendation: recommendation as never, catalog }} />);
   try {
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.useSetup')?.props.disabled).toBe(false));
-    await screen.pressByTestIdAsync('newApp.auto.useSetup');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.nameField')).toBeTruthy());
+    expect(screen.findByTestId('newApp.auto.useSetup')).toBeNull();
     await act(async () => screen.changeTextByTestId('newApp.nameField', 'Replay 50 Reviewed Bakery'));
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.create')?.props.disabled).toBe(false));
     execute.mockClear();

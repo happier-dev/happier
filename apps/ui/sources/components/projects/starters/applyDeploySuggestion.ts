@@ -17,9 +17,13 @@ export type DeploySuggestionCreateOperands = Readonly<{
     lifetime: ServerAccountScopeLifetime;
 }>;
 
-export type ApplyDeploySuggestionOutcome =
+type DeploySuggestionRoute =
     | Readonly<{ kind: 'where'; app: Readonly<{ sourceId: string; itemId: string }>; targetId: string }>
     | Readonly<{ kind: 'needsCreateInput' }>
+    | Readonly<{ kind: 'failed'; code: 'catalog_app_unavailable' }>;
+
+export type ApplyDeploySuggestionOutcome =
+    | DeploySuggestionRoute
     | Readonly<{ kind: 'created'; creation: Extract<StarterCreateOutcome, { kind: 'created' }> }>
     | Readonly<{ kind: 'failed'; code: string; creation?: StarterCreateOutcome }>;
 
@@ -58,6 +62,17 @@ export async function openStarterBuildSession(
     return opened.kind === 'opened';
 }
 
+export function readDeploySuggestionRoute(
+    suggestion: DeploySuggestionRecommendationV1,
+    catalog: DeploySuggestionCatalogV1,
+): DeploySuggestionRoute {
+    const source = suggestion.source;
+    if (source.kind !== 'catalogApp') return { kind: 'needsCreateInput' };
+    const app = catalog.apps.find(item => item.id === source.appId);
+    if (!app?.sourceId || !app.itemId) return { kind: 'failed', code: 'catalog_app_unavailable' };
+    return { kind: 'where', app: { sourceId: app.sourceId, itemId: app.itemId }, targetId: suggestion.targetId };
+}
+
 /** Both dialog and Session cards route through the existing create or deployment journey. */
 export async function applyDeploySuggestion(params: Readonly<{
     serverId: string;
@@ -66,14 +81,10 @@ export async function applyDeploySuggestion(params: Readonly<{
     description: string;
     create?: DeploySuggestionCreateOperands;
 }>): Promise<ApplyDeploySuggestionOutcome> {
-    const source = params.suggestion.source;
-    if (source.kind === 'catalogApp') {
-        const app = params.catalog.apps.find(item => item.id === source.appId);
-        if (!app?.sourceId || !app.itemId) return { kind: 'failed', code: 'catalog_app_unavailable' };
-        return { kind: 'where', app: { sourceId: app.sourceId, itemId: app.itemId }, targetId: params.suggestion.targetId };
-    }
+    const route = readDeploySuggestionRoute(params.suggestion, params.catalog);
     const create = params.create;
-    if (!create) return { kind: 'needsCreateInput' };
+    if (route.kind !== 'needsCreateInput' || !create) return route;
+    const source = params.suggestion.source;
     let creationSource: NonNullable<ProjectStarterCreateInputV1['source']>;
     if (source.kind === 'starter') {
         const starter = params.catalog.starters.find(item => item.id === source.starterId);
