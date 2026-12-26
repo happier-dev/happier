@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
@@ -14,7 +16,8 @@ import {
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { runDoctorDaemon } from '@/ui/doctor';
+import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { createFileHomeConnectionDescriptorContinuityStore } from '../../../../server/sources/app/features/homeConnectionDescriptorContinuity';
 import { readHomeConnectionDescriptor } from '../../../../server/sources/app/features/homeConnectionDescriptorPublication';
 import { handleDaemonCliCommand } from './daemon';
@@ -76,6 +79,64 @@ it.each([
       output.restore();
       env.restore();
       reloadConfiguration();
+    }
+  });
+});
+
+it.each(['standard', 'iroh'] as const)('uses the unregistered daemon publication without asking its Home again (%s)', async carrier => {
+  await withTempDir('happier-unregistered-daemon-', async homeDir => {
+    let homeRequests = 0;
+    const home = createServer((_request, reply) => {
+      homeRequests++;
+      reply.writeHead(404).end();
+    });
+    const control = createServer((request, reply) => {
+      if (request.url === '/ping') reply.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"ok"}');
+      else reply.writeHead(404).end();
+    });
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL',
+      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID',
+      'HAPPIER_DAEMON_SERVICE_USER_HOME_DIR', 'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID', 'NO_PROXY']);
+    const output = captureConsoleText();
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(code => { throw new Error(`exit:${code}`); });
+    try {
+      await Promise.all([home, control].map(server => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))));
+      const origin = `http://127.0.0.1:${(home.address() as AddressInfo).port}`;
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: origin,
+        HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+        HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir, HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: 'daemon-unregistered',
+        NO_PROXY: '127.0.0.1' });
+      reloadConfiguration();
+      const lock = await acquireDaemonLock();
+      if (!lock) throw new Error('Could not acquire the fixture daemon lifecycle lock');
+      const state = { pid: process.pid, httpPort: (control.address() as AddressInfo).port, controlToken: 'fixture-control-token',
+        startedAt: Date.now(), startedWithCliVersion: configuration.currentCliVersion,
+        startupSource: 'manual', machineControlReady: false, homeRoute: { carrier } } as const;
+      try {
+        expect(writeDaemonStateForLockOwner(lock, state)).toBe(true);
+        await expect(handleDaemonCliCommand({ args: ['daemon', 'status'], rawArgv: [], terminalRuntime: null }))
+          .rejects.toThrow('exit:0');
+        const status = output.text();
+        output.lines.length = 0;
+        await runDoctorDaemon();
+        for (const text of [status, output.text()]) {
+          expect(text).toContain('not registered');
+          expect(text).toContain(`Home connection: ${carrier === 'iroh' ? 'Iroh' : 'Standard'}`);
+        }
+        expect(homeRequests).toBe(0);
+      } finally {
+        clearDaemonStateForLockOwner(lock, state);
+        await releaseDaemonLock(lock);
+      }
+    } finally {
+      exitSpy.mockRestore();
+      output.restore();
+      env.restore();
+      reloadConfiguration();
+      await Promise.all([home, control].map(server => new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      })));
     }
   });
 });
