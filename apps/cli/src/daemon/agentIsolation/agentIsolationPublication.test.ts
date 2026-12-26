@@ -148,7 +148,7 @@ it.skipIf(process.platform !== 'linux').each(['required_fact_unavailable', 'PRIV
   } finally { await client.shutdown(); }
 });
 
-it.skipIf(process.platform !== 'linux')('settles a cancelled admitted apply instead of retaining its applying publication', async () => {
+it.skipIf(process.platform !== 'linux')('settles an admitted apply after the requester disconnects', async () => {
   const controller = new AbortController();
   let enabled = false, metadataVersion = 1;
   let status: MachineAgentIsolationStatusV1 = { kind: 'disabled' };
@@ -176,10 +176,11 @@ it.skipIf(process.platform !== 'linux')('settles a cancelled admitted apply inst
   if (preview.kind !== 'ready') throw new Error('Expected reviewed setup');
   const result = await handlers.get('machines.agentIsolation.set')!({ machineId: 'machine', enabled: true,
     expectedPolicy: preview.policy, expectedMetadataVersion: preview.metadataVersion, expectedPlanDigest: preview.plan.planDigest }, context);
-  expect(result).toMatchObject({ kind: 'failed', code: 'cancelled' });
-  expect(status).toEqual({ kind: 'unavailable', code: 'provisioning_unavailable',
-    setup: { outcome: 'not_applied', reasonCode: 'cancelled' } });
-  expect(native.mutations).toEqual([]);
+  expect(controller.signal.aborted).toBe(true);
+  expect(enabled).toBe(true);
+  expect(result).toMatchObject({ kind: 'accepted', status });
+  expect(status.kind).not.toBe('applying');
+  expect(native.mutations.length).toBeGreaterThan(0);
 });
 
 it.skipIf(process.platform !== 'linux').each([1, 2])('settles isolation publication rejection %s without retrying the failed write', async failAt => {

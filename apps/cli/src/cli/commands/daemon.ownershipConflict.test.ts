@@ -62,6 +62,7 @@ describe('handleDaemonCliCommand ownership conflicts', () => {
         'HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR',
         'HAPPIER_DAEMON_SERVICE_CHANNEL',
         'HAPPIER_DAEMON_SERVICE_TARGET_MODE',
+        'PATH',
     ]);
 
     afterEach(() => {
@@ -237,7 +238,10 @@ describe('handleDaemonCliCommand ownership conflicts', () => {
                 HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: homeDir,
                 HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
                 HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+                PATH: homeDir,
             });
+            // An installed unit is authoritative only when its service manager is available.
+            writeFileSync(join(homeDir, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
             reloadConfiguration();
 
             const runtime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });
@@ -298,7 +302,10 @@ describe('handleDaemonCliCommand ownership conflicts', () => {
                 HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: homeDir,
                 HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
                 HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+                PATH: homeDir,
             });
+            // An installed unit is authoritative only when its service manager is available.
+            writeFileSync(join(homeDir, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
             reloadConfiguration();
 
             const runtime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });

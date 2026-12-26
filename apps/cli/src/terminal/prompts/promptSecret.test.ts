@@ -10,7 +10,22 @@ vi.mock('node:fs', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:fs')>(),
   existsSync: () => true, openSync: openSyncMock, closeSync: vi.fn(),
 }));
-vi.mock('node:tty', () => ({ ReadStream: ttyReadStreamMock, WriteStream: vi.fn() }));
+vi.mock('node:process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:process')>();
+  return {
+    ...actual,
+    default: new Proxy(process, {
+      get(target, property, receiver) {
+        return property === 'platform' ? 'linux' : Reflect.get(target, property, receiver);
+      },
+    }),
+  };
+});
+vi.mock('node:tty', () => ({
+  ReadStream: function ReadStream(fd: number) {
+    return ttyReadStreamMock(fd);
+  },
+}));
 
 const stdinDescriptor = Object.getOwnPropertyDescriptor(process, 'stdin')!;
 const stdoutDescriptor = Object.getOwnPropertyDescriptor(process, 'stdout')!;
@@ -34,13 +49,11 @@ describe('promptSecret', () => {
     const writes: string[] = [];
     stdout.on('data', (chunk: Buffer) => writes.push(chunk.toString()));
     const { promptSecret } = await import('./promptSecret');
-    let outcome: string | undefined;
-    const pending = promptSecret('Credential: ').then((value) => { outcome = value; });
+    const pending = promptSecret('Credential: ');
     try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(ttyReadStreamMock).toHaveBeenCalledWith(40);
       input.write('entered-secret\n');
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(outcome).toBe('entered-secret');
+      await expect(pending).resolves.toBe('entered-secret');
       expect(writes.join('')).toContain('Credential: ');
       expect(writes.join('')).not.toContain('entered-secret');
       expect(input.destroyed).toBe(true);
@@ -48,9 +61,6 @@ describe('promptSecret', () => {
       expect(stdout.destroyed).toBe(false);
       expect(stdout.writableEnded).toBe(false);
     } finally {
-      stdin.write('cleanup\n');
-      input.write('cleanup\n');
-      await pending;
       stdin.destroy(); stdout.destroy(); input.destroy();
     }
   });
@@ -66,8 +76,8 @@ describe('promptSecret', () => {
     const { promptSecret } = await import('./promptSecret');
     try {
       const pending = promptSecret('Credential: ');
+      expect(ttyReadStreamMock).toHaveBeenCalledWith(40);
       const rejection = expect(pending).rejects.toThrow('Cancelled.');
-      await new Promise<void>((resolve) => setImmediate(resolve));
       input.write(action === 'Ctrl-C' ? '\x03' : '\x04');
       await rejection;
       expect(input.destroyed).toBe(true);

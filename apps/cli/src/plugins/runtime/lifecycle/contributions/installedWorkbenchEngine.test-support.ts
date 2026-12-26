@@ -89,7 +89,11 @@ export async function withReopenedWorkbenchEngineQuery(
         };
         const unavailable = async (): Promise<never> => { throw new Error('Unexpected secret operation'); };
         const services = {
-            databaseEngines: createDatabaseEnginesService({ targets: contributes.activationTargets, registry }),
+            databaseEngines: {
+                ...createDatabaseEnginesService({ targets: contributes.activationTargets, registry }),
+                // This host boundary fixture opens files on the requester's own Machine.
+                mayUseComputerFiles: async () => true,
+            },
             storage: { ...createMemoryDaemonStorageFixture().storage, account },
             secrets: { async readSavedSecret() { return fixture.connectionString; }, get: unavailable,
                 status: unavailable, set: unavailable, delete: unavailable, saveShared: unavailable },
