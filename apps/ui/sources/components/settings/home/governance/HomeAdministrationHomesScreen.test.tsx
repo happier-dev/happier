@@ -28,6 +28,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 const routerPush = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
+const navigationOptions = vi.hoisted(() => ({ title: '' }));
 /** How the list was reached: `entry: 'settings'` from the Settings navigation, nothing for the list itself. */
 const routeParams = vi.hoisted(() => ({ value: { entry: 'settings' } as Record<string, string> }));
 
@@ -35,7 +36,7 @@ installSettingsViewCommonModuleMocks({
     storage: 'real',
     router: async () => ({
         useRouter: () => ({ push: routerPush, replace: routerReplace, back: vi.fn() }),
-        useNavigation: () => ({ setOptions: vi.fn() }),
+        useNavigation: () => ({ setOptions: (options: { title?: string }) => Object.assign(navigationOptions, options) }),
         useLocalSearchParams: () => routeParams.value,
         usePathname: () => '/settings/home',
     }),
@@ -97,6 +98,7 @@ describe('HomeAdministrationHomesScreen', () => {
 
     it('keeps the list for one Home when the list itself is opened (All Homes, a link to it, back)', async () => {
         routeParams.value = {};
+        navigationOptions.title = '';
         const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example' });
         await harness.selectHomes([home]);
         harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
@@ -105,6 +107,7 @@ describe('HomeAdministrationHomesScreen', () => {
         await waitForHomeGovernance(() => {
             expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(`home-admin-home:${home}`);
         });
+        expect(navigationOptions.title).toBe('');
         expect(routerReplace).not.toHaveBeenCalled();
     });
 

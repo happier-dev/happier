@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useLocalSearchParams, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Item } from '@/components/ui/lists/Item';
@@ -29,17 +29,12 @@ import { Icon } from '@/components/ui/icons/Icon';
  * of them is something the person can act on.
  */
 export const HomeAdministrationHomesScreen = React.memo(function HomeAdministrationHomesScreen() {
-    const navigation = useNavigation();
     const router = useRouter();
     // Home names come from saved profiles, so a renamed Home relabels here too.
     useServerProfilesGeneration();
     const admission = useHomeAdministrationSettingsAdmission();
     const { entry } = useLocalSearchParams<{ entry?: string }>();
     const enteredFromSettings = entry === HOME_ADMINISTRATION_SETTINGS_ENTRY;
-
-    React.useEffect(() => {
-        navigation.setOptions({ title: t('homeGovernance.title') });
-    }, [navigation]);
 
     const admitted = admission.homes.filter(
         (home): home is Extract<HomeAdministrationHomeEntry, { state: 'admitted' }> => home.state === 'admitted',
