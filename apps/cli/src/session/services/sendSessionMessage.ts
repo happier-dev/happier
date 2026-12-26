@@ -26,7 +26,7 @@ import {
 import { readSessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1, type SessionInputResultGetResultV1,
+import { PENDING_SESSION_WAKE_PROOF_META_KEY, buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1, type SessionInputResultGetResultV1,
     type SessionInputResultV1, type SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 export type { SessionInputResultV1, SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
@@ -2111,17 +2111,6 @@ export async function sendSessionMessage(
     ? SessionGitIdentityKeyV1Schema.safeParse(decryptedMetadata?.gitIdentityKeyV1).data : undefined;
   const gitIdentity = gitIdentityKey && (await bootstrapAccountSettingsContext({ credentials: params.credentials, publication: 'invocation',
     refresh: 'force', allowCacheFallback: false, honorAccountSettingsModeEnv: false, ...(params.signal ? { signal: params.signal } : {}) }).catch(() => null))?.settings.scmGitIdentity;
-  // A message sent again keeps the value Home already holds; another one would read as a different message.
-  const sentBefore = gitIdentityKey && params.localId ? await (await import('@/api/session/client/transcript/sessionUserMessageAdmissionRejoin')).findPersistedSessionUserMessageAdmission({ token: params.credentials.token, sessionId, localId,
-    queryContext: sessionTarget.mode === 'plain' ? { encryptionMode: 'plain' } : { encryptionMode: 'e2ee', ...sessionTarget.ctx },
-    ...(params.signal ? { signal: params.signal } : {}),
-    ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-  }).catch(() => ({ meta: {} as Record<string, unknown> })) : null;
-  const sealedBefore = sentBefore?.meta.sealedGitIdentityV1;
-  const sealedGitIdentityV1 = sentBefore ? typeof sealedBefore === 'string' ? sealedBefore : null
-    : gitIdentityKey && gitIdentity && credentialAccountId
-      ? sealSessionGitIdentityV1({ key: gitIdentityKey, sessionId, accountId: credentialAccountId, messageId: localId, identity: gitIdentity,
-          randomBytes: getRandomBytes }) : null;
   const mayProveSender = decryptedMetadata && accountEncryptionCurrentness?.mode === 'e2ee'
     && !executionRunRecipient && !nextTurnNote && sessionRole === 'owner'
     && sessionTarget.rawSession.runtimePlacement?.kind !== 'home';
@@ -2136,8 +2125,20 @@ export async function sendSessionMessage(
           machineId: decryptedMetadata.machineId, ...(params.signal ? { signal: params.signal } : {}),
           homeId: params.serverIdentityId ?? readServerIdentityIdFromFeaturesSnapshot(await readServerFeatures()) })
       : null;
+  // A message sent again keeps the values Home already holds; other ones would read as a different message.
+  const sentBefore = (gitIdentityKey || wakeTarget) && params.localId ? await (await import('@/api/session/client/transcript/sessionUserMessageAdmissionRejoin')).findPersistedSessionUserMessageAdmission({ token: params.credentials.token, sessionId, localId,
+    queryContext: sessionTarget.mode === 'plain' ? { encryptionMode: 'plain' } : { encryptionMode: 'e2ee', ...sessionTarget.ctx },
+    ...(params.signal ? { signal: params.signal } : {}),
+    ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+  }).catch(() => ({ meta: {} as Record<string, unknown> })) : null;
+  const sealedBefore = sentBefore?.meta.sealedGitIdentityV1;
+  const sealedGitIdentityV1 = sentBefore ? typeof sealedBefore === 'string' ? sealedBefore : null
+    : gitIdentityKey && gitIdentity && credentialAccountId
+      ? sealSessionGitIdentityV1({ key: gitIdentityKey, sessionId, accountId: credentialAccountId, messageId: localId, identity: gitIdentity,
+          randomBytes: getRandomBytes }) : null;
+  const provedBefore = sentBefore?.meta[PENDING_SESSION_WAKE_PROOF_META_KEY];
   const payload = wakeTarget && decryptedMetadata
-    ? withPendingSessionWakeProofV1(record, buildPendingSessionWakeBindingV1({
+    ? provedBefore ? { ...record, meta: { ...record.meta, [PENDING_SESSION_WAKE_PROOF_META_KEY]: provedBefore } } : withPendingSessionWakeProofV1(record, buildPendingSessionWakeBindingV1({
         target: wakeTarget,
         localId,
         sessionKey: sessionTarget.ctx?.encryptionKey ?? null,

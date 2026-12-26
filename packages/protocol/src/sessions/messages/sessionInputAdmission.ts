@@ -1014,7 +1014,7 @@ export const SessionInputMachineTargetV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type SessionInputMachineTargetV1 = z.infer<typeof SessionInputMachineTargetV1Schema>;
 
-const PENDING_SESSION_WAKE_PROOF_META_KEY = 'happierPendingWakeProofV1';
+export const PENDING_SESSION_WAKE_PROOF_META_KEY = 'happierPendingWakeProofV1';
 const PENDING_SESSION_WAKE_KEY_TAG_INTENT = 'pending_session_wake_v1:key';
 
 export type PendingSessionWakeProofBindingV1 = Readonly<{
