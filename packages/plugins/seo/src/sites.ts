@@ -229,11 +229,49 @@ export function siteTriggersNeedRebinding(site: Site, placementKind: 'cloud' | '
 export function hasSiteTriggerWork(site: Site, refs = site.workflowTriggers): boolean {
     return Boolean(site.crawlAfterDeploy || site.syncGscDaily || refs?.deploy || refs?.daily);
 }
-export async function removeTrigger(ref: TriggerRef, context: SiteActionContext) {
+async function removeTrigger(ref: TriggerRef, context: SiteActionContext) {
     // Removing only the trigger preserves the Workflow's retained Runs.
     const result = await context.services.actions.execute('workflow.trigger.remove',
         { automationId: ref.automationId, triggerId: ref.triggerId }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
+}
+
+type TriggerRetirement = (kind: TriggerKind, ref: TriggerRef) => boolean;
+
+/** Retire each selected trigger and keep references to every trigger that still exists. */
+export async function retireSiteTriggers(refs: SiteTriggers, context: SiteActionContext,
+    shouldRetire: TriggerRetirement = () => true) {
+    const outcomes = await Promise.allSettled(triggerKinds.map(async (kind) => {
+        const ref = refs[kind];
+        if (!ref || !shouldRetire(kind, ref)) return;
+        await removeTrigger(ref, context);
+        delete refs[kind];
+    }));
+    for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') throw outcome.reason;
+    }
+}
+
+export async function updateSavedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: PluginAccountActionContext,
+    update: (refs: SiteTriggers) => Promise<void>) {
+    const { value, revision } = row;
+    const refs = { ...value.workflowTriggers };
+    const persist = () => triggerKinds.some(kind => refs[kind] !== value.workflowTriggers?.[kind])
+        ? siteCollection(context).put({ ...value, workflowTriggers: refs, updatedAt: Date.now() },
+            { expectedRevision: revision, signal: context.signal })
+        : Promise.resolve(row);
+    try {
+        await update(refs);
+    } catch (error) {
+        try { await persist(); } catch { /* The original child failure is the Action outcome. */ }
+        throw error;
+    }
+    return persist();
+}
+
+export function retireSavedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: PluginAccountActionContext,
+    shouldRetire?: TriggerRetirement) {
+    return updateSavedSiteTriggers(row, context, refs => retireSiteTriggers(refs, context, shouldRetire));
 }
 
 export async function saveSiteLearningArtifact(siteId: string, artifactId: string, context: PluginInvocationContext) {
@@ -258,47 +296,19 @@ export function saveSiteKeywordAttachment(siteId: string, listId: string,
     });
 }
 
-async function removeSiteWithHistory(row: Awaited<ReturnType<typeof readSite>>, context: SiteActionContext,
-    eraseHistory: () => Promise<void>) {
-    const { value, revision } = row;
-    const store = siteCollection(context);
-    const refs = { ...value.workflowTriggers };
-    try {
-        const removals = triggerKinds.filter((kind) => Boolean(refs[kind]));
-        const settledRemovals = await Promise.allSettled(removals.map(async (kind) => {
-            await removeTrigger(refs[kind]!, context);
-            delete refs[kind];
-        }));
-        for (const outcome of settledRemovals) {
-            if (outcome.status === 'rejected') throw outcome.reason;
-        }
-        await eraseHistory();
-        await store.delete(value.id, { expectedRevision: revision, signal: context.signal });
-    } catch (error) {
-        if (Object.keys(refs).length !== Object.keys(value.workflowTriggers ?? {}).length) {
-            try { await store.put({ ...value, workflowTriggers: refs }, { expectedRevision: revision, signal: context.signal }); }
-            catch { /* The original child failure is the Action outcome. */ }
-        }
-        throw error;
-    }
-    return { removed: true as const };
-}
-
 /** Local history removal shares the same serialization boundary as local history writes. */
 export function removeMachineSite(siteId: string, context: PluginInvocationContext) {
     return mutateHistory(siteId, context, async () => {
-        const row = await readSite(siteId, context, true);
+        await readSite(siteId, context, true);
         const { service, placement } = await readHistoryPlacement(siteId, context);
         if (placement && placement.placement.kind !== 'machine') {
             throw new PluginError({ code: 'seo_history_machine_unavailable' });
         }
-        const result = await removeSiteWithHistory(row, context, async () => {
-            const erased = await service.eraseSite(siteId, { signal: context.signal });
-            if (!erased.ok) throw new PluginError({ code: erased.error });
-            await deleteSiteHistory(siteId, context);
-        });
+        const erased = await service.eraseSite(siteId, { signal: context.signal });
+        if (!erased.ok) throw new PluginError({ code: erased.error });
+        await deleteSiteHistory(siteId, context);
         for (const work of admittedHistoryWork.get(siteId)?.values() ?? []) work.removed = true;
-        return result;
+        return { removed: true as const };
     });
 }
 
@@ -307,14 +317,15 @@ export async function removeSite(siteId: string, context: PluginAccountActionCon
     const row = await readSite(siteId, context);
     const { service, placement: record } = await readHistoryPlacement(siteId, context);
     if (record?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    const retired = await retireSavedSiteTriggers(row, context);
     if (record?.placement.kind === 'cloud') {
-        return removeSiteWithHistory(row, context, async () => {
-            const erased = await service.eraseSite(siteId, { signal: context.signal });
-            if (!erased.ok) throw new PluginError({ code: erased.error });
-        });
+        const erased = await service.eraseSite(siteId, { signal: context.signal });
+        if (!erased.ok) throw new PluginError({ code: erased.error });
+    } else {
+        const result = await context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.siteRemoveLocal },
+            { siteId }, { machineId: row.value.homeMachineId, signal: context.signal });
+        if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
     }
-    const result = await context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.siteRemoveLocal },
-        { siteId }, { machineId: row.value.homeMachineId, signal: context.signal });
-    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
-    return result;
+    await siteCollection(context).delete(siteId, { expectedRevision: retired.revision, signal: context.signal });
+    return { removed: true as const };
 }

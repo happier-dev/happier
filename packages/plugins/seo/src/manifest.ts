@@ -3,7 +3,8 @@ import { defineProtocolObject, growthPlacementHasCloudHistory } from '@happier-d
 import { seoDatabase, openSeoDatabase } from './database.js';
 import { BING_SERVICE, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { readSite, readSiteAndPlacement, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
-import { rebindSiteTriggers, saveSite } from './saveSite.js';
+import { saveSite } from './saveSite.js';
+import { prepareSiteRebind } from './siteTriggerEnrollment.js';
 import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnectedAccountAccess, gscNetwork, gscNetworkAccess, readAuditExtensions, safe, type AuditResult } from './accountActions.js';
 import { listCloudCrawls, readAuditSnapshot } from './crawlRepository.js';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
@@ -95,8 +96,8 @@ const actions = {
     [ids.siteSave]: { ...global, title: { key: 'bundledPlugins.seo.text.saveAnSeoSite', fallback: 'Save an SEO site' }, dangerLevel: 'writesRemote' as const, changesAccount: true, confirmationWhen: { presentUserUi: false as const },
         confirmation: { title: { key: 'bundledPlugins.seo.text.saveSeoSite', fallback: 'Save SEO site' }, body: { key: 'bundledPlugins.seo.text.saveThisSiteConfigurationToYourHappier', fallback: 'Save this site configuration to your Happier Account.' } },
         inputSchema: saveSiteInput, run: (value: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) => saveSite(value, context) },
-    [ids.siteTriggersRebind]: { ...writesLocal, surfaces: ['plugin'] as const, changesAccount: true,
-        title: 'Rebind saved SEO site schedules', inputSchema: historyLocalInput, run: rebindSiteTriggers },
+    [ids.siteTriggersRebind]: { ...writesLocal, surfaces: ['plugin'] as const,
+        title: 'Prepare the deploy watcher for an SEO site move', inputSchema: historyLocalInput, run: prepareSiteRebind },
     [ids.siteMove]: accountDefinition.actions[ids.siteMove],
     [ids.sitePlacement]: accountDefinition.actions[ids.sitePlacement],
     [ids.historyExport]: { ...safe, returnsContent: 'download' as const, surfaces: ['plugin'] as const, title: 'Export local SEO history page',
@@ -108,8 +109,8 @@ const actions = {
     [ids.historyImportFinish]: { ...writesLocal, surfaces: ['plugin'] as const, title: 'Finish local SEO history import',
         inputSchema: historyLocalInput, run: finishHistoryImport },
     [ids.siteRemove]: accountDefinition.actions[ids.siteRemove],
-    [ids.siteRemoveLocal]: { ...global, surfaces: ['plugin'] as const, title: 'Remove the site from its history Machine',
-        dangerLevel: 'writesLocal' as const, inputSchema: siteInput,
+    [ids.siteRemoveLocal]: { ...writesLocal, surfaces: ['plugin'] as const, title: 'Remove the site from its history Machine',
+        inputSchema: siteInput,
         run: ({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) => removeMachineSite(siteId, context) },
     [ids.siteContext]: { ...safe, title: { key: 'bundledPlugins.seo.text.findSiteProductContext', fallback: 'Find site product context' }, inputSchema: siteInput,
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {

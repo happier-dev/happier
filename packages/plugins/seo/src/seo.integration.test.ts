@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { measureHostedSpeed } from './hostedSpeed.js';
 import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import dns from 'node:dns/promises';
@@ -39,6 +40,9 @@ import { parsePage } from './html.js';
 import { saveSite } from './saveSite.js';
 import { sites as siteCollectionDefinition, trackAdmittedHistoryWork } from './sites.js';
 import { keywordCannibalization } from './keywords.js';
+import { resolveActionApprovalRouting } from '../../../protocol/src/actions/actionApprovalPolicy.js';
+import { invokeHostReviewedChildV1, readHostReviewedChildOperationV1 } from '../../../protocol/src/actions/executor/deploymentRoleChild.js';
+import type { HostReviewedParentV1 } from '../../../protocol/src/actions/approvedOperationV1.js';
 import { getActionSpec } from '../../../protocol/src/actions/actionSpecs.js';
 import { resolvePluginContributionHostAccessRequestsV2 } from '../../../protocol/src/plugins/manifest/v2.js';
 import { updatePersonalProjectContextV1 } from '../../../protocol/src/projects/projectContextV1.js';
@@ -136,8 +140,12 @@ async function siteFixture({ interceptSitemap = false } = {}) {
     return { baseUrl, requests, regress: () => { regressed = true; } };
 }
 
+type ApprovalContext = NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']>;
+type TriggerCaller = { context: ApprovalContext; reviewedParent?: HostReviewedParentV1 };
+
 function storageAndHttpFixture(baseUrl: string, request?: HttpService['request'], vendorRequest?: HttpService['request'],
-    cloudPlacement = false, beforeSearchMigration?: (db: DaemonDatabase) => Promise<void>) {
+    cloudPlacement = false, beforeSearchMigration?: (db: DaemonDatabase) => Promise<void>,
+    triggerCaller: AsyncLocalStorage<TriggerCaller> = new AsyncLocalStorage<TriggerCaller>()) {
     const placementState = { cloud: cloudPlacement };
     useCrawlNetworkFixture(request);
     const sqlite = createCaptureSqliteFixture();
@@ -159,7 +167,29 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
     const siteReads: string[] = [];
     let sitePageReads = 0;
     const triggers = new Map<string, JsonValue>();
-    const fail = { search: false, dailyTrigger: false };
+    const fail = { search: false, dailyTrigger: false, rebindMachine: false, removeMachine: false };
+    const asked: string[] = [];
+    async function checkTriggerApproval(actionId: 'workflow.trigger.add' | 'workflow.trigger.remove', input: JsonValue) {
+        const spec = getActionSpec(actionId);
+        expect(spec.surfaces.plugin).toBe(true);
+        const caller = triggerCaller.getStore();
+        const decide = (childInput: unknown, context: ApprovalContext) => resolveActionApprovalRouting({
+            actionId, input: childInput, spec, context, settings: { v: 1, actions: {} },
+            approvedOperation: readHostReviewedChildOperationV1(context, actionId, childInput),
+        }).required;
+        // Match the host's issuance of an exact effect for the Account press.
+        // The intermediate contributed Machine call never receives that grant.
+        const required = caller?.reviewedParent ? await invokeHostReviewedChildV1({
+            parent: caller.reviewedParent, context: caller.context,
+            child: { action: actionId, role: 'actions.execute', input },
+            admittedReview: { action: actionId, role: 'actions.execute', surface: 'plugin' },
+            execute: async (childInput, context) => decide(childInput, context),
+        }) : caller ? decide(input, caller.context) : spec.approvalPolicy?.uiConfirmationForInput?.(input);
+        if (required) {
+            asked.push(actionId);
+            throw new PluginError({ code: 'approval_required' });
+        }
+    }
     const deploymentEvent = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
     const materializationRef = { machineId: 'history', materializationId: 'fixture', pluginId: deploymentEvent.pluginId };
     const executionOrigin = { serverIdentityId: 'sid_fixture', sourceRef: { machineId: 'history', pluginId: deploymentEvent.pluginId,
@@ -237,7 +267,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                 }
                 if (ref === 'deployments.environments.get') return { ok: true, environment: { projectSourceId: 'source' } };
                 if (ref === 'workflow.trigger.add') {
-                    expect(getActionSpec(ref).surfaces.plugin).toBe(true);
+                    await checkTriggerApproval(ref, input);
                     const parsed = WorkflowTriggerAddRequestV1Schema.safeParse(input);
                     if (!parsed.success) throw new PluginError({ code: 'fixture_trigger_input_invalid', message: parsed.error.message });
                     const request = parsed.data;
@@ -253,14 +283,8 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                     return { set: { automationId }, triggerId: 'trigger-' + nextTrigger };
                 }
                 if (ref === 'workflow.trigger.remove') {
-                    const spec = getActionSpec(ref);
-                    expect(spec.surfaces.plugin).toBe(true);
                     const { automationId, triggerId } = WorkflowTriggerRemoveRequestV1Schema.parse(input);
-                    // This boundary uses the shipped Workflow confirmation rule. A nested Action has no
-                    // confirmation for deleting a Workflow and its retained Runs.
-                    if (spec.approvalPolicy?.uiConfirmationForInput?.(input)) {
-                        throw new PluginError({ code: 'approval_required' });
-                    }
+                    await checkTriggerApproval(ref, input);
                     expect(triggerId).toBe('trigger-' + automationId.slice('automation-'.length));
                     expect(triggers.delete(automationId)).toBe(true);
                     return { set: { automationId }, triggerId };
@@ -318,7 +342,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
         } },
     };
     return { services, sqlite, artifacts, searchRequests, searchMaterializations, searchBoundary, receiptReads,
-        notifications, siteReads, siteWrites, readSitePageCount: () => sitePageReads, triggers, fail, auditContributors, auditCalls, placementState };
+        notifications, siteReads, siteWrites, readSitePageCount: () => sitePageReads, triggers, fail, asked, auditContributors, auditCalls, placementState };
 }
 
 async function createSeoTestHost(services: PluginTestServicesFixture) {
@@ -340,9 +364,14 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
     cloudHistoryReads?: Array<{ kind: GrowthRow['kind']; idPrefix?: string; afterId?: string }>;
     refuseCloudHistoryRead?: (kind: GrowthRow['kind'], idPrefix?: string) => boolean;
     growthPlacementService?: GrowthPlacementService; ambientMachineId?: string;
-    mountedAccountMove?: boolean; beforeSearchMigration?: (db: DaemonDatabase) => Promise<void> } = {}) {
+    mountedActions?: boolean; beforeSearchMigration?: (db: DaemonDatabase) => Promise<void> } = {}) {
+    const triggerCaller = new AsyncLocalStorage<TriggerCaller>();
+    const pluginChild = (localId: string): ApprovalContext => ({
+        surface: 'plugin', authority: 'account_automation',
+        actionCaller: { kind: 'plugin', pluginId: plugin.manifest.id, contributionLocalId: localId },
+    });
     const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest,
-        options.cloudPlacement, options.beforeSearchMigration);
+        options.cloudPlacement, options.beforeSearchMigration, triggerCaller);
     let host: Awaited<ReturnType<typeof createPluginTestkit>>;
     const fixture = { ...services,
         actions: { ...services.actions, async execute(ref: unknown, input: JsonValue, actionOptions?: { machineId?: string }) {
@@ -360,14 +389,21 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                     && (actionOptions?.machineId ?? options.ambientMachineId) !== 'history') {
                     throw new PluginError({ code: 'machine_target_unavailable' });
                 }
-                if (options.mountedAccountMove) {
-                    // The Account-to-Machine handoff carries the UI origin, without consent to edit the site.
+                if (options.mountedActions) {
+                    // The contributed hop carries the UI origin for admission. Its own built-in
+                    // calls have the Machine caller stamp, without the mounted Account effect.
                     const declaration = plugin.manifest.contributes.actions.find(action => action.id === ref.localId)!;
                     if (pluginActionRequiresPresentUserIntent(declaration, 'ui', input, 'account_automation')) {
                         throw new PluginError({ code: 'plugin_action_current_intent_unavailable' });
                     }
                 }
-                return host.invokeAction(ref.localId, input, placement);
+                if ((ref.localId === SEO_ACTION_IDS.siteTriggersRebind && state.fail.rebindMachine)
+                    || (ref.localId === SEO_ACTION_IDS.siteRemoveLocal && state.fail.removeMachine)) {
+                    throw new PluginError({ code: 'machine_target_unavailable' });
+                }
+                const localId = ref.localId;
+                const invoke = () => host.invokeAction(localId, input, placement);
+                return options.mountedActions ? triggerCaller.run({ context: pluginChild(localId) }, invoke) : invoke();
             }
             return services.actions.execute(ref as string, input, actionOptions);
         } },
@@ -398,7 +434,12 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
     const saved = await action('sites/save', { displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
         gscConnectedAccountId: 'search', ...options.siteOptions, ...(options.sitemapPageLimit === undefined ? {} : { sitemapPageLimit: options.sitemapPageLimit }) }) as
         { site: { id: string; noSitemapPageLimit: number } };
-    return { ...saved, action, host, services, ...state };
+    // The testkit invokes the registered handler after the mounted caller's confirmation.
+    const mountedAction = (id: string, input: JsonValue) => triggerCaller.run({
+        context: { ...pluginChild(id), mountedHostedUiEffect: true },
+        reviewedParent: { actionId: 'action.invoke', input: { action: { pluginId: plugin.manifest.id, localId: id }, input } },
+    }, () => host.invokeAction(id, input, { ...placement, surface: 'ui' }));
+    return { ...saved, action, mountedAction, host, services, ...state };
 }
 
 it('removes a Cloud site when no history Machine is present', async () => {
@@ -413,6 +454,44 @@ it('removes a Cloud site when no history Machine is present', async () => {
     await expect(remove()).resolves.toEqual({ removed: true });
     expect(eraseSite).toHaveBeenCalledWith(site.id, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [] });
+});
+
+it.each([
+    { cloudPlacement: false, unavailableMachine: true },
+    { cloudPlacement: false, unavailableMachine: false },
+    { cloudPlacement: true, unavailableMachine: false },
+])('retires both schedules before erasing history ($cloudPlacement Cloud, $unavailableMachine offline)', async ({
+    cloudPlacement, unavailableMachine,
+}) => {
+    const { site, action, mountedAction, triggers, fail, asked, services } = await hostFixture('https://erase.example', {
+        cloudPlacement, mountedActions: true,
+        siteOptions: { crawlAfterDeploy: true, environmentId: 'production', syncGscDaily: true,
+            cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } },
+    });
+    const erase = vi.spyOn(services.growthPlacement, 'eraseSite');
+    const remove = () => mountedAction(SEO_ACTION_IDS.siteRemove, { siteId: site.id });
+    expect(triggers.size).toBe(2);
+    if (unavailableMachine) {
+        fail.removeMachine = true;
+    } else {
+        erase.mockImplementationOnce(async () => {
+            expect(triggers.size).toBe(0);
+            return { ok: false, error: 'growth_site_busy' };
+        });
+    }
+    await expect(remove()).rejects.toMatchObject({
+        code: unavailableMachine ? 'machine_target_unavailable' : 'growth_site_busy',
+    });
+    expect(triggers.size).toBe(0);
+    expect(erase).toHaveBeenCalledTimes(unavailableMachine ? 0 : 1);
+    await expect(action(SEO_ACTION_IDS.sitesList)).resolves.toMatchObject({
+        items: [{ id: site.id, workflowTriggers: {} }],
+    });
+    fail.removeMachine = false;
+    await expect(remove()).resolves.toEqual({ removed: true });
+    expect(triggers.size).toBe(0);
+    expect(asked).toEqual([]);
+    await expect(action(SEO_ACTION_IDS.sitesList)).resolves.toMatchObject({ items: [] });
 });
 
 it('lists Account SEO sites and keywords from the Growth page without a Machine', async () => {
@@ -489,15 +568,25 @@ it.each([false, true])('roundtrips a mounted Move without re-approving site sett
         async countSiteRows() { return 0; },
         async listSiteRows() { return []; },
     };
-    const { host, site, siteWrites, triggers, fail } = await hostFixture('https://move.example', {
-        growthPlacementService, mountedAccountMove: true,
+    const { host, site, siteWrites, triggers, fail, asked, mountedAction } = await hostFixture('https://move.example', {
+        growthPlacementService, mountedActions: true,
         siteOptions: scheduled ? { crawlAfterDeploy: true, environmentId: 'production', syncGscDaily: true,
             cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } } : undefined,
     });
     const mounted = { ...placement, surface: 'ui' as const };
-    const move = (destination: typeof cloud | typeof machine | null) => host.invokeAction(SEO_ACTION_IDS.siteMove,
-        { siteId: site.id, destination }, mounted);
+    const move = (destination: typeof cloud | typeof machine | null) => mountedAction(SEO_ACTION_IDS.siteMove,
+        { siteId: site.id, destination });
     const readPlacement = () => host.invokeAction(SEO_ACTION_IDS.sitePlacement, { siteId: site.id }, mounted);
+    const checkMachineAddApproval = () => {
+        for (const input of triggers.values()) {
+            const spec = getActionSpec('workflow.trigger.add');
+            expect(resolveActionApprovalRouting({
+                actionId: spec.id, spec, input, settings: { v: 1, actions: {} },
+                context: { surface: 'plugin', authority: 'account_automation',
+                    actionCaller: { kind: 'plugin', pluginId: plugin.manifest.id, contributionLocalId: SEO_ACTION_IDS.siteTriggersRebind } },
+            }).required).toBe(true);
+        }
+    };
 
     if (scheduled) {
         const rebind = plugin.manifest.contributes.actions.find(action => action.id === SEO_ACTION_IDS.siteTriggersRebind);
@@ -509,19 +598,29 @@ it.each([false, true])('roundtrips a mounted Move without re-approving site sett
         await expect(host.invokeAction(SEO_ACTION_IDS.siteTriggersRebind, { ...input, expectedMachineId: 'other' }, local))
             .rejects.toMatchObject({ code: 'seo_history_machine_unavailable' });
         expect(triggers.size).toBe(2);
-        fail.dailyTrigger = true;
-        await expect(move(cloud)).rejects.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
+        fail.rebindMachine = true;
+        await expect(move(cloud)).rejects.toMatchObject({ code: 'machine_target_unavailable' });
         await expect(readPlacement()).resolves.toMatchObject({
             placement: { placement: cloud, revision: 3 }, rebindPending: true,
         });
+        expect(triggers.size).toBe(0);
+        fail.rebindMachine = false;
+        fail.dailyTrigger = true;
+        await expect(move(null)).rejects.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
+        await expect(readPlacement()).resolves.toMatchObject({ rebindPending: true });
         expect(triggers.size).toBe(1);
+        const [enrolled] = triggers.keys();
         fail.dailyTrigger = false;
-        await expect(move(null)).resolves.toMatchObject({ placement: cloud, revision: 3 });
+        await expect(Promise.all([move(null), move(null)])).resolves.toEqual([
+            { placement: cloud, revision: 3 }, { placement: cloud, revision: 3 },
+        ]);
         expect([...triggers.values()]).toEqual(expect.arrayContaining([
             expect.objectContaining({ cloudGrowth: expect.objectContaining({ jobKind: 'seo_crawl', siteId: site.id }) }),
             expect.objectContaining({ cloudGrowth: expect.objectContaining({ jobKind: 'gsc_sync', siteId: site.id }) }),
         ]));
         expect(triggers.size).toBe(2);
+        expect(triggers.has(enrolled)).toBe(true);
+        checkMachineAddApproval();
     } else {
         await expect(move(cloud)).resolves.toMatchObject({ placement: cloud, revision: 3 });
     }
@@ -531,7 +630,15 @@ it.each([false, true])('roundtrips a mounted Move without re-approving site sett
     await expect(readPlacement()).resolves.toMatchObject({ rebindPending: false });
     expect(triggers.size).toBe(scheduled ? 2 : 0);
     for (const trigger of triggers.values()) expect(trigger).not.toHaveProperty('cloudGrowth');
+    expect(asked).toEqual([]);
     if (scheduled) {
+        expect([...triggers.values()]).toEqual(expect.arrayContaining([
+            expect.objectContaining({ project: expect.objectContaining({ machineId: 'history' }),
+                trigger: expect.objectContaining({ kind: 'pluginEvent' }), actionApproval: 'automatic' }),
+            expect.objectContaining({ project: expect.objectContaining({ machineId: 'history' }),
+                trigger: expect.objectContaining({ kind: 'schedule' }) }),
+        ]));
+        checkMachineAddApproval();
         await expect(host.invokeAction(SEO_ACTION_IDS.sitesList, { siteId: site.id }, mounted)).resolves.toMatchObject({
             items: [{ id: site.id, displayName: 'Site', crawlAfterDeploy: true, syncGscDaily: true,
                 environmentId: 'production', gscProperty: 'https://move.example' }],
@@ -652,6 +759,7 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
     const reopened = await reopen();
     expect(reopened).toEqual({ placement: committed, rebindPending: true });
     fail.dailyTrigger = false;
+    fail.rebindMachine = true;
     const result = await action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: null });
     expect(result).toMatchObject(committed!);
     expect(await reopen()).toEqual({ placement: committed, rebindPending: false });
@@ -1559,7 +1667,9 @@ it.each([
     const action = plugin.manifest.contributes.actions.find(entry => entry.id === id)!;
     expect(pluginActionRequiresPresentUserIntent(action, 'ui', {}, 'present_user')).toBe(!pressDecides);
     expect(pluginActionRequiresPresentUserIntent(action, 'ui', {}, 'account_automation')).toBe(true);
-    expect(pluginActionRequiresPresentUserIntent(action, 'agent', {}, 'account_automation')).toBe(true);
+    for (const surface of ['agent', 'cli', 'mcp'] as const) {
+        expect(pluginActionRequiresPresentUserIntent(action, surface, {}, 'account_automation'), surface).toBe(true);
+    }
 });
 
 it('uses the existing Site Move consent only to finish rebinding from the present user UI', () => {

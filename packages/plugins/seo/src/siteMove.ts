@@ -7,7 +7,8 @@ import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, de
     type GrowthPlacementDestination, type GrowthPlacementResult, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import { SEO_HISTORY_ORDER } from './database.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { hasSiteTriggerWork, readSite, readSiteAndPlacement, siteTriggersNeedRebinding } from './sites.js';
+import { enrollMovedSiteTriggers } from './siteTriggerEnrollment.js';
+import { matchesSiteTriggerPlacement, mutateHistory, readSite, readSiteAndPlacement, retireSavedSiteTriggers, siteTriggersNeedRebinding } from './sites.js';
 
 const text = defineProtocolString({ minLength: 1 });
 export const moveSiteInput = defineProtocolObject({ siteId: text, destination: defineProtocolUnion([
@@ -42,17 +43,21 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
     if (destination?.kind === 'machine' && destination.machineId !== site.homeMachineId) {
         throw new PluginError({ code: 'seo_move_machine_unsupported' });
     }
-    const reconcileTriggers = async () => {
-        if (hasSiteTriggerWork(site)) {
-            await localAction(context, site.homeMachineId, SEO_ACTION_IDS.siteTriggersRebind,
-                { siteId: site.id, expectedMachineId: site.homeMachineId });
-        }
-    };
+    const reconcileTriggers = (placementKind: 'cloud' | 'machine') => mutateHistory(site.id, context, async () => {
+        const record = await readSite(site.id, context);
+        if (!siteTriggersNeedRebinding(record.value, placementKind)) return;
+        const retired = await retireSavedSiteTriggers(record, context,
+            (kind, ref) => !matchesSiteTriggerPlacement(record.value, kind, ref, placementKind));
+        const { value } = retired;
+        await enrollMovedSiteTriggers(retired, context, placementKind,
+            () => localAction(context, value.homeMachineId, SEO_ACTION_IDS.siteTriggersRebind,
+                { siteId: value.id, expectedMachineId: value.homeMachineId }));
+    });
     let current = await placement.read(site.id, { signal: context.signal });
     // A recovery call can reconcile a committed placement and has no path to transfer history.
     if (destination === null) {
         if (!current || current.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
-        if (siteTriggersNeedRebinding(site, current.placement.kind)) await reconcileTriggers();
+        await reconcileTriggers(current.placement.kind);
         return current;
     }
     if (!current) {
@@ -60,7 +65,7 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
             { signal: context.signal }));
     }
     if (current.placement.kind !== 'moving' && current.placement.kind === destination.kind) {
-        await reconcileTriggers();
+        await reconcileTriggers(destination.kind);
         return current;
     }
     const originalRevision = current.placement.kind === 'moving' ? current.revision - 1 : current.revision;
@@ -115,7 +120,7 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
     const moved = admitted(await placement.move(site.id, originalRevision, destination,
         destination.kind === 'machine' ? { kind: 'machine', revision: originalRevision + 1 } : undefined,
         { signal: context.signal }));
-    await reconcileTriggers();
+    await reconcileTriggers(destination.kind);
     return moved;
 }
 
