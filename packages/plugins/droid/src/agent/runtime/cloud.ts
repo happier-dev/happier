@@ -347,8 +347,11 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
             // A turn that nobody saw run: Factory notes its end without an answer in a row of its own after the prompt.
             || messages.some(message => message.role === 'user' && message.createdAt > promptTime)
           )) {
+            const diagnostic = issue('factory_cloud_turn_without_answer', 'Factory ended this turn without an answer. Open Factory to see why.');
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-failed', turnId: unfinishedTurn.turnId,
-              diagnostic: issue('factory_cloud_turn_without_answer', 'Factory ended this turn without an answer. Open Factory to see why.') } as const);
+              diagnostic: { ...diagnostic, details: { failureCause: {
+                code: diagnostic.code, phase: 'turn', failureReason: 'unclassified_provider_error',
+              } } } } as const);
           }
         }
         return { status: 'replay', events, nextCursor, ...(turn === active && turn?.terminalTurn ? { terminalTurn: turn.terminalTurn } : {}) };
