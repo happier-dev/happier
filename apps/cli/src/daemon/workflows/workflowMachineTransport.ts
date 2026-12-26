@@ -55,7 +55,7 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
   runActionOperation?: ActionExecutorDeps['runActionOperation'];
   resolveSavedSecretOperationContext(): Promise<import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1 | null>;
   resolveActionRequesterContext(): Promise<Pick<import('@happier-dev/protocol').ActionExecutorContext,
-    'machineAdmission' | 'verifyMachineAdmissionCurrent'> | null>;
+    'machineAdmission' | 'requesterSessionBootstrap' | 'verifyMachineAdmissionCurrent'> | null>;
   dispose(): Promise<void>;
 }> {
   const { machineAdmission } = input;
@@ -146,7 +146,11 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
     resolveActionRequesterContext: async () => {
       const prepared = await prepare({ executionRunWorkflowRunId: input.runId,
         requesterWorkAttributionV1: input.requesterWorkAttributionV1 });
-      return prepared ? { machineAdmission, verifyMachineAdmissionCurrent: input.isCurrent } : null;
+      return prepared ? {
+        machineAdmission,
+        requesterSessionBootstrap: prepared.admitted,
+        verifyMachineAdmissionCurrent: input.isCurrent,
+      } : null;
     },
     transport: {
       machineId: input.transport.machineId,

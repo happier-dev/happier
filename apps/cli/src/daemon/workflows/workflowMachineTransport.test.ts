@@ -38,6 +38,20 @@ import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps
 import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 
+import * as databaseWorkbench from '../../../../../packages/plugins/database-workbench/src/index';
+import { DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { createCommittedContributedActionInvoker, createCommittedContributedActionSchemaReader,
+  listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createWorkflowCoordinator } from './coordinator';
+import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+
 // Socket.IO is the Account currentness observation transport boundary.
 const mocks = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: mocks.io }));
@@ -474,6 +488,149 @@ describe('Workflow Run native Machine admission', () => {
       expect(unhandledHttp).toEqual([]);
     },
   );
+
+  it.each(['plain', 'e2ee'] as const)('uses the guest Account for a Workflow database step (%s)', async mode => {
+    const accountId = 'database-guest';
+    const machineId = 'shared-machine';
+    const installationId = 'shared-installation';
+    const runId = crypto.randomUUID();
+    const home = 'http://127.0.0.1:43196';
+    const homeId = 'srv_workflow_guest_database';
+    const serverId = configuration.activeServerId;
+    releaseHome = publishServerHttpRuntimeOrigin(home, 'https');
+    const directory = await createTempDir('workflow-guest-database-');
+    onTestFinished(() => removeTempDir(directory));
+    await seedTestServerProfile({ id: serverId, serverUrl: home, homeId });
+
+    const tokenFor = (sub: string) => `fixture.${Buffer.from(JSON.stringify({
+      sub, tokenEpoch: 0, provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+    })).toString('base64url')}.signature`;
+    const credentials = { token: tokenFor(accountId), encryption: null, credentialProvenance: 'stored_session' as const };
+    const installed = { token: tokenFor('machine-owner'), encryption: null };
+    const encryptionCurrentness = createAccountEncryptionCurrentnessFixture(mode === 'plain' ? { version: 1, settingsVersion: 1, updatedAt: 1 } : {
+      mode: 'e2ee', contentKeyFingerprint: '00'.repeat(32),
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
+    })), { status: 200 }));
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: encryptionCurrentness };
+      if (path === '/v2/account/settings' && mode === 'plain') {
+        return { status: 200, data: { content: { t: 'plain', v: AccountSettingsSchema.parse({}) }, version: 1 } };
+      }
+      if (path === SESSION_FOLLOW_HTTP_PATHS_V1.otherSource) return { status: 200, data: { follows: [] } };
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
+      throw new Error(`Unexpected Home GET ${path}`);
+    });
+    bindApiSessionSocketMock(mocks.io, createApiSessionSocketStub());
+
+    const requesterWorkAttributionV1 = { serverId, accountId, machineId, installationId };
+    const transport = createWorkflowRunMachineTransport({
+      runId, credentials, requesterWorkAttributionV1, isCurrent: async () => true,
+      boundary: { serverId, serverHttpBaseUrl: home, happyHomeDir: directory, getObservedServerIdentityId: () => homeId },
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: 'machine-owner', machineId,
+        installationId, role: 'use', encryptionMode: 'plain' },
+      transport: { machineId, invoke: async () => { throw new Error('List databases is local to the Workflow host'); } },
+    });
+    onTestFinished(() => transport.dispose());
+    const catalogueReads: unknown[] = [];
+    const daemonEntrypoint = databaseWorkbench.manifest.entrypoints?.daemon;
+    if (typeof daemonEntrypoint !== 'string') throw new Error('Workbench daemon entrypoint unavailable');
+    const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
+      plugins: [{ manifest: databaseWorkbench.manifest, files: {
+        [daemonEntrypoint]: 'export function activate() {}',
+        ...Object.fromEntries(databaseWorkbench.manifest.contributes.resources.flatMap(resource =>
+          'path' in resource && typeof resource.path === 'string' ? [[resource.path, '{}']] : [])),
+      },
+        instantiateCommittedModule: () => ({ activate: databaseWorkbench.activate }) }],
+      resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
+        loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
+      })),
+      runtimeOptions: {
+        resolveCurrentMachineId: () => machineId,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeId }),
+        accountStorageDependencies: {
+          readCredentials: async () => installed,
+          resolveAccountScopeKey: () => 'installed-account-scope',
+          isCurrentAccount: () => true,
+          http: {
+            get: async () => { throw new Error('Account Data reads currentness from its admitted Home'); },
+            post: async (url, _body, config) => {
+              const path = new URL(url).pathname;
+              if (path === '/v1/plugins/availability/collection-writers/claim') return { status: 200, data: {} };
+              if (path !== '/v1/plugins/data/query') throw new Error(`Unexpected Account Data request ${path}`);
+              catalogueReads.push(config?.headers?.Authorization);
+              return { status: 200, data: { rows: [], changeCursor: 0 } };
+            },
+          },
+        },
+      },
+    });
+    onTestFinished(() => mounted.dispose());
+    const listDefinitions: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['listContributedActionDefinitions']> =
+      selection => listRuntimeContributedActionDefinitions(mounted.registry, selection);
+    const asks: unknown[] = [];
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      listContributedActionDefinitions: listDefinitions,
+      readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
+      invokeContributedAction: createCommittedContributedActionInvoker({
+        acquireRuntimeRegistryLease: async () => {
+          const lease = mounted.controller.tryAcquireRuntimeRegistry();
+          if (!lease) throw new Error('Workbench registry unavailable');
+          return lease;
+        },
+        requestCurrentIntent: async request => {
+          asks.push(request.action.askedForSavedData);
+          return { status: 'rejected', code: 'approval_denied' };
+        },
+      }),
+    });
+    const workspace = { machineId, directory, checkoutRootPath: directory };
+    const actionId = DATABASE_TARGETS_LIST_ACTION_ID_V1;
+    const store = createInMemoryWorkflowCoordinatorStore();
+    // Only the Agent-start materializer is irrelevant to this Action-only Workflow.
+    const resolveContext = createWorkflowActionContextResolver(async () => ({
+      agentStartPolicySnapshot: { policy: { kind: 'allow_all' }, workDepthLimit: 3, allowLists: {} },
+    }) as Awaited<ReturnType<Parameters<typeof createWorkflowActionContextResolver>[0]>>,
+      requesterWorkAttributionV1, transport.resolveActionRequesterContext);
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('No Session step in this Workflow'); },
+      action: { executor, buildContext: async execution => ({
+        ...await resolveContext(execution), serverId, serverIdentityId: homeId,
+      }), observeRun: async () => { throw new Error('No child Run in this Workflow'); } },
+    });
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'list', actionId,
+        input: { scope: { kind: 'literal', value: { kind: 'catalog' } } } }] },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'app-run-now',
+          requester: { serverId: homeId, accountId } } } },
+      admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true, readActionContract: async id => {
+        const definition = listDefinitions().find(definition => definition.id === id);
+        return definition?.inputSchema && definition.outputSchema ? { inputSchema: definition.inputSchema, outputSchema: definition.outputSchema } : null;
+      } },
+    });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    const settled = await coordinator.run({ ...accepted.snapshot, runId });
+    const leaf = store.list().find(row => row.blockId === 'list');
+    if (mode === 'plain') {
+      expect(settled, JSON.stringify(leaf)).toMatchObject({ state: 'succeeded' });
+      expect(leaf?.result).toMatchObject({ targets: [] });
+      expect(new Set(catalogueReads)).toEqual(new Set([`Bearer ${credentials.token}`]));
+    } else {
+      expect(asks, JSON.stringify(leaf)).toEqual([true]);
+      expect(settled).toMatchObject({ state: 'interrupted' });
+      expect(leaf?.reason).toBe('approval_denied');
+      expect(catalogueReads).toEqual([]);
+    }
+  });
 
   it('reuses claim-scoped admission and materializer across leaves without repeated isCurrent() and invalidates immediately on AbortSignal', async () => {
     const accountId = 'workflow-requester-claim';

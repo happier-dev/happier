@@ -258,7 +258,7 @@ export async function readWorkflowActionPolicyContext(input: Readonly<{
 export function createWorkflowActionContextResolver(
   resolveMaterializer: ReturnType<typeof createCredentialedWorkflowMaterializationHostV1>,
   requesterWorkAttributionV1?: RequesterWorkAttributionV1,
-  resolveRequesterContext?: () => Promise<Pick<ActionExecutorContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'> | null>,
+  resolveRequesterContext?: () => Promise<Pick<ActionExecutorContext, 'machineAdmission' | 'requesterSessionBootstrap' | 'verifyMachineAdmissionCurrent'> | null>,
   requesterHttpHost?: Pick<Parameters<typeof projectExternalActionRequesterHttpAuthorization>[0],
     'serverId' | 'serverIdentityId' | 'serverHttpBaseUrl' | 'installationId' | 'privateKey'>,
 ): (execution: Readonly<{
