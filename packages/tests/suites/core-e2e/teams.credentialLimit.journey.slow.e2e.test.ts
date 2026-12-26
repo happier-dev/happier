@@ -131,7 +131,7 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     const imported = await fetchJson<unknown>(`${fixture.server.baseUrl}/v4/connect/qualified/credential`, {
       method: 'POST', headers: { Authorization: `Bearer ${owner.credentials.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId: 'api-key',
-        content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At }),
+        content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At ?? null }),
           kind: 'credential', accountMode: mode, material, payload, randomBytes }),
         metadata, expectedCredentialRevision: null })),
     });
@@ -275,18 +275,19 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     } : presetStart;
     const rowInstructions = 'Verify the signed provenance of the release evidence.';
     const activeFixture = fixture;
+    const { application } = model;
     async function startCrewRow() {
-      const declaration = resolveManagedProviderBrokerPurpose({ registry, application: model.application, service });
+      const declaration = resolveManagedProviderBrokerPurpose({ registry, application, service });
       if (!declaration) throw new Error('The model application does not declare its Team account purpose');
       const builder = {
         rowId: 'release-evidence-builder', as: 'session', label: 'Release evidence', job: 'Read the release metadata',
         instructions: rowInstructions,
         setup: { kind: 'custom', setup: {
-          preferredAgentTargetKey: model.application.agentTargetKey,
+          preferredAgentTargetKey: application.agentTargetKey,
           preferredModelSelection: spawnInput.modelSelection,
-          defaultPermissionModeByTargetKey: { [model.application.agentTargetKey]: 'read-only' },
+          defaultPermissionModeByTargetKey: { [application.agentTargetKey]: 'read-only' },
           capabilitySelection: spawnInput.capabilitySelection,
-          connectedAccounts: [{ purpose: { consumer: model.application.implementationIdentity, purpose: declaration.purpose },
+          connectedAccounts: [{ purpose: { consumer: application.implementationIdentity, purpose: declaration.purpose },
             choice: { account: 'team', resourceId } }],
         } },
       };
@@ -312,7 +313,7 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     if (!start.ok) {
       const refusal = SessionSpawnNewActionResultV1Schema.safeParse(start.details).data;
       const codes = refusal?.type === 'error'
-        ? [refusal.launchError?.code, refusal.providerError?.code] : [];
+        ? ['launchError' in refusal ? refusal.launchError?.code : undefined, 'providerError' in refusal ? refusal.providerError?.code : undefined] : [];
       const reason = isRecord(start.details) ? start.details.reason : undefined;
       throw new Error(`The member's Team credential start refused: ${[start.errorCode, reason, ...codes].filter(Boolean).join(', ')}`);
     }
