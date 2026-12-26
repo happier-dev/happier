@@ -6289,7 +6289,7 @@ localTailscale: {
         resume_reachability_inputs_missing: 'セッション再開を確認できません',
         metadata_update_failed: 'セッションの認証選択を保存できませんでした',
         no_eligible_group_member: 'フォールバック対象のアカウントがありません',
-        recovery_retry_scheduled: 'Happier が自動的に再試行します',
+        recovery_retry_scheduled: '自動再試行を予定しました',
                 recovery_dead_lettered: 'プロバイダー復旧が再試行上限に達しました',
                 provider_account_adoption_mismatch: 'プロバイダーは別のアカウントのままです',
                 post_switch_verification_failed: 'プロバイダーアカウントを確認できませんでした',

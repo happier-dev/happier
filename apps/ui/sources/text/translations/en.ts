@@ -5420,7 +5420,7 @@ const enConnectedServices = {
       resume_reachability_inputs_missing: 'Session resume cannot be verified',
       metadata_update_failed: 'Session auth selection could not be saved',
       no_eligible_group_member: 'No fallback account is eligible',
-      recovery_retry_scheduled: 'Happier will try again automatically',
+      recovery_retry_scheduled: 'Automatic retry scheduled',
       recovery_dead_lettered: 'Provider recovery reached its retry limit',
       provider_account_adoption_mismatch:
         'Provider stayed on a different account',

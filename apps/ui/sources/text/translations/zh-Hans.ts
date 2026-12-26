@@ -5720,7 +5720,7 @@ export const zhHans: TranslationStructure = {
         resume_reachability_inputs_missing: '无法验证会话恢复',
         metadata_update_failed: '无法保存会话身份验证选择',
         no_eligible_group_member: '没有符合条件的备用账号',
-        recovery_retry_scheduled: 'Happier 会自动重试',
+        recovery_retry_scheduled: '已安排自动重试',
                 recovery_dead_lettered: '提供商恢复已达到重试上限',
                 provider_account_adoption_mismatch: '提供商停留在其他账号',
                 post_switch_verification_failed: '无法验证提供商账号',

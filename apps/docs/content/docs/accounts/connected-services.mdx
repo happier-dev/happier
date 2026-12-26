@@ -506,6 +506,8 @@ request. Once the continuation is accepted into Pending, its normal queue and
 delivery status take over from the usage-limit wait. A queued prompt does not
 confirm that the provider will accept another turn. Cancelling the wait, stopping
 the session or sending newer work takes precedence over automatic continuation.
+**Automatic retry scheduled** records when Happier arranged a retry. The Session
+card shows whether the wait is still active.
 Quota readiness, an account switch or a successful runtime launch alone does not
 dismiss the warning. Accepted Pending delivery or subsequent Agent activity can
 end the wait presentation. **Cancel wait** ends only the wait: nothing starts by

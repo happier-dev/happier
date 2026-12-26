@@ -5672,7 +5672,7 @@ export const ru: TranslationStructure = {
         resume_reachability_inputs_missing: 'Возобновление сессии нельзя проверить',
         metadata_update_failed: 'Не удалось сохранить выбор аутентификации сессии',
         no_eligible_group_member: 'Нет подходящего резервного аккаунта',
-        recovery_retry_scheduled: 'Happier автоматически повторит попытку',
+        recovery_retry_scheduled: 'Запланирована автоматическая повторная попытка',
                 recovery_dead_lettered: 'Восстановление провайдера исчерпало лимит повторов',
                 provider_account_adoption_mismatch: 'Провайдер остался в другом аккаунте',
                 post_switch_verification_failed: 'Аккаунт провайдера не удалось проверить',
