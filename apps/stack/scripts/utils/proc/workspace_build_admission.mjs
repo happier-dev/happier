@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { constants } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { callerHoldsWorkspaceBundleLock, createWorkspaceBundleLockPriorityScope, isWorkspaceBundleLockPriorityChange,
+import { createWorkspaceBundleLockPriorityScope, isWorkspaceBundleLockPriorityChange,
   observeWorkspaceBundleLock, observeWorkspaceBundleLockPriority, withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { parseWorkspaceLockLeaseValue } from '../../../../../packages/cli-common/workspaceLockLease.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
@@ -34,7 +34,7 @@ function createWorkspaceBuildResourcePriorityScope({ locks = [], env = process.e
     isHeldResourceContinuation: callerHoldsDependencyResourceBlocking });
 }
 
-export async function hasInheritedPackageBuildCustody(env) {
+async function hasInheritedPackageBuildCustody(env) {
   const { callerHoldsWorkspaceBundleLock } = await import('../../../../../packages/cli-common/workspaceBundleLock.mjs');
   let leases;
   try { leases = JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES || '[]'); }
@@ -125,7 +125,7 @@ function parseLocks(raw) {
   return workspaceLocks;
 }
 
-export function createWorkspaceBuildResourceObservation({ locks = [], env = process.env, priorityScope } = {}) {
+export function createWorkspaceBuildResourceObservation({ locks = [], priorityScope } = {}) {
   const lockPaths = locks.flatMap(workspaceBuildResourcePaths).flatMap(path => [resolve(path), resolve(path) + '.priority-claim']);
   const publicationGroups = locks.filter(lock => lock.kind === undefined || lock.kind === 'workspace')
     .map(lock => workspaceBuildResourcePaths(lock).map(path => resolve(path)));
@@ -171,7 +171,7 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
  */
 export async function withWorkspaceBuildResources({ locks = [], env = process.env, signal }, run) {
   const priorityScope = createWorkspaceBuildResourcePriorityScope({ locks, env, signal });
-  const resources = createWorkspaceBuildResourceObservation({ locks, env, priorityScope });
+  const resources = createWorkspaceBuildResourceObservation({ locks, priorityScope });
   const observation = { ...resources, observer: createFileChangeObserver(resources.directories, { isRelevant: resources.isRelevant }) };
   const inherited = await hasInheritedPackageBuildCustody(env);
   let waited = false;
