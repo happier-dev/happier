@@ -568,12 +568,18 @@ describe('paired terminal Action admission', () => {
             expect(await executor.execute('session.message.send', input,
                 { surface: 'cli', externalActionTarget: { kind: 'machine', machineId: 'wrong-machine' } }))
                 .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            const pinned = createCliActionExecutorFromCredentials({ credentials, machineId,
+                serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
+            expect(await pinned.execute('session.message.send', input, { surface: 'cli',
+                externalActionTarget: { kind: 'machine', machineId } }))
+                .toEqual({ ok: true, result: { status: 'accepted', localId: input.localId } });
             const mismatched = createCliActionExecutorFromCredentials({ credentials,
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test', machineId: 'wrong-machine',
                 actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
             expect(await mismatched.execute('session.message.send', input, { surface: 'cli' }))
                 .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
-            expect(requests).toHaveLength(1);
+            expect(requests).toHaveLength(2);
         });
     });
 

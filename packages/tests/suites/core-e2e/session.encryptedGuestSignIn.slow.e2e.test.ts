@@ -25,7 +25,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
-import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { enrollProjectDaemonHome, startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { CLAUDE_ACCOUNT_SERVICE as SERVICE, connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
 import { fetchJson } from '../../src/testkit/http';
@@ -34,6 +34,7 @@ import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -165,6 +166,53 @@ function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<Re
   };
   return { act, start };
 }
+
+it.each(['full', 'restricted'] as const)('sends an encrypted guest message from their paired CLI with %s computer access', async accessClass => {
+  const shared = await shareComputer('echo-user-text');
+  const { fixture, owner, guest, agent, machine, testDir } = shared;
+  const cliHomeDir = join(testDir, 'guest-cli');
+  const cli = await enrollProjectDaemonHome({
+    account: guest, homeDir: cliHomeDir, testDir: join(testDir, 'guest-login'),
+    serverUrl: fixture.actionServerApiUrl, serverId: fixture.serverId, sourceOptions: fixture.sourceOptions,
+  });
+  const sessionId = await guest.withPersonActionClient(execute => guestCalls(execute, shared).start());
+  const holdsGuestSignIn = async () => (await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []))
+    .some(name => name.endsWith(`session-${encodeURIComponent(sessionId)}.json`));
+  if (accessClass === 'restricted') {
+    await accept(owner, 'machines.access.grant.set', {
+      ...machine.target, level: 'view', accessClass, principal: { kind: 'account', accountId: accountIdOf(guest) },
+    });
+    await waitFor(async () => !(await holdsGuestSignIn()), { context: 'the guest sign-in leaves the restricted computer' });
+  }
+  const receive = (message: string) => waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(message));
+  const appMessage = `guest-app-${randomUUID()}`;
+  expect(await guest.withPersonActionClient((_execute, compose) => compose(sessionId, appMessage))).toMatchObject({ type: 'success' });
+  await receive(appMessage);
+
+  const send = (message: string, label: string, machineId?: string) => runCliJson({
+    testDir, cliHomeDir, serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
+    env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions }, label, acceptedExitCodes: [1],
+    launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+    args: ['actions', 'invoke', 'session.message.send', '--server-id', cli.serverId,
+      ...(machineId ? ['--machine-id', machineId] : []),
+      '--input-json', JSON.stringify({ sessionId, message, reply: 'none' }), '--yes', '--json'],
+  });
+  const unpinned = `guest-cli-${randomUUID()}`;
+  expect(await send(unpinned, 'unpinned-send')).toMatchObject({ ok: true });
+  await receive(unpinned);
+  const pinned = `guest-cli-${randomUUID()}`;
+  const delivered = await send(pinned, 'pinned-send', machine.target.machineId);
+  if (!delivered.ok) {
+    const error = delivered.error as { code?: string; failureCause?: { phase?: string; nativeErrorReason?: string } } | undefined;
+    throw new Error(`Pinned send refused (${accessClass}): ${JSON.stringify({ code: error?.code, phase: error?.failureCause?.phase,
+      reason: error?.failureCause?.nativeErrorReason })}`);
+  }
+  await receive(pinned);
+  const wrongPin = `guest-cli-${randomUUID()}`;
+  expect(await send(wrongPin, 'wrong-pin', cli.machineId)).toMatchObject({ ok: false, error: { code: 'target_unavailable' } });
+  expect(JSON.stringify(await readFakeClaudeLogEvents(agent.logPath)).includes(wrongPin)).toBe(false);
+  if (accessClass === 'restricted') expect(await holdsGuestSignIn()).toBe(false);
+});
 
 it("lets an encrypted guest hand work to a background Agent in their own Session on somebody else's computer, also after a restart", async () => {
   const shared = await shareComputer('echo-user-text');

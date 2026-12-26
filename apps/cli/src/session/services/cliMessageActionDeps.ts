@@ -915,8 +915,12 @@ export function createCliMessageActionDeps(
       const bringsChoices = callerSurface === 'cli' && context?.authority === 'present_user' && !externalActionRequest
         && !sessionInputSource && (!actionCaller || actionCaller.kind === 'host');
       let choicesTold = false;
+      const pinnedPendingMachineId = context?.accountPendingSessionId === sessionId
+        ? params.explicitMachineId ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined)
+        : undefined;
       const sendInput = (waitsAtHome?: true) => sendSessionMessage({
-        ...(waitsAtHome ? { waitsAtHome } : {}),
+        ...(pinnedPendingMachineId ? { waitsAtHome: true, targetMachineId: pinnedPendingMachineId }
+          : waitsAtHome ? { waitsAtHome } : {}),
         onResolvedSessionTarget: target => {
           resolvedSendSessionTarget = target;
           if (!bringsChoices || choicesTold) return;

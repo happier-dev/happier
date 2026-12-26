@@ -2112,16 +2112,18 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         // The Home keeps a note itself; no computer has to take it.
         if (actionId === 'session.message.send' && readRecord(admittedInput)?.kind === 'notice') return { context };
         const request = buildTrustedHostSessionInputAdmissionV1(context.surface, context.actionRequestAttributionV1).request;
-        if (actionId === 'session.message.send' && presentRequester
-          && !requireDaemonIngress
-          && !params.machineId && context.externalActionTarget?.kind !== 'machine') {
-          const send = SessionSendMessageInputSchema.safeParse(admittedInput);
-          if (send.success && 'message' in send.data && supportsAccountPendingForCliSessionInput({
-            ...send.data, request, cliSession: { role: readSessionAccessProjectionRoleV1(transport.rawSession), pairedTerminal: machineCliSignIn || ordinary },
-          })) {
-            // Home Pending admits the Account and exact Session placement before accepting input.
-            return { context: { ...context, accountPendingSessionId: transport.sessionId } };
-          }
+        const sessionRole = readSessionAccessProjectionRoleV1(transport.rawSession);
+        const selectedTarget = context.externalActionTarget;
+        const pinnedMachineId = params.machineId ?? (selectedTarget?.kind === 'machine' ? selectedTarget.machineId : undefined);
+        const send = actionId === 'session.message.send' && presentRequester && !requireDaemonIngress
+          && (!pinnedMachineId || sessionRole === 'owner')
+          ? SessionSendMessageInputSchema.safeParse(admittedInput) : undefined;
+        const usesAccountPending = send?.success && 'message' in send.data && supportsAccountPendingForCliSessionInput({
+          ...send.data, request, cliSession: { role: sessionRole, pairedTerminal: machineCliSignIn || ordinary },
+        });
+        if (usesAccountPending && !pinnedMachineId) {
+          // Home Pending admits the Account and exact Session placement before accepting input.
+          return { context: { ...context, accountPendingSessionId: transport.sessionId } };
         }
         // Session Actions enter their owning daemon. Protected message input
         // retains publisher custody; plain human sends retain HTTP Pending admission.
@@ -2129,28 +2131,32 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           request,
           mode: transport.mode,
         });
-        if (requiresSessionDaemonAdmission) {
+        if (requiresSessionDaemonAdmission || usesAccountPending) {
+          const requestedMachineId = usesAccountPending ? pinnedMachineId : params.machineId;
           const machineId = resolveSessionInputTargetMachineId({ rawSession: transport.rawSession,
             decryptedMetadata: tryDecryptSessionOwnerMetadataView({ credentials, rawSession: transport.rawSession,
               accountEncryptionMode: transport.accountEncryptionCurrentness.mode }),
-            ...(params.machineId ? { targetMachineId: params.machineId } : {}),
+            ...(requestedMachineId ? { targetMachineId: requestedMachineId } : {}),
           });
-          if (isSessionMachineNotSharedV1({ role: readSessionAccessProjectionRoleV1(transport.rawSession), machineId })) {
+          if (isSessionMachineNotSharedV1({ role: sessionRole, machineId })) {
             return { context, invocation: createOneShotPatInvocation(async () => refuseSessionMachineNotSharedV1()) };
           }
-          const selectedTarget = context.externalActionTarget;
           if (!machineId || selectedTarget && (selectedTarget.kind === 'machine'
             ? selectedTarget.machineId !== machineId : selectedTarget.sessionId !== transport.sessionId)) {
             return { context, invocation: createOneShotPatInvocation(async () => actionFailure('target_unavailable')) };
           }
-          if (!requireDaemonIngress && presentRequester
-            && readSessionAccessProjectionRoleV1(transport.rawSession) === 'owner'
+          if (usesAccountPending) {
+            // Keep the pin on the Pending write instead of relaying the person's send through the daemon.
+            return { context: { ...context, accountPendingSessionId: transport.sessionId },
+              preparedSessionInput: { ...readRecord(admittedInput), sessionId: transport.sessionId } };
+          }
+          if (!requireDaemonIngress && presentRequester && sessionRole === 'owner'
             && (isSessionCrewRowActionIdV1(actionId) || actionId === CREW_UPDATE_ACTION_ID_V1)) {
             // The signed-in owner edits saved Crew metadata in this process.
             return { context, preparedSessionInput: { ...readRecord(admittedInput), sessionId: transport.sessionId } };
           }
           if (machineCliSignIn && !requireDaemonIngress && context.authority !== 'account_automation'
-            && readSessionAccessProjectionRoleV1(transport.rawSession) === 'owner'
+            && sessionRole === 'owner'
             && (actionId === 'session.role.set' || ((actionId === 'session.model.set' || actionId === 'session.permission_mode.set') && transport.mode === 'e2ee') || (actionId === 'session.stop'
               && readRecord(admittedInput)?.stopIntent !== 'lifecycle_control'))) {
             // Keep the person's intent with the requester-side Session writer. The

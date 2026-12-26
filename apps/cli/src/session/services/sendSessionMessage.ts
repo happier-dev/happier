@@ -1853,7 +1853,8 @@ export async function sendSessionMessage(
       ...(agentRequest.replyIntent ? { replyIntent: agentRequest.replyIntent } : {}) } };
   }
   const usesAccountPending = protectedAdmission?.request.v === 1 && protectedAdmission.request.caller?.kind === 'host'
-    && (agentRequest !== null || params.waitsAtHome || params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization) && !params.targetMachineId
+    && (params.waitsAtHome || !params.targetMachineId
+      && (agentRequest !== null || params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization))
     && supportsAccountPendingForCliSessionInput({
       request: protectedAdmission.request, wait: params.wait, recipient,
       ...(params.waitsAtHome ? {}
