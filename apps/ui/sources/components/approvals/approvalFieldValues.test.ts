@@ -11,7 +11,7 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 import { resolveApprovalRequestTitle } from './approvalRequestTitle';
 import { resolveTargetApprovalDisplayStatus } from './approvalStatusLabel';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
 
 it('names the Action, who uses it and the answer when a rule change asks for approval', () => {
@@ -31,6 +31,29 @@ it('names the Action, who uses it and the answer when a rule change asks for app
     expect(view![0]).toEqual(workspace![0]);
     expect(view![1]![2]).toBe('browser.view.open');
     expect(workspace![1]![2]).toBe('browser.workspace.open');
+});
+
+it('uses the App’s German path labels in filesystem and terminal approvals', async () => {
+    await preloadTranslations('de');
+    const language = getPreferredLanguage();
+    setPreferredLanguageFromSettings('de');
+    try {
+        const rootPath = '/checkout';
+        const write = describeApprovalRequestFields({ actionId: 'daemon.filesystem.writeFile',
+            actionArgs: { rootPath, path: '/checkout/results.txt', content: 'aGk=' }, status: 'open' });
+        expect(write.rows.find(row => row.path === 'rootPath')?.title).toBe(t('sessionsList.workspaceRoot'));
+        expect(write.rows.find(row => row.path === 'path')?.title).toBe(t('promptLibrary.supportingFilePathLabel'));
+        expect(write.rows.find(row => row.path === 'content')?.title).toBe(t('artifacts.bodyLabel'));
+        const remove = describeApprovalRequestFields({ actionId: 'daemon.filesystem.delete',
+            actionArgs: { rootPath, path: '/checkout/old', recursive: true }, status: 'open' });
+        expect(remove.rows.find(row => row.path === 'path')?.title).toBe(t('common.path'));
+        const terminal = describeApprovalRequestFields({ actionId: 'machines.terminal.open',
+            actionArgs: { serverId: 'home', machineId: 'machine', terminalKey: 'term', cwd: rootPath,
+                launch: { kind: 'shell_command', command: 'pwd' } }, status: 'open' });
+        expect(terminal.rows.find(row => row.path === 'cwd')?.title).toBe(t('newSession.recipeComposerDirectory'));
+    } finally {
+        setPreferredLanguageFromSettings(language);
+    }
 });
 
 it('names each backup credential and its saved secret, not the way they are stored', () => {
