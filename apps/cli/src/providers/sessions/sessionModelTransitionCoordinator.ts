@@ -1552,9 +1552,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       && !requiresTeamReopen
       && sameAuthorizedTarget(activeTarget, target);
     const retainsOpenedTarget = !runtimeClosed && sameOpenedTarget;
+    // A replacement failure publishes the working selection back to metadata.
+    // Its echo settles the selection without arming another model change.
+    const restoresClosedTarget = runtimeClosed && sameOpenedTarget && proposal.source === 'metadata';
     if (
       proposal.restartRuntime?.required !== true
-      && retainsOpenedTarget
+      && (retainsOpenedTarget || restoresClosedTarget)
       && samePublishedActiveFacts(activeTarget, target)
     ) {
       armedSelection = null;

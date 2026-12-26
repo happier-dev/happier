@@ -612,6 +612,7 @@ describe('native prompt loop non-admission recovery', () => {
         let intentOrder = 1;
         const coordinator = createSessionModelTransitionCoordinator({ runId: 'model-replacement-run', agentTargetKey,
             ownerScope: scope, initialActiveTarget: initialTarget, initialActiveTargetConfirmed: true,
+            getRuntimeLifetimeSignal: () => created.operations.getRuntimeLifetimeSignal?.(),
             readModelSelectionIntent: () => readSessionModelSelectionV2FromMetadata(session.getMetadataSnapshot()),
             isCurrentRun: () => !abort.signal.aborted, checkCurrentPublisherAuthority: async () => !abort.signal.aborted,
             authorize,
