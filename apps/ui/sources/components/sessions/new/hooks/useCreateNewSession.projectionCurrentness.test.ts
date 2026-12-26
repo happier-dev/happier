@@ -24,7 +24,8 @@ import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { HandleCreateSessionOptions, useCreateNewSession } from './useCreateNewSession';
@@ -108,6 +109,7 @@ let managedFirstOperation: Record<string, unknown> | null = null;
 let managedSessionLeft: string | null = null;
 /** The first message the Home holds for that Session, by its id. */
 let managedFirstMessage: string | null = null;
+let managedFirstMessageLocalId: string | null = null;
 const managedSessionLookups: unknown[] = [];
 let managedSessionLookupGate: Promise<void> | null = null;
 let managedConsentHttp: ((path: string, init?: RequestInit) => Promise<Response | null>) | null = null;
@@ -145,7 +147,9 @@ beforeEach(async () => {
     managedDeleteFailure = null;
     managedSessionLeft = null;
     managedFirstMessage = null;
+    managedFirstMessageLocalId = null;
     managedSessionLookups.length = 0;
+    recoveryPhone = false;
     managedSessionLookupGate = null;
     managedConsentRpc = null;
     scopeRules.clear();
@@ -162,7 +166,18 @@ afterEach(async () => {
     restoreActionExecutorModuleLoader?.();
     (await import('@/sync/domains/actionOperations/actionOperationStore')).actionOperationStore.reset();
 });
-installNewSessionScreenModelCommonModuleMocks({ modal: readPersonDialog, text: readScreenText });
+let recoveryPhone = false;
+const recoveryNavigation = { push: vi.fn(), back: vi.fn(), replace: vi.fn() };
+installNewSessionScreenModelCommonModuleMocks({
+    modal: readPersonDialog, text: readScreenText, routerConfig: { router: recoveryNavigation },
+    reactNative: async () => {
+        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        const { useWindowDimensions } = await vi.importActual<typeof import('@/dev/reactNativeStub')>('@/dev/reactNativeStub');
+        return createReactNativeWebMock({
+            useWindowDimensions: () => recoveryPhone ? { width: 390, height: 844, scale: 1, fontScale: 1 } : useWindowDimensions(),
+        });
+    },
+});
 const unservedReads = createUnservedHttpReadLedger();
 /** The Home keeps what the person was already told, so one press is asked once. */
 const accountKv = createAccountKvHttpFixture();
@@ -250,7 +265,8 @@ const runtime = installSessionPaneRuntimeTestHarness({
             const id = managedSessionLeft;
             if (requestUrl.pathname.endsWith('/pending')) return Response.json({ pending: [] });
             const localId = /\/messages\/by-local-id\/([^/]+)$/.exec(requestUrl.pathname)?.[1];
-            if (localId) return managedFirstMessage === null ? Response.json({ error: 'Message not found' }, { status: 404 })
+            if (localId) return managedFirstMessage === null || (managedFirstMessageLocalId && decodeURIComponent(localId) !== managedFirstMessageLocalId)
+                ? Response.json({ error: 'Message not found' }, { status: 404 })
                 : Response.json({ message: { id: 'first', seq: 1, localId: decodeURIComponent(localId), messageRole: 'user', createdAt: 1, updatedAt: 1,
                     content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: managedFirstMessage } } } } });
             const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
@@ -1179,6 +1195,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { made: 'its controller', reload: 'before its request was answered', later: null },
         { made: 'its controller', reload: 'after the Session started', later: null },
         { made: 'its controller', reload: 'before its request was answered', later: 'Written after Send' },
+        { made: 'the Home', reload: 'while the Home still worked', later: null, dock: 'session first' },
+        { made: 'the Home', reload: 'while the Home still worked', later: null, dock: 'machine first' },
+        { made: 'the Home', reload: 'while the Home still worked', later: 'Written after Send', dock: 'machine first' },
+        { made: 'the Home', reload: 'while the Home still worked', later: null, dock: 'left composer' },
+        { made: 'the Home', reload: 'while the Home still worked', later: null, dock: 'gave up' },
         { made: 'the Home', reload: 'while the Home still worked', later: null, disk: 'commit' },
         { made: 'the Home', reload: 'while the Home still worked', later: null, disk: 'abort' },
         { made: 'the Home', reload: 'while the Home still worked', later: null, stopped: 'cancel before inventory' },
@@ -1196,7 +1217,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { made: 'the Home', reload: 'after the Session started', later: null, deleted: 'while its Session is looked up' },
         { made: 'its controller', reload: 'before its request was answered', later: null, arrived: false },
         { made: 'the Home', reload: 'after the Session started', later: null, arrived: false },
-    ])('settles the draft of a start on a computer made by $made after a reload $reload (newer text: $later, deleted: $deleted, stopped: $stopped, refusal: $failure.code, first message arrived: $arrived, disk: $disk, pressed again: $pressedAgain)', async ({ made, reload, later, deleted, stopped, failure, arrived = true, disk, pressedAgain = false }) => {
+    ])('settles the draft of a start on a computer made by $made after a reload $reload (newer text: $later, deleted: $deleted, stopped: $stopped, refusal: $failure.code, first message arrived: $arrived, disk: $disk, pressed again: $pressedAgain, reopened from My Work: $dock)', async ({ made, reload, later, deleted, stopped, failure, arrived = true, disk, pressedAgain = false, dock }) => {
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { deleteSessionDraft, flushSessionDraft, flushSessionDraftLocally, getSessionComposerDraftSnapshot, listNewSessionDraftProjections, reloadSessionDraftFromLocalPersistence,
             resetSessionDraftRepositoryForTests, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -1210,7 +1231,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const { listBrowserRecords, openBrowserRecordDatabase } = await import('@/sync/domains/state/browserRecordStorage');
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
-        const draftId = '0d0a6f0e-7f0c-4a7b-9a51-54a3a4a4c001';
+        const draftId = crypto.randomUUID();
         const address = { kind: 'newSession', draftId } as const;
         const home = made === 'the Home';
         const ordinary = await createManagedDraft();
@@ -1314,7 +1335,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await flushSessionDraft({ scope, address });
         }
         resetSessionDraftRepositoryForTests();
-        if (disk || pressedAgain || stopped?.startsWith('cancel')) {
+        if (disk || pressedAgain || dock || stopped?.startsWith('cancel')) {
             await reloadSessionDraftFromLocalPersistence({ scope, address });
         }
         managedActionHttp = null;
@@ -1344,6 +1365,97 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             managedFirstMessage = done && arrived ? 'Work' : null;
             publishHomeAccountChange(runtime.serverId, undefined, { source: 'socket', managedMachineChangedIds: ['made'] });
         };
+        if (dock) {
+            recoveryPhone = true;
+            const { NewSessionDraftsSection } = await import('@/components/sessions/shell/NewSessionDraftsSection');
+            const { NewSessionDockedHost } = await import('../components/NewSessionDockedHost');
+            const { NewSessionShellHostProvider } = await import('../navigation/newSessionEntry');
+            const { NewSessionLaunchRecoveryRuntime } = await import('./screenModel/NewSessionLaunchRecoveryRuntime');
+            const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
+            const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
+            const { storage } = await import('@/sync/domains/state/storage');
+            storage.getState().applySettingsLocal({ newSessionPresentationModeV1: 'docked' });
+            recoveryNavigation.push.mockClear();
+            recoveryNavigation.replace.mockClear();
+            if (later) writeNewSessionDraft({ scope, draftId, patch: { text: later }, materializationIntent: 'userEdit' });
+            work(false);
+            const screen = await renderScreen(React.createElement(NewSessionShellHostProvider, null,
+                React.createElement(NewSessionDockedHost, null, React.createElement(NewSessionDraftsSection))), { wrapper: runtime.Wrapper });
+            const startingRow = `session-draft-launching:new-session:${draftId}`;
+            const navigation = () => [...recoveryNavigation.push.mock.calls, ...recoveryNavigation.replace.mock.calls]
+                .map(([href]) => href).filter(href => typeof href === 'string' && href.includes('/session/'));
+            const { buildManualSessionCreationKey } = await import('@/sync/ops/actions/sessionSpawnNewAction');
+            const initialInputArrived = () => {
+                managedSessionLeft = 'created-session';
+                managedFirstMessage = 'Submitted work';
+                managedFirstMessageLocalId = buildSessionSpawnInitialInputLocalIdV1({
+                    sessionCreationTag: deriveSessionCreationTagV1({
+                        callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE,
+                        creationKey: buildManualSessionCreationKey(homeRequestIds[0]!),
+                    }),
+                });
+                publishHomeAccountChange(runtime.serverId, [managedSessionLeft], { source: 'socket', changeKinds: ['session'] });
+            };
+            try {
+                await vi.waitFor(() => expect(screen.root.findByType(NewSessionLaunchRecoveryRuntime)).toBeTruthy());
+                await vi.waitFor(() => expect(screen.findByTestId(startingRow)).toBeTruthy());
+                expect(screen.findByTestId('new-session-docked-host')).toBeNull();
+                const { NewSessionScreenEntry } = await import('../NewSessionScreenEntry');
+                expect(await NewSessionScreenEntry.preload()).toBe(true);
+                await screen.pressByTestIdAsync(`session-draft-row:new-session:${draftId}`);
+                await act(async () => {});
+                await vi.waitFor(() => expect(screen.findByTestId('pendingMessages.managedRun.cancel')).toBeTruthy());
+                expect(draft()?.launchUserAttemptId).toBe(requestId);
+                await vi.waitFor(() => expect(
+                    actionOperationPresentationCoordinator.readNewSessionRecoverySurface({ ...scope, requestId })?.isPresented()).toBe(true));
+                const lookupsBeforeSuccess = managedSessionLookups.length;
+
+                if (dock === 'left composer') await screen.pressByTestIdAsync('new-session-composer-close');
+                if (dock === 'gave up') {
+                    await screen.pressByTestIdAsync('pendingMessages.managedRun.cancel');
+                    await vi.waitFor(() => expect(managedDeleteRequests).toMatchObject([
+                        { actionId: 'machines.managed.delete', input: { managedId: 'made' } },
+                    ]));
+                    expect(managedMachine).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
+                    await act(async () => initialInputArrived());
+                    expect(draft()?.input).toBe('Submitted work');
+                } else {
+                    if (dock !== 'machine first') await act(async () => initialInputArrived());
+                    await act(async () => {
+                        managedMachine = row(true);
+                        publishHomeAccountChange(runtime.serverId, undefined, { source: 'socket', managedMachineChangedIds: ['made'] });
+                    });
+                    if (dock === 'machine first') {
+                        await vi.waitFor(() => expect(managedSessionLookups.length).toBeGreaterThan(lookupsBeforeSuccess));
+                        expect(draft()?.input).toBe(later ?? 'Submitted work');
+                        await act(async () => initialInputArrived());
+                    }
+                    await vi.waitFor(() => expect(draft()?.launchUserAttemptId ?? null).toBeNull());
+                }
+                if (dock === 'left composer' || dock === 'gave up') {
+                    expect(navigation()).toEqual([]);
+                    if (dock === 'gave up') expect(newSessionBackgroundLaunches.read().latest).toBeNull();
+                } else {
+                    await vi.waitFor(() => expect(navigation(), JSON.stringify(newSessionBackgroundLaunches.read()))
+                        .toEqual([expect.stringContaining('/session/created-session')]));
+                    expect(newSessionBackgroundLaunches.read().latest).toBeNull();
+                }
+                if (dock !== 'gave up') {
+                    expect(draft()?.input ?? '').toBe(later ?? '');
+                    expect(listNewSessionDraftProjections(scope).some(row => row.draftId === draftId)).toBe(Boolean(later));
+                    expect(draft()?.managedMachineAcquisition ?? null).toBeNull();
+                }
+                expect(homeRequestIds).toEqual([requestId]);
+                expect(spawnRequests).toEqual([]);
+                expect(storage.getState().sessionPending['created-session']?.messages ?? []).toEqual([]);
+                expect(getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: 'created-session' })?.composer.text.value ?? '').toBe('');
+            } finally {
+                await screen.unmount();
+                newSessionBackgroundLaunches.resetForTests();
+                resetSessionDraftRepositoryForTests();
+            }
+            return;
+        }
         const { presentNewSessionManagedRun } = await import('./screenModel/newSessionManagedRun');
         const acquisition = draft()!.managedMachineAcquisition!;
         expect(acquisition).toMatchObject({ requestId });
@@ -1400,7 +1512,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     const run = () => {
                         const current = composer.getCurrent();
                         return presentNewSessionManagedRun({ selection, acquisition, select: () => {},
-                            progress: current.managedMachineCreationProgress, retainedMachine: current.retainedManagedMachine ?? undefined,
+                            progress: current.managedMachineCreationProgress,
+                            ...(current.retainedManagedMachine ? { retainedMachine: { machine: current.retainedManagedMachine.machine } } : {}),
                             retryCreation: current.retryManagedMachineCreation, cancel: current.cancelManagedMachineCreation });
                     };
                     if (stopped?.startsWith('cancel')) {
@@ -1842,9 +1955,12 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             const chosen = journey === 'reloaded after a start straight from the preset' && selection.selection.kind === 'preset'
                 ? createManagedMachineSelectionDraft({ deferredAuthorPreset: true, selection: selection.selection, presetContentOverride,
                     presetOrigin: { id: preset.id, homeId: preset.homeId, revision: preset.revision, name: 'Team sandbox' } }) : selection;
-            const read = () => presentNewSessionManagedRun({ selection: chosen, acquisition, select: () => {},
-                progress: hook.getCurrent().managedMachineCreationProgress,
-                retainedMachine: hook.getCurrent().retainedManagedMachine ?? undefined });
+            const read = () => {
+                const { managedMachineCreationProgress, retainedManagedMachine } = hook.getCurrent();
+                return presentNewSessionManagedRun({ selection: chosen, acquisition, select: () => {},
+                    progress: managedMachineCreationProgress,
+                    ...(retainedManagedMachine ? { retainedMachine: { machine: retainedManagedMachine.machine } } : {}) });
+            };
             const card = () => { const run = read(); return run?.kind === 'run' ? run : null; };
             const interrupted = t('managedMachines.creation.interruptedTitle');
             hook = await mount(await readCurrentProjection(), { managedMachineSelection: chosen, managedMachineAcquisition: acquisition,
@@ -2658,8 +2774,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             const { presentNewSessionManagedRun } = await import('./screenModel/newSessionManagedRun');
             const { t } = await import('@/text');
             const billed = { ...selection, receipt: { ...selection.receipt, billing: { location: 'cloud' as const, stoppedBilling: 'unknown' as const } } };
-            expect(presentNewSessionManagedRun({ selection: billed, acquisition, select: () => {}, progress: hook.getCurrent().managedMachineCreationProgress,
-                retainedMachine: hook.getCurrent().retainedManagedMachine ?? undefined })).toMatchObject({
+            const { managedMachineCreationProgress, retainedManagedMachine } = hook.getCurrent();
+            expect(presentNewSessionManagedRun({ selection: billed, acquisition, select: () => {}, progress: managedMachineCreationProgress,
+                ...(retainedManagedMachine ? { retainedMachine: { machine: retainedManagedMachine.machine } } : {}) })).toMatchObject({
                 failure: { cause: expect.stringContaining(t('managedMachines.creation.interruptedMayBill')) } });
             hook.params.promptStore.setPrompt('Edited after the failure');
             await act(async () => { started = startCreation(hook, {}); });

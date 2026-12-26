@@ -8,6 +8,7 @@ import {
     readActionOperationDestinationSessionId,
     readActionOperationSessionSpawnNewInitialInput,
 } from '@/components/inbox/actionOperations/actionOperationPresentation';
+import { useNewSessionEmbeddedHost } from '@/components/sessions/new/navigation/newSessionHost';
 import { createNewSessionActionOperationOrigin } from '@/components/sessions/new/navigation/newSessionActionOperationOrigin';
 import {
     confirmNewSessionFirstTurn,
@@ -79,6 +80,7 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
     isAccountCurrent: () => boolean;
     operation?: QualifiedActionOperation;
     readSurface: () => NewSessionRecoverySurface | null;
+    recoveredManagedStart?: boolean;
 }>): Promise<boolean> {
     const { sessionId, destinationServerId, draftScope, requestId, capturedFirstTurnText } = input;
     const address = { kind: 'newSession' as const, draftId: input.draftId };
@@ -126,6 +128,8 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
         const unchanged = areSessionDraftCurrentnessCapturesEqual(submitted, captureSessionDraftCurrentness({ scope: draftScope, address }));
         const shouldPresent = surface?.isPresented();
         if (unchanged) surface?.disableDraftPersistence();
+        // Clear the composer's copy before authoring autosave can put it back on a draft with newer text.
+        if (input.recoveredManagedStart) surface?.retireManagedAcquisition(requestId);
         await clearCapturedNewSessionDraftAfterLaunch({
             scope: draftScope,
             draftId: input.draftId,
@@ -137,6 +141,7 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
             accountId: destinationAccountId,
             requestId: input.operation?.snapshot.requestId ?? requestId,
             router: surface,
+            opensDestination: input.recoveredManagedStart === true && surface.isDocked,
             isStillActive: () => input.isAccountCurrent() && surface.isPresented(),
             ...(input.operation ? { operation: input.operation } : {}),
             prepareDestination: capturedFirstTurnText && firstTurnLocalId
@@ -169,6 +174,7 @@ type NewSessionRecoveryParams = Readonly<{
     draftScope: ServerAccountScope | null;
     localCreationInFlight?: boolean;
     disableDraftPersistence?: () => void;
+    retireManagedAcquisition?: (requestId: string) => void;
     resetLaunchRequestId?: (requestId: null) => void;
     onOperationFailure?: (operation: ActionOperationSnapshotV1) => void;
     router?: NewSessionReentryRouter;
@@ -206,6 +212,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
         ? targetAccount.accountLifetime.scope : null : params.draftScope;
     const ownsRecovery = params.recoveryRole !== 'surface';
     const runtime = params.recoveryRole === 'runtime';
+    const isDocked = useNewSessionEmbeddedHost()?.kind === 'docked';
     const surfaceState = React.useRef(params);
     surfaceState.current = params;
     const surfaceMounted = React.useRef(false);
@@ -217,14 +224,16 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
         if (runtime) return actionOperationPresentationCoordinator.readNewSessionRecoverySurface({ ...scope, requestId });
         if (!surfaceMounted.current || !surfaceState.current.router) return null;
         return {
+            isDocked,
             isLaunching: () => surfaceState.current.localCreationInFlight === true,
             isPresented: () => surfaceMounted.current
                 && (!surfaceState.current.requestId || surfaceState.current.requestId === requestId)
                 && (surfaceState.current.isPresented?.() ?? true),
             replace: (path, options) => surfaceState.current.router?.replace(path, options),
             disableDraftPersistence: () => surfaceState.current.disableDraftPersistence?.(),
+            retireManagedAcquisition: id => surfaceState.current.retireManagedAcquisition?.(id),
         };
-    }, [runtime]);
+    }, [isDocked, runtime]);
     const readOperation = () => executionScope && params.requestId
         ? readManualSessionSpawnOperation(executionScope, params.requestId)
         : null;
@@ -296,6 +305,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
                     draftId: params.draftId, requestId,
                     initialInput: null, capturedFirstTurnText: arrived ? null : text,
                     isStillActive, isAccountCurrent, readSurface: surface,
+                    recoveredManagedStart: Boolean(acquisition),
                     ...(acquired ? { operation: qualifyActionOperationSnapshot(executionScope.serverId, acquired) } : {}),
                 });
                 if (settled) settledAcquisitionRef.current = requestId;

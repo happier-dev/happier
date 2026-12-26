@@ -27,8 +27,10 @@ export type ActionOperationReentryOrigin = Readonly<{
 export type NewSessionRecoverySurface = Readonly<{
     isLaunching(): boolean;
     isPresented(): boolean;
+    isDocked: boolean;
     replace(path: unknown, options?: unknown): void;
     disableDraftPersistence(): void;
+    retireManagedAcquisition(requestId: string): void;
 }>;
 
 export type ActionOperationPresentationRegistration = Readonly<{

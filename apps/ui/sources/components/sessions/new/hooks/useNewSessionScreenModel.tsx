@@ -1674,6 +1674,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draftScope,
         localCreationInFlight: isCreatingLocally,
         disableDraftPersistence: disableDraftPersistenceForActionOperation,
+        retireManagedAcquisition: requestId => {
+            if (managedMachineAcquisitionRef.current?.requestId !== requestId) return;
+            managedDraftTouchedRef.current = true;
+            managedMachineAcquisitionRef.current = null;
+            setManagedMachineAcquisition(null);
+        },
         resetLaunchRequestId: resetLaunchRequestIdForActionOperation,
         onOperationFailure: presentActionOperationFailureForNewSession,
         isPresented: () => newSessionRouteIsFocused && newSessionLayoutPresented && hostDemanded,
