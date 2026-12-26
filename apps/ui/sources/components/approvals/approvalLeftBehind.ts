@@ -11,6 +11,7 @@ import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approv
 
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
+import { isCloudComputerGone } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveApprovalReplayRoute } from '@/sync/ops/actions/approvalReplayRoute';
@@ -53,7 +54,7 @@ export function useApprovalExecutorComputer(
     const [address] = target;
     if (!address) return [false, null] as const;
     const machine = resolveServerScopedMachine(state, address.serverId, address.machineId);
-    if (isMachineRevoked(machine) && !isMachineReplaced(machine)) return [true, null] as const;
+    if (!isMachineReplaced(machine) && (isMachineRevoked(machine) || isCloudComputerGone(machine))) return [true, null] as const;
     return [false, afterYes && machine?.managedInputRuntime?.state === 'starting'
       ? getMachineSentenceName(machine) : null] as const;
   });

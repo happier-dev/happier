@@ -19,8 +19,8 @@ export function isMachineVisibleForSelection(machine: MachineSelectionVisibility
 }
 
 /** A deleted cloud computer keeps its row for the Sessions that ran on it, and takes no new work. */
-function isCloudComputerGone(machine: MachineSelectionVisibilityFacts): boolean {
-    return machine.managedInputRuntime?.state === 'absent';
+export function isCloudComputerGone(machine: MachineSelectionVisibilityFacts | null | undefined): boolean {
+    return machine?.managedInputRuntime?.state === 'absent';
 }
 
 export function isMachineVisibleForLaunchSelection(machine: MachineSelectionVisibilityFacts): boolean {

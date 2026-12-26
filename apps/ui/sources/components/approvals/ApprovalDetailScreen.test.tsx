@@ -1,6 +1,8 @@
 import { parseToken } from '@/utils/auth/parseToken';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -2483,6 +2485,37 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findByTestId('approvals.reject')).not.toBeNull();
     expect(screen.getTextContent()).toContain(t('approvals.executorComputerDeleted'));
     await screen.unmount();
+  });
+
+  it('updates an open approval when the placed cloud computer is confirmed absent', async () => {
+    currentArtifact = await createDaemonRoutedApprovalArtifact('session.stop');
+    await prepareApprovalFixture();
+    const enrolled = exactApprovalMachine();
+    await account.publishMachines(account.serverId, [{ ...enrolled, active: false, revokedAt: null }]);
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={currentArtifact.id} />);
+    try {
+      expect(screen.findByTestId('approvals.approve')).not.toBeNull();
+
+      // The cloud provider confirmed Delete. The enrolled row remains for Session history.
+      const resource = ManagedMachineFullV1Schema.parse({
+        id: 'managed-guest', homeId: approvalHomeFixture.serverIdentityId, custodianAccountId: 'account-1',
+        launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Cloud guest', choices: {} },
+        enrolledMachineId: enrolled.id, allocation: 'confirmed-absent', creationState: 'active',
+        desired: 'delete', desiredWhen: 'now', intentRevision: 2,
+        observation: { observedAt: 2, availability: 'absent' },
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+      });
+      const { ready, state, wakeState } = resolveManagedMachineRuntimeV1(resource, enrolled.id, true);
+      await act(async () => {
+        await account.publishMachines(account.serverId, [{ ...enrolled, active: false, revokedAt: null,
+          managedInputRuntime: { nativeReady: ready, state, wakeState } }]);
+      });
+
+      expect(screen.findByTestId('approvals.approve')).toBeNull();
+      expect(screen.findByTestId('approvals.reject')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('approvals.executorComputerDeleted'));
+    } finally { await screen.unmount(); }
   });
 
   it.each([
