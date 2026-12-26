@@ -39,9 +39,10 @@ export type VoiceSpokenDecisionLedger = Readonly<{
 
 export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   let currentTurnSeq = 0;
-  const pendingReadout = new Map<string, 'reply' | (() => void)>();
+  /** Waits for the next spoken reply (the person turn it came in), or for host playback. */
+  const pendingReadout = new Map<string, number | (() => void)>();
   const presentedAtTurn = new Map<string, number>();
-  /** Read out before a newer request came: a yes now is for the newer one, until this one is asked again. */
+  /** From before a newer request: a yes now is for the newer one, until this one is asked again. */
   const superseded = new Set<string>();
   const consumedTurns = new Set<number>();
   const supersedeReadOut = () => {
@@ -80,9 +81,15 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
         superseded.delete(requestKey);
         presentedAtTurn.delete(requestKey);
         supersedeReadOut();
-        pendingReadout.set(requestKey, 'reply');
+        // Cut off before any sound; requests of one sentence stay together.
+        for (const [key, turn] of pendingReadout) {
+          if (typeof turn !== 'number' || turn >= currentTurnSeq) continue;
+          pendingReadout.delete(key);
+          superseded.add(key);
+        }
+        pendingReadout.set(requestKey, currentTurnSeq);
       } else if (!hasObservedRequest(requestKey)) {
-        pendingReadout.set(requestKey, 'reply');
+        pendingReadout.set(requestKey, currentTurnSeq);
       }
     },
     reserveReadout(requestKey) {
@@ -98,14 +105,14 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
       return heard;
     },
     snapshotPendingReadout() {
-      return new Set([...pendingReadout.keys()].filter(key => pendingReadout.get(key) === 'reply'));
+      return new Set([...pendingReadout.keys()].filter(key => typeof pendingReadout.get(key) === 'number'));
     },
     hasObservedRequest,
     heardOnlyAnother: (requestKey, family) => !presentedAtTurn.has(requestKey) && !superseded.has(requestKey)
       && [...presentedAtTurn.keys(), ...superseded].some(key => key.startsWith(family)),
     markReadoutBegun(keys) {
       if (pendingReadout.size === 0) return;
-      const targets = [...(keys ?? pendingReadout.keys())].filter(key => pendingReadout.get(key) === 'reply');
+      const targets = [...(keys ?? pendingReadout.keys())].filter(key => typeof pendingReadout.get(key) === 'number');
       if (targets.length === 0) return;
       supersedeReadOut();
       for (const key of targets) {
@@ -123,7 +130,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     consumeDecision(requestKey, turnOrigin, personTurnSeq) {
       if (!canDecide(requestKey, turnOrigin, personTurnSeq)) {
         // Voice asks it again now, and once that is read out it can be answered.
-        if (superseded.delete(requestKey)) pendingReadout.set(requestKey, 'reply');
+        if (superseded.delete(requestKey)) pendingReadout.set(requestKey, currentTurnSeq);
         return false;
       }
       consumedTurns.add(personTurnSeq!);

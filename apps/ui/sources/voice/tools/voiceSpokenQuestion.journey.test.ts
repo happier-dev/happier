@@ -233,16 +233,16 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             return result!;
         },
         /** Emits the event order around playback, with an optional speech onset. */
-        async reads({ over = false, before = false, wordEnds = false, lastMoment = false } = {}) {
+        async reads({ over = false, before = false, wordEnds = false, lastMoment = false, silent = false } = {}) {
             const wordId = `reply-${reply}`;
             const responseId = `reply-${++reply}`;
             deliver({ type: 'response_created', responseId });
             if (before) deliver({ type: 'input_speech_started' });
-            deliver({ type: 'assistant_output_started', responseId });
+            if (!silent) deliver({ type: 'assistant_output_started', responseId });
             deliver({ type: 'response_finished', responseId });
             if (wordEnds) deliver({ type: 'assistant_output_stopped', responseId: wordId });
             if (over || lastMoment) deliver({ type: 'input_speech_started' });
-            deliver({ type: 'assistant_output_stopped', responseId });
+            if (!silent) deliver({ type: 'assistant_output_stopped', responseId });
             await new Promise(resolve => setTimeout(resolve, 0));
         },
         tap: (artifactId: string) => createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
@@ -517,18 +517,18 @@ describe('What Voice asks aloud before it does something', () => {
         expect(call.saved()).toBe(0);
     });
 
-    it.each(['without re-reading', 'after re-reading'] as const)('answers only the newer question after a cut-off question, %s the older request', async read => {
+    it.each(['cut off, not looked up again', 'cut off, looked up again', 'cut off before any sound'] as const)('answers only the newer question when the older one was %s', async older => {
         await begin();
         showCard();
         const first = await asksForSetting(1100);
         const firstId = (first.output.result ?? first.output).artifactId;
-        await call.reads({ over: true });
+        await call.reads({ over: true, silent: older === 'cut off before any sound' });
 
         call.personSpeaks();
         const second = await asksForSetting(1200);
         const secondId = (second.output.result ?? second.output).artifactId;
         expect(secondId).not.toBe(firstId);
-        if (read === 'after re-reading') {
+        if (older === 'cut off, looked up again') {
             expect(await call.calls('action_execute', { actionId: 'approval.request.get', input: { artifactId: firstId } }))
                 .toMatchObject({ status: 'success', output: { result: { request: { status: 'open' } } } });
         }
