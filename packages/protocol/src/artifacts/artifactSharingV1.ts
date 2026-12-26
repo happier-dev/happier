@@ -26,6 +26,7 @@ import { buildLaunchProfileArtifactHeaderV1, launchProfileArtifactSharingAdapter
 import { approvalProfileArtifactSharingAdapterV1, buildApprovalProfileArtifactHeaderV1, readApprovalProfileArtifactV1 } from '../actions/approvalProfileArtifactV1.js';
 import { botTemplateArtifactSharingAdapterV1 } from '../bots/templates/botTemplateArtifactSharingV1.js';
 import { BotTemplateArtifactHeaderV1StoredSchema, projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1, projectPortableBotTemplateStartsAsV1 } from '../bots/templates/botTemplateV1.js';
+import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { freezeWorkBoardForStoreV1, readWorkBoardArtifactV1, WORK_BOARD_ARTIFACT_KIND_V1 } from '../boards/workBoardArtifactV1.js';
 import { getWidgetSharedInputIssuesV1 } from '../widgets/widgetSharedInputAdmissionV1.js';
 import { buildWidgetDefinitionArtifactHeaderV1, readWidgetDefinitionArtifactV1, WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '../widgets/widgetDefinitionArtifactV1.js';
@@ -371,7 +372,7 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
  */
 export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKindV1, input: Readonly<{
   artifactId?: string; header: Readonly<Record<string, unknown>>; body: string;
-}>): Readonly<{ header: Readonly<Record<string, unknown>>; body: string; removed?: readonly PortableStartOmissionV1[] }> | null {
+}>): Readonly<{ header: Readonly<Record<string, unknown>>; body: string; removed?: readonly PortableStartOmissionV1[]; losesLocalContent?: boolean }> | null {
   const policy = kindPolicies.find(row => row.kind === input.header.kind);
   if (!policy?.storePublishAllowed || policy.registryKind !== kind) return null;
   try {
@@ -388,7 +389,7 @@ export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKi
         const board = readWorkBoardArtifactV1(resource);
         if (!board || storedWidgetContentHasPrivateInputs(raw, 'widgets')) return null;
         const frozen = freezeWorkBoardForStoreV1(board);
-        return frozen ? { header: frozen.header, body: frozen.body } : null;
+        return frozen ? { header: frozen.header, body: frozen.body, losesLocalContent: frozen.losesLocalContent } : null;
       }
       case 'widget': {
         const widget = readWidgetDefinitionArtifactV1(resource);
@@ -396,7 +397,8 @@ export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKi
           ...widget, provenance: { source: { kind: 'authored' }, author: widget.provenance.author, createdAt: widget.provenance.createdAt },
         });
         if (getWidgetSharedInputIssuesV1({ id: widget.id, definition: { kind: 'inline', definition: portable } }).length) return null;
-        return document(buildWidgetDefinitionArtifactHeaderV1(portable), portable);
+        return { ...document(buildWidgetDefinitionArtifactHeaderV1(portable), portable),
+          losesLocalContent: !pluginJsonValuesEqual(widget.body, portable.body) };
       }
       case 'botTemplate': {
         const bot = readBotTemplateArtifactV1(resource);

@@ -107,8 +107,8 @@ export function replaceStoreItemCopyV1(
   const lineage = RegistryCopyLineageV1Schema.safeParse(stored && typeof stored === 'object' && 'lineage' in stored ? stored.lineage : null).data;
   if (lineage?.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId || typeof body !== 'string') return null;
   const content = freezeWave2StoreArtifactContentV1(kind, { artifactId, header, body });
-  // Private choices the portable content leaves out (a Preset's secrets) are the person's changes too.
-  const unchanged = content !== null && !content.removed?.length
+  // Choices the portable copy leaves out would be overwritten too.
+  const unchanged = content !== null && !content.losesLocalContent && !content.removed?.length
     && hashRegistryCopyContentV1({ header: content.header, body: content.body }) === lineage.baseContentHash;
   if (!unchanged && !discardChanges) return { state: 'changed' as const };
   const next = materializeStoreItemCopyV1({ kind, source }, item, artifactId, scope);

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
-import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
+import { buildWorkBoardItemKeyV1, WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import { RegistryCopyLineageV1Schema, CommunityIndexPublishInputV1Schema,
@@ -187,6 +187,32 @@ it('copies a remapped Board through the reusable Action and reopens it in the re
     expect(reopened.status).toMatchObject({ state: 'update_available', locallyModified: false, currentVersion: round.source.version, latestVersion: '2' });
 });
 
+it('asks before a Store Board update drops the recipient’s picked Session and placement', async () => {
+    const publisherPick = { kind: 'session' as const, qualifiedId: { serverId: 'publisher-home', id: 'private-release-session' } };
+    const board = WorkBoardV1Schema.parse({ id: 'release-board', name: 'Release Board',
+        source: { picked: [publisherPick], sections: ['running'] } });
+    const round = await roundTrip('board', { artifactId: board.id, header: buildWorkBoardArtifactHeaderV1(board),
+        body: JSON.stringify(board) }, 'shared_action');
+    const recipientPick = { kind: 'session' as const, qualifiedId: { serverId: round.scope.serverId, id: 'my-release-session' } };
+    const placement = { [buildWorkBoardItemKeyV1(recipientPick)]: { x: 36, y: 48 } };
+    expect(JSON.parse(String((await round.reopen()).copy.body)).source.picked).toEqual([]);
+    expect(await round.execute.confirmed('boards.apply', { intent: { kind: 'add_items', boardId: round.copyId,
+        refs: [recipientPick], positionsByItemRef: placement } }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+
+    const nextBoard = WorkBoardV1Schema.parse({ ...board, name: 'Release Board 2', source: { ...board.source, picked: [] } });
+    const next = round.publishNext({ title: nextBoard.name, header: buildWorkBoardArtifactHeaderV1(nextBoard), body: JSON.stringify(nextBoard) });
+
+    expect(await round.replaceCopy(next)).toMatchObject({ ok: false, errorCode: 'store_copy_changed', effectAttempted: false });
+    expect(JSON.parse(String((await round.reopen()).copy.body))).toMatchObject({
+        name: board.name, source: { picked: [recipientPick] }, positionsByItemRef: placement,
+    });
+
+    expect(await round.replaceCopy(next, true)).toMatchObject({ ok: true, result: { artifactId: round.copyId } });
+    expect(JSON.parse(String((await round.reopen(next.version)).copy.body))).toMatchObject({
+        name: nextBoard.name, source: { picked: [] }, positionsByItemRef: {},
+    });
+});
+
 it('retains a remapped Widget base and its lineage through a real Widget update and reopen', async () => {
     const widget = WidgetDefinitionV1Schema.parse({ v: 1, id: 'status-widget', name: 'Release status', inputs: { fields: [] },
         inputSchema: { type: 'object', additionalProperties: false }, sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
@@ -200,6 +226,27 @@ it('retains a remapped Widget base and its lineage through a real Widget update 
     const edited = await round.reopen();
     expect(edited.lineage).toEqual(pristine.lineage);
     expect(edited.status).toMatchObject({ state: 'needs_choice', locallyModified: true });
+});
+
+it('asks before replacing a Widget’s private Resource input', async () => {
+    const data = { kind: 'resource' as const, resource: { pluginId: 'com.acme.test', localId: 'counts' },
+        inputSchema: { type: 'object', additionalProperties: false },
+        outputSchema: { type: 'object', properties: { count: { type: 'number' } }, required: ['count'], additionalProperties: false } };
+    const body = { kind: 'declarative' as const, document: { version: 1 as const, root: {
+        kind: 'metric' as const, label: 'Count', value: { path: ['count'], type: 'number' as const }, data,
+    } } };
+    const widget = WidgetDefinitionV1Schema.parse({ v: 1, id: 'release-widget', name: 'Release count', inputs: { fields: [] },
+        inputSchema: { type: 'object', additionalProperties: false }, sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+        provenance: { source: { kind: 'authored' } }, body });
+    const round = await roundTrip('widget', { artifactId: widget.id, header: buildWidgetDefinitionArtifactHeaderV1(widget), body: JSON.stringify(widget) });
+    expect(await round.execute.confirmed('widgets.definition.update', { account: round.scope, artifactId: round.copyId,
+        patch: { body: { ...body, document: { ...body.document, root: { ...body.document.root, data: { ...data, input: {} } } } } } },
+    { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    const nextWidget = { ...widget, name: 'Release count 2' };
+    const next = round.publishNext({ title: nextWidget.name, header: buildWidgetDefinitionArtifactHeaderV1(nextWidget), body: JSON.stringify(nextWidget) });
+
+    expect(await round.replaceCopy(next)).toMatchObject({ ok: false, errorCode: 'store_copy_changed' });
+    expect(JSON.parse(String((await round.reopen()).copy.body))).toMatchObject({ body: { document: { root: { data: { input: {} } } } } });
 });
 
 it('keeps Prompt lineage after editing the copied Prompt through its Action and reopening it', async () => {

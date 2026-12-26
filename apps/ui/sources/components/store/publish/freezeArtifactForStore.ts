@@ -210,7 +210,7 @@ export async function freezeArtifactForStore(
       }
       const portable = freezeWave2StoreArtifactContentV1(registryKind, candidate);
       if (portable) {
-        const { removed: omitted, ...content } = portable;
+        const { removed: omitted, losesLocalContent: _local, ...content } = portable;
         payload = { kind: registryKind, version, artifactKind: header.kind, ...content };
         removed = (crewFacts?.omissions ?? omitted)?.map(field => ({ label: portableSetupOmissionLabel(field) }));
       } else {

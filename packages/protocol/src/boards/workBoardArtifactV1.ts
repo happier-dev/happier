@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { WidgetGridSizeV1Schema, WidgetSizeFootprintV1Schema, getWidgetSizeFootprintV1 } from '../widgets/widgetPresentationV1.js';
 import {
     applyWorkBoardIntentV1, DEFAULT_WORK_BOARDS_V1, WorkBoardV1Schema,
@@ -145,13 +146,17 @@ export function freezeWorkBoardForStoreV1(board: WorkBoardV1) {
         homeServerIds: [], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
     };
     const widgetKeys = new Set((board.widgets ?? []).map(widget => buildWorkBoardWidgetKeyV1(widget.ref)));
-    return materializeWorkBoardArtifactV1({
+    const portable: WorkBoardV1 = {
         id: board.id, name: board.name, mode: board.mode, snap: board.snap, pinnedInSessions: board.pinnedInSessions,
         source: { ...(sections ? { sections } : {}), ...(portableFilter ? { filter: portableFilter } : {}), picked: [] },
         ...(board.widgets ? { widgets: board.widgets } : {}),
         ...(board.itemOrder ? { itemOrder: board.itemOrder.filter(key => widgetKeys.has(key)) } : {}),
         positionsByItemRef: Object.fromEntries(Object.entries(board.positionsByItemRef).filter(([key]) => widgetKeys.has(key))),
-    }, { artifactId: board.id, serverId: 'store', accountId: 'store' });
+    };
+    return {
+        ...materializeWorkBoardArtifactV1(portable, { artifactId: board.id, serverId: 'store', accountId: 'store' }),
+        losesLocalContent: !pluginJsonValuesEqual(board, WorkBoardV1Schema.parse(portable)),
+    };
 }
 
 export type WorkBoardArtifactPortV1 = Readonly<{
