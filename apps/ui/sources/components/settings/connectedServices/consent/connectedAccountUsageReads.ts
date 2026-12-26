@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import {
     hasConnectedAccountUsageReadsSwitch,
@@ -13,7 +14,8 @@ import type { QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/con
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
-import type { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useSetting } from '@/sync/domains/state/storage';
 import {
     getConnectedAccountAuthentication,
     readConnectedAccountStatusConsent,
@@ -73,4 +75,15 @@ export function isConnectedAccountUsageOff(input: Readonly<{
         consentAgentTargets: accountScoped ? [] : readUsageReadsAgentTargets(service, input.agentEntries ?? []),
         accountSettings: input.accountSettings,
     });
+}
+
+/** Use the same account preferences for every presentation of the usage switch. */
+export function useConnectedAccountUsageOff(agentEntries: AgentEntries | null) {
+    const registry = useProjectedConnectedServicesRegistry();
+    const usageReads = useSetting('connectedServicesAccountUsageReadsByServiceIdV1');
+    const agentAccountStatus = useSetting('connectedAccountStatusEnabledByTargetKey');
+    return useCallback((account: QualifiedConnectedAccountRef, pools: readonly QualifiedConnectedAccountGroupV4[]) =>
+        isConnectedAccountUsageOff({ account, registry, agentEntries, pools,
+            accountSettings: { connectedServicesAccountUsageReadsByServiceIdV1: usageReads, connectedAccountStatusEnabledByTargetKey: agentAccountStatus },
+        }), [registry, agentEntries, usageReads, agentAccountStatus]);
 }

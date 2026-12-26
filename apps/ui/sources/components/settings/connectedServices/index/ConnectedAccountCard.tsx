@@ -55,7 +55,8 @@ function ConnectedAccountCardDescription(props: Readonly<{ item: ConnectedAccoun
     let text: string | null;
     if (props.compact) {
         const accessMode = props.item.accessMode ?? resolveConnectedAccountAccessMode(null, live?.facts.subscription ?? null);
-        const kind = accessMode ? presentConnectedAccountAccessMode(accessMode, planLabel) : planLabel;
+        const kind = !props.item.signedOut && live?.facts.usage.kind === 'off' ? t('connectedServicesSettings.usageOff')
+            : accessMode ? presentConnectedAccountAccessMode(accessMode, planLabel) : planLabel;
         // A half-width title is cut before the number that tells two accounts of one service apart: it ends this line.
         const number = props.item.nameNumber ?? null;
         text = number === null ? kind

@@ -103,6 +103,7 @@ export function useUsagePlansNowMs(boundaries: readonly PlanClockBoundary[], ena
  */
 export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidgetBodyModel['refresh'], observeClock = true): Readonly<{
   projection: UsagePlansProjection & Readonly<{ pooledHeadline: UsageQueryResultSlice['pooledHeadline'] }>;
+  groups: readonly QualifiedConnectedAccountGroupV4[];
   selectionPools: UsagePlansProjection['pools'];
   nameOf(account: UsagePlanAccount): UsagePlanAccountName;
   inUse: ReadonlySet<string>;
@@ -217,6 +218,7 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   );
   return {
     projection,
+    groups,
     selectionPools: baseProjection.pools,
     nameOf,
     inUse,

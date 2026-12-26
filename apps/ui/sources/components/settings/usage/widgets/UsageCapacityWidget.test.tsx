@@ -31,6 +31,7 @@ import { ChartDatum, IntervalTimeline } from '@happier-dev/plugin-ui/presentatio
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import type { UsageBodyProps } from './usageBodyKit';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1, type ProviderAccountUsageDaySummaryBatchQueryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -1610,6 +1611,36 @@ it('allows the full tightest-account headline to wrap at phone width in Plans', 
     && node.props.children === t('usage.board.plans.capacityTightestUnit', { name: title })).at(0);
   expect(headline).toBeDefined();
   expect(headline?.props.numberOfLines).toBeUndefined();
+});
+
+it('distinguishes accounts with their usage switched off from unreported limits on Overview', async () => {
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const { UsagePageCaptionHost } = await import('./usageBodyKit');
+  const fixture = pooledLimitsSlice({ max: { used: 26, limit: 100 } });
+  const service = { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' };
+  const ref = (accountId: string) => ({ service, accountId });
+  const previous = storage.getState().settings.connectedServicesAccountUsageReadsByServiceIdV1;
+  storage.getState().applySettingsLocal({ connectedServicesAccountUsageReadsByServiceIdV1: {
+    [buildQualifiedConnectedAccountLocalSubjectId(ref('on'))]: true,
+  } });
+  try {
+    const slice = { ...fixture.slice, sources: [...fixture.slice.sources, ...['off', 'on'].map(accountId => ({
+      source: `quota:${createCanonicalJsonSigningInput({ bindingKind: 'account', ref: ref(accountId) })}`,
+      status: 'not_loaded' as const,
+    }))] };
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <WidgetFrameBodyRowsContext.Provider value={5}>
+        <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="overview">
+          <UsageCapacityWidget id="usage_capacity" {...fixture} slice={slice} serverId="home" testID="capacity" />
+        </UsagePageCaptionHost>
+      </WidgetFrameBodyRowsContext.Provider>
+    </InjectedAuthProvider>);
+    expect(screen.findHostByTestId('capacity.account.on')?.props.accessibilityLabel).toContain(t('usage.board.plans.cellUnknown'));
+    expect(screen.findHostByTestId('capacity.account.off')?.props.accessibilityLabel).toContain(t('connectedServicesSettings.usageOff'));
+  } finally {
+    storage.getState().applySettingsLocal({ connectedServicesAccountUsageReadsByServiceIdV1: previous });
+  }
 });
 
 it('leads with the tightest account when a pool member has no cap, never with a bare member count', async () => {

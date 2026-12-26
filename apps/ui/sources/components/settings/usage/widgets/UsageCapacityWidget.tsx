@@ -8,6 +8,8 @@ import { useWidgetFrameBodyCaption, useWidgetFrameBodyMeta } from '@/components/
 import { WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
 import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { useConnectedAccountUsageOff } from '@/components/settings/connectedServices/consent/connectedAccountUsageReads';
+import { useConnectedServicesAgents } from '@/components/settings/connectedServices/model/useConnectedServicesAgents';
 import { useUsageOpenView } from '../usageDrill';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { MeterBar, type MeterTone } from '@/components/ui/lists/MeterBar';
@@ -715,7 +717,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         </Text>
       ) : null}
       {/* With no allowance read the account states below say the failure and its retry alone (U7b D-3). */}
-      {equalRows && drawn.length > 0 ? <LimitsAccountRows accounts={projection.accounts} nameOf={nameOf} nowMs={nowMs} rows={bodyRows}
+      {equalRows && drawn.length > 0 ? <LimitsAccountRows accounts={projection.accounts} groups={plans.groups} nameOf={nameOf} nowMs={nowMs} rows={bodyRows}
         widthPx={width}
         testID={`${props.testID}.accounts`} instanceTestID={props.testID} /> : pooledCells !== null && pooled ? (
         // Beside other widgets the bar is the pool's counted members, one segment each, so the figure and the bar say
@@ -839,6 +841,7 @@ const LIMIT_RISK_ORDER: Readonly<Record<MeterTone, number>> = { danger: 0, warni
 
 function LimitsAccountRows(props: Readonly<{
   accounts: readonly UsagePlanAccount[];
+  groups: ReturnType<typeof useUsagePlans>['groups'];
   nameOf: ReturnType<typeof useUsagePlans>['nameOf'];
   nowMs: number;
   rows: number;
@@ -847,6 +850,8 @@ function LimitsAccountRows(props: Readonly<{
   instanceTestID: string;
 }>) {
   const [expanded, setExpanded] = React.useState(false);
+  const { agentEntries, agentsKnown } = useConnectedServicesAgents({ agents: 'cached' });
+  const isUsageOff = useConnectedAccountUsageOff(agentsKnown ? agentEntries : null);
   const text = usePlanText();
   const { theme } = useUnistyles();
   // The columns grow with the text they hold.
@@ -870,7 +875,9 @@ function LimitsAccountRows(props: Readonly<{
         const passed = resetAtMs !== null && resetAtMs <= props.nowMs;
         const notGiven = resetAtMs === null && remaining === 0;
         const resetAt = notGiven ? t('usage.board.plans.resetNotGiven') : resetAtMs === null ? '' : passed ? t('usage.board.plans.resetPassed') : formatMoment(resetAtMs, props.nowMs);
-        const left = remaining == null ? t('usage.board.plans.cellUnknown') : formatPlanPercent(remaining);
+        const left = remaining != null ? formatPlanPercent(remaining)
+          : account.source && isUsageOff(account.source.ref, props.groups) ? t('connectedServicesSettings.usageOff')
+          : t('usage.board.plans.cellUnknown');
         // One line per account, columns shared down the list: identity, meter, what is left, when it starts over. Without
         // room for two readable columns (a phone) the meter moves under its line, which keeps the name whole.
         // At risk is one tone, amber, said by the meter and the figure alike (U7b D-4); the order above keeps danger first.

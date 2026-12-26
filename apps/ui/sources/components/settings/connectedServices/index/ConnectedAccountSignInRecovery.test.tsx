@@ -5,6 +5,7 @@ import { installConnectedServicesCommonModuleMocks } from '../connectedServicesT
 import { ConnectedAccountIndexRowView, type ConnectedAccountIndexFacts, type ConnectedAccountIndexEntry } from './ConnectedAccountIndexRow';
 import { ConnectedAccountCards } from './ConnectedAccountCard';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { t } from '@/text';
 
 installConnectedServicesCommonModuleMocks();
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -15,13 +16,21 @@ const facts: ConnectedAccountIndexFacts = {
 };
 
 /** One account on the shared Collection card, its live facts mounted around it as the index mounts them. */
-function Card(props: ConnectedAccountIndexEntry & Readonly<{ facts: ConnectedAccountIndexFacts }>) {
-    const { facts: cardFacts, ...entry } = props;
-    return <ConnectedAccountCards testID="cards" accessibilityLabel="Accounts" compact={false} band now={0}
+function Card(props: ConnectedAccountIndexEntry & Readonly<{ facts: ConnectedAccountIndexFacts; compact?: boolean }>) {
+    const { facts: cardFacts, compact = false, ...entry } = props;
+    return <ConnectedAccountCards testID="cards" accessibilityLabel="Accounts" compact={compact} band={!compact} now={0}
         items={[{ ...entry, legacyServiceMarkId: null, agentIds: [], agentNames: [], renderFacts: (render) => render(cardFacts) }]} />;
 }
 
 describe('Connected account sign-in recovery', () => {
+    it('says Usage is off on a phone grid card without its usage band', async () => {
+        const screen = await renderScreen(<Card compact testID="account" title="Work" identityLabel="work@example.test"
+            signedOut={null} legacyServiceId={null} accountId="work" star={null} onOpen={vi.fn()} roles={[]}
+            facts={{ ...facts, usage: { kind: 'off' } }} />);
+        await measureMountedCollections(screen);
+        expect(screen.getTextContent()).toContain(t('connectedServicesSettings.usageOff'));
+        expect(screen.getTextContent()).toContain('Work');
+    });
     // The card's band is passive on every platform (a native press cannot reach inside it): it says what failed, and
     // the ↻ at the end of the facts line is the one retry.
     const pressTargetsInBand = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
