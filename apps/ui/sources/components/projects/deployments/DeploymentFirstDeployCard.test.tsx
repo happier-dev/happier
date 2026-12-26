@@ -335,7 +335,7 @@ describe('Deploy an app hand-off card (R10)', () => {
       ...baseDetail,
       targetLinks: baseDetail.targetLinks.map(link => ({
         ...link,
-        targetLink: { ...link.targetLink, activeDeploymentId: null },
+        targetLink: { ...link.targetLink, activeDeploymentId: undefined },
       })),
     };
     const header = {
@@ -877,13 +877,13 @@ describe('Cancel in the Deploy an app sheet (R6-LIVE D-1, D-2, N1)', () => {
   // Nothing serves before the first deploy settles.
   const firstDeploy = () => {
     const base = createDeploymentEnvironmentDetailV1();
-    return { ...base, targetLinks: base.targetLinks.map(link => ({ ...link, targetLink: { ...link.targetLink, activeDeploymentId: null } })) };
+    return { ...base, targetLinks: base.targetLinks.map(link => ({ ...link, targetLink: { ...link.targetLink, activeDeploymentId: undefined } })) };
   };
   async function open(cancel: CardProps['cancel'], initial: Attempt | null, answering = false, answerLost = false) {
     let attempts: Attempt[] = initial ? [initial] : [];
     const heads: (Head | null)[] = [];
     const phases: Phase[] = [];
-    const { controller, element } = mount({ detail: firstDeploy() as never, history: () => attempts as never, receipt: running, phases,
+    const { controller, element } = mount({ detail: firstDeploy(), history: () => attempts as never, receipt: running, phases,
       builder: { name: 'vps-ams', machine: true }, platformTitle: null, sheet: { heads, cancel, answering, answerLost } });
     const screen = await renderScreen(element);
     return { screen, controller, element, phases, head: () => heads.at(-1) ?? null,
