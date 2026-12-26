@@ -863,7 +863,10 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
               ...(hostInput.context?.verifyMachineAdmissionCurrent
                 ? { verifyMachineAdmissionCurrent: hostInput.context.verifyMachineAdmissionCurrent } : {}),
             } : {}),
-          } } : {}),
+          } } : installedPersonCopy && targetReplacementApproval && !targetReplacementApprovalReceiptId
+            && admission && targetMachineId === source.sourceMachineId
+            ? { workspaceSyncContext: { signal: hostInput.signal, machineAdmission: admission } }
+            : {}),
     });
     } finally {
       await releaseMemberCapture();
