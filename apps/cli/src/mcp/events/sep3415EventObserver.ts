@@ -1,5 +1,4 @@
 import { ProtocolError, SdkHttpError, type Client } from '@/mcp/sdk/client';
-import { EventsError } from '@modelcontextprotocol/client/ext/events';
 import { getOutboundMcpListen } from '@/mcp/bridges/outboundMcpListen';
 import type { OutboundMcpHttpTransport } from '@/mcp/bridges/outboundMcpHttpTransport';
 import type { AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -627,12 +626,13 @@ function readPeerRefusal(error: unknown): AdmissionSourceStatus['code'] | undefi
     if (error.status === 429) return 'rateLimited';
   }
   if (!(error instanceof ProtocolError)) return;
-  switch (EventsError.fromProtocolError(error)?.kind) {
-    case 'forbidden': return 'access_denied';
-    case 'notFound': return 'definitionStale';
-    case 'invalidParams':
-    case 'unsupported': return 'sourceContractIncompatible';
-    case 'resourceExhausted': return 'capacityBlocked';
+  // SEP-3415 § Error Handling. The pinned SDK has no Events extension export.
+  switch (error.code) {
+    case -32024: return 'access_denied';
+    case -32023: return 'definitionStale';
+    case -32602:
+    case -32026: return 'sourceContractIncompatible';
+    case -32025: return 'capacityBlocked';
   }
 }
 
