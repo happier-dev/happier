@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createRegistryHostV1, type RegistryHttpV1 } from '@happier-dev/protocol/registries';
 import { createSkillActionExecuteV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import type { PromptLibraryArtifactStore, PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
@@ -10,6 +10,8 @@ import { createSkillsUpdateTracker } from '@happier-dev/protocol/registries/upda
 import { createRegistryUpdateCheck } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 import { installSkills, previewSkillInstall } from '../../../ui/sources/components/settings/skills/add/skillInstall';
 import type { MountedAuthoringActionExecute } from '../../../ui/sources/sync/ops/actions/sessionAuthoringActions';
+
+vi.mock('expo-updates', async () => (await import('../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
 
 const digest = (value: string | Uint8Array) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
 const markdown = (name: string, body = 'Reviewed instructions') => `---\nname: ${name}\ndescription: Useful instructions\n---\n${body}`;

@@ -31,7 +31,7 @@ describe('waitForTrackedRunnerProcessesExit', () => {
     });
     try {
       expect(child.kill('SIGSTOP')).toBe(true);
-      expect(await readProcessRunState(pid)).toBe('stopped');
+      await vi.waitFor(async () => expect(await readProcessRunState(pid)).toBe('stopped'));
       const request = { runners: [{ pid }], timeoutMs: 0, pollIntervalMs: 0, onExitObserved };
       expect(await waitForTrackedRunnerProcessesExit(request)).toBe(false);
       // Freeze only the clock boundary so a zero-budget old while loop cannot accidentally skip its probe.

@@ -20,6 +20,8 @@ import { createRegistryGitProtocolV1 } from './gitProtocol';
 import { installSkills, previewSkillInstall } from '../../../ui/sources/components/settings/skills/add/skillInstall';
 import type { MountedAuthoringActionExecute } from '../../../ui/sources/sync/ops/actions/sessionAuthoringActions';
 
+vi.mock('expo-updates', async () => (await import('../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
+
 describe('reviewed skill installation through the Add and Git owners', () => {
   it.each(['link', 'registry'] as const)('retains all reviewed %s skills after the branch moves and offers the advance as an update', async kind => {
     const cwd = await mkdtemp(join(tmpdir(), 'happier-skill-pin-'));

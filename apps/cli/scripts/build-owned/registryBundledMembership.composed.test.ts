@@ -51,8 +51,12 @@ describe('bundled UI membership', () => {
         const core = await evaluateRegistry<typeof import('../../../ui/sources/agents/registry/registryCore')>('registryCore', {
             './generatedBundledPluginEntries': entries,
         });
+        const projection = await evaluateRegistry<typeof import('../../../ui/sources/agents/registry/agentUiBehaviorProjection')>('agentUiBehaviorProjection', {
+            './registryCore': core,
+        });
         const behavior = await evaluateRegistry<typeof import('../../../ui/sources/agents/registry/registryUiBehavior')>('registryUiBehavior', {
             './registryCore': core,
+            './agentUiBehaviorProjection': projection,
         });
         expect(core.CANONICAL_AGENT_IDS).toEqual(sharedAgentIds.filter((id) => Object.hasOwn(entries.BUNDLED_CANONICAL_AGENTS_CORE, id)));
         expect(Object.keys(behavior.CANONICAL_AGENTS_UI_BEHAVIOR)).toEqual(core.CANONICAL_AGENT_IDS);
@@ -64,15 +68,13 @@ describe('bundled UI membership', () => {
         expect(() => core.getAllAgentProviderOwnedEnvironmentKeys()).not.toThrow();
         expect(core.resolveAgentIdFromCliDetectKey('qwen')).toBeNull();
         const accountScope = { serverId: 'fixture-home', accountId: 'fixture-account' };
-        const { publishProjectedAgentUiBehaviorDescriptors, clearProjectedAgentUiBehaviorDescriptors } = await vi.importActual<
-            typeof import('../../../ui/sources/agents/registry/agentUiBehaviorProjection')
-        >(new URL('../../../ui/sources/agents/registry/agentUiBehaviorProjection.ts', import.meta.url).pathname);
+        const { publishProjectedAgentUiBehaviorDescriptors, clearProjectedAgentUiBehaviorDescriptors } = projection;
         try {
             publishProjectedAgentUiBehaviorDescriptors({
                 accountScope, accountLifetime: { isCurrent: () => true }, machineId: 'fixture-machine',
-                descriptorsByAgentId: { [excludedId]: { permissions: { promptProtocol: 'codexDecision' } } },
+                descriptorsByAgentId: { [excludedId]: { guidance: { includeInSessionGettingStartedCliExamples: true } } },
             });
-            expect(behavior.resolveAgentUiBehavior(excludedId, 'fixture-machine', accountScope).permissions?.promptProtocol).toBe('codexDecision');
+            expect(behavior.resolveAgentUiBehavior(excludedId, 'fixture-machine', accountScope).guidance?.includeInSessionGettingStartedCliExamples).toBe(true);
         } finally {
             clearProjectedAgentUiBehaviorDescriptors();
         }

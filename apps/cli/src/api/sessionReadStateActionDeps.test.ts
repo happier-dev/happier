@@ -104,7 +104,7 @@ describe('Session read-state HTTP Action adapter', () => {
   });
 
   it.each([
-    { error: 'credential_scope_denied', details: { sessionId: 'private' } },
+    { error: 'credential_scope_denied', sessionId: 'unexpected-top-level-field' },
     { error: 'unknown_denial' },
   ])('keeps malformed or unknown 403s closed', async (payload) => {
     app.post('/v2/sessions/:sessionId/read-state', async (_request, reply) => reply.code(403).send(payload));
@@ -114,8 +114,9 @@ describe('Session read-state HTTP Action adapter', () => {
     })).rejects.toMatchObject({ response: { status: 403 } });
   });
 
-  it('preserves a credential scope refusal instead of requesting authentication', async () => {
-    app.post('/v2/sessions/:sessionId/read-state', async (_request, reply) => reply.code(403).send({ error: 'credential_scope_denied' }));
+  it('projects a credential scope refusal to the read-state error code instead of requesting authentication', async () => {
+    const details = { reason: 'outside_scope' };
+    app.post('/v2/sessions/:sessionId/read-state', async (_request, reply) => reply.code(403).send({ error: 'credential_scope_denied', details }));
     const deps = createSessionReadStateActionDeps({ token: 'token', serverId: 'home-a', serverHttpBaseUrl: 'http://read-state.test' });
     await expect(deps.sessionReadStateAction!({ actionId: 'session.read_state.set',
       input: { sessionId: 'session-1', state: 'read' }, context: {}, serverId: 'home-a',
