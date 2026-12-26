@@ -165,7 +165,7 @@ function resolveEntrypointPathIdentity(
       source,
       comparableId: `version:${version}`,
       entrypointVersion: version,
-      ...(npmBuild ? { npmManifestPath: npmBuild.manifestPath } : {}),
+      ...(npmBuild ? { npmVersion: npmBuild.version } : {}),
     };
   }
 

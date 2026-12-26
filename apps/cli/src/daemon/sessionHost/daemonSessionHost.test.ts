@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream';
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveEntrypointIdentityFromLaunchSpec } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
-import { resolveProcessCommandVersionState } from '../sessionRunnerRuntime/resolveRuntimeState';
+import { resolveTrackedProcessVersionState } from '../sessionRunnerRuntime/resolveRuntimeState';
 
 // Isolated Happier home: the host publishes its endpoint descriptor and the daemon its markers here.
 const testHome = vi.hoisted(() => {
@@ -339,7 +339,7 @@ async function createHarness(startupFailure?: Error,
     setExitObserver: (observer: (pid: number, exit: ChildExit) => Promise<void>) => { observeExit = observer; },
     releaseAll: () => { for (const release of releaseSessions.splice(0)) release(); },
     /** Daemon restart: hand the reattached Sessions of a live host to this daemon's session host. */
-    adoptReattached: (sessions: readonly TrackedSession[], isCurrentHost?: (processCommand: string, processStartTimeMs?: number) => boolean) =>
+    adoptReattached: (sessions: readonly TrackedSession[], isCurrentHost?: (tracked: TrackedSession) => boolean) =>
       sessionHost.adoptReattachedSessions({ trackedSessions: sessions, observeExit: onChildExited,
         readPersistedLifecycle: async () => ({ metadata: {}, archivedAt: null }),
         stopReattachedSession: async () => { throw new Error('Unexpected Stop for a continuing Session'); },
@@ -2172,6 +2172,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     const packageDist = join(testHome, 'node_modules', '@happier-dev', 'cli', 'package-dist');
     await mkdir(packageDist, { recursive: true });
     await writeFile(join(packageDist, '.build-manifest.json'), JSON.stringify({ fingerprint: 'a0f6b624c2d62dcb' }));
+    await writeFile(join(packageDist, '..', 'package.json'), JSON.stringify({ name: '@happier-dev/cli', version: '0.3.1' }));
     const entrypoint = join(packageDist, 'index.mjs');
     const installed = resolveEntrypointIdentityFromLaunchSpec({ runtime: 'node', filePath: process.execPath, args: [entrypoint] });
     for (const socket of hostSockets) socket.destroy();
@@ -2180,9 +2181,13 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       trackingKey: record.trackingKey, pid: record.pid, happySessionId: record.happySessionId,
       startedBy: 'daemon' as const, processStartTimeMs: 1_000, processCommand: `node "${entrypoint}" session-host`,
       reattachedFromDiskMarker: true, spawnOptions: { directory: testHome },
+      happySessionMetadataFromLocalWebhook: createTestMetadata({ version: '0.3.0' }),
     }) as TrackedSession);
     for (const session of reattached) updated.tracked.set(session.trackingKey, session);
-    expect(updated.adoptReattached(reattached, (command, birth) => resolveProcessCommandVersionState(command, installed, birth) !== 'stale')).toBe(2);
+    expect(resolveTrackedProcessVersionState({
+      ...reattached[0]!, happySessionMetadataFromLocalWebhook: createTestMetadata({ version: '0.3.1' }),
+    }, installed)).toBe('current');
+    expect(updated.adoptReattached(reattached, session => resolveTrackedProcessVersionState(session, installed) !== 'stale')).toBe(2);
     expect(updated.sessionHost.isCurrentHostProcess?.(process.pid)).toBe(false);
 
     // The old host stops admitting and exits without ending its Sessions; each Session's end is an

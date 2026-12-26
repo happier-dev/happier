@@ -8073,9 +8073,9 @@ launcher refuses the restart before signalling; source-cutover guards use the
 same executable identity. This is current 0.3 development behavior.
 
 An npm update replaces the CLI files in place. Runner status and planned refresh
-use the installed build manifest's change time and the tracked process birth. A
-runner that started before the manifest changed is stale. Without a birth
-witness, npm runner currentness is unknown. The installed build ID remains
+compare the CLI version the Session reported at its start with the version in
+the installed `package.json`. A different version is stale; without a reported
+version, npm runner currentness is unknown. The installed build ID remains
 available to Session bridge authorization.
 
 Connected Service switching retains the planned restart's closed refusal in

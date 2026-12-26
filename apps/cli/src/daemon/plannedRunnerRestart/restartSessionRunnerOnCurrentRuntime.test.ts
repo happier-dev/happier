@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -34,6 +34,7 @@ import { restartStaleRunnersAfterDaemonStart } from './restartStaleRunnersAfterD
 import { prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { resolveSessionRunnerRuntimeState } from '../sessionRunnerRuntime/resolveRuntimeState';
 import { resolveEntrypointIdentityFromLaunchSpec } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 function currentIdentity(version: string): SessionRunnerEntrypointIdentity {
   return {
@@ -86,28 +87,27 @@ function providerRecoveryRequest() {
 }
 
 describe('restartSessionRunnerOnCurrentRuntime', () => {
-  it('refreshes an npm runner started before the installed manifest changed', async () => {
+  it('refreshes an npm runner that reports another version than the installed one', async () => {
     const prefix = await mkdtemp(join(tmpdir(), 'happier-npm-refresh-'));
     onTestFinished(() => rm(prefix, { recursive: true, force: true }));
     const packageDist = join(prefix, 'node_modules', '@happier-dev', 'cli', 'package-dist');
     await mkdir(packageDist, { recursive: true });
-    const manifest = join(packageDist, '.build-manifest.json');
     const build = 'a0f6b624c2d62dcb';
-    await writeFile(manifest, JSON.stringify({ fingerprint: build }));
-    await utimes(manifest, 1, 1);
-    const { ctimeMs } = await stat(manifest);
+    await writeFile(join(packageDist, '.build-manifest.json'), JSON.stringify({ fingerprint: build }));
+    await writeFile(join(packageDist, '..', 'package.json'), JSON.stringify({ name: '@happier-dev/cli', version: '0.3.1' }));
     const entrypoint = join(packageDist, 'index.mjs');
     const installed = resolveEntrypointIdentityFromLaunchSpec({
       runtime: 'node', filePath: process.execPath, args: [entrypoint],
     });
     const request = { sessionId: 'sess-1', mode: 'if_stale', reason: 'doctor_repair' } as const;
-    for (const [processStartTimeMs, versionState, restartStatus] of [
-      [Math.floor(ctimeMs) - 1, 'stale', 'restarted'],
-      [Math.ceil(ctimeMs) + 1, 'current', 'already_current'],
-      [undefined, 'unknown', 'ineligible'],
+    // Linux counts a process start from boot, so it never compares with a file's own time.
+    for (const [version, versionState, restartStatus] of [
+      ['0.3.0', 'stale', 'restarted'],
+      ['0.3.1', 'current', 'already_current'],
+      [undefined, 'unknown', 'version_unknown'],
     ] as const) {
       const tracked = trackedSession({
-        processStartTimeMs,
+        ...(version ? { happySessionMetadataFromLocalWebhook: createTestMetadata({ version }) } : {}),
         processCommand: `node "${entrypoint}" claude --happy-starting-mode remote --started-by daemon`,
       });
       const input = { tracked, currentIdentity: installed, agentRuntimeVersionState: 'current' as const };

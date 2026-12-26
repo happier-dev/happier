@@ -1,5 +1,3 @@
-import { statSync } from 'node:fs';
-
 import type { TrackedSession } from '@/daemon/types';
 import type { RpcHandlerActiveExecution } from '@/api/rpc/types';
 import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -69,20 +67,16 @@ function resolveDisabledReason(tracked: TrackedSession | null): SessionRunnerRes
 function resolveVersionState(input: Readonly<{
   runnerIdentity: SessionRunnerEntrypointIdentity;
   currentIdentity: SessionRunnerEntrypointIdentity;
-  processStartTimeMs?: number;
+  reportedCliVersion?: string;
 }>): SessionRunnerVersionState {
   if (input.runnerIdentity.status !== 'known' || input.currentIdentity.status !== 'known') {
     return 'unknown';
   }
-  const { npmManifestPath } = input.runnerIdentity;
-  if (npmManifestPath) {
-    if (input.processStartTimeMs === undefined) return 'unknown';
-    try {
-      // npm preserves the archived mtime. The installed inode's ctime records the replacement.
-      if (statSync(npmManifestPath).ctimeMs > input.processStartTimeMs) return 'stale';
-    } catch {
-      return 'unknown';
-    }
+  const { npmVersion } = input.runnerIdentity;
+  if (npmVersion !== undefined) {
+    // npm replaces the files in place: only the process knows which version it started with.
+    if (!npmVersion || !input.reportedCliVersion) return 'unknown';
+    if (npmVersion !== input.reportedCliVersion) return 'stale';
   }
   if (
     input.runnerIdentity.comparableId === input.currentIdentity.comparableId
@@ -93,16 +87,15 @@ function resolveVersionState(input: Readonly<{
   return input.runnerIdentity.comparableId === input.currentIdentity.comparableId ? 'current' : 'stale';
 }
 
-/** The version state of a live process (runner or session host) by its command line. */
-export function resolveProcessCommandVersionState(
-  processCommand: string | undefined,
+/** The version state of a tracked Session's live process (runner or session host). */
+export function resolveTrackedProcessVersionState(
+  tracked: TrackedSession,
   currentIdentity: SessionRunnerEntrypointIdentity,
-  processStartTimeMs?: number,
 ): SessionRunnerVersionState {
   return resolveVersionState({
-    runnerIdentity: resolveSessionRunnerEntrypointIdentityFromProcessCommand(processCommand),
+    runnerIdentity: resolveSessionRunnerEntrypointIdentityFromProcessCommand(tracked.processCommand),
     currentIdentity,
-    processStartTimeMs,
+    reportedCliVersion: tracked.happySessionMetadataFromLocalWebhook?.version,
   });
 }
 
@@ -144,7 +137,7 @@ export function resolveSessionRunnerRuntimeState(params: Readonly<{
         resolveVersionState({
           runnerIdentity,
           currentIdentity: params.currentIdentity,
-          processStartTimeMs: processIdentity?.processStartTimeMs,
+          reportedCliVersion: tracked?.happySessionMetadataFromLocalWebhook?.version,
         }),
         ...(params.agentRuntimeVersionState
           ? [params.agentRuntimeVersionState]

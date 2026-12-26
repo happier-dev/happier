@@ -847,7 +847,7 @@ import {
   resolveCurrentSessionRunnerLaunchIdentity,
   resolveSessionRunnerEntrypointIdentityFromProcessCommand,
 } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
-import { resolveProcessCommandVersionState, resolveSessionRunnerRuntimeState, resolveTrackedSessionRunnerActivity } from '../sessionRunnerRuntime/resolveRuntimeState';
+import { resolveTrackedProcessVersionState, resolveSessionRunnerRuntimeState, resolveTrackedSessionRunnerActivity } from '../sessionRunnerRuntime/resolveRuntimeState';
 import { shouldRefreshSessionRunnerResumeIdentity } from '../sessionRunnerRuntime/resolveRestartEligibility';
 import { resolveSessionRunnerRuntimeStatusV2 } from '../sessionRunnerRuntime/resolveRuntimeStatusV2';
 import { resolveAuthoritativeTrackedRunnerAgentRuntimeCurrentness } from '../sessionRunnerRuntime/resolveAgentRuntimeCurrentness';
@@ -14277,8 +14277,8 @@ export async function startDaemonSessionControlRuntime(
     observeLiveWork: (tracked, activity) => {
       if (tracked.happySessionId) sessionLiveWorkProducer.notifySessionChanged(tracked.happySessionId, { runnerPid: tracked.pid, revision: 0, activity });
     },
-    isCurrentHost: (processCommand, processStartTimeMs) => params.accountKeyReceived !== true
-      && resolveProcessCommandVersionState(processCommand, resolveCurrentSessionRunnerLaunchIdentity(), processStartTimeMs) !== 'stale',
+    isCurrentHost: tracked => params.accountKeyReceived !== true
+      && resolveTrackedProcessVersionState(tracked, resolveCurrentSessionRunnerLaunchIdentity()) !== 'stale',
   });
   if (adoptedHostedSessions > 0) logger.debug('[DAEMON RUN] Reattached Sessions of a live session host', { count: adoptedHostedSessions });
   const { port: controlPort, stop: stopControlServer } =
