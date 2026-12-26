@@ -372,12 +372,12 @@ export async function doAuth(options: Readonly<{
                 });
         const selectedApiUrl = configuration.apiServerUrl;
         const current = () => configuration.activeServerId === serverId && configuration.apiServerUrl === selectedApiUrl;
-        const automatic = !options.requireManualSignIn && offered.automatic && !await hasDeliberateHomeSignOut(serverId)
+        let automatic = !options.requireManualSignIn && offered.automatic && !await hasDeliberateHomeSignOut(serverId)
             ? offered.automatic
             : null;
         authMethod = automatic ?? await selectAuthenticationMethod(offered.methods, options.signal);
         if (!authMethod) return cancelAuthentication();
-        if (authMethod === 'certificate' || authMethod === 'certificate-enroll') {
+        while (authMethod === 'certificate' || authMethod === 'certificate-enroll') {
             if (!offered.methods.includes(authMethod)) return cancelAuthentication();
             const canonicalServerUrl = featuresSnapshot.status === 'ready'
                 ? featuresSnapshot.features.capabilities.server.canonicalServerUrl ?? target.canonicalAuthUrl
@@ -421,9 +421,10 @@ export async function doAuth(options: Readonly<{
                     ? 'This certificate already has an encrypted account. Approve this computer from another device or a browser below, or stop here and use your recovery key with `happier auth recovery-key login`.'
                     : result.kind === 'destination_unavailable'
                         ? 'Certificate sign-in needs a verified HTTPS address for this Home.'
-                        : 'This certificate can’t sign you in. Choose another way to continue.');
+                        : 'This certificate can’t sign you in. Try again or choose another way to continue.');
             }
-            authMethod = await selectAuthenticationMethod([], options.signal);
+            automatic = null;
+            authMethod = await selectAuthenticationMethod(offered.methods, options.signal);
             if (!authMethod) return cancelAuthentication();
         }
     }

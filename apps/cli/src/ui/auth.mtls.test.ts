@@ -207,7 +207,7 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
 });
 
 it.each([
-  'keyed', 'keyed, key setup refused', 'keyed, computer not confirmed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless',
+  'keyed', 'keyed, key setup refused', 'keyed, computer not confirmed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless', 'certificate retries after refusal',
   'keyed, Home without an address', 'challenge hides the address',
   'untrusted gateway', 'redirected gateway', 'without a TTY',
   'keyed, answer lost', 'keyed, answer lost and claim sent twice', 'keyed, answer lost and Home away once', 'keyed, answer lost and given up', 'keyed, request lost',
@@ -221,8 +221,10 @@ it.each([
     ]);
     const interactive = scenario !== 'without a TTY';
     const restoreOnly = scenario === 'returning after enrollment closes';
+    const retry = scenario === 'certificate retries after refusal';
+    const keyless = scenario === 'keyless' || retry;
     const restoreTty = setStdioTtyForTest({ stdin: interactive, stdout: interactive });
-    terminal.choice = scenario === 'keyless' || restoreOnly ? 'certificate' : 'certificate-enroll';
+    terminal.choice = keyless || restoreOnly ? 'certificate' : 'certificate-enroll';
     const rawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
     Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -317,33 +319,41 @@ it.each([
       if (url.pathname === '/v1/auth/entry') return Response.json({
         v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
         actions: [{ kind: 'authenticate', methodId: 'mtls',
-          action: scenario === 'keyless' || restoreOnly ? 'login' : 'provision',
-          mode: scenario === 'keyless' ? 'keyless' : 'keyed',
+          action: keyless || restoreOnly ? 'login' : 'provision',
+          mode: keyless ? 'keyless' : 'keyed',
           origin: 'home', presentation: { displayName: 'Client certificate' } }],
       });
       if (url.pathname === '/v1/auth/mtls') {
         if (scenario === 'untrusted gateway') {
+          terminal.choice = 'web';
           throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }) });
         }
         if (scenario === 'redirected gateway') {
+          terminal.choice = 'web';
           expect(init?.redirect).toBe('manual');
           return new Response(null, { status: 307, headers: { Location: 'https://unrelated.example.test/certificate' } });
         }
         const body = JSON.parse(String(init?.body));
         if (restoreOnly) {
+          terminal.choice = 'web';
           return Response.json({ error: 'restore-required' }, { status: 409 });
         }
-        if (scenario === 'keyless') {
+        if (retry && requests.filter(path => path === '/v1/auth/mtls').length === 1) {
+          return Response.json({ error: 'certificate-refused' }, { status: 401 });
+        }
+        if (keyless) {
           return Response.json({ success: true, token: certificateToken(body.credentialKind ?? 'account') });
         }
         expect(body.purpose).toBe(operation.kind);
         if (scenario === 'returning encrypted account') {
+          terminal.choice = 'web';
           return Response.json({ error: 'restore-required' }, { status: 409 });
         }
         proofHash = body.proofHash;
         return Response.json({ success: true, pending: code });
       }
       if (url.pathname === '/v1/auth/challenge') {
+        terminal.choice = 'web';
         expect(JSON.parse(String(init?.body))).toEqual({ continuation: operation });
         return Response.json(challenge);
       }
@@ -408,10 +418,11 @@ it.each([
         expect(outcome).toMatchObject({ token, encryption: { type: 'dataKey' } });
         await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: { type: 'dataKey' } });
         expect(keysShown()).toHaveLength(1);
-      } else if (scenario === 'keyless') {
+      } else if (keyless) {
         expect(outcome).toMatchObject({ token, encryption: null });
         await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: null });
         expect(requests).not.toContain('/v1/auth/challenge');
+        if (retry) expect(requests.filter(path => path === '/v1/auth/mtls')).toHaveLength(2);
       } else {
         expect(outcome).toBeNull();
         await expect(readStoredCredentials()).resolves.toBeNull();
@@ -422,7 +433,7 @@ it.each([
           expect(requests).not.toContain('/v1/auth/challenge');
         }
         else if (scenario === 'untrusted gateway' || scenario === 'redirected gateway') {
-          expect(log).toHaveBeenCalledWith(expect.stringMatching(/Choose another way/u));
+          expect(log).toHaveBeenCalledWith(expect.stringMatching(/choose another way/iu));
           expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/v1/auth/request'), expect.anything(), expect.anything());
         }
         else expect(requests).toContain('/v1/auth/challenge');
