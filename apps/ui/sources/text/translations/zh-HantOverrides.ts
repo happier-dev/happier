@@ -3458,7 +3458,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       approvalDetailsOnScreen: '更多詳細資訊請看螢幕。',
       approvalAnsweredEarly: '尚未執行任何操作。你在問題說完之前就回答了。請聽完整個問題再回答。',
       requestDeclined: '你已拒絕，因此未執行任何操作。',
-      browserFormSent: '已傳送。頁面已收到。',
       actionCanceled: '操作已取消。',
       approvalResultHeld: '已執行獲准的操作。結果由核准人保留。',
       sessionMemoryOff: '此工作階段的記憶已關閉。你可以在這個工作階段的記憶設定中開啟。',

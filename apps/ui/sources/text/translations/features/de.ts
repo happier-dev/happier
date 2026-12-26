@@ -21719,7 +21719,7 @@ const voicePresenceTranslations = { de: {
             working: "Arbeitet im Browser", paused: "Pausiert", pause: "Pausieren", next: "Vor dem Senden prüfen",
             ready: "Bereit zum Senden", changed: "Die Seite hat sich geändert. Prüfe sie noch einmal.", destination: "Geht an", button: "Schaltfläche",
             hidden: "Verborgen", empty: "Leer",
-            sending: "Wird gesendet …", sent: "Gesendet", notSent: "Nicht gesendet", draftKept: "Der Entwurf steht noch auf der Seite.",
+            sending: "Wird gesendet …", pageAnswered: "Die Seite hat geantwortet", notSent: "Nicht gesendet", draftKept: "Der Entwurf steht noch auf der Seite.",
             formEmptiedUnconfirmed: "Das Formular ist jetzt leer, aber die Seite hat den Versand nicht bestätigt.",
             unconfirmed: "Senden konnte nicht bestätigt werden", checkPage: "Prüfe die Seite, bevor du es noch einmal versuchst.", cancelled: "Angehalten",
             youHaveControl: "Ich habe nichts gesendet, weil du die Seite steuerst. Sag „weiter“, um sie mir zurückzugeben.",

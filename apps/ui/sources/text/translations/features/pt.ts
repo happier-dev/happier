@@ -22029,7 +22029,7 @@ const voicePresenceTranslations = { pt: {
             working: "Trabalhando no navegador", paused: "Em pausa", pause: "Pausar", next: "Revisar antes de enviar",
             ready: "Pronto para enviar", changed: "A página mudou. Confira de novo.", destination: "Vai para", button: "Botão",
             hidden: "Oculto", empty: "Vazio",
-            sending: "Enviando…", sent: "Enviado", notSent: "Não enviado", draftKept: "O rascunho continua na página.",
+            sending: "Enviando…", pageAnswered: "A página respondeu", notSent: "Não enviado", draftKept: "O rascunho continua na página.",
             formEmptiedUnconfirmed: "O formulário está vazio agora, mas a página não confirmou o envio.",
             unconfirmed: "Não foi possível confirmar o envio", checkPage: "Confira a página antes de tentar de novo.", cancelled: "Interrompido",
             youHaveControl: "Não enviei nada, porque você está no controle da página. Diga “continuar” para me devolver o controle.",

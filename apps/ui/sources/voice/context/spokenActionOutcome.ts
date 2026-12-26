@@ -237,7 +237,10 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
       ? t('common.done') : unknown;
   }
   // A decision on a reviewed browser form settles with what the page did, not with a request's status.
-  if (body.status === 'sent') return t('voiceSurface.browserFormSent');
+  if (body.status === 'page_answered') {
+    const words = Array.isArray(body.pageMessages) ? body.pageMessages.join(' ') : '';
+    return [t('voicePresence.browserWork.pageAnswered'), words].filter(Boolean).join(': ');
+  }
   if (body.status === 'not_sent') return t('voicePresence.browserWork.notSent');
   // The yes is given; what counts now is how the start or the message itself ended.
   const executed = record(body.execution)?.result;

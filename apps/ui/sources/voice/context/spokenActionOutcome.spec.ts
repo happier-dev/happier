@@ -37,7 +37,6 @@ describe('spoken Action owner outcomes', () => {
     }
   });
   it.each([
-    { result: { ok: true, result: { status: 'sent', pageMessages: ['Message sent'] } }, says: 'voiceSurface.browserFormSent' },
     { result: { ok: true, result: { status: 'not_sent' } }, says: 'voicePresence.browserWork.notSent' },
     { result: { ok: false, errorCode: 'invalid_input', error: 'invalid_input', details: { status: 'not_sent', pageMessages: ['To: Unknown'] } },
       says: 'voicePresence.browserWork.notSent' },
@@ -46,6 +45,14 @@ describe('spoken Action owner outcomes', () => {
   ] as const)('says what the page did with an approved form: $says', ({ result, says }) => {
     expect(resolveSpokenActionOutcome({ t: 'action_execute', result,
       args: { actionId: 'approval.request.decide', input: { artifactId: 'browser_review:1', decision: 'approve' } } })).toBe(t(says));
+  });
+  it.each([
+    { pageMessages: ['Something is not right, try later'], says: 'The page answered: Something is not right, try later' },
+    { pageMessages: ['Message sent.', 'Thank you.'], says: 'The page answered: Message sent. Thank you.' },
+    { pageMessages: [], says: 'The page answered' },
+  ])('quotes the page after an approved form was sent: $says', ({ pageMessages, says }) => {
+    expect(resolveSpokenActionOutcome({ t: 'action_execute', result: { ok: true, result: { status: 'page_answered', pageMessages } },
+      args: { actionId: 'approval.request.decide', input: { artifactId: 'browser_review:1', decision: 'approve' } } })).toBe(says);
   });
   it.each([
     { cause: 'held_by_person', says: 'errors.sessionHeldByPerson' },

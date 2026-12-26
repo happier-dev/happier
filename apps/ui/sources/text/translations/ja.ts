@@ -11648,7 +11648,6 @@ localTailscale: {
     approvalDetailsOnScreen: '詳しい内容は画面で確認できます。',
     approvalAnsweredEarly: 'まだ何も実行されていません。質問が終わる前に返事がありました。質問を最後まで聞いてから答えてください。',
     requestDeclined: '拒否されたため、何も実行されていません。',
-    browserFormSent: '送信しました。ページが受け取りました。',
     actionCanceled: '操作がキャンセルされました。',
     approvalResultHeld: '承認された操作は実行されました。結果は承認した人が受け取りました。',
     sessionMemoryOff: 'このセッションのメモリはオフです。セッションのメモリ設定でオンにできます。',

@@ -12154,7 +12154,6 @@ const enVoiceSurface = {
   approvalDetailsOnScreen: 'More details are on the screen.',
   approvalAnsweredEarly: 'Nothing has happened yet. Your answer came before the question was finished. Wait for the whole question, then answer.',
   requestDeclined: 'You declined this, so nothing was done.',
-  browserFormSent: 'Sent. The page received it.',
   actionCanceled: 'The operation was canceled.',
   approvalResultHeld: 'The approved action ran. The person who approved it has the result.',
   sessionMemoryOff: 'Memory is off for this session. You can turn it on in the session’s Memory settings.',

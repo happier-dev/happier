@@ -50,7 +50,7 @@ export function resolveVoiceBrowserWorkTitle(state: VoiceBrowserWorkState): stri
         case 'working': return t('voicePresence.browserWork.working');
         case 'review': return t('voicePresence.browserWork.ready');
         case 'sending': return t('voicePresence.browserWork.sending');
-        case 'accepted': return t('voicePresence.browserWork.sent');
+        case 'accepted': return t('voicePresence.browserWork.pageAnswered');
         case 'refused': return t('voicePresence.browserWork.notSent');
         case 'unconfirmed': return t('voicePresence.browserWork.unconfirmed');
         case 'cancelled': return t('voicePresence.browserWork.cancelled');
@@ -70,7 +70,6 @@ export function resolveVoiceBrowserWorkAnnouncement(state: VoiceBrowserWorkState
 function resolveMark(state: VoiceBrowserWorkState): IconName {
     if (state.hold === 'taken') return 'hand';
     if (state.hold === 'paused') return 'pause';
-    if (state.phase === 'accepted') return 'check';
     return state.phase === 'refused' || state.phase === 'unconfirmed' ? 'warning' : 'globe';
 }
 

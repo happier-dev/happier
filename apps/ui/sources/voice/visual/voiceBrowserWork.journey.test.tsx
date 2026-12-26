@@ -376,7 +376,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                     } else {
                         await speak();
                         const answer = await askDaemon('approval.request.decide', { artifactId: id, decision: decision === 'spoken yes' ? 'approve' : 'reject' });
-                        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, result: { status: decision === 'spoken yes' ? 'sent' : 'not_sent' } });
+                        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, result: { status: decision === 'spoken yes' ? 'page_answered' : 'not_sent' } });
                         expect(draft.heard).toEqual([]);
                     }
                 } else {
@@ -393,7 +393,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                     if (decision === 'share ends') draft.stopSharing();
                     if (decision === 'call ends') draft.disconnectVoice();
                     const answer = await pending;
-                    expect(answer, JSON.stringify(answer)).toMatchObject(decision.startsWith('tap') ? { ok: true, result: { status: 'sent' } }
+                    expect(answer, JSON.stringify(answer)).toMatchObject(decision.startsWith('tap') ? { ok: true, result: { status: 'page_answered' } }
                         : { ok: false, errorCode: decision === 'take control' ? 'human_interrupted' : 'tool_cancelled' });
                 }
                 expect(home.requests.filter(({ path }) => path === '/v1/artifacts/read' || path.startsWith('/v1/artifacts/'))).toEqual([]);
@@ -609,7 +609,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
         draft.readOut();
         await draft.personSpeaks();
-        expect(await draft.answer(corrected.artifactId)).toMatchObject({ ok: true, status: 'sent', pageMessages: ['Message sent'] });
+        expect(await draft.answer(corrected.artifactId)).toMatchObject({ ok: true, status: 'page_answered', pageMessages: ['Message sent'] });
         expect(work.read()).toMatchObject({ phase: 'accepted', messages: ['Message sent'], review: null });
         expect(sent).toEqual(['other@example.test', 'nora.weiss@example.test']);
     });
@@ -642,7 +642,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         draft.readOut();
         await draft.personSpeaks();
         site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
-        expect(await decide(second)).toMatchObject({ status: 'success', summary: t('voiceSurface.browserFormSent') });
+        expect(await decide(second)).toMatchObject({ status: 'success', summary: 'The page answered: Message sent' });
         expect(draft.asksAloud()).toBeUndefined();
         expect(sent).toEqual(['nora@example.test']);
     });
@@ -672,7 +672,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         };
         draft.readOut();
         await draft.personSpeaks();
-        expect(await draft.answer(again.artifactId)).toMatchObject({ ok: true, result: { status: 'sent' } });
+        expect(await draft.answer(again.artifactId)).toMatchObject({ ok: true, result: { status: 'page_answered' } });
         expect(sent).toEqual(['nora@example.test']);
         expect(destinations).toEqual(['outgoing']);
     });
@@ -692,7 +692,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(await draft.tool('approval_request_get', { artifactId })).toMatchObject({ output: { ok: true, artifactId, request } });
 
         draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
-        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: true, status: 'sent' });
+        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: true, status: 'page_answered' });
         expect(draft.sent).toEqual(['new@example.test']);
         // Nothing waits any more.
         expect(await draft.tool('approval_request_list', { status: 'open' })).toMatchObject({ output: { ok: true, items: [] } });
@@ -860,8 +860,8 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         draft.readOut();
         await draft.personSpeaks();
         const settled = await perform('approval.request.decide', { artifactId: asked.output.result.artifactId, decision: 'approve' });
-        expect(settled).toMatchObject({ status: 'success', output: { result: { status: 'sent' } } });
-        expect(settled.summary).toMatch(/the page received it/i);
+        expect(settled).toMatchObject({ status: 'success', output: { result: { status: 'page_answered', nextStep: expect.stringContaining('only if the page') } } });
+        expect(settled.summary).toBe('The page answered: Message sent');
         expect(sent).toEqual(['nora@example.test']);
         await card.unmount();
     });
@@ -1050,6 +1050,47 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await card.unmount();
     });
 
+    it.each([
+        { seen: 'an unrelated notice beside an emptied form that sent nothing', words: 'You have 3 new notifications', posts: 0, respond() {
+            document.querySelector('#send')!.addEventListener('click', event => {
+                event.preventDefault();
+                document.querySelectorAll('input').forEach(field => { field.value = ''; });
+                document.body.insertAdjacentHTML('beforeend', '<p role="status">You have 3 new notifications</p>');
+            });
+        } },
+        { seen: 'an ordinary new page that did not take it', words: 'Something is not right, try later', posts: 1, respond() {
+            draft.site.respond = () => {
+                Reflect.deleteProperty(globalThis, 'happierReviewedForm'); // Another document starts without it.
+                document.body.innerHTML = '<h1>Something is not right, try later</h1>';
+            };
+        } },
+        { seen: 'an ordinary receipt', words: 'Message sent. Thank you.', posts: 1, respond() {
+            draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent. Thank you.</p>'; };
+        } },
+    ])('quotes the page after a send and claims nothing itself: $seen', async ({ words, posts, respond }) => {
+        const { work, sent, heard } = draft;
+        await draft.fill('#to', 'nora@example.test');
+        const asked = await draft.askToSend();
+        respond();
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => { void draft.feature.controlSharedWork('stop'); }} />);
+        try {
+            await card.pressByTestIdAsync('voice-browser-work-send');
+            await vi.waitFor(() => expect(heard).toHaveLength(1));
+            expect(sent).toHaveLength(posts);
+            const title = card.findByTestId('voice-browser-work-title')!;
+            expect(card.getTextContent(title)).toBe('The page answered');
+            expect(card.getTextContent()).toContain(words);
+            expect(resolveVoiceBrowserWorkAnnouncement(work.read())).toBe(`The page answered. ${words}`);
+            expect(heard[0]!.text).toContain(`"status":"page_answered","pageMessages":["${words}"]`);
+            expect(heard[0]!.text).toContain('only if the page');
+            // The form is settled: the same yes sends nothing again.
+            expect(await work.decide(asked.artifactId, 'approve', 'tap')).toMatchObject({ ok: false });
+            expect(sent).toHaveLength(posts);
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('says it cannot confirm the send when the page only empties the form', async () => {
         allowSpokenApproval(true);
         const { feature, sent, site, work } = draft;
@@ -1122,10 +1163,10 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                 await taking;
             });
             expect(await deciding).toMatchObject(confirmed
-                ? { status: 'success', output: { status: 'sent' }, summary: t('voiceSurface.browserFormSent') }
+                ? { status: 'success', output: { status: 'page_answered' }, summary: 'The page answered: Message sent' }
                 : { status: 'error', errorCode: clicked ? 'outcome_unknown' : 'user_canceled',
                     summary: clicked ? `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}` : t('voicePresence.browserWork.notSent') });
-            const outcome = t(confirmed ? 'voicePresence.browserWork.sent'
+            const outcome = t(confirmed ? 'voicePresence.browserWork.pageAnswered'
                 : clicked ? 'voicePresence.browserWork.unconfirmed' : 'voicePresence.browserWork.notSent');
             await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-hand-back')).not.toBeNull());
             expect(card.getTextContent()).toContain(outcome);
@@ -1192,7 +1233,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
         draft.readOut();
         await draft.personSpeaks();
-        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: true, status: 'sent' });
+        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: true, status: 'page_answered' });
         expect(sent).toEqual(['nora@example.test']);
         expect(asks).toEqual([]);
         const did = machine.getTimeline(page).entries.map(entry => [entry.actionKind, entry.requesterKind]);
@@ -1244,7 +1285,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
         draft.readOut();
         await draft.personSpeaks();
-        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: true, status: 'sent' });
+        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: true, status: 'page_answered' });
         expect(draft.sent).toEqual(['nora@example.test']);
         expect(draft.asks).toEqual([]);
     });

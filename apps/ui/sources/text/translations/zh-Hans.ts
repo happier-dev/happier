@@ -11020,7 +11020,6 @@ export const zhHans: TranslationStructure = {
     approvalDetailsOnScreen: '更多详情请看屏幕。',
     approvalAnsweredEarly: '尚未执行任何操作。你在问题说完之前就回答了。请听完整个问题再回答。',
     requestDeclined: '你已拒绝，因此未执行任何操作。',
-    browserFormSent: '已发送。页面已收到。',
     actionCanceled: '操作已取消。',
     approvalResultHeld: '已执行获批的操作。结果由批准人保留。',
     sessionMemoryOff: '此会话的记忆已关闭。你可以在此会话的记忆设置中开启它。',

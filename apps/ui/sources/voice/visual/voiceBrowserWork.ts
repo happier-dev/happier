@@ -333,7 +333,9 @@ export function createVoiceBrowserWork(host: Readonly<{
         if (interaction?.kind === 'submission' && interaction.outcome === 'accepted') {
             submit = null;
             patch({ phase: 'accepted', review: null, messages: interaction.messages });
-            return { ok: true, result: { status: 'sent', pageMessages: interaction.messages } };
+            // No sign on a page proves a send, so its words are quoted.
+            return { ok: true, result: { status: 'page_answered', pageMessages: interaction.messages,
+                nextStep: 'Tell the person what the page said. Say it was sent only if the page’s own words say so.' } };
         }
         if (interaction?.kind === 'submission' && interaction.outcome === 'refused') {
             patch({ phase: 'refused', review: null, messages: interaction.messages });

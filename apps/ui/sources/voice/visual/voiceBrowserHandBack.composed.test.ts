@@ -282,7 +282,7 @@ describe('shared Browser work in a Hosted call', () => {
                                 call.endReply(question);
                                 await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(speakerStart));
                                 const beforeReport = call.replyRequests();
-                                const reports = () => call.spokenTexts().filter(text => text?.includes('"status":"sent"'));
+                                const reports = () => call.spokenTexts().filter(text => text?.includes('"status":"page_answered"'));
                                 await card.pressByTestIdAsync('voice-browser-work-send');
                                 await vi.waitFor(() => expect(feature.browserWork.read()?.phase).toBe('accepted'));
                                 expect(submissions).toEqual(['before@example.test']);

@@ -68,7 +68,7 @@ export type VoicePresenceTranslation = Readonly<{
     browserWork: Readonly<Record<
         | 'working' | 'paused' | 'pause' | 'next' | 'ready' | 'changed'
         | 'destination' | 'button' | 'hidden' | 'empty'
-        | 'sending' | 'sent' | 'notSent' | 'draftKept' | 'unconfirmed' | 'checkPage'
+        | 'sending' | 'pageAnswered' | 'notSent' | 'draftKept' | 'unconfirmed' | 'checkPage'
         | 'cancelled' | 'youHaveControl' | 'formEmptiedUnconfirmed',
         string
     >>;
@@ -134,7 +134,7 @@ export const voicePresenceTranslationsEnglish = { en: {
             working: "Working in the browser", paused: "Paused", pause: "Pause", next: "Review before sending",
             ready: "Ready to send", changed: "The page changed. Check it again.", destination: "Goes to", button: "Button",
             hidden: "Hidden", empty: "Empty",
-            sending: "Sending…", sent: "Sent", notSent: "Not sent", draftKept: "The draft is still in the page.",
+            sending: "Sending…", pageAnswered: "The page answered", notSent: "Not sent", draftKept: "The draft is still in the page.",
             formEmptiedUnconfirmed: "The form is empty now, but the page didn’t confirm it was sent.",
             unconfirmed: "Couldn’t confirm it was sent", checkPage: "Check the page before you try again.", cancelled: "Stopped",
             youHaveControl: "I haven’t sent anything, because you have control of the page. Say “continue” to hand it back to me.",

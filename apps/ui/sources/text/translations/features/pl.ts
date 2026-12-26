@@ -22072,7 +22072,7 @@ const voicePresenceTranslations = { pl: {
             working: "Pracuje w przeglądarce", paused: "Wstrzymano", pause: "Wstrzymaj", next: "Sprawdź przed wysłaniem",
             ready: "Gotowe do wysłania", changed: "Strona się zmieniła. Sprawdź ją ponownie.", destination: "Trafi do", button: "Przycisk",
             hidden: "Ukryte", empty: "Puste",
-            sending: "Wysyłanie…", sent: "Wysłano", notSent: "Nie wysłano", draftKept: "Szkic nadal jest na stronie.",
+            sending: "Wysyłanie…", pageAnswered: "Strona odpowiedziała", notSent: "Nie wysłano", draftKept: "Szkic nadal jest na stronie.",
             formEmptiedUnconfirmed: "Formularz jest teraz pusty, ale strona nie potwierdziła wysłania.",
             unconfirmed: "Nie udało się potwierdzić wysłania", checkPage: "Sprawdź stronę, zanim spróbujesz ponownie.", cancelled: "Zatrzymano",
             youHaveControl: "Niczego nie wysłano, bo sterujesz stroną. Powiedz „kontynuuj”, aby oddać mi sterowanie.",
