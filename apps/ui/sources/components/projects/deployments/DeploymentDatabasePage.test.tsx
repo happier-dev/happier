@@ -1149,7 +1149,7 @@ describe('Environment → Database → Private console', () => {
   });
 
   it('shows completed backup history before repository inventory settles', async () => {
-    const inventory = Promise.withResolvers<null>();
+    const inventory = createDeferred<null>();
     const view = await renderDatabase({
       restore: async () => { throw new Error('Opening the picker must not run a restore'); },
       answers: {

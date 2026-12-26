@@ -225,6 +225,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
         const input = MachineAccessGrantSetInputV1Schema.parse({ serverId, machineId: 'machine-a',
             ...(raw && typeof raw === 'object' ? raw : {}) });
         effects.push('machine-team');
+        if (!input.level) throw new Error('Expected a whole-Machine grant');
         const grant = { machineId: input.machineId, principal: input.principal, level: input.level };
         if (encryptedMove) {
             const audience: typeof machineAccess.grants[number]['audience'] = [{
