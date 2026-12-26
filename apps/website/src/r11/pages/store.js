@@ -89,7 +89,14 @@ const prepareRow = (it) => ({ ...it,
   _d: norm(it.description), _i: norm(it.itemId) });
 
 function applyStoreData(data) {
+  const priorCommunity = DATA?.sources[HAPPIER_COMMUNITY_SOURCE_ID]?.kinds ?? {};
+  const nextCommunity = data.sources[HAPPIER_COMMUNITY_SOURCE_ID]?.kinds ?? {};
+  for (const kind of Object.keys({ ...priorCommunity, ...nextCommunity })) {
+    for (const key of pageCache.keys()) if (key.startsWith(`${kind}/`)) pageCache.delete(key);
+    for (const key of opened.keys()) if (key.startsWith(`${kind}|`)) opened.delete(key);
+  }
   DATA = data;
+  if (state.source && !runsOf(state.kind).some(run => run.id === state.source)) state.source = null;
   ITEMS = DATA.items.filter(it => KIND[it.kind]).map(prepareRow);
   BY_SLUG = new Map(ITEMS.map((it) => [it.slug, it]));
 }
@@ -131,11 +138,13 @@ function viewOf(kind, source) {
 const ofKind = (kind) => { const v = viewOf(kind, state.kind === kind ? state.source : null); return v.rows.length ? v.rows : previewOf(kind); };
 // Opens the next page; a source that starts late in a page reads one more so a step never shows a handful of rows.
 async function loadMore(kind, source) {
+  const data = DATA;
   const before = viewOf(kind, source).rows.length;
   for (let v = viewOf(kind, source); v.more; v = viewOf(kind, source)) {
     const page = v.first + v.n;
     if (!pageCache.has(`${kind}/${page}`)) {
-      const { items } = await storeData.page(kind, page);
+      const { items } = await storeData.page(kind, page, data);
+      if (data !== DATA) return;
       pageCache.set(`${kind}/${page}`, items);
       for (const item of items) if (!BY_SLUG.get(item.slug)?.ref) BY_SLUG.set(item.slug, item);
     }
@@ -461,11 +470,13 @@ let moreBusy = false;
 async function showMore() {
   const { kind, source } = state;
   if (moreBusy || kind === 'all') return;
+  const data = DATA;
   const key = viewOf(kind, source).key, before = viewOf(kind, source).rows.length;
   const btn = view.querySelector('[data-more]'), hadFocus = btn && document.activeElement === btn;
   moreBusy = true; btn?.setAttribute('aria-busy', 'true'); if (btn) btn.textContent = 'Loading…';
   try { await loadMore(kind, source); failed.delete(key); } catch { failed.add(key); }
   moreBusy = false;
+  if (data !== DATA) { refreshRows(); return; }
   if (state.kind !== kind || state.source !== source || state.q.trim()) return;
   render();
   if (hadFocus) (rowsInView()[before] || view.querySelector('[data-more]'))?.focus({ preventScroll: true });

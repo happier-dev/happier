@@ -190,3 +190,38 @@ describe('Store listing navigation', () => {
     expect(refused).toEqual({ status: 'restricted', reason: 'Removed by moderation' });
   });
 });
+
+it('lists the current Community release in the kind and source page, and withdraws it after moderation', async () => {
+    const catalogUrl = CATALOG_URL;
+    const summary = { sourceId: 'builtin:happier-community', kind: 'workflow', itemId: 'starlight', title: 'Starlight', version: '2' };
+    const installed = { sourceId: 'bundled-workflows', kind: 'workflow', itemId: 'sunrise', title: 'Sunrise', version: '1' };
+    let restricted = false;
+    const store = createStoreData(async url => {
+        if (url === catalogUrl) return Response.json({ v: 1, kind: 'happier-catalog',
+            items: restricted ? [] : [{ summary }] });
+        if (url === '/r11/data/store/index.json') return Response.json({
+            items: [installed], total: 1, pageSize: 1,
+            kinds: { workflow: { count: 1, pages: 1, sources: [{ id: installed.sourceId, start: 0, count: 1 }] } },
+            sources: { [installed.sourceId]: { kinds: { workflow: { count: 1 } } } },
+        });
+        if (url === '/r11/data/store/pages/workflow/1.json' || url === '/r11/data/store/search/workflow.json') {
+            return Response.json({ items: [installed] });
+        }
+        throw new Error(`Unexpected Store request ${url}`);
+    }, catalogUrl);
+
+    const live = await store.index();
+    expect(live.total).toBe(2);
+    expect(live.kinds.workflow).toEqual({ count: 2, pages: 2, sources: [
+        { id: installed.sourceId, start: 0, count: 1 }, { id: summary.sourceId, start: 1, count: 1 },
+    ] });
+    expect((await store.page('workflow', 1, live)).items.map(item => item.title)).toEqual(['Sunrise']);
+    expect((await store.page('workflow', 2, live)).items.map(item => item.title)).toEqual(['Starlight']);
+
+    restricted = true;
+    const moderated = await store.index();
+    expect(moderated.total).toBe(1);
+    expect(moderated.kinds.workflow.sources).toEqual([{ id: installed.sourceId, start: 0, count: 1 }]);
+    expect((await store.search('workflow')).items.map(item => item.title)).toEqual(['Sunrise']);
+    expect((await store.page('workflow', 1, moderated)).items.map(item => item.title)).toEqual(['Sunrise']);
+});

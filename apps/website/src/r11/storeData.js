@@ -115,38 +115,53 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
     async index(signal) {
       const [staticIndex, liveItems] = await Promise.all([read('index'), readCommunityCatalog(signal)]);
       if (!liveItems.length) return staticIndex;
-      const existingItems = Array.isArray(staticIndex.items) ? staticIndex.items : [];
-      const existingSlugs = new Set(existingItems.map(item => item.slug));
-      const added = liveItems.filter(item => !existingSlugs.has(item.slug));
-      if (!added.length) return staticIndex;
-
-      const kinds = { ...(staticIndex.kinds || {}) };
+      const kinds = { ...staticIndex.kinds };
       const communityKinds = {};
-      for (const item of added) {
-        const current = kinds[item.kind] || { count: 0, pages: 0, sources: [] };
-        kinds[item.kind] = { ...current, count: (current.count ?? 0) + 1 };
-        communityKinds[item.kind] = { count: (communityKinds[item.kind]?.count ?? 0) + 1 };
+      for (const { kind } of liveItems) {
+        communityKinds[kind] ??= { count: 0 };
+        communityKinds[kind].count++;
       }
-      const sources = { ...(staticIndex.sources || {}) };
-      if (!sources[HAPPIER_COMMUNITY_SOURCE_ID]) {
-        sources[HAPPIER_COMMUNITY_SOURCE_ID] = {
-          id: HAPPIER_COMMUNITY_SOURCE_ID,
-          title: 'Happier Community',
-          format: 'happier-catalog',
-          url: communityCatalogUrl,
-          kinds: communityKinds,
+      for (const [kind, { count: liveCount }] of Object.entries(communityKinds)) {
+        const current = kinds[kind] ?? { count: 0, sources: [] };
+        const count = current.count + liveCount;
+        kinds[kind] = {
+          ...current,
+          count,
+          pages: Math.ceil(count / staticIndex.pageSize),
+          sources: [...current.sources, { id: HAPPIER_COMMUNITY_SOURCE_ID, start: current.count, count: liveCount }],
         };
       }
       return {
         ...staticIndex,
-        total: (staticIndex.total ?? existingItems.length) + added.length,
+        total: staticIndex.total + liveItems.length,
         kinds,
-        sources,
-        items: [...added, ...existingItems],
+        sources: {
+          ...staticIndex.sources,
+          [HAPPIER_COMMUNITY_SOURCE_ID]: {
+            title: 'Happier Community',
+            format: 'happier-catalog',
+            url: communityCatalogUrl,
+            kinds: communityKinds,
+          },
+        },
+        items: [...liveItems, ...staticIndex.items],
       };
     },
     shelf: () => read('shelf'),
-    page: (kind, page) => read(`pages/${encodeURIComponent(kind)}/${page}`),
+    async page(kind, page, index) {
+      const file = `pages/${encodeURIComponent(kind)}/${page}`;
+      const run = index?.kinds[kind]?.sources?.find(source => source.id === HAPPIER_COMMUNITY_SOURCE_ID);
+      if (!run) return read(file);
+
+      const start = (page - 1) * index.pageSize;
+      const end = start + index.pageSize;
+      const staticItems = start < run.start ? (await read(file)).items : [];
+      const liveItems = end > run.start ? index.items.filter(item => item.kind === kind && item.sourceId === run.id) : [];
+      return {
+        items: [...staticItems, ...liveItems.slice(Math.max(start - run.start, 0), end - run.start)],
+        nextPage: page < index.kinds[kind].pages ? page + 1 : null,
+      };
+    },
     async search(kind, signal) {
       const [staticSearch, liveItems] = await Promise.all([
         read(`search/${encodeURIComponent(kind)}`).catch(() => ({ items: [] })),
@@ -154,10 +169,7 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
       ]);
       const matchingLive = liveItems.filter(item => item.kind === kind);
       if (!matchingLive.length) return staticSearch;
-      const staticItems = Array.isArray(staticSearch.items) ? staticSearch.items : [];
-      const seen = new Set(staticItems.map(item => item.slug));
-      const added = matchingLive.filter(item => !seen.has(item.slug));
-      return { ...staticSearch, items: [...added, ...staticItems] };
+      return { ...staticSearch, items: [...matchingLive, ...staticSearch.items] };
     },
     payload: (slug, version, signal) => readCommunityPayload(slug, version, signal),
     async report(itemId, input) {

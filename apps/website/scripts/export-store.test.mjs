@@ -18,22 +18,20 @@ const published = (name, title = name, updatedAt = '2026-11-01') => ({
   _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', updatedAt } },
 });
 
-test('exports Community from the build Account Service', async () => {
+test('keeps moderated Community listings out of the static export', async () => {
   const root = await mkdtemp(join(tmpdir(), 'website-store-community-'));
   try {
     const { exportStore } = await import('./export-store.mjs');
     const editorialFile = join(root, 'catalog.source.json');
     await writeFile(editorialFile, JSON.stringify({ discovery: { items: [], categories: [], jobs: [] } }));
-    const catalogUrl = 'https://api.happier.dev/v1/community-index/catalog.json';
-    const { manifest } = await exportStore({
+    const summary = { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind: 'workflow', itemId: 'starlight', title: 'Starlight', version: '2' };
+    const { files, manifest } = await exportStore({
       output: join(root, 'store'), editorialFile, sourceIds: [HAPPIER_COMMUNITY_SOURCE_ID],
-      http: { getJson: async url => {
-        assert.equal(url, catalogUrl);
-        return success({ v: 1, kind: 'happier-catalog', items: [] });
-      } },
+      http: { getJson: async () => success({ v: 1, kind: 'happier-catalog', items: [{ summary }] }) },
     });
-    assert.equal(manifest[HAPPIER_COMMUNITY_SOURCE_ID]?.url, catalogUrl);
-    assert.equal(manifest[HAPPIER_COMMUNITY_SOURCE_ID]?.error, null);
+    assert.equal(manifest[HAPPIER_COMMUNITY_SOURCE_ID], undefined);
+    assert.equal(JSON.parse(files.get('index.json')).total, 0);
+    assert.equal(files.has('details/workflow/1.json'), false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
