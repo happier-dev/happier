@@ -11,6 +11,7 @@ import { DeploymentBindingsPatchInputV1Schema } from '../../deployments/deployme
 import { projectDeploymentReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1 } from '../../deployments/deploymentReadAdmissionV1.js';
 import { DeploymentSecretBindingSourceV1Schema } from '../../deployments/storedAppInputV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, isManagedOpaquePresetReviewedChildRootActionV1 } from '../../machines/managed/actionIdsV1.js';
+import { MACHINE_SERVICE_ADOPT_BINDINGS_ROLE_V1 } from '../../local/services/actionIdsV1.js';
 import { projectDeploymentNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1,
   isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1, type DeploymentNativeAdmissionV1 } from '../../deployments/deploymentCandidatePublicationV1.js';
 import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../actionApprovalPolicy.js';
@@ -376,7 +377,8 @@ function attachReviewedChildHttpProjection(context: ActionExecutorContext, child
   const spendsRootOperation = rootOperation !== undefined && reviewedChild.actionId === `deployments.${rootOperation}`;
   const readsUnderBindingsChild = reviewedChild.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
     && (reviewedChild.role === DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1
-      || reviewedChild.role === DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1);
+      || reviewedChild.role === DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1
+      || reviewedChild.role === MACHINE_SERVICE_ADOPT_BINDINGS_ROLE_V1);
   const dataTeardownPreview = reviewedChild.role === DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1;
   const rolloutRecovery = reviewedChild.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
   const childAuthorization: ExternalActionExecutionAuthorizationV1 = { ...authorization };
@@ -405,7 +407,7 @@ function attachReviewedChildHttpProjection(context: ActionExecutorContext, child
         // A child that is the root's own receipt operation (a Create or Template
         // spending its deploy intent) keeps its effect: Home binds the root's
         // candidate publication to that operation and its reviewed role, never to the root.
-        // The telemetry bindings child reads the private runtime Link it is changing.
+        // These bindings children also read the content they are preparing under their own reviewed role.
         if (!proof.envelope && !spendsRootOperation && !rolloutRecovery && !readsUnderBindingsChild && request.effectActionId === proof.qualifiedActionId
           && request.method.toUpperCase() === 'GET'
           && (await import('../actionSpecs.js')).getActionSpec(proof.qualifiedActionId as ActionId).sideEffectClass === 'write')
