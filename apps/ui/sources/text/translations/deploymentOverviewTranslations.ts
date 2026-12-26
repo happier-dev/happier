@@ -1632,7 +1632,7 @@ export const deploymentOverviewTranslations = {
     pendingDeploymentTitle: "部署正在等待",
     pendingStoredRevision: ({ revision, digest }) => `修訂 ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "需要程式碼儲存庫",
-    definitionRepositoryRequiredBody: "推送時部署、預覽提取請求和從原始碼建置，都需要此應用程式的檔案位於儲存庫中。",
+    definitionRepositoryRequiredBody: "推送時部署、預覽拉取請求和從原始碼建置，都需要此應用程式的檔案位於儲存庫中。",
     ciTitle: "從 CI 部署",
     ciAuthority: "此權杖僅在此環境中有效，並讀取它啟動的操作。",
     ciCopyStep: "複製 GitHub Actions 步驟",

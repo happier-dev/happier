@@ -4321,7 +4321,7 @@ export const newAppTranslations: Readonly<
     computerNeeded:
       '代理程式需要一台電腦來建構。新增一台吧，你寫的內容不會遺失。',
     addComputer: '新增電腦',
-    machineHomeMismatch: "這台電腦已加入另一個主頁。請從那個主頁使用它，或在此處新增一台電腦。",
+    machineHomeMismatch: "這台電腦已加入另一個 Home。請從那個 Home 使用它，或在此處新增一台電腦。",
     details: '開發者詳細資訊',
     detailStarter: '範本',
     detailBuiltWith: '技術',

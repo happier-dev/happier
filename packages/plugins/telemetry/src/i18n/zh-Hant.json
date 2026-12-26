@@ -57,7 +57,7 @@
   "plugins.telemetry.exceptions.noStackRecorded": "未記錄堆疊",
   "plugins.telemetry.exceptions.noStackRecorded.description": "收到的這筆發生記錄未包含堆疊追蹤。",
   "plugins.telemetry.exceptions.occurrenceHomeUnavailable": "無法取得發生記錄",
-  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "請從此問題所屬的首頁開啟它，以讀取發生記錄和堆疊。",
+  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "請從此問題所屬的 Home 開啟它，以讀取發生記錄和堆疊。",
   "plugins.telemetry.exceptions.occurrencesLabel": "此例外的發生記錄，依時間由新到舊排列",
   "plugins.telemetry.exceptions.olderOccurrences": "較早的發生記錄",
   "plugins.telemetry.exceptions.readingOccurrences": "正在從收集器讀取發生記錄",

@@ -171,7 +171,7 @@ export const actionFieldLabelsZhHant = {
     "Saved result": "已儲存的結果",
     "Saved review document": "已儲存的審閱文件",
     "Saved workflow": "已儲存的工作流程",
-    "Scm pull request review scope": "提取要求審閱範圍",
+    "Scm pull request review scope": "拉取請求審閱範圍",
     "Scm review scope": "原始程式碼審閱範圍",
     "Search text or provider": "搜尋文字或提供者",
     "Secret reference overlay": "密碼參照覆疊",

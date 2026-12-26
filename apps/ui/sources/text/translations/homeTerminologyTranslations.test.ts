@@ -32,6 +32,7 @@ const HOME_ENDPOINT_COPY_KEYS = [
     'server.serverGroupServersLabel', 'server.serverGroupMustHaveServer', 'welcome.serverIncompatibleTitle',
     'setupOnboarding.relayCustomUrlTitle', 'setupOnboarding.relayCustomUrlSubtitle',
     'setupOnboarding.thisComputerStages.useRelayAccountMismatchSubtitle',
+    'setupOnboarding.thisComputerStages.useRelayServerMismatchSubtitle',
     'setupOnboarding.thisComputerStages.useRelayNeedsAuthSubtitle',
     'setupOnboarding.thisComputerStages.useRelaySignedInSubtitle',
     'setupOnboarding.thisComputerStages.useRelayMissingSubtitle',
@@ -100,6 +101,7 @@ const HOME_PRODUCT_NOUN_KEYS = [
     'personalHome.bootstrap.blockedBody.personal_home_erased', 'personalHome.settings.defaultHomeLabel',
     'personalHome.settings.summaryTitle', 'newSession.temporaryComputer.target.home', 'settingsAccount.currentHome',
     'settingsAccount.logoutSubtitle',
+    'newApp.machineHomeMismatch', 'projects.sources.setupAddHomeToOpenLink',
 ] as const;
 
 const NATIVE_HOME_NOUN = /zuhause|maison|foyer|hogar|\bcas[ae]\b|\bllar|\bdom(u|em|ie)?\b|(^|[^а-яё])дом(а|ом|е|у)?([^а-яё]|$)|ホーム|之家|家庭/i;

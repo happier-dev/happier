@@ -228,7 +228,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   caddyRoutedNetworks: "位址代理無法存取應用程式網路。請檢查提供服務的機器上應用程式和代理的連接。",
   transaction_rolled_back: "Home 無法記錄此變更，已將其撤銷。請檢查部署後重試。",
   native_service_ambiguous: "Happier 無法為此變更確定唯一執行中的服務版本。請先檢查提供服務的機器上的服務，然後重試。",
-  pull_request_head_unavailable: "無法獲取此提取要求的最新提交用於部署。它可能已合併、已關閉或來自分支複本。請重新讀取最新提交，或部署其分支。",
+  pull_request_head_unavailable: "無法獲取此拉取請求的最新提交用於部署。它可能已合併、已關閉或來自分支複本。請重新讀取最新提交，或部署其分支。",
   preview_parent_required: "請在「預覽」中選擇其他已關聯的資料庫。如有需要，請先關聯資料庫。",
   checkout_destination_occupied: "建議的簽出位置已被佔用。請選擇其他位置來開啟此來源，然後重新部署。",
   domain_id_in_use: "此網域 ID 已被使用。請使用新的網域 ID，然後重新檢查網域。",
