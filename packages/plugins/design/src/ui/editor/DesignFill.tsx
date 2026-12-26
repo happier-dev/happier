@@ -134,6 +134,21 @@ function applyRow(
   }
 }
 
+/**
+ * What a row the owner refused looks like: its own values, with a required text it left blank drawn empty. The
+ * template's words there would read as the row's. A row refused for anything else has no such picture.
+ */
+function applyBlankRow(work: DesignWorkV1, media: DesignParameterMedia | undefined, row: DesignBulkRow, frameId: string) {
+  const values = { ...row.values };
+  const parameters = work.parameters?.map(parameter => {
+    if (parameter.kind !== 'text' || !parameter.required) return parameter;
+    if (!Object.hasOwn(values, parameter.key) && defaultOf(parameter) === undefined) values[parameter.key] = '';
+    return { ...parameter, required: false };
+  });
+  const applied = applyRow({ ...work, parameters }, media, { ...row, values }, [frameId]);
+  return applied.ok ? applied : null;
+}
+
 const sourceFrames = (work: DesignWorkV1): readonly AppliedFrame[] =>
   Object.keys(work.frames).map((frameId) => ({
     sourceFrameId: frameId,
@@ -190,6 +205,16 @@ function FramePreview(props: {
       />
     </div>
   );
+}
+
+/** The slide of a row the owner refused, drawn only while the strip shows it. */
+function RefusedRowPreview({ work, media, row, ...preview }: Omit<Parameters<typeof FramePreview>[0], 'applied'> & {
+  work: DesignWorkV1;
+  media?: DesignParameterMedia;
+  row: DesignBulkRow;
+}) {
+  const applied = useMemo(() => applyBlankRow(work, media, row, preview.frameId), [work, media, row, preview.frameId]);
+  return <FramePreview {...preview} applied={applied ?? { work }} frameId={applied?.frames[0]?.frameId ?? preview.frameId} />;
 }
 
 /** A format's on-screen width: as large as fits a 480 × 270 box, so a story and a banner read at one height. */
@@ -891,6 +916,7 @@ const PHONE_ROW_HEIGHT = 52;
 /** The slides, one per row, windowed along the strip. */
 function BulkStrip(props: {
   work: DesignWorkV1;
+  media?: DesignParameterMedia;
   format: string;
   length: number;
   entryAt: (index: number) => BulkEntry | undefined;
@@ -913,6 +939,12 @@ function BulkStrip(props: {
     const entry = props.entryAt(index);
     if (!entry) continue;
     const applied = entry.applied.ok ? entry.applied : null;
+    const preview = {
+      modeId: props.modeId,
+      width: props.width,
+      ...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {}),
+      ...(props.fonts ? { fonts: props.fonts } : {}),
+    };
     visible.push(
       <button
         key={index}
@@ -929,16 +961,9 @@ function BulkStrip(props: {
             {viewport.width} × {viewport.height}
           </span>
         </span>
-        <FramePreview
-          applied={applied ?? { work: props.work }}
-          frameId={applied?.frames[0]?.frameId ?? props.format}
-          modeId={props.modeId}
-          width={props.width}
-          {...(props.resolveAsset
-            ? { resolveAsset: props.resolveAsset }
-            : {})}
-          {...(props.fonts ? { fonts: props.fonts } : {})}
-        />
+        {applied
+          ? <FramePreview applied={applied} frameId={applied.frames[0]!.frameId} {...preview} />
+          : <RefusedRowPreview work={props.work} media={props.media} row={entry.row} frameId={props.format} {...preview} />}
       </button>,
     );
   }
@@ -1581,6 +1606,7 @@ export function DesignFill(props: {
   ) : null;
   const stripProps = {
     work,
+    media,
     format: bulk.format,
     length: bulk.length,
     entryAt: bulk.entryAt,

@@ -314,6 +314,24 @@ describe('Design Fill', () => {
     console.info(`[R9] Bulk import of 500 rows: ${importMs.toFixed(0)} ms`);
   });
 
+  it('Bulk: a row left blank previews its required text empty, beside the values the row does have', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(
+      kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!,
+      'headline,subhead\nFour times faster,First row.\n,Second row.',
+    );
+    await kit.press('Use rows');
+    const [filled, blank] = [...kit.host.querySelectorAll('.dcf-strip .dcf-slide')];
+    expect(blank!.classList.contains('err')).toBe(true);
+    const text = (slide: Element) => slide.querySelector('.dpc-host')!.shadowRoot!.textContent;
+    expect(text(filled!)).toContain('Four times faster');
+    expect(text(blank!)).toContain('Second row.');
+    expect(text(blank!)).not.toContain('Acme v0.3 is here');
+  });
+
   it('hides conditional and fully locked fields without blocking creation on their required values', async () => {
     const kit = await mountKit('studio', work => {
       const badge = work.parameters!.find(parameter => parameter.key === 'badge')!;
