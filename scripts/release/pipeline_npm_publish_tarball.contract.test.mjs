@@ -13,7 +13,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 const require = createRequire(import.meta.url);
 const {
-  getCliRuntimeAssetArchiveManifest,
+  getNpmCliRuntimeAssetArchiveManifest,
   RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME,
 } = require('../../apps/cli/scripts/unpack-tools.cjs');
 const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -61,7 +61,7 @@ function createNpmPackedCliTarball(tmpDir, {
   fs.writeFileSync(path.join(packageDir, 'index.js'), 'export {};\n', 'utf8');
 
   const checksumLines = [];
-  for (const entry of getCliRuntimeAssetArchiveManifest()) {
+  for (const entry of getNpmCliRuntimeAssetArchiveManifest()) {
     if (entry.archiveName === omitRuntimeArchive) continue;
     const bytes = `runtime-archive:${entry.archiveName}`;
     fs.writeFileSync(path.join(archivesDir, entry.archiveName), bytes, 'utf8');
@@ -377,7 +377,7 @@ test('pipeline npm publication verifies all CLI managed runtime archives in npmâ
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-cli-packlist-'));
   const tarball = createNpmPackedCliTarball(tmpDir, { files: ['tools/archives'] });
   const packedEntries = new Set(tarball.entries);
-  for (const entry of getCliRuntimeAssetArchiveManifest()) {
+  for (const entry of getNpmCliRuntimeAssetArchiveManifest()) {
     assert.ok(
       packedEntries.has(`package/tools/archives/${entry.archiveName}`),
       `npm pack must include ${entry.archiveName}`,
@@ -402,7 +402,7 @@ test('pipeline npm publication verifies all CLI managed runtime archives in npmâ
 
 test('pipeline npm publication rejects a CLI tarball missing a declared platform runtime archive', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-cli-missing-runtime-'));
-  const missing = getCliRuntimeAssetArchiveManifest()[0].archiveName;
+  const missing = getNpmCliRuntimeAssetArchiveManifest()[0].archiveName;
   const tarball = createNpmPackedCliTarball(tmpDir, {
     files: ['tools/archives'],
     omitRuntimeArchive: missing,
