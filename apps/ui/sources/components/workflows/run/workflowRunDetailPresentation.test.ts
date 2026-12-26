@@ -242,6 +242,23 @@ describe('managed workflow Run presentation', () => {
         expect(failure?.recovery.failureCause).toMatchObject({ code, diagnostics: { errorCode: code } });
     });
 
+    it.each([
+        { actionId: 'scm.pullRequest.openOrReuse', code: 'COMMAND_FAILED', message: 'GitHub answered: Validation Failed. base: invalid',
+            says: 'GitHub answered: Validation Failed. base: invalid' },
+        { actionId: 'review.apply', code: 'session_input_permission_ceiling_rejected', message: undefined,
+            says: t('session.pendingMessages.admissionRejected.permissionCeilingRejected') },
+    ])('says why $actionId was refused instead of only that the step did not finish', ({ actionId, code, message, says }) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'refused', scope: [] }, reason: { code, ...(message ? { message } : {}) },
+            execution: { kind: 'action', actionId, actionRequestId: 'request', localInputId: 'input', input: {} } });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null });
+        expect(failure && formatWorkflowRunFailureCauseLine(failure)).toBe(says);
+    });
+
     it('names the sign-in or token behind the Run when it no longer allows the step, on the Run and on the step', () => {
         const code = 'credential_scope_denied';
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });

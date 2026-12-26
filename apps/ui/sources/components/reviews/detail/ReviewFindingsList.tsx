@@ -99,7 +99,7 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
      */
     followsSection?: boolean;
     hasMore?: boolean;
-    revealRequest?: React.ComponentProps<typeof List>['revealRequest'];
+    revealRequest?: Readonly<{ key: string; onlyAtStart?: boolean; onHandled?: () => void }>;
     testID?: string;
   }>,
 ): React.ReactElement | null {

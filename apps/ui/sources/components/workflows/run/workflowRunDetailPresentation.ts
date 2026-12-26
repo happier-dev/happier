@@ -28,7 +28,9 @@ import { presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentS
 import { hasSessionUsageLimitResetElapsed } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { describeActionAccountSettingsRefusal, describeDeploymentMoveStorageFailure, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
+import { ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
+import { isScmActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkflowFlowProjection } from '../flow/workflowFlowProjection';
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
@@ -379,6 +381,10 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             // The step's own sentence, else the Run's: whose access ended, not only that something was denied.
             ?? (params.progress.reason.code === 'credential_scope_denied'
                 ? /\s/.test(reportedMessage ?? '') ? reportedMessage : describeKnownWorkflowRunFailure(params.progress.reason.code)?.message : null)
+            // Source control's codes are broad; what the remote or the forge answered is the reason.
+            ?? (reportedMessage && execution?.kind === 'action' && isScmActionIdV1(execution.actionId)
+                ? getScmUserFacingError({ errorCode: ScmOperationErrorCodeSchema.safeParse(params.progress.reason.code).data,
+                    error: reportedMessage, fallback: reportedMessage }) : null)
             ?? (resolveActionExecutionErrorMessage({ code: params.progress.reason.code }, '')
                 || presentActionFailureOutcome({
                     error: reportedMessage ?? params.progress.reason.failureCause?.errorCode ?? params.progress.reason.code,
