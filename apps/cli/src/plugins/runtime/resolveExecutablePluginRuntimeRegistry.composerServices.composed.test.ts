@@ -56,7 +56,7 @@ import type { AccountPluginDataStorageHostDependencies } from './context/account
 import { readStoredCredentials } from '@/persistence';
 import type { StoredCredentials } from '@/persistence';
 import nacl from 'tweetnacl';
-import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountSealCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { projectSessionAccessCapabilitiesV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
@@ -68,8 +68,6 @@ import { readCurrentAccountPluginExecutionSelection } from './accountPluginActiv
 import type { RpcHandler } from '@/api/rpc/types';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE, GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
 import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
 import { githubNativeReadActionId } from '../../../../../packages/plugins/scm-github/src/triage/readActions';
@@ -98,10 +96,7 @@ function accountBoundary(signedIn = false, encryptionMode: 'plain' | 'e2ee' = 'p
         ? `e30.${Buffer.from(JSON.stringify({ sub: 'composer-fixture-account' })).toString('base64url')}.signature`
         : 'composer-fixture-token', encryption: keys ? { type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey,
             contentRoot: deriveAccountContentRootV2(keys.secretKey) } : null };
-    const contentKeyFingerprint = keys ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-        createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-            material: { type: 'dataKey', machineKey: keys.secretKey }, dataKeyPublicKey: keys.publicKey }).contentPublicKeyFingerprint,
-    ) : null;
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
     let current = true;
     const reads: string[] = [];
     // Substitute only credentials and Account HTTP. Storage declaration checks,
@@ -111,7 +106,7 @@ function accountBoundary(signedIn = false, encryptionMode: 'plain' | 'e2ee' = 'p
         isCurrentAccount: () => current,
         resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(credentials),
         resolveBaseUrl: () => 'https://composer-account.example.test',
-        resolveAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture({ mode: encryptionMode, version: 1, updatedAt: 1, contentKeyFingerprint }),
+        resolveAccountEncryptionCurrentness: async () => (await readCurrentness()).data,
         http: {
             async get(url) {
                 if (url.endsWith('/v1/account/encryption')) {
