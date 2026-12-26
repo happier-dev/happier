@@ -3509,8 +3509,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, locked = false, browseMedia, viewportId, infer, beforeEdit }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
-        locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
+    async function studio({ image, secondImage = false, locked = false, browseMedia, viewportId, infer, beforeEdit }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
+        secondImage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -3528,6 +3528,12 @@ describe('Studio editing commands', () => {
                 styles: { width: '296px', height: '240px', 'object-fit': 'cover', 'object-position': '100% 50%' },
             };
             tree.roots.splice(1, 0, layerId);
+            if (secondImage) {
+                tree.nodes['second-image'] = {
+                    ...tree.nodes[layerId], attributes: { alt: 'Second photo', 'data-name': 'Second photo' },
+                };
+                tree.roots.splice(2, 0, 'second-image');
+            }
             work.assets.push(image.assetId);
         } else {
             const layer = tree.nodes[layerId]!;
@@ -3749,7 +3755,7 @@ describe('Studio editing commands', () => {
         const cutout = createDesignPackageAssetV1('image/png', png);
         const inference = Promise.withResolvers<void>();
         const started = vi.fn();
-        const f = await studio({ image: source, infer: async () => {
+        const f = await studio({ image: source, secondImage: true, infer: async () => {
             started();
             await inference.promise;
             return { image: { mimeType: 'image/png', bytes: png } };
@@ -3761,6 +3767,15 @@ describe('Studio editing commands', () => {
         try {
             await act(async () => remove.click());
             expect(started).toHaveBeenCalledOnce();
+            const selectSecondImage = () => {
+                const second = [...f.host.querySelectorAll('[data-dce-placement]')]
+                    .map(placement => placement.shadowRoot?.querySelector('[data-sc-layer="second-image"]')).find(Boolean)!;
+                return act(async () => second.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 })));
+            };
+            const secondButton = () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+                .find(button => button.textContent?.trim() === 'Remove background')!;
+            await selectSecondImage();
+            expect(secondButton().disabled).toBe(true);
             const otherLayer = [...f.host.querySelectorAll('[data-dce-placement]')]
                 .map(placement => placement.shadowRoot?.querySelector(`[data-sc-layer="${otherLayerId}"]`)).find(Boolean)!;
             await act(async () => otherLayer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 })));
@@ -3770,6 +3785,8 @@ describe('Studio editing commands', () => {
             await act(async () => inference.resolve());
             expect(f.nodes()[otherLayerId]).toBeUndefined();
             expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+            await selectSecondImage();
+            expect(secondButton().disabled).toBe(false);
             expect(f.status).toHaveBeenLastCalledWith('Background removed.', { label: 'Undo', run: expect.any(Function) });
             const undo = f.status.mock.lastCall![1] as { run(): Promise<void> };
             await act(async () => undo.run());

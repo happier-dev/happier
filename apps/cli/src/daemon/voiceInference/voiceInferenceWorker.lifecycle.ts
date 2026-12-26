@@ -29,6 +29,7 @@ import {
 } from '@/daemon/inference/inferenceDiagnostics';
 import {
   createInferenceInstallBookkeeping,
+  INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC,
   INFERENCE_INSTALL_PROGRESS_PERSISTENCE_INTERVAL_MS,
   type InstalledInferenceModel,
 } from '@/daemon/inference/inferenceInstallBookkeeping';
@@ -145,7 +146,7 @@ type VoiceInferenceWorkerLifecycleParams = Readonly<{
 }>;
 
 function isRejectedInterruptedInstall(installed: InstalledInferenceModel | null): boolean {
-  return installed?.state === 'error' && installed.lastError === 'inference_install_interrupted';
+  return installed?.state === 'error' && installed.lastError === INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC;
 }
 
 function sumManifestLoadedArtifactBytes(manifest: ModelPackManifest): number {
@@ -415,7 +416,10 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     // A retained pack.json is only a shallow recovery/discard locator and must
     // not overrule the verifier's durable error result after restart.
     const reconciledArtifactRejected = isRejectedInterruptedInstall(installed);
-    const installedArtifactExists = statResult.exists && !reconciledArtifactRejected;
+    // New installs await recovery before writing progress. Before recovery starts,
+    // a persisted installing record is a stopped predecessor's checkpoint.
+    const orphanedInstall = !recovery && installed?.state === 'installing';
+    const installedArtifactExists = statResult.exists && !reconciledArtifactRejected && !orphanedInstall;
     const declaredVoices = publicEntry?.descriptor?.contribution?.manifest.voices
       ?? manifest?.voices
       ?? [];
@@ -429,9 +433,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       : catalogEntry
         ? isCatalogRuntimeAdmitted(catalogEntry)
         : false;
-    if (reconciledArtifactRejected) {
-      runtimeSupported = false;
-    } else if (!shallow && !publicEntry && runtimeSupported && enforceCatalogRuntimeManifest && installedArtifactExists) {
+    if (!shallow && !publicEntry && runtimeSupported && enforceCatalogRuntimeManifest && installedArtifactExists) {
       if (!manifest) {
         runtimeSupported = false;
       } else {
@@ -453,16 +455,11 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       executionSupport: ['daemon'],
       runtimeFamily: publicEntry?.runtimeDescriptor?.family ?? catalogEntry?.runtimeFamily ?? null,
       runtimeSupported,
-      installState: installedArtifactExists
-        ? installed?.state === 'installing'
-          ? 'installing'
-          : 'installed'
-        : installed?.state === 'installing'
-          ? 'installing'
-          : installed?.state === 'error'
-            ? 'error'
-            : 'not_installed',
-      progress: installed?.progress
+      installState: orphanedInstall ? 'error'
+        : installed?.state === 'installing' ? 'installing'
+        : installedArtifactExists ? 'installed'
+        : installed?.state === 'error' ? 'error' : 'not_installed',
+      progress: !orphanedInstall && installed?.progress
         ? {
             phase: installed.progress.phase,
             progress: installed.progress.progress,
@@ -471,8 +468,8 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
             message: installed.progress.message ?? null,
           }
         : null,
-      lastError: installed?.lastError ?? null,
-      updatedAtMs: Math.trunc(reconciledArtifactRejected
+      lastError: orphanedInstall ? INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC : installed?.lastError ?? null,
+      updatedAtMs: Math.trunc(reconciledArtifactRejected || orphanedInstall
         ? installed!.updatedAtMs
         : statResult.updatedAtMs ?? installed?.updatedAtMs ?? 0),
       // Additive readiness snapshot fields (T6). The declared artifact byte count is only

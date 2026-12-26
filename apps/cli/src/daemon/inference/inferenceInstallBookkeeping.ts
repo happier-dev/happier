@@ -29,7 +29,7 @@ type PersistedInstallState = Readonly<{
 }>;
 
 const INFERENCE_INSTALL_FAILED_DIAGNOSTIC = 'inference_install_failed';
-const INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC = 'inference_install_interrupted';
+export const INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC = 'inference_install_interrupted';
 
 function sanitizeInferenceInstallDiagnostic(value: string): string {
   return value === 'model_pack_sha256_mismatch'

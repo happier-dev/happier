@@ -15,6 +15,7 @@ import {
     DaemonVoiceInferenceModelsStatusRequestSchema,
     type DaemonVoiceInferenceModelStatus,
 } from '@happier-dev/protocol/daemon/voiceInference';
+import { BUILTIN_MEMORY_EMBEDDING_PACKS } from '@happier-dev/protocol/modelPacks/embeddingPacks';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { createDeferred, flushHookEffects, renderScreen, reportPopoverContentLayout } from '@/dev/testkit';
@@ -84,17 +85,17 @@ function reply(models: readonly DaemonVoiceInferenceModelStatus[], install?: Pro
     };
 }
 
-async function restore(machineB: Readonly<{ online: boolean }> = { online: true }) {
+async function restore(machineB: Readonly<{ online: boolean }> = { online: true }, voiceEnabled = true) {
     const scope = await account.restore({
         serverIdentityId,
-        settings: { experiments: true, featureToggles: { 'voice.daemonInference': true },
+        settings: { experiments: true, featureToggles: { 'voice.daemonInference': voiceEnabled },
             voice: { executionMachine: { mode: 'fixed', machineId: 'machine-a' } } },
         machines: [
             createMachineFixture({ id: 'machine-a', activeAt: Date.now() }),
             createMachineFixture({ id: 'machine-b', active: machineB.online, activeAt: machineB.online ? Date.now() : 1,
                 metadata: createMachineMetadataFixture({ displayName: 'Rendering Studio' }) }),
         ],
-        features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
+        features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: voiceEnabled } } }),
     });
     for (const machineId of ['machine-a', 'machine-b']) {
         const machine = createPlainMachineRowFixture({ id: machineId, accountId: scope.accountId,
@@ -147,6 +148,23 @@ describe('LocalModelsSettingsView', () => {
         expect(overflowLabels).toContain(t('common.moreActionsFor', { title: 'BiRefNet Lite' }));
         expect(byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-download`).length).toBeGreaterThan(0);
         expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
+    });
+
+    it('manages shared models on the selected Machine with Voice disabled', async () => {
+        const { serverId } = await restore({ online: true }, false);
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const memoryPackId = BUILTIN_MEMORY_EMBEDDING_PACKS.balanced.packId;
+        const installedGeneral = status(BIREFNET_GENERAL_MODEL_PACK_ID, { installState: 'installed' });
+        reply([status(memoryPackId, { installState: 'installed' }), status(BIREFNET_GENERAL_MODEL_PACK_ID)],
+            Promise.resolve({ ok: true, model: installedGeneral }));
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
+        expect(screen.findHostByTestId(`local-model-${memoryPackId}-more`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-download`);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-more`)).not.toBeNull());
+        expect(requests.filter(request => request.method.endsWith('.install')).map(request => request.method))
+            .toEqual(['machine-b:daemon.inference.models.install']);
     });
 
     it('reviews a licence-blocked pack on the selected Machine before accepting and downloading it', async () => {

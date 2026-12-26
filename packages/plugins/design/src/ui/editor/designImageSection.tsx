@@ -15,6 +15,7 @@ type Size = Readonly<{ width: number; height: number }>;
 export type DesignImageFit = 'cover' | 'contain';
 export type DesignImageBackgroundRemoval = Readonly<{
   busy?: boolean;
+  startDisabled?: boolean;
   progressLabel?: string | null;
   transfer?: Readonly<{ current: number; total: number }>;
   error?: string | null;
@@ -198,7 +199,7 @@ export function DesignImageSection({
               <button
                 type="button"
                 className="dce-btn secondary"
-                disabled={Boolean(removeBackground.machineOffline && !removeBackground.onRestore)}
+                disabled={!removeBackground.onRestore && Boolean(removeBackground.startDisabled || removeBackground.machineOffline)}
                 onClick={removeBackground.onRestore ?? removeBackground.onStart}
               >
                 {removeBackground.onRestore ? say('plugins.design.ui.restoreBackground', 'Restore background') : say('plugins.design.text.removeBackground', 'Remove background')}

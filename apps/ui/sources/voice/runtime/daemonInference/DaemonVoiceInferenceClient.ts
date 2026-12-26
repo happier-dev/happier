@@ -227,8 +227,7 @@ export class DaemonVoiceInferenceClient {
         }
     }
 
-    private async resolveMachineId(scope?: DaemonVoiceInferenceModelMachineScope): Promise<string> {
-        await this.assertFeatureEnabled();
+    private resolveModelMachineId(scope?: DaemonVoiceInferenceModelMachineScope): string {
         const machineId = this.deps.resolveVoiceHomeDaemonMachineId();
         if (!machineId || (scope && machineId !== scope.machineId)) {
             throw createDaemonVoiceInferenceClientError('machine_unreachable');
@@ -254,7 +253,8 @@ export class DaemonVoiceInferenceClient {
     }
 
     async getStatus(): Promise<Extract<DaemonVoiceInferenceStatusResponse, { ok: true }>> {
-        const machineId = await this.resolveMachineId();
+        await this.assertFeatureEnabled();
+        const machineId = this.resolveModelMachineId();
         const response = parseSchema(
             DaemonVoiceInferenceStatusResponseSchema,
             await this.deps.machineRpcWithServerScope({
@@ -268,7 +268,7 @@ export class DaemonVoiceInferenceClient {
     }
 
     async listModels(scope?: DaemonVoiceInferenceModelMachineScope, signal?: AbortSignal): Promise<readonly DaemonVoiceInferenceModelStatus[]> {
-        const machineId = await this.resolveMachineId(scope);
+        const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(
             DaemonVoiceInferenceModelsListResponseSchema,
             await this.deps.machineRpcWithServerScope({
@@ -288,7 +288,7 @@ export class DaemonVoiceInferenceClient {
         signal?: AbortSignal,
         waitForInstallChange?: readonly DaemonVoiceInferenceInstallObservation[],
     ): Promise<readonly DaemonVoiceInferenceModelStatus[]> {
-        const machineId = await this.resolveMachineId(scope);
+        const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(
             DaemonVoiceInferenceModelsStatusResponseSchema,
             await this.deps.machineRpcWithServerScope({
@@ -308,7 +308,7 @@ export class DaemonVoiceInferenceClient {
         signal: AbortSignal,
         receive: (update: DaemonInferenceModelInventoryUpdate) => void,
     ): Promise<readonly DaemonVoiceInferenceModelStatus[]> {
-        const machineId = await this.resolveMachineId(scope);
+        const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(DaemonVoiceInferenceModelsStatusResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId, method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS, signal,
@@ -327,7 +327,7 @@ export class DaemonVoiceInferenceClient {
         /** Caller lifetime; the daemon cancels the install when it ends. */
         signal?: AbortSignal | null;
     }>, scope?: DaemonVoiceInferenceModelMachineScope): Promise<DaemonVoiceInferenceModelStatus> {
-        const machineId = await this.resolveMachineId(scope);
+        const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(
             DaemonVoiceInferenceModelsInstallResponseSchema,
             await this.deps.machineRpcWithServerScope({
@@ -350,7 +350,7 @@ export class DaemonVoiceInferenceClient {
         scope?: DaemonVoiceInferenceModelMachineScope,
         signal?: AbortSignal,
     ): Promise<DaemonVoiceInferenceModelStatus> {
-        const machineId = await this.resolveMachineId(scope);
+        const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(
             DaemonVoiceInferenceModelLicenseAcceptResponseSchema,
             await this.deps.machineRpcWithServerScope({
@@ -365,7 +365,7 @@ export class DaemonVoiceInferenceClient {
     }
 
     async removeModel(packId: string, scope?: DaemonVoiceInferenceModelMachineScope, signal?: AbortSignal): Promise<void> {
-        const machineId = await this.resolveMachineId(scope);
+        const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(
             DaemonVoiceInferenceModelsRemoveResponseSchema,
             await this.deps.machineRpcWithServerScope({

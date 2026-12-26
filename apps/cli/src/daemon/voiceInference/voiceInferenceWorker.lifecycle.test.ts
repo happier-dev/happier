@@ -951,14 +951,16 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     await writeFile(paths.installsStateFilePath, interruptedCheckpoint, 'utf8');
 
     const lifecycle = createVoiceInferenceWorkerLifecycle();
-    await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toMatchObject([{ installState: 'installing' }]);
+    await expect(lifecycle.getModelsStatus()).resolves.toContainEqual(expect.objectContaining({
+      packId: manifest.packId, installState: 'error', runtimeSupported: true, lastError: 'inference_install_interrupted',
+    }));
     expect(await readFile(paths.installsStateFilePath, 'utf8')).toBe(interruptedCheckpoint);
     await expect(lifecycle.warmModelPack(manifest.packId)).rejects.toMatchObject({ code: 'model_not_installed' });
     await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toEqual([
       expect.objectContaining({
         packId: manifest.packId,
         installState: 'error',
-        runtimeSupported: false,
+        runtimeSupported: true,
         lastError: 'inference_install_interrupted',
       }),
     ]);

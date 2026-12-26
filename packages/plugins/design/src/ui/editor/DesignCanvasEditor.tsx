@@ -4575,6 +4575,7 @@ function StyleSections({
       const restore = removeBackground.restore;
       return {
         busy: Boolean(active?.busy),
+        startDisabled: Boolean(removeBackground.state?.busy),
         progressLabel: active?.progressLabel ?? null,
         ...(active?.transfer ? { transfer: active.transfer } : {}),
         error: active?.error ?? null,
