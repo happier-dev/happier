@@ -238,7 +238,7 @@ it('forks a readable System and saves the selected Work layer in the private cop
     expect(rows.get('system')!.revision).toEqual(revision);
 });
 
-it('saves and inserts the block’s used font faces and preserves the existing package fonts', async () => {
+it.each(['inline', 'class'] as const)('saves and inserts the block’s used font faces with %s styling', async styling => {
     const { rows, seed, invoke, readWork } = setup();
     const font = (marker: number) => createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, marker));
     const used = font(1);
@@ -247,7 +247,16 @@ it('saves and inserts the block’s used font faces and preserves the existing p
     const usedFace = { assetId: used.assetId, family: 'Private Brand', weight: '700' };
     const unusedFace = { assetId: unused.assetId, family: 'Unrelated' };
     const existingFace = { assetId: existing.assetId, family: 'Existing' };
-    const source = makeWork('<p style="--sc-brand-family:Private Brand;font:700 16px var(--sc-brand-family)">Brand</p><p style="font-family:Unrelated">Other</p>');
+    const source = makeWork(styling === 'inline'
+        ? '<p style="--sc-brand-family:Private Brand;font:700 16px var(--sc-brand-family)">Brand</p><p style="font-family:Unrelated">Other</p>'
+        : '<p class="brand">Brand</p><p class="other">Other</p>');
+    if (styling === 'class') {
+        source.frames.frame!.stylesheet = '.brand { font-family: var(--sc-brand-family); color: var(--sc-brand-ink); } .other { font-family: Unrelated; }';
+        source.themeModes = [{ id: 'light', name: 'Light', kind: 'light', tokens: {
+            '--sc-brand-family': 'var(--sc-brand-name)', '--sc-brand-name': 'Private Brand',
+            '--sc-brand-ink': '#123456', '--sc-unrelated': '#654321',
+        } }];
+    }
     source.assets = [used.assetId, unused.assetId];
     seed('source', source, encodeDesignPackageV1({ snapshot: JSON.stringify(source), assets: [used, unused], fontFaces: [usedFace, unusedFace] }));
     const target = makeWork('<p style="font-family:Existing">Before</p>');
@@ -274,6 +283,45 @@ it('saves and inserts the block’s used font faces and preserves the existing p
     }).code;
     expect(exported).toContain('@font-face{font-family:"Private Brand";src:url("data:font/woff2;base64,');
     expect(exported).not.toContain('Unrelated');
+    if (styling === 'class') {
+        expect(exported).toContain('font-family:var(--sc-brand-family, var(--sc-block-default-sc-brand-family))');
+        expect(exported).toContain('color:var(--sc-brand-ink, var(--sc-block-default-sc-brand-ink))');
+        expect(exported).toContain('#123456');
+        expect(exported).not.toContain('--sc-unrelated');
+        const reopened = readWork('target').frames.frame!.layerTree;
+        expect(reopened.nodes[reopened.roots[1]!]).toMatchObject({ attributes: { class: 'brand' } });
+        expect(reopened.nodes[reopened.roots[0]!]).toMatchObject({ styles: { 'font-family': 'Existing' } });
+    }
+});
+
+it('uses the destination frame tokens in both modes and keeps the saved fallback for a missing token', async () => {
+    const { rows, seed, invoke, readWork } = setup();
+    const source = makeWork('<p class="brand">Brand</p>');
+    source.frames.frame!.stylesheet = '.brand { color: var(--sc-ink); background: var(--sc-paper); }';
+    source.themeModes = [{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#111111', '--sc-paper': '#aabbcc' } }];
+    seed('source', source);
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'brand', title: 'Brand',
+        fromWork: { ref: ref('source'), frameId: 'frame', nodeId: source.frames.frame!.layerTree.roots[0]! } });
+
+    for (const [mode, ink] of [['light', '#222222'], ['dark', '#eeeeee']] as const) {
+        const target = makeWork('<p>Before</p>');
+        target.themeModes = [{ id: mode, name: mode, kind: mode, tokens: { '--sc-ink': ink } }];
+        target.frames.frame!.modeId = mode;
+        seed(mode, target);
+        await invoke(ids.insert, { ref: ref(mode), expectedRevision: rows.get(mode)!.revision, frameId: 'frame',
+            systemRef: ref('system'), blockId: 'brand' });
+        const reopened = readWork(mode);
+        const frame = reopened.frames.frame!;
+        const tokens = reopened.themeModes.find(candidate => candidate.id === frame.modeId)!.tokens;
+        const { roots, nodes } = frame.layerTree;
+        const placed = nodes[roots[1]!]!;
+        expect(placed.kind === 'element' && placed.styles['--sc-ink']).toBeUndefined();
+        const code = exportDesignCode('html-css', { frame, tokens, viewport: { width: 1440, height: 900 } }).code;
+        expect(code).toContain(`--sc-ink:${ink}`);
+        expect(code).toContain('color:var(--sc-ink,');
+        expect(code).toContain('background:var(--sc-paper,');
+        expect(code).toContain('#aabbcc');
+    }
 });
 
 it('saves bound parameter definitions and gives each placement an independent field', async () => {

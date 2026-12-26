@@ -1,11 +1,14 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import valueParser from 'postcss-value-parser';
 import { z } from 'zod/v4';
-import { designBlockProvenanceAttribute, designBlockProvenanceAttributes, DesignLayerTreeV1Schema, renameDesignCssVariables,
+import { designBlockProvenanceAttribute, designBlockProvenanceAttributes, DesignLayerTreeV1Schema, designSvgPresentationAttributes, renameDesignCssVariables,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_GRADIENT_VECTOR_ATTRIBUTE } from '../render/designGradients.js';
 import type { DesignParameterV1 } from './designParameterSchema.js';
 import type { DesignBlockV1 } from './designSystemV1.js';
-import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParameters, designLayerLocation, designPlacementScopedKey, remapDesignLayerIds, type DesignLayerEditV1 } from './designWorkV1.js';
+import { inlineDesignCascade } from './designCode.js';
+import { projectDesignFrameHandoff } from './designExport.js';
+import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParameters, designLayerLocation, designPlacementScopedKey, remapDesignLayerIds, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1 } from './designWorkV1.js';
 
 const { system: systemAttribute, block: blockAttribute, revision: revisionAttribute, base: baseAttribute } = designBlockProvenanceAttribute;
 const parameterAttribute = 'data-design-param';
@@ -41,6 +44,66 @@ export function collectDesignBlockLayer(tree: DesignLayerTreeV1, nodeId: string)
         if (viewport?.kind === 'element' && viewport.tag === 'svg') return designBlockInstanceTree(copy, viewport);
     }
     return copy;
+}
+
+/** Store matched declarations and referenced variables with the block so a placement is portable to another Work. */
+export function projectDesignBlockLayer(work: DesignWorkV1, frame: DesignFrameV1, nodeId: string): DesignLayerTreeV1 {
+    const cascade = frame.stylesheet ? inlineDesignCascade(frame) : undefined;
+    const sourceTree = cascade ? {
+        ...frame.layerTree,
+        nodes: Object.fromEntries(Object.entries(frame.layerTree.nodes).map(([id, layer]) => {
+            const styles = cascade.get(id);
+            return [id, layer.kind === 'element' && styles !== undefined && styles !== layer.styles ? { ...layer, styles } : layer];
+        })),
+    } : frame.layerTree;
+    const tree = collectDesignBlockLayer(sourceTree, nodeId);
+    const mode = frame.modeId === undefined ? work.themeModes[0] : work.themeModes.find(entry => entry.id === frame.modeId);
+    const inherited = { ...mode?.tokens };
+    const ancestors: DesignLayerV1[] = [];
+    for (let id = designLayerLocation(sourceTree, nodeId)?.parentId; id; id = designLayerLocation(sourceTree, id)?.parentId) {
+        ancestors.push(sourceTree.nodes[id]!);
+    }
+    const inheritedStyles = [frame.styles, ...ancestors.reverse().flatMap(layer => layer.kind === 'element' ? [layer.styles] : [])];
+    for (const styles of inheritedStyles) {
+        for (const [name, value] of Object.entries(styles)) {
+            if (name.startsWith('--')) inherited[name] = value;
+        }
+    }
+    if (Object.keys(inherited).length === 0) return tree;
+
+    const selected = { ...frame, layerTree: tree, styles: {}, stylesheet: '' };
+    const effectiveMode = { id: 'block', name: 'Block', kind: 'custom' as const, tokens: inherited };
+    const { bundle } = projectDesignFrameHandoff({ ...work, themeModes: [effectiveMode] }, selected);
+    const tokens = bundle.tokens[0]!.tokens;
+    if (Object.keys(tokens).length === 0) return tree;
+    // Keep source values under block-local names so the destination's cascade can supply the original names.
+    const fallbackNames = new Map(Object.keys(tokens).map(name => [name, `--sc-block-default-${name.slice(2)}`]));
+    const withFallbacks = (css: string) => {
+        if (!/var\(/iu.test(css)) return css;
+        const parsed = valueParser(css);
+        parsed.walk(part => {
+            if (part.type !== 'function' || part.value.toLowerCase() !== 'var') return;
+            const name = part.nodes.find(node => node.type !== 'space');
+            const fallback = name?.type === 'word' ? fallbackNames.get(name.value) : undefined;
+            if (fallback !== undefined && !part.nodes.some(node => node.type === 'div' && node.value === ',')) {
+                part.nodes.push(...valueParser(`, var(${fallback})`).nodes);
+                return false;
+            }
+        });
+        return parsed.toString();
+    };
+    const defaults = Object.fromEntries([...fallbackNames].map(([name, fallback]) => [fallback, withFallbacks(tokens[name]!)]));
+    const roots = new Set(tree.roots);
+    const nodes = Object.fromEntries(Object.entries(tree.nodes).map(([id, layer]) => {
+        if (layer.kind !== 'element') return [id, layer];
+        const styles = Object.fromEntries(Object.entries(layer.styles).map(([name, value]) => [name, withFallbacks(value)]));
+        const attributes = layer.namespace === 'svg'
+            ? Object.fromEntries(Object.entries(layer.attributes).map(([name, value]) =>
+                [name, designSvgPresentationAttributes.has(name) ? withFallbacks(value) : value]))
+            : layer.attributes;
+        return [id, { ...layer, attributes, styles: roots.has(id) ? { ...defaults, ...styles } : styles }];
+    }));
+    return { ...tree, nodes };
 }
 
 /** A reusable instance has one placement and one refresh address, even for a forest template. */
