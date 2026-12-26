@@ -149,6 +149,7 @@ const featureEnabledState = vi.hoisted(() => ({
 // Observe the real picker without replacing eligibility or draft custody.
 // Lifecycle cases can seed an arm; the compact journey drives the controls.
 const observedAgentPicker = vi.hoisted(() => ({ current: null as ReturnType<typeof import('@/components/sessions/agentPicker/useInSessionAgentPickerControls').useInSessionAgentPickerControls> | null }));
+const nativePhotoPlatform = vi.hoisted(() => ({ android: false }));
 const compactContinuationSurface = vi.hoisted(() => ({ realInput: false,
     component: null as typeof import('@/components/sessions/agentInput').AgentInput | null }));
 const COMPACT_CONTINUATION_CASE = 'compact web Continue with shows the Claude typed refusal and an explicit Pi model produces a reply';
@@ -595,9 +596,9 @@ vi.mock('react-native', async () => {
                 get: () => ({ width: 390, height: 844, scale: 2, fontScale: 1 }),
             },
             Platform: {
-                get OS() { return compactContinuationSurface.realInput ? 'web' : 'ios'; },
+                get OS() { return nativePhotoPlatform.android ? 'android' : compactContinuationSurface.realInput ? 'web' : 'ios'; },
                 select: (spec: Record<string, unknown>) =>
-                    spec?.[compactContinuationSurface.realInput ? 'web' : 'ios'] ?? spec?.default,
+                    spec?.[nativePhotoPlatform.android ? 'android' : compactContinuationSurface.realInput ? 'web' : 'ios'] ?? spec?.default,
             },
         });
     });
@@ -1576,6 +1577,63 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             act(() => {
                 tree?.unmount();
             });
+            pendingFireAndForget.length = 0;
+        }
+    });
+
+    it('sends two attached pictures once when the stopped Session starts and its plugin projection refreshes', async () => {
+        const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+        const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const { storage } = originalStorageModule;
+        const scope = { machineId: 'm1', serverId: TEST_SERVER_ACCOUNT_SCOPE.serverId };
+        setCurrentComposerAttachmentProjection();
+        let finishStart: (() => void) | undefined;
+        resumeSessionSpy.mockImplementationOnce(async () => await new Promise(resolve => {
+            finishStart = () => resolve({ type: 'success', sessionId: 's1' });
+        }));
+
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+        pendingFireAndForget.length = 0;
+        try {
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', 'Compare these two pictures', 'AgentInput');
+                invokeTestInstanceHandler(readInput(), 'onAttachmentsAdded', [
+                    new File([new Uint8Array([97])], 'first.png', { type: 'image/png' }),
+                    new File([new Uint8Array([98])], 'second.png', { type: 'image/png' }),
+                ], 'AgentInput');
+            });
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+            });
+            await vi.waitFor(() => expect(finishStart).toBeTypeOf('function'));
+
+            // Home publishes the started Session and its Machine's changed
+            // plugin projection while the start RPC is still in flight.
+            await act(async () => {
+                storage.getState().applySessions([{ ...storage.getState().sessions.s1, active: true, presence: 'online' }]);
+                setCurrentComposerAttachmentProjection({ generation: 8 });
+                publishMachineContributionRegistryProjectionInvalidation(scope, 'refresh');
+                await loadDaemonMergedProjectionCacheEntry({ ...scope, sections: 'complete' });
+            });
+            await act(async () => {
+                finishStart?.();
+                await pendingFireAndForget[0];
+            });
+
+            expect(resumeSessionSpy).toHaveBeenCalledTimes(1);
+            const sent = expectSingleRelayedSend();
+            expect(sent.message).toBe('Compare these two pictures');
+            expect(sent.structuredInput?.sessionAttachments).toEqual([
+                { v: 1, sessionId: 's1', id: 'attachment-upload-1' },
+                { v: 1, sessionId: 's1', id: 'attachment-upload-2' },
+            ]);
+            expect(readComposerText(readInput())).toBe('');
+            expect(readInput().props.attachmentRowItems).toEqual([]);
+            expect(modalAlertSpy).not.toHaveBeenCalled();
+        } finally {
+            finishStart?.();
+            act(() => { screen.tree.unmount(); });
             pendingFireAndForget.length = 0;
         }
     });
@@ -3706,6 +3764,78 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             act(() => {
                 tree?.unmount();
             });
+            pendingFireAndForget.length = 0;
+        }
+    });
+
+    it('clears an Android picker photo when the Home transcript arrives before the Send reply', async () => {
+        nativePhotoPlatform.android = true;
+        const { AttachmentFilePicker } = await import('@/components/sessions/attachments/AttachmentFilePicker');
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online' });
+        originalStorageModule.storage.getState().applySessions([sessionState.session]);
+        let finishSend: (() => void) | undefined;
+        messageAckSpy.mockImplementationOnce(async payload => await new Promise(resolve => {
+            finishSend = () => resolve(acceptedMessageAck(payload));
+        }));
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+        pendingFireAndForget.length = 0;
+        const caption = 'Describe the native photo';
+        try {
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', caption, 'AgentInput');
+                const picker = findTestInstanceByTypeWithProps(screen.tree, AttachmentFilePicker, {});
+                if (!picker) throw new Error('Native attachment picker did not mount');
+                invokeTestInstanceHandler(picker, 'onAttachmentsPicked', [
+                    nativeAttachmentSource('file:///tmp/native-custody.jpg', 'native-custody.jpg', 'image/jpeg'),
+                ], 'AttachmentFilePicker');
+            });
+            expect(readInput().props.attachmentRowItems).toHaveLength(1);
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+            });
+            await vi.waitFor(() => expect(finishSend).toBeTypeOf('function'));
+            const sent = expectSingleRelayedSend();
+            expect(sent.structuredInput?.sessionAttachments).toHaveLength(1);
+            expect(resumeSessionSpy).not.toHaveBeenCalled();
+            expect(readInput().props.attachmentRowItems).toHaveLength(1);
+            expect(readInput().props.isSending).toBe(true);
+
+            serverTurnMessages = [
+                SessionMessageV1Schema.parse({ id: 'native-user', seq: 1, localId: sent.localId,
+                    createdAt: 1, updatedAt: 1, content: { t: 'plain', v: {
+                        role: 'user', content: { type: 'text', text: sent.message },
+                    } } }),
+                SessionMessageV1Schema.parse({ id: 'native-reply', seq: 2, localId: null,
+                    createdAt: 2, updatedAt: 2, content: { t: 'plain', v: { role: 'agent', content: {
+                        type: 'output', data: { type: 'assistant', uuid: 'native-turn',
+                            message: { role: 'assistant', content: [{ type: 'text', text: 'I see the photo.' }] } },
+                    } } } }),
+            ];
+            sessionState.session = createSessionFixture({ ...sessionState.session, seq: 2 });
+            await act(async () => {
+                await realSyncRuntime.ensureSessionVisibleForMessageRoute('s1', {
+                    serverId: TEST_SERVER_ACCOUNT_SCOPE.serverId, forceRefresh: true,
+                });
+                await realSyncRuntime.refreshSessionMessages('s1');
+            });
+            expect(Object.values(originalStorageModule.storage.getState().sessionMessages.s1?.messagesById ?? {}))
+                .toEqual(expect.arrayContaining([
+                    expect.objectContaining({ kind: 'user-text', realID: 'native-user', localId: sent.localId }),
+                    expect.objectContaining({ kind: 'agent-text', text: 'I see the photo.' }),
+                ]));
+            expect(readComposerText(readInput())).toBe('');
+            expect(readInput().props.attachmentRowItems).toEqual([]);
+            expect(readInput().props.isSending).toBe(false);
+            await act(async () => {
+                finishSend?.();
+                await pendingFireAndForget[0];
+            });
+            expect(readSessionShellDraftTextForTest('s1') ?? '').toBe('');
+        } finally {
+            finishSend?.();
+            await screen.unmount();
+            nativePhotoPlatform.android = false;
             pendingFireAndForget.length = 0;
         }
     });

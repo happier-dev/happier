@@ -9016,7 +9016,8 @@ export function useSessionComposerController({
                                         if (!resumed || !outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
                                     }
 
-                                    const sendUpload = attachmentDraftManager.beginSendUpload(composerPluginActionScopeSignal);
+                                    // Starting the Session can refresh plugin presentation without closing the composer.
+                                    const sendUpload = attachmentDraftManager.beginSendUpload(callerSignal);
                                     const attachmentUpload = await uploadAttachmentDraftsToSession({
                                         sessionId,
                                         sessionTarget: { ...outboundAccountLifetime.scope, sessionId },
