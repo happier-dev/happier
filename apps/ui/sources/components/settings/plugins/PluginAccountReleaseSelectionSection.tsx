@@ -256,7 +256,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
                 <Item
                     testID={props.testID}
                     title={t('settingsPlugins.accountReleaseSelection.entryTitle')}
-                    subtitle={t('settingsPlugins.accountReleaseSelection.entrySubtitle', { version })}
+                    subtitle={`${t('common.version')} ${version}`}
                     onPress={selectRelease}
                     disabled={pending}
                     loading={pending}
