@@ -41,7 +41,7 @@ describe('Telegram chat Automation Event source', () => {
                     automation: expect.objectContaining({
                         eligible: true,
                         source: expect.objectContaining({
-                            supportedObservationTransports: ['checkpointedPull'],
+                            supportedObservationTransports: ['checkpointedPull', 'durablePush'],
                             setupActionRef: { pluginId: PLUGIN_ID, localId: SETUP_LOCAL_ID },
                         }),
                     }),
@@ -52,13 +52,13 @@ describe('Telegram chat Automation Event source', () => {
         expect(actionLocalIds).toContain(SETUP_LOCAL_ID);
         expect(registry.actions.find((action) => action.identity?.localId === SETUP_LOCAL_ID)
             ?.definition.surfaces).toEqual({
-                agent: false,
-                cli: false,
-                mcp: false,
+                agent: true,
+                cli: true,
+                mcp: true,
                 plugin: true,
                 rpc: false,
                 api: true,
-                ui: false,
+                ui: true,
                 voice: false,
             });
         // The Event declaration does not bypass the shipped Telegram Channel Actions.

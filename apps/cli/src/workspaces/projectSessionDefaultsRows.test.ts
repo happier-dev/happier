@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import * as projectRows from './projectAccountRows';
 import { mockProjectAccountRowsHttpBoundary } from './projectAccountRows.testkit';
 
@@ -50,7 +51,12 @@ describe('personal Project Session defaults row owner', () => {
     const encryptedCredentials = { token: 'encrypted-project-defaults-token', encryption: { type: 'legacy' as const, secret } };
     const rows: unknown[] = [];
     mockProjectAccountRowsHttpBoundary(rows);
-    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 0 } });
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(encryptedCredentials);
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return readCurrentness();
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 0 } };
+      throw new Error(`Unexpected fixture GET ${url}`);
+    });
     const input = { credentials: encryptedCredentials, ...address };
     expect(await projectRows.mutateProjectSessionDefaults({ ...input, expectedRevision: 'absent', defaults }))
       .toEqual({ status: 'updated', revision: 0, value: defaults });
