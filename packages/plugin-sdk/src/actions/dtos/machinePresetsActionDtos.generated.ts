@@ -45,17 +45,17 @@ export type MachinePresetsActionInputById = {
         };
     } | {
         id: string;
+        content: ActionDtoShape_52807e1ada1eaa02;
         homeId: string;
         owner: ActionDtoShape_563e03b00554c37e;
-        content: ActionDtoShape_52807e1ada1eaa02;
         contentEncryptionMode: 'e2ee' | 'plain';
         recipients: ActionDtoShape_a8ee82c47d6ac76f[];
         retention?: ActionDtoShape_356f021077171815;
         wakeOnAcceptedMessage?: boolean | undefined;
+        configurationRevision?: number | undefined;
         lastUsedAt?: number | undefined;
         controller?: ActionDtoShape_b1514a53343d4182;
         setupRevision?: number | undefined;
-        configurationRevision?: number | undefined;
         controllerPoolId?: string | undefined;
         stopWhenQuiet?: boolean | undefined;
         teamAcquireDelegated?: boolean | undefined;
