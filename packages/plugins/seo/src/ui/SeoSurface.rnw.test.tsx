@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, cloneElement, type ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -1237,6 +1237,138 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('11.7k');
     expect(executeAction.mock.calls.filter(([call]) =>
       (call.action as { localId: string }).localId === SEO_ACTION_IDS.sitesList)).toHaveLength(1);
+  });
+
+  it('keeps one Home observation for the open Site and updates placed crawl and placement reads', async () => {
+    const site = SITES[0]!;
+    const boundary = handlers(true, []);
+    let cloud = true;
+    let pagesTotal = 73;
+    let lcp = 2400;
+    const watchAccountData = vi.fn(async (_selection: unknown, notify: () => void) => {
+      change = notify;
+      return { dispose() {} };
+    });
+    let change: (() => void) | undefined;
+    const surface: typeof renderSeoSurface = context => {
+      const entry = renderSeoSurface(context);
+      if (!entry) throw new Error('Expected the SEO entry provider');
+      return cloneElement(entry as unknown as ReactElement<{ dataClient?: unknown }>, {
+        dataClient: { watchAccountData },
+      }) as typeof entry;
+    };
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitePlacement)
+        return json({ placement: { placement: cloud ? { kind: 'cloud' } : { kind: 'machine', machineId: site.homeMachineId },
+          revision: cloud ? 1 : 2 }, rebindPending: false });
+      if (localId === SEO_ACTION_IDS.crawlsList)
+        return json({ items: [{ ...CRAWLS[0], pagesTotal }], searchSyncedAt: NOW });
+      if (localId === SEO_ACTION_IDS.cwvRead)
+        return json({ ...CWV, lab: [{ ...LAB_RUN, url: site.baseUrl, metrics: { ...LAB_RUN.metrics, lcp } }] });
+      if (localId === SEO_ACTION_IDS.gscReport) return json(REPORT);
+      if (localId === SEO_ACTION_IDS.audit) return json(AUDIT);
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(surface, { ...boundary, executeAction }, { siteId: site.id });
+    await vi.waitFor(() => expect(mounted!.text()).toContain('73 pages'));
+    expect(watchAccountData).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'kv', key: site.id }, expect.any(Function), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    pagesTotal = 79;
+    await act(async () => change?.());
+    await vi.waitFor(() => expect(mounted!.text()).toContain('79 pages'));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-speed-value-lab')?.textContent).toContain('2.4 s'));
+    lcp = 3700;
+    await act(async () => change?.());
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-speed-value-lab')?.textContent).toContain('3.7 s'));
+    expect(watchAccountData).toHaveBeenCalledTimes(1);
+    expect(mounted!.text()).toContain('History on Happier Cloud');
+    cloud = false;
+    await act(async () => change?.());
+    const placementCalls = () => executeAction.mock.calls.filter(([{ action }]) =>
+      (action as { localId?: string }).localId === SEO_ACTION_IDS.sitePlacement);
+    await vi.waitFor(() => expect(mounted!.text()).not.toContain('History on Happier Cloud'));
+    expect(placementCalls()).toHaveLength(4);
+    expect(placementCalls().every(([{ input }]) => (input as { siteId: string }).siteId === site.id)).toBe(true);
+    await act(async () => {});
+    expect(placementCalls()).toHaveLength(4);
+  });
+
+  it('keeps the open Site crawl and offline notice when its Machine disconnects and Home refuses', async () => {
+    const boundary = handlers(false, []);
+    const offline = handlers(true, []);
+    const site = SITES[0]!;
+    const bytes = new TextEncoder().encode(JSON.stringify({
+      items: [{ ...CRAWLS[0], pagesTotal: 843 }], searchSyncedAt: NOW,
+    }));
+    const snapshot = { ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    let machineOnline = true;
+    const executeAction = vi.fn(async (call: { action: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitePlacement) {
+        return json({ placement: { placement: { kind: 'machine', machineId: site.homeMachineId },
+          revision: 1 }, rebindPending: false });
+      }
+      if (localId === SEO_ACTION_IDS.crawlsList) return offline.executeAction(call);
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      executeAction,
+      readResource: call => machineOnline ? snapshot : offline.readResource(call),
+      watchResource: () => ({ digest: snapshot.digest }),
+    }, { siteId: site.id });
+    await vi.waitFor(() => expect(mounted!.text()).toContain('843 pages'));
+
+    machineOnline = false;
+    await act(async () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, `sha256:${'e'.repeat(64)}`));
+
+    await vi.waitFor(() => expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.crawlsList }, input: { siteId: site.id },
+    })));
+    expect(mounted.text()).toContain('History on dev-box-2 · offline');
+    expect(mounted.text()).toContain('843 pages');
+  });
+
+  it('refreshes Speed from the open Machine history demand without repeating its placed read', async () => {
+    const site = SITES[0]!;
+    const boundary = handlers(false, []);
+    let lcp = 2400;
+    const snapshot = (input: unknown) => {
+      const speed = (input as { speed?: unknown } | undefined)?.speed;
+      const bytes = new TextEncoder().encode(JSON.stringify({
+        items: CRAWLS, searchSyncedAt: NOW,
+        ...(speed ? { speed: { ...CWV, lab: [{ ...LAB_RUN, url: site.baseUrl, metrics: { ...LAB_RUN.metrics, lcp } }] } } : {}),
+      }));
+      return { ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    };
+    const exactDemand = { siteId: site.id, speed: { url: site.baseUrl, formFactor: 'PHONE' } };
+    const readResource = vi.fn(({ input }: { input?: unknown }) => snapshot(input));
+    const executeAction = vi.fn(async (call: { action: unknown }) => {
+      if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.cwvRead)
+        return json({ ...CWV, lab: [{ ...LAB_RUN, url: site.baseUrl }] });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, readResource,
+      watchResource: ({ input }) => ({ digest: snapshot(input).digest }),
+    }, { siteId: site.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-speed-value-lab')?.textContent).toContain('2.4 s'));
+    const placedReads = () => executeAction.mock.calls.filter(([{ action }]) =>
+      (action as { localId?: string }).localId === SEO_ACTION_IDS.cwvRead).length;
+    const initialPlacedReads = placedReads();
+    const initialResourceReads = readResource.mock.calls.length;
+    await act(async () => {});
+    expect(readResource).toHaveBeenCalledTimes(initialResourceReads);
+    lcp = 3700;
+    const digest = snapshot(exactDemand).digest;
+    await act(async () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, digest));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-speed-value-lab')?.textContent).toContain('3.7 s'));
+    expect(readResource).toHaveBeenLastCalledWith(expect.objectContaining({ input: exactDemand }));
+    await act(async () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, digest));
+    expect(placedReads()).toBe(initialPlacedReads);
   });
 
   it('reuses unchanged history when reopening a previously viewed site', async () => {

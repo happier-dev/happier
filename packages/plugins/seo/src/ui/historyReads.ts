@@ -1,8 +1,42 @@
-import { useCallback, useSyncExternalStore } from 'react';
-import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import { createPluginUiHostApiResourceClient, createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { SEO_PLUGIN_ID } from '../seoActionIds.js';
-import type { SeoDiff } from './model.js';
+import type { SeoCrawlList, SeoDiff } from './model.js';
+import type { SeoFormFactor } from './Speed.js';
+import type { SeoCwvRead } from './speedModel.js';
+
+export type SeoSpeedDemand = Readonly<{ url: string; formFactor: SeoFormFactor }>;
+type SeoHistoryInput = Readonly<{ siteId: string; speed?: SeoSpeedDemand }>;
+
+export function parseSeoHistory(content: Readonly<{ bytes: Uint8Array }> | undefined) {
+  if (!content) return null;
+  try {
+    return JSON.parse(new TextDecoder().decode(content.bytes)) as SeoCrawlList & { speed?: SeoCwvRead };
+  } catch {
+    return null;
+  }
+}
+
+// The Site operand selects the placed reads. A legacy full SEO dataKv hint also matches it.
+export function useSeoHomeRevision(siteId: string | undefined) {
+  const { active } = usePluginSurfaceActivity();
+  const data = usePluginUiDataClientOrNull();
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (!active || !siteId || !data) return;
+    const controller = new AbortController();
+    let watch: Readonly<{ dispose(): void }> | undefined;
+    void data.watchAccountData({ kind: 'kv', key: siteId }, () => {
+      if (!controller.signal.aborted) setRevision(current => current + 1);
+    }, { signal: controller.signal }).then(opened => {
+      if (controller.signal.aborted) opened.dispose();
+      else watch = opened;
+    }).catch(() => { /* The placed reads still have their ordinary recovery actions. */ });
+    return () => { controller.abort(); watch?.dispose(); };
+  }, [active, data, siteId]);
+  return revision;
+}
 
 export const SEO_HISTORY_RESOURCE = { pluginId: SEO_PLUGIN_ID, localId: 'history' } as const;
 
@@ -13,13 +47,17 @@ function historyStore(host: ReturnType<typeof usePluginHostApi>) {
   const current = historyStores.get(host);
   if (current) return current;
   const client = createPluginUiHostApiResourceClient(host);
-  function siteInput(reference: Parameters<typeof host.readResource>[0]) {
-    return typeof reference === 'object' && 'siteId' in reference && typeof reference.siteId === 'string'
-      ? { siteId: reference.siteId } : undefined;
+  function siteInput(reference: Parameters<typeof host.readResource>[0]): { siteId: string } | { siteId: string; speed: { url: string; formFactor: SeoFormFactor } } | undefined {
+    if (typeof reference !== 'object' || !('siteId' in reference) || typeof reference.siteId !== 'string') return undefined;
+    const { siteId, speed } = reference as SeoHistoryInput;
+    return speed ? { siteId, speed: { url: speed.url, formFactor: speed.formFactor } } : { siteId };
   }
   const store = createPluginUiResourceStore({ client: {
     ...client,
-    resourceKey: reference => siteInput(reference)?.siteId ?? '',
+    resourceKey: reference => {
+      const input = siteInput(reference);
+      return input ? JSON.stringify(input) : '';
+    },
     readResource: (reference, options) => host.readResource(SEO_HISTORY_RESOURCE, { ...options, input: siteInput(reference) }),
     watchResource: (reference, listener, options) => host.watchResource(SEO_HISTORY_RESOURCE, listener, { ...options, input: siteInput(reference) }),
   } });
@@ -27,14 +65,14 @@ function historyStore(host: ReturnType<typeof usePluginHostApi>) {
   return store;
 }
 
-export function useSeoHistory(siteId: string) {
+export function useSeoHistory(siteId: string, cloud: boolean, speed: SeoSpeedDemand | undefined) {
   const host = usePluginHostApi();
   const { active } = usePluginSurfaceActivity();
   const { pending, ready, revision } = usePluginHostReadiness();
-  const reference = { ...SEO_HISTORY_RESOURCE, siteId };
+  const reference = { ...SEO_HISTORY_RESOURCE, siteId, ...(speed ? { speed } : {}) };
   const entry = historyStore(host).getEntry(reference);
-  const subscribe = useCallback((listener: () => void) => active && !pending && ready !== false
-    ? entry.subscribe(listener, true) : () => {}, [active, pending, ready, revision, entry]);
+  const subscribe = useCallback((listener: () => void) => active && !cloud && !pending && ready !== false
+    ? entry.subscribe(listener, true) : () => {}, [active, cloud, pending, ready, revision, entry]);
   const resource = useSyncExternalStore(subscribe, entry.getSnapshot, entry.getSnapshot);
   // Without its Machine the Resource never starts, so a Cloud Site's crawls have to be read from Home instead.
   const machineUnavailable = !pending && (ready === false || resource.error !== undefined);

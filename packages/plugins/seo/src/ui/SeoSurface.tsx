@@ -70,7 +70,7 @@ import {
 } from './Overview.js';
 import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab, type SeoPlaybooksProps } from './Growth.js';
-import { mergeCrawlDiff, useSeoHistory } from './historyReads.js';
+import { mergeCrawlDiff, parseSeoHistory, useSeoHistory, useSeoHomeRevision, type SeoSpeedDemand } from './historyReads.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoSiteForm, siteSettings } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
@@ -110,15 +110,6 @@ const indexNowNotes = (text: PluginTranslate): Readonly<Record<string, string>> 
   no_baseline: text('plugins.seo.ui.thereIsNoEarlierCrawl', 'There is no earlier crawl to compare with, so no changed pages to send yet.'),
   no_changes: text('plugins.seo.ui.noPublicPagesChangedIn', 'No public pages changed in that deploy, so nothing was sent.'),
 });
-
-function parseHistory(content: Readonly<{ bytes: Uint8Array }> | undefined): SeoCrawlList | null {
-  if (!content) return null;
-  try {
-    return JSON.parse(new TextDecoder().decode(content.bytes)) as SeoCrawlList;
-  } catch {
-    return null;
-  }
-}
 
 function DeploySearchImpact({ crawlId, read, reportRevision }: Readonly<{
   crawlId: string;
@@ -203,7 +194,10 @@ export function SeoSiteSurface(
 
   const { value: inventory } = useSeoSites({ enabled: initialSite === undefined });
   const site = savedSite ?? initialSite ?? inventory.value?.find(candidate => candidate.id === siteId);
-  const placement = useSeoSitePlacement(site?.id);
+  const homeRevision = useSeoHomeRevision(site?.id);
+  const placement = useSeoSitePlacement(site?.id, homeRevision);
+  const cloud = placement.read.kind === 'ready' && growthPlacementHasCloudHistory(placement.read.value.placement);
+  const [speedDemand, setSpeedDemand] = React.useState<SeoSpeedDemand>();
   const connectedAccount = site?.gscConnectedAccountId
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
   const searchAccountId = connectedAccount?.accountId;
@@ -221,15 +215,18 @@ export function SeoSiteSurface(
     [hostApi, site?.serverId, site?.homeMachineId],
   );
 
-  // Crawls are pushed: the history Resource re-reads crawls.list whenever a crawl or sync commits on the home Machine.
-  const { resource: historyResource, refresh: refreshHistory, machineUnavailable } = useSeoHistory(siteId);
-  const [homeCrawls] = useSeoRead(
-    site && machineUnavailable ? signal => exec<SeoCrawlList>(SEO_ACTION_IDS.crawlsList, { siteId }, signal) : null,
-    [exec, site?.id], true,
+  const { resource: historyResource, refresh: refreshHistory, machineUnavailable } = useSeoHistory(
+    siteId, cloud, tab === 'speed' && !cloud ? speedDemand : undefined,
   );
-  const crawlsFromHome = machineUnavailable && homeCrawls.kind === 'ready' ? homeCrawls.value : null;
+  const machineHistory = React.useMemo(() => parseSeoHistory(historyResource.value), [historyResource.value]);
+  const readsFromHome = cloud || machineUnavailable;
+  const [homeCrawls] = useSeoRead(
+    site && readsFromHome ? signal => exec<SeoCrawlList>(SEO_ACTION_IDS.crawlsList, { siteId }, signal) : null,
+    [exec, site?.id, homeRevision],
+  );
+  const crawlsFromHome = readsFromHome && homeCrawls.kind === 'ready' ? homeCrawls.value : null;
   const { crawls, latest, deploymentCrawlIds } = React.useMemo(() => {
-    const crawls = crawlsFromHome ?? parseHistory(historyResource.value);
+    const crawls = cloud ? crawlsFromHome : crawlsFromHome ?? machineHistory;
     return {
       crawls,
       latest: crawls?.items.find((item) => item.state === 'succeeded') ?? null,
@@ -237,7 +234,7 @@ export function SeoSiteSurface(
       deploymentCrawlIds: JSON.stringify(crawls?.items.filter((item) => item.deploymentId !== null)
         .map((item) => item.crawlId) ?? []),
     };
-  }, [crawlsFromHome, historyResource.value]);
+  }, [cloud, crawlsFromHome, machineHistory]);
   const latestCrawlId = latest?.crawlId ?? null;
   const syncedAt = crawls?.searchSyncedAt ?? null;
   const [historyBaseline, setHistoryBaseline] = React.useState({ siteId, seen: false,
@@ -389,7 +386,10 @@ export function SeoSiteSurface(
     const outcome = source === 'gsc'
       ? await sync.execute({ siteId, connectedAccount: { service: gscServiceRef, accountId } })
       : await syncBing.execute({ siteId, source, bingAccount: { service: bingServiceRef, accountId } });
-    if (outcome.status === 'success' && historyResource.subscription !== 'live') await refreshHistory();
+    if (outcome.status !== 'success') return;
+    if (outcome.result && typeof outcome.result === 'object' && 'skipped' in outcome.result &&
+      outcome.result.skipped === 'cloud_placement') return;
+    if (historyResource.subscription !== 'live') await refreshHistory();
   }
 
   if (removed) return <SeoGrowthLanding removedSiteId={siteId} />;
@@ -609,7 +609,10 @@ export function SeoSiteSurface(
       crawling={crawl.execution.status === 'pending'}
       onCrawlNow={crawlNow}
       speed={tab === 'speed' ? (
-        <SeoSiteSpeed site={site} now={now} period={period} pages={speedPages} markers={speedMarkers} onAgent={openAgent} />
+        <SeoSiteSpeed site={site} now={now} period={period} pages={speedPages} markers={speedMarkers} onAgent={openAgent}
+          homeRevision={readsFromHome ? homeRevision : 0} onDemand={setSpeedDemand} demand={speedDemand}
+          machineRead={readsFromHome ? undefined : machineHistory?.speed}
+          machineLive={!readsFromHome && historyResource.subscription === 'live'} />
       ) : null}
       keywords={tab === 'keywords' ? (
         <SeoSiteKeywordsSurface

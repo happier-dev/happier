@@ -17,7 +17,7 @@ import { gscAccount } from './gscAccount.js';
 import { BING_ORIGIN, BING_PURPOSE, bingAccount } from './bing.js';
 import { reportSearchPerformance, searchPerformanceProtocol, searchReportInput, searchReportResult, searchSyncInput, syncBing } from './searchPerformance.js';
 import { CRUX_ORIGIN, PSI_ORIGIN, readCwv, runLab, syncCrux } from './cwv.js';
-import { cwvInput, labInput } from './cwvHistory.js';
+import { cwvInput, cwvTargetFields, labInput } from './cwvHistory.js';
 import { INDEXNOW_ORIGIN, indexNowInput, indexNowReceiptsInput, readIndexNowReceipts, submitIndexNow } from './indexNow.js';
 import { auditKeywordTargets, removeKeywords, removeKeywordsInput } from './keywords.js';
 import { deployLearningInput, learnDeployImpact } from './deployLearning.js';
@@ -31,6 +31,11 @@ import { beginHistoryImport, exportHistory, finishHistoryImport, historyExportIn
 // Site IDs are required strings, so unattended work proceeds unless a saved Ask policy applies.
 const writesLocal = { ...global, dangerLevel: 'writesLocal' as const, confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null } };
 const SEO_RESOURCE_ID = 'history';
+const historyResourceInput = defineProtocolObject({
+    siteId: text,
+    speed: defineProtocolObject({ url: cwvTargetFields.url, formFactor: cwvTargetFields.formFactor },
+        { policy: 'closed' }).optional(),
+}, { policy: 'closed' });
 const translationLocales = ['en', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans', 'zh-Hant', 'ja', 'de'] as const;
 const translations = translationLocales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
 const listeners = new Map<string, Set<() => void>>();
@@ -268,20 +273,24 @@ export const plugin = definePlugin({
             observe: unavailableResource,
             createProducer(context) {
                 if (context.context.kind !== 'surface') throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
-                const demand = siteInput.parse(context.context.launchInput);
+                const { siteId, speed } = historyResourceInput.parse(context.context.launchInput);
                 return {
                     async read(invocation) {
-                        const outcome = await context.readAction({ pluginId: SEO_PLUGIN_ID, localId: ids.crawlsListLocal }, demand, { signal: invocation.signal });
+                        const outcome = await context.readAction({ pluginId: SEO_PLUGIN_ID, localId: ids.crawlsListLocal }, { siteId }, { signal: invocation.signal });
                         if (!outcome.ok) throw new PluginError({ code: outcome.errorCode, message: outcome.error, failureCause: outcome.failureCause });
-                        return JSON.stringify(outcome.result);
+                        if (!speed || !outcome.result || typeof outcome.result !== 'object' || Array.isArray(outcome.result))
+                            return JSON.stringify(outcome.result);
+                        const metrics = await context.readAction({ pluginId: SEO_PLUGIN_ID, localId: ids.cwvReadLocal },
+                            { siteId, ...speed }, { signal: invocation.signal });
+                        return JSON.stringify(metrics.ok ? { ...outcome.result, speed: metrics.result } : outcome.result);
                     },
                     observe(invalidate) {
-                        let set = listeners.get(demand.siteId);
-                        if (!set) { set = new Set(); listeners.set(demand.siteId, set); }
+                        let set = listeners.get(siteId);
+                        if (!set) { set = new Set(); listeners.set(siteId, set); }
                         set.add(invalidate);
                         return { dispose() {
                             set.delete(invalidate);
-                            if (set.size === 0) listeners.delete(demand.siteId);
+                            if (set.size === 0) listeners.delete(siteId);
                         } };
                     },
                     dispose() {},

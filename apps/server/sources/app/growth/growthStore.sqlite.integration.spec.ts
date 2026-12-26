@@ -79,6 +79,23 @@ it('replaces one crawl with bounded deletes across pages and links', async () =>
 });
 
 
+it('publishes the SEO Home change when stored Speed rows change, once for an unchanged replay', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const row = { kind: 'cruxWeek' as const, id: 'period', value: { lcp: 2400 } };
+    const change = () => db.accountChange.findFirst({ where: { accountId: owner.id, kind: 'pluginDomain' },
+        select: { cursor: true, hint: true } });
+    expect(await store.writeSiteRows(siteId, 1, [row])).toEqual({ ok: true });
+    const first = await change();
+    expect(first?.hint).toMatchObject({ pluginDomain: 'dataKv', pluginId: 'happier.seo' });
+    expect(await store.writeSiteRows(siteId, 1, [row])).toEqual({ ok: true });
+    expect(await change()).toEqual(first);
+    expect(await store.writeSiteRows(siteId, 1, [{ ...row, value: { lcp: 3700 } }])).toEqual({ ok: true });
+    expect((await change())?.cursor).toBeGreaterThan(first!.cursor);
+});
+
 it('writes and signals only changed GSC snapshots with bounded SQL statements', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const store = createHostedGrowthStore(owner.id);

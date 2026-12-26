@@ -376,6 +376,14 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
     }
 
+    async function signalSeoRowsChanged(tx: Tx) {
+        // The Account feed compacts changes by plugin and domain. A full hint
+        // preserves invalidation for every Site whose rows changed before catch-up.
+        const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
+        await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
+            entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
+    }
+
     async function transitionPlacement(tx: Tx, siteId: string,
         current: { revision: number; placement: GrowthPlacement }, placement: GrowthPlacement,
         afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
@@ -386,6 +394,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
         if (!updated.count) return conflict;
         await afterTransition?.(tx, current.placement);
+        await signalSeoRowsChanged(tx);
         return { ok: true, placement, revision: current.revision + 1 };
     }
 
@@ -496,9 +505,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         ] } });
         const encoded = rows.map(row => encodeRow(siteId, row));
         await insertRows(tx, encoded);
-        const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
-        await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
-            entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
+        await signalSeoRowsChanged(tx);
         return { ok: true };
     };
 
@@ -638,7 +645,21 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         writeSiteRows: (siteId, revision, rows) => inTx(async tx => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
-            await upsertRows(tx, rows.map(row => encodeRow(siteId, row)));
+            const incoming = new Map(rows.map(row => {
+                const prepared = prepareRow(siteId, row);
+                return [prepared.key, prepared] as const;
+            }));
+            await runBatches(portableQueryChunks({ values: [...incoming.keys()], bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
+                const stored = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } },
+                    select: { key: true, value: true } });
+                for (const record of stored) {
+                    if (isDeepStrictEqual(decodeHistoryRow(record), incoming.get(record.key)?.row)) incoming.delete(record.key);
+                }
+            });
+            if (incoming.size) {
+                await upsertRows(tx, [...incoming.values()].map(encryptRow));
+                await signalSeoRowsChanged(tx);
+            }
             return { ok: true };
         }),
         writeCrawlRowsInTx,
@@ -647,9 +668,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return false;
             if (!isDeepStrictEqual(await readSiteRowIn(tx, siteId, next.kind, next.id), expected)) return false;
             await upsertRows(tx, [encodeRow(siteId, next)]);
-            const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
-            await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
-                entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
+            await signalSeoRowsChanged(tx);
             return true;
         },
         readSiteRow: (siteId, kind, id) => readSiteRowIn(db, siteId, kind, id),
@@ -735,9 +754,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 }) } });
             }
             await upsertRows(tx, changed.map(encryptRow));
-            const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
-            await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
-                entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
+            await signalSeoRowsChanged(tx);
             return { ok: true };
         },
         listSiteRows: (siteId, kind, page) => list(`${historyPrefix(siteId)}${kind}/`, page),

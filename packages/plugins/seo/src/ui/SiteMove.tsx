@@ -9,11 +9,11 @@ import { errorCode, seoFailure, useSeoRead, type SeoFailure } from './useSeoRead
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 
-export function useSeoSitePlacement(siteId: string | undefined) {
+export function useSeoSitePlacement(siteId: string | undefined, revision = 0) {
   const host = usePluginHostApi();
   const [read, retry, receive] = useSeoRead(
     siteId ? signal => host.executeAction(action(SEO_ACTION_IDS.sitePlacement), { siteId }, { signal }) as
-      ReturnType<typeof readSitePlacement> : null, [host, siteId], true,
+      ReturnType<typeof readSitePlacement> : null, [host, siteId, revision],
   );
   return { read, retry, receive };
 }

@@ -30,6 +30,7 @@ import {
   type SeoSpeedMarker,
 } from './Speed.js';
 import { useSeoRead } from './useSeoRead.js';
+import type { SeoSpeedDemand } from './historyReads.js';
 
 const DAY = 86_400_000;
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
@@ -90,6 +91,11 @@ export function SeoSiteSpeed(
     pages: readonly string[];
     markers: readonly SeoSpeedMarker[];
     onAgent: (intent: SeoAgentIntent) => void;
+    onDemand: (demand: SeoSpeedDemand) => void;
+    demand: SeoSpeedDemand | undefined;
+    homeRevision: number;
+    machineRead: SeoCwvRead | undefined;
+    machineLive: boolean;
   }>,
 ) {
   const words = useSeoWords();
@@ -114,16 +120,23 @@ export function SeoSiteSpeed(
   const windowDays = PERIOD_DAYS[props.period];
   const since = today - (windowDays - 1) * DAY;
 
-  const [cwvRead, retryCwv] = useSeoRead(
-    (signal) =>
+  const { onDemand } = props;
+  React.useLayoutEffect(() => {
+    onDemand({ url: start.page, formFactor });
+  }, [onDemand, start.page, formFactor]);
+  const machineRead = props.demand?.url === start.page && props.demand.formFactor === formFactor
+    ? props.machineRead : undefined;
+  const [placedRead, retryCwv] = useSeoRead(
+    machineRead ? null : (signal) =>
       host.executeAction(
         action(SEO_ACTION_IDS.cwvRead),
         { siteId: site.id, url: start.page, formFactor } as never,
         { signal },
       ) as Promise<SeoCwvRead>,
-    [host, site.id, start.page, formFactor],
+    [host, site.id, start.page, formFactor, props.homeRevision],
     true,
   );
+  const cwvRead = machineRead ? { kind: 'ready' as const, value: machineRead } : placedRead;
   const environmentId = site.environmentId ?? null;
   const [rumRead] = useSeoRead(
     environmentId
@@ -185,7 +198,7 @@ export function SeoSiteSpeed(
       setFormFactor(start.formFactor);
       setLabSelection(current => ({ ...current, formFactor: start.formFactor }));
       setOpenRunId(result.run.id);
-      retryCwv();
+      if (!machineRead || !props.machineLive) retryCwv();
     } else if (result.status === 'rate_limited') {
       setLabNote({ line: text('plugins.seo.ui.pagespeedInsightsIsBusyRight', 'PageSpeed Insights is busy right now. Try again in a minute.') });
     } else if (result.cause === 'lighthouse_missing' || result.cause === 'chrome_missing') {
@@ -229,7 +242,7 @@ export function SeoSiteSpeed(
       | { status: 'rate_limited' | 'no_field_data' | 'up_to_date' }
       | { status: 'unavailable'; cause: string };
     if (result.status === 'synced') {
-      retryCwv();
+      if (!machineRead || !props.machineLive) retryCwv();
       return;
     }
     if (result.status === 'up_to_date') {
