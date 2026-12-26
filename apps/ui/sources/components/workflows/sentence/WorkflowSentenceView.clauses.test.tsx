@@ -48,8 +48,14 @@ const definition = WorkflowDefinitionV1Schema.parse({
       onFailure: { then: 'continue', steps: [wait('notify')] },
     },
   ],
-  onRunFailure: [wait('page-owner')],
-  alwaysAtEnd: [wait('archive')],
+  onRunFailure: [{
+    kind: 'group', id: 'alert', body: [wait('page-owner')], always: [wait('close-alert')],
+  }],
+  alwaysAtEnd: [{
+    kind: 'loop', id: 'finish-up',
+    repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+    body: [wait('archive')],
+  }],
 });
 const draft: WorkflowEditorDraft = {
   draftId: 'nested',
@@ -91,6 +97,9 @@ describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
       's-sentence-clause:ship:onFailure',
       's-sentence-end:onRunFailure',
       's-sentence-end:alwaysAtEnd',
+      's-sentence-clause:alert:body',
+      's-sentence-clause:alert:always',
+      's-sentence-clause:finish-up:body',
     ]) {
       expect(screen.findByTestId(clause), clause).not.toBeNull();
     }
@@ -100,6 +109,7 @@ describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
       'clean-up',
       'notify',
       'page-owner',
+      'close-alert',
       'archive',
     ]) {
       expect(
@@ -110,6 +120,10 @@ describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
     // A nested step is selected like any other, in the editor's one selection.
     await screen.pressByTestIdAsync('s-sentence-step:clean-up');
     expect(onSelectBlock).toHaveBeenLastCalledWith('clean-up');
+    await screen.pressByTestIdAsync('s-sentence-step:close-alert');
+    expect(onSelectBlock).toHaveBeenLastCalledWith('close-alert');
+    await screen.pressByTestIdAsync('s-sentence-step:archive');
+    expect(onSelectBlock).toHaveBeenLastCalledWith('archive');
     await screen.unmount();
   });
 });

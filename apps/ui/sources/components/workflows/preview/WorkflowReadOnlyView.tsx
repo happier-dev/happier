@@ -95,7 +95,7 @@ function Sentence(props: Readonly<{ definition: WorkflowDefinitionV1; selected: 
     const { definition } = props;
     const lines = React.useMemo(() => [
         ...projectWorkflowSentenceLines(definition.blocks, definition),
-        ...projectWorkflowSentenceEndLines(definition).map(line => ({ depth: 0, parts: line.parts })),
+        ...projectWorkflowSentenceEndLines(definition, definition).flatMap(section => section.lines),
     ], [definition]);
     const part = (entry: WorkflowSentencePart) => entry.kind === 'word'
         ? <span key={entry.key} className="wfv-word">{entry.text}</span>

@@ -36,6 +36,7 @@ const loopLead = (repetition: Extract<WorkflowBlock, { kind: 'loop' }>['repetiti
 export function projectWorkflowSentenceLines(
   blocks: readonly WorkflowBlock[],
   context: WorkflowValuePresentationContext,
+  lead: string | null = null,
 ): WorkflowSentenceLine[] {
   type Line = { depth: number; clause?: { blockId: string; list: string }; parts: WorkflowSentencePart[] };
   const lines: Line[] = [];
@@ -115,24 +116,21 @@ export function projectWorkflowSentenceLines(
     });
     return line;
   }
-  sequence(blocks, 0, null);
+  sequence(blocks, 0, lead);
   open(0);
   return lines;
 }
 
 export type WorkflowSentenceEndList = 'onRunFailure' | 'alwaysAtEnd';
 
-type WorkflowSentenceEndPart = Extract<WorkflowSentencePart, { kind: 'step' }> & Readonly<{ word: string }>;
-
-/** "If the run fails, ⟨…⟩" and "Always at the end, ⟨…⟩": the workflow's end lists, each a line of its own. */
+/** "If the run fails, ⟨…⟩" and "Always at the end, ⟨…⟩": the workflow's end lists, including their nested clauses. */
 export function projectWorkflowSentenceEndLines(
   definition: Pick<WorkflowDefinitionV1, WorkflowSentenceEndList>,
-): readonly Readonly<{ list: WorkflowSentenceEndList; parts: readonly WorkflowSentenceEndPart[] }>[] {
+  context: WorkflowValuePresentationContext,
+): readonly Readonly<{ list: WorkflowSentenceEndList; lines: readonly WorkflowSentenceLine[] }>[] {
   const leads = { onRunFailure: t('workflows.sentence.ifRunFails'), alwaysAtEnd: t('workflows.sentence.alwaysAtEnd') };
   return (['onRunFailure', 'alwaysAtEnd'] as const).flatMap((list) => {
     const steps = definition[list] ?? [];
-    return steps.length === 0 ? [] : [{ list, parts: steps.map((block, index) => ({
-      kind: 'step' as const, key: block.id, word: index === 0 ? leads[list] : t('workflows.sentence.then'), block, topLevel: true,
-    })) }];
+    return steps.length === 0 ? [] : [{ list, lines: projectWorkflowSentenceLines(steps, context, leads[list]) }];
   });
 }

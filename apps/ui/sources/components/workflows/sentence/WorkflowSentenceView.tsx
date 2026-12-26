@@ -43,7 +43,7 @@ import {
   WorkflowSentenceWord,
   WorkflowSentenceUnit,
 } from './WorkflowSentenceChip';
-import { projectWorkflowSentenceEndLines, projectWorkflowSentenceLines } from './workflowSentenceLines';
+import { projectWorkflowSentenceEndLines, projectWorkflowSentenceLines, type WorkflowSentenceLine } from './workflowSentenceLines';
 import { workflowSentenceStyles } from './workflowSentenceStyles';
 import { useWorkflowSentenceWhereStatusSlot, WorkflowSentenceWhereStatus, WorkflowSentenceWhereStatusProvider } from './workflowSentenceWhereStatus';
 
@@ -105,6 +105,7 @@ export function WorkflowSentenceView(
   const blocks = useWorkflowEditorSelector(props.draftStore, readBlocks);
   const onRunFailure = useWorkflowEditorSelector(props.draftStore, readOnRunFailure);
   const alwaysAtEnd = useWorkflowEditorSelector(props.draftStore, readAlwaysAtEnd);
+  const conditionalDraft = useWorkflowEditorSelector(props.draftStore, readConditionalDraft);
   // One identity for the page's writer, so the memoized clauses stay still when a step is selected.
   const onChange = useEventCallback(props.onChange);
   const [card, setCard] = React.useState<WorkflowSentenceCard>('step');
@@ -182,6 +183,7 @@ export function WorkflowSentenceView(
           blocks={blocks}
           shownBlockId={optionsShown ? null : shownBlockId}
           onSelectStep={selectStep}
+          conditionalDraft={conditionalDraft}
           {...props}
           trailing={blocks.length === 0 ? optionsChip : null}
         />}
@@ -207,6 +209,8 @@ export function WorkflowSentenceView(
             place={props.place}
             testIDPrefix={props.testIDPrefix}
             selectedBlockId={optionsShown ? null : selectedBlockId}
+            shownBlockId={optionsShown ? null : shownBlockId}
+            conditionalDraft={conditionalDraft}
             onRunFailure={onRunFailure}
             alwaysAtEnd={alwaysAtEnd}
             onSelectStep={selectStep}
@@ -301,6 +305,7 @@ function WorkflowSentenceSteps(
       blocks: readonly WorkflowBlock[];
       shownBlockId: string | null;
       onSelectStep: (blockId: string) => void;
+      conditionalDraft: WorkflowEditorDraft | null;
       /** What closes the steps clause when it is the sentence's last (Workflow options before any step). */
       trailing: React.ReactNode;
     }>,
@@ -323,40 +328,8 @@ function WorkflowSentenceSteps(
     },
     [blocks, draftStore, onChange, onSelectBlock, requestPromptFocus],
   );
-  // Only a draft with an `if` reads the whole draft for its words (the condition sentence).
-  const conditionalDraft = useWorkflowEditorSelector(props.draftStore, readConditionalDraft);
-  const stepChip = useWorkflowSentenceStepChip(props);
-  // A nested step is marked by the editor's one selection; the card under the sentence stays the
-  // containing top-level step's own card.
-  const nestedSelected = (blockId: string) => props.shownBlockId !== null && props.selectedBlockId === blockId;
-  const lines = projectWorkflowSentenceLines(blocks, conditionalDraft ?? props).map((line): SentenceLine => ({
-    depth: line.depth,
-    ...(line.clause === undefined ? {} : { testID: `${props.testIDPrefix}-sentence-clause:${line.clause.blockId}:${line.clause.list}` }),
-    nodes: line.parts.map((part) => {
-      if (part.kind === 'word') return <WorkflowSentenceWord key={part.key}>{part.text}</WorkflowSentenceWord>;
-      if (part.kind === 'condition') {
-        const shown = part.topLevel ? part.block.id === props.shownBlockId : props.shownBlockId !== null;
-        return (
-          <WorkflowSentenceUnit key={part.key} word={part.word}>
-            <WorkflowSentenceChip
-              // It selects the If's own card, so it carries the step chips' selection.
-              kind="step"
-              icon={WORKFLOW_BLOCK_KIND_GLYPH.if}
-              title={t('workflows.editor.unnamedIf')}
-              label={part.sentence}
-              selected={shown && ((part.topLevel && props.selectedBlockId === null) || props.selectedBlockId === part.block.id)}
-              onPress={() => props.onSelectStep(part.block.id)}
-              testID={`${props.testIDPrefix}-sentence-if:${part.block.id}`}
-            />
-          </WorkflowSentenceUnit>
-        );
-      }
-      const chip = stepChip(part.block, part.topLevel ? part.block.id === props.shownBlockId : nestedSelected(part.block.id));
-      return part.word === null
-        ? <React.Fragment key={part.key}>{chip}</React.Fragment>
-        : <WorkflowSentenceUnit key={part.key} word={part.word}>{chip}</WorkflowSentenceUnit>;
-    }),
-  }));
+  const toSentenceLine = useWorkflowSentenceLine(props);
+  const lines = projectWorkflowSentenceLines(blocks, props.conditionalDraft ?? props).map(toSentenceLine);
   const addStep = props.documentEditable ? (
     <WorkflowAddBlockMenu
       key="add-step"
@@ -423,6 +396,44 @@ function WorkflowSentenceSteps(
 
 type SentenceLine = { nodes: React.ReactNode[]; depth: number; testID?: string };
 
+type WorkflowSentenceLineProps = Pick<WorkflowSentenceViewProps, 'draftStore' | 'place' | 'testIDPrefix' | 'selectedBlockId'> &
+  Readonly<{ shownBlockId: string | null; onSelectStep: (blockId: string) => void }>;
+
+function useWorkflowSentenceLine(props: WorkflowSentenceLineProps) {
+  const stepChip = useWorkflowSentenceStepChip(props);
+  // A nested step is marked by the editor's one selection; the card under the sentence stays the
+  // containing top-level step's own card.
+  const nestedSelected = (blockId: string) => props.shownBlockId !== null && props.selectedBlockId === blockId;
+  return (line: WorkflowSentenceLine): SentenceLine => ({
+    depth: line.depth,
+    ...(line.clause === undefined ? {} : { testID: `${props.testIDPrefix}-sentence-clause:${line.clause.blockId}:${line.clause.list}` }),
+    nodes: line.parts.map((part) => {
+      if (part.kind === 'word') return <WorkflowSentenceWord key={part.key}>{part.text}</WorkflowSentenceWord>;
+      if (part.kind === 'condition') {
+        const shown = part.topLevel ? part.block.id === props.shownBlockId : props.shownBlockId !== null;
+        return (
+          <WorkflowSentenceUnit key={part.key} word={part.word}>
+            <WorkflowSentenceChip
+              // It selects the If's own card, so it carries the step chips' selection.
+              kind="step"
+              icon={WORKFLOW_BLOCK_KIND_GLYPH.if}
+              title={t('workflows.editor.unnamedIf')}
+              label={part.sentence}
+              selected={shown && ((part.topLevel && props.selectedBlockId === null) || props.selectedBlockId === part.block.id)}
+              onPress={() => props.onSelectStep(part.block.id)}
+              testID={`${props.testIDPrefix}-sentence-if:${part.block.id}`}
+            />
+          </WorkflowSentenceUnit>
+        );
+      }
+      const chip = stepChip(part.block, part.topLevel ? part.block.id === props.shownBlockId : nestedSelected(part.block.id));
+      return part.word === null
+        ? <React.Fragment key={part.key}>{chip}</React.Fragment>
+        : <WorkflowSentenceUnit key={part.key} word={part.word}>{chip}</WorkflowSentenceUnit>;
+    }),
+  });
+}
+
 /** One step's chip, named as the summary line names it, with its agent's mark when it runs an agent. */
 function useWorkflowSentenceStepChip(
   props: Pick<WorkflowSentenceViewProps, 'draftStore' | 'place' | 'testIDPrefix'> &
@@ -462,24 +473,27 @@ function useWorkflowSentenceStepChip(
 
 /** "If the run fails, ⟨…⟩" and "Always at the end, ⟨…⟩": the workflow's end lists, each a clause of its own. */
 function WorkflowSentenceEndRows(
-  props: Pick<WorkflowSentenceViewProps, 'draftStore' | 'place' | 'testIDPrefix' | 'selectedBlockId'> &
-    Readonly<{
-      onRunFailure: readonly WorkflowBlock[];
-      alwaysAtEnd: readonly WorkflowBlock[];
-      onSelectStep: (blockId: string) => void;
-    }>,
+  props: WorkflowSentenceLineProps & Readonly<{
+    onRunFailure: readonly WorkflowBlock[];
+    alwaysAtEnd: readonly WorkflowBlock[];
+    conditionalDraft: WorkflowEditorDraft | null;
+  }>,
 ) {
-  const stepChip = useWorkflowSentenceStepChip(props);
+  const toSentenceLine = useWorkflowSentenceLine(props);
   return (
     <>
-      {projectWorkflowSentenceEndLines(props).map((line) => (
-        <View key={line.list} style={workflowSentenceStyles.line} testID={`${props.testIDPrefix}-sentence-end:${line.list}`}>
-          {line.parts.map((part) => (
-            <WorkflowSentenceUnit key={part.key} word={part.word}>
-              {stepChip(part.block, props.selectedBlockId === part.block.id)}
-            </WorkflowSentenceUnit>
+      {projectWorkflowSentenceEndLines(props, props.conditionalDraft ?? { blocks: NO_BLOCKS }).map((section) => (
+        <React.Fragment key={section.list}>
+          {section.lines.map(toSentenceLine).map((line, index) => (
+            <View
+              key={index}
+              style={line.depth === 0 ? workflowSentenceStyles.line : [workflowSentenceStyles.line, workflowSentenceStyles.nested(line.depth)]}
+              testID={index === 0 ? `${props.testIDPrefix}-sentence-end:${section.list}` : line.testID}
+            >
+              {line.nodes}
+            </View>
           ))}
-        </View>
+        </React.Fragment>
       ))}
     </>
   );
