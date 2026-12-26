@@ -25,7 +25,7 @@ import { SOCKET_RPC_EVENTS, SocketRpcRequestIdSchema } from '@happier-dev/protoc
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import type { NormalizedMessage } from '@happier-dev/session-core/raw';
+import { RawRecordSchema, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { createDeferred, createPendingMessageFixture, createSessionFixture, flattenTestStyle,
@@ -43,6 +43,7 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { createScmRunActionHttpBoundary } from '@/dev/testkit/harness/scmActionTransport';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHostActionDiscoveryDefinition } from '@happier-dev/protocol/actions/actionCatalog';
 import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
@@ -189,7 +190,7 @@ let sessionMetadata: ReturnType<typeof createSessionMetadataHttpBoundary>;
 let initialHistoryResponse: Promise<Response> | undefined;
 let messageAcceptance: Promise<void> | undefined;
 let admitSentMessage: ((message: unknown) => Promise<unknown>) | undefined;
-/** Messages the App handed to the Session's own Machine through Home. */
+/** Messages accepted by Home or by the Session's Machine through Home. */
 const sentMessages: unknown[] = [];
 let pendingActionApproval: Readonly<{ artifactId: string; read: ReturnType<typeof createDeferred<Response>> }> | undefined;
 let sendReply: (input: ReturnType<typeof ExecutionRunSendRequestSchema.parse>) => Promise<unknown>;
@@ -471,6 +472,18 @@ beforeEach(async ({ task }) => {
                 }
                 return sessionMetadata.handle(request.url, { method: request.method,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) }) ?? undefined;
+            }
+            if (request.method === 'POST' && request.path === '/v2/sessions/s1/execution-runs/run_1/pending') {
+                const input = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(request.body);
+                if (input.targetMachineId !== sharedMachineId) return Response.json({ error: 'forbidden' }, { status: 403 });
+                const recipient = { kind: 'execution_run', runId: 'run_1' } as const;
+                const record = input.content.t === 'plain' ? RawRecordSchema.parse(input.content.v) : undefined;
+                const message = record?.role === 'user' && record.content.type === 'text' ? record.content.text : undefined;
+                sentMessages.push({ message, recipient, targetMachineId: input.targetMachineId });
+                const pending = { localId: input.localId, recipient, messageRole: 'user' as const, content: input.content,
+                    requestedAction: input.requestedAction, status: 'queued' as const, position: pendingRows.length, createdAt: 1, updatedAt: 1 };
+                pendingRows.push(pending);
+                return Response.json({ didWrite: true, pending, requestedAction: input.requestedAction, pendingVersion: ++pendingVersion, recipient });
             }
             if (request.path.includes('/messages') || request.path.includes('/pending')) {
                 httpReads.push(request);
@@ -1741,7 +1754,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.getTextContent()).not.toContain('runPage.machineNotShared');
         await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Look at the logs too' }));
         await vi.waitFor(() => expect(sentMessages, JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toEqual([expect.objectContaining({
-            message: 'Look at the logs too', recipient: { kind: 'execution_run', runId: 'run_1' } })]));
+            message: 'Look at the logs too', recipient: { kind: 'execution_run', runId: 'run_1' }, targetMachineId: 'm1' })]));
 
         sharedMachineId = null;
         const input = screen.findAllByTestId('session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;

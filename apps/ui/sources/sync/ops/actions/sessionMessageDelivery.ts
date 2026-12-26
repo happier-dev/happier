@@ -70,6 +70,7 @@ export type SessionMessageTargetContext = ActionExecutorContext & {
 export async function deliverSessionMessageToAccountPending(
   args: Parameters<SessionMessageDelivery>[0],
   resumeWhenAvailable?: boolean,
+  targetMachineId?: string,
 ) {
   const { sessionId, message, serverId, recipient, requestedAction, displayText, messageMeta, permissionModeOverride, localId, signal } = args;
   const hostAdmissionOrigin = args.inputAdmission
@@ -79,7 +80,7 @@ export async function deliverSessionMessageToAccountPending(
   return projectServerScopedSessionSendMessageResult(await sendSessionMessageWithServerScope({
     sessionId, message, messageLocalId: localId, serverId, recipient, requestedAction, displayText,
     metaOverrides: args.modelSelection ? withSessionMessageModelSelectionV1(metaOverrides, args.modelSelection) : metaOverrides,
-    hostAdmissionOrigin, signal, resumeWhenAvailable,
+    hostAdmissionOrigin, signal, resumeWhenAvailable, targetMachineId,
   }));
 }
 
@@ -233,13 +234,16 @@ export function createSessionMessageDelivery(params: Readonly<{
             ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
           request: (approvalResultAdmission ?? args.inputAdmission)?.request });
       const waitAtHome = async (resumeWhenAvailable?: true, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
+        // Home's exact Session read supplies the shared computer even when the guest has no owner metadata.
+        const targetsGuestRun = isRecipient && args.recipient?.kind === 'execution_run';
+        if (targetsGuestRun && isSessionMachineNotSharedV1({ role: 'recipient', machineId })) return refuseSessionMachineNotSharedV1();
         if (resumeWhenAvailable && target.stopped && !isRecipient && !isApprovalResult) {
           await renewLentConnectedAccountsInContext(account, target, signal);
         }
         const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
           deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
             ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) },
-          resumeWhenAvailable ?? (homeResume === 'queue_only' ? false : undefined)));
+          resumeWhenAvailable ?? (homeResume === 'queue_only' ? false : undefined), targetsGuestRun ? machineId ?? undefined : undefined));
         if (resumeWhenAvailable && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
           endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold });
         }

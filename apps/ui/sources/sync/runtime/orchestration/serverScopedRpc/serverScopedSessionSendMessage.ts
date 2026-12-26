@@ -74,7 +74,7 @@ export type ServerScopedSessionSendMessageDeps = Readonly<{
     message: string,
     displayText: string | undefined,
     metaOverrides: Record<string, unknown> | undefined,
-    options: Readonly<{ localId: string; requestedAction: PendingRequestedActionV1; recipient?: ParticipantRecipientV1;
+    options: Readonly<{ localId: string; requestedAction: PendingRequestedActionV1; recipient?: ParticipantRecipientV1; targetMachineId?: string;
       hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin; resumeWhenAvailable?: boolean }>,
   ) => Promise<Readonly<{ localId: string; accepted: boolean; cancelled?: true; terminal?: true }>>;
   schedulePendingOutboxRetry: (params: Readonly<{
@@ -141,6 +141,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
     requestedAction?: PendingRequestedActionV1;
     resumeWhenAvailable?: boolean;
     recipient?: ParticipantRecipientV1;
+    targetMachineId?: string;
     hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;
     signal?: AbortSignal;
   }>) => Promise<ServerScopedSessionSendMessageResult>;
@@ -214,6 +215,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
             localId,
             requestedAction,
             ...(args.recipient ? { recipient: args.recipient } : {}),
+            ...(args.targetMachineId ? { targetMachineId: args.targetMachineId } : {}),
             ...(args.hostAdmissionOrigin ? { hostAdmissionOrigin: args.hostAdmissionOrigin } : {}),
             ...(args.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: args.resumeWhenAvailable } : {}),
           },
@@ -282,7 +284,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           session,
           ...(args.recipient ? {
             recipient: args.recipient,
-            targetMachineId: readMachineControlTargetForSession({ sessionId, ...outboxScope })?.machineId
+            targetMachineId: args.targetMachineId ?? readMachineControlTargetForSession({ sessionId, ...outboxScope })?.machineId
               ?? resolveSessionMachineId(readSessionOwnerMetadataView(session))
               ?? undefined,
           } : {}),
