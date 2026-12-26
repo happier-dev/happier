@@ -3088,7 +3088,7 @@ describe('Plugin Account Availability reader', () => {
     it('offers an explicit Account choice for a new Reading List archive without treating it as executable', () => {
         const pluginId = 'local.reading-list';
         const response = intentRead();
-        const releaseAt = (version: string, digest: string) => ({
+        const releaseAt = (version: string, digest: string): availability.PluginReleaseFactsV1 => ({
             ...response.release!,
             ref: { pluginId, version },
             normalizedManifest: { ...response.release!.normalizedManifest, id: pluginId, version },
