@@ -5118,6 +5118,80 @@ describe('Database workbench surfaces', () => {
       expect(document.body.textContent).toContain('value 10');
     } finally { width.mockRestore(); await fixture.dispose(); }
   });
+  it('exports a Console result as CSV or JSON and says when it is not the whole result', async () => {
+    const sql = 'SELECT code, note FROM coupons';
+    const columns = [{ name: 'code', nativeType: 'text', semanticType: 'text' }, { name: 'note', nativeType: 'text', semanticType: 'text' }];
+    const row = (code: string, note: string) => ({ cells: [{ type: 'text', value: code }, { type: 'text', value: note }] });
+    const answers = [
+      { columns, rows: [row('SPRING', 'ten, off'), row('SUMMER', 'free')], completeness: { complete: false, reason: 'page', continuation: {
+        kind: 'rerun', snapshot: false, input: 'original',
+        demand: { rows: CONSOLE_RESULT_PAGE_ROWS, window: { kind: 'rows', offset: CONSOLE_RESULT_PAGE_ROWS } } } } },
+      { columns, rows: [row('WINTER', 'last')], completeness: { complete: true } },
+      { columns, rows: [row('ONLY', 'one')], completeness: { complete: true } },
+      { columns, rows: [], completeness: { complete: true } },
+      { columns: [], rows: [], affectedRows: '3', completeness: { complete: true } },
+    ];
+    const saved: { fileName: string; source: { text: string } }[] = [];
+    const actions = createPluginUiActionControlTestHost(async request => {
+      if (request.action === 'files.save') {
+        saved.push(request.input as unknown as typeof saved[number]);
+        return { ok: true, result: null };
+      }
+      return { ok: true, result: projectNativeJsonValueForTransport(DatabaseOperationResultV1Schema.parse(
+        { ok: true, operation: 'statement.run', results: [answers.shift()] })) };
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'console-export', mountNonce: 'console-export' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+        renderPopover: input => input.open ? phoneSheet(input, 240) : null,
+        renderActionControl: ({ presentation }) => <Button title={presentation.title} onPress={() => {}} />,
+      }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), replacePageLocation: async ({ subPath }) => subPath,
+        actionControl: actions.handler,
+        deviceState: request => ({ status: 'ready', value: request.key?.includes('database-console') ? { sql, history: [] } : null }) },
+    });
+    const press = async (title: string) => { await act(async () => { await actions.press(title); }); await settle(20); };
+    const openExport = async () => {
+      if (!await fixture.queryByRole('radio', { name: 'CSV' })) await fixture.press(await fixture.getByRole('button', { name: 'Export…' }));
+    };
+    try {
+      await settle(20);
+      expect(await fixture.queryByRole('button', { name: 'Export…' })).toBeFalsy();
+      await press('Run');
+      await openExport();
+      expect(document.body.textContent).toContain('2 loaded · not the whole result');
+      expect(document.body.textContent).not.toContain('whole table');
+      await press('Save file…');
+      expect(saved.at(-1)).toMatchObject({ fileName: 'database-rows.csv', source: { text: 'code,note\r\nSPRING,"ten, off"\r\nSUMMER,free' } });
+      await fixture.press(await fixture.getByRole('radio', { name: 'JSON' }));
+      await press('Save file…');
+      expect(saved.at(-1)!.fileName).toBe('database-rows.json');
+      expect(JSON.parse(saved.at(-1)!.source.text)).toMatchObject({ columns,
+        rows: [row('SPRING', 'ten, off'), row('SUMMER', 'free')], completeness: { complete: false } });
+      // The last page answers "complete", but the rows before it are not in this file.
+      await press('Next page');
+      await openExport();
+      expect(document.body.textContent).toContain('1 loaded · not the whole result');
+      await fixture.press(await fixture.getByRole('radio', { name: 'JSON' }));
+      await press('Save file…');
+      expect(JSON.parse(saved.at(-1)!.source.text)).toMatchObject({ rows: [row('WINTER', 'last')], completeness: { complete: false } });
+      await press('Run');
+      await openExport();
+      expect(document.body.textContent).toContain('1 row · the whole result');
+      // Nothing to take along: no rows, or a statement that answers without columns.
+      for (const outcome of ['No rows', '3 rows changed']) {
+        await press('Run');
+        expect(document.body.textContent).toContain(outcome);
+        expect(await fixture.queryByRole('button', { name: 'Export…' })).toBeFalsy();
+      }
+    } finally { await fixture.dispose(); }
+  });
   it('opens the scoped History menu from the phone run bar and disables it when cleared', async () => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     const actions = createPluginUiActionControlTestHost(async () => ({ ok: true, result: null }));

@@ -19,12 +19,14 @@ import {
   projectPluginActionRejectionV1,
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
+import type { DatabaseSelectedRowsExportInputV1 } from '@happier-dev/database-protocol';
 import type { useRelationPage } from '../hooks.js';
 import { exportSelectedRows } from '../../selectedExport.js';
 import { countLabel } from './sizes.js';
 
 type Page = ReturnType<typeof useRelationPage>;
 type ExportScope = 'selected' | 'loaded';
+type ExportFormat = DatabaseSelectedRowsExportInputV1['format'];
 type ExportUiState = Readonly<{ open: boolean; scope: ExportScope; execution: PluginActionExecution }>;
 
 const EMPTY_KEYS: readonly string[] = Object.freeze([]);
@@ -67,6 +69,7 @@ export function useRowsExportController(): RowsExportController {
   }, []);
 }
 
+/** A table's loaded rows, or the chosen ones among them. */
 export function RowsExportTrigger(
   props: Readonly<{
     controller: RowsExportController;
@@ -79,46 +82,82 @@ export function RowsExportTrigger(
   }>,
 ) {
   const translate = usePluginTranslation();
-  const { controller, page } = props;
-  const ui = React.useSyncExternalStore(controller.subscribe, controller.get, controller.get);
-  const [format, setFormat] = React.useState<'csv' | 'json'>('csv');
+  const { rows, exportInput: pageInput } = props.page;
   const chosen = useListMultiSelectionStoreSnapshot(props.selection);
   const selectedKeys = React.useMemo(
     () => (chosen.count === 0
       ? EMPTY_KEYS
-      : page.rows.filter((row) => chosen.selectedKeys.has(row.rowKey)).map((row) => row.rowKey)),
-    [page.rows, chosen.count, chosen.selectedKeys],
+      : rows.filter((row) => chosen.selectedKeys.has(row.rowKey)).map((row) => row.rowKey)),
+    [rows, chosen.count, chosen.selectedKeys],
   );
-  const exportsSelected = ui.scope === 'selected' && selectedKeys.length > 0;
-  const exportInput = React.useMemo(() => {
-    if (!ui.open || !page.exportInput || page.rows.length === 0) return null;
-    return page.exportInput(exportsSelected ? selectedKeys : page.rows.map((row) => row.rowKey), format);
-  }, [ui.open, page, format, exportsSelected, selectedKeys]);
-  const exported = React.useMemo(
-    () => (exportInput ? exportSelectedRows(exportInput) : null),
-    [exportInput],
+  const exportInput = React.useCallback(
+    (scope: ExportScope, format: ExportFormat) =>
+      pageInput?.(scope === 'selected' ? selectedKeys : rows.map((row) => row.rowKey), format) ?? null,
+    [pageInput, rows, selectedKeys],
   );
-  if (page.rows.length === 0 || !page.exportInput) return null;
+  if (rows.length === 0 || !pageInput) return null;
+  const total = props.page.page.approxTotal;
+  return (
+    <RowsExportChooser
+      controller={props.controller}
+      exportInput={exportInput}
+      rowOffset={props.page.page.offset}
+      selectedCount={selectedKeys.length}
+      partialLabel={(count) => total
+        ? props.filtered
+          ? translate('plugins.database.export.partialOf', '{count} loaded rows · not the whole table: ~{total} rows match', { count, total: countLabel(total) })
+          : translate('plugins.database.export.partialOfTable', '{count} loaded rows · not the whole table of ~{total}', { count, total: countLabel(total) })
+        : translate('plugins.database.export.partial', '{count} loaded rows · not the whole table', { count })}
+      triggerHidden={props.folded === true || (chosen.isSelectionMode && chosen.count > 0)}
+    />
+  );
+}
+
+/**
+ * The one chooser for rows on screen, a table's or a query's (D27 #8). It serializes through the owner the agent Action
+ * also uses, so the file is the same either way, and says how complete it is. It never reads more rows.
+ */
+export function RowsExportChooser(
+  props: Readonly<{
+    controller: RowsExportController;
+    /** The rows to write; keep its identity while they stay the same. */
+    exportInput: (scope: ExportScope, format: ExportFormat) => DatabaseSelectedRowsExportInputV1 | null;
+    /** Rows before these ones: a later page never is the whole result, also when nothing follows it. */
+    rowOffset: number;
+    selectedCount?: number;
+    partialLabel: (count: string) => string;
+    triggerHidden?: boolean;
+  }>,
+) {
+  const translate = usePluginTranslation();
+  const { controller, exportInput, rowOffset, selectedCount = 0 } = props;
+  const ui = React.useSyncExternalStore(controller.subscribe, controller.get, controller.get);
+  const [format, setFormat] = React.useState<ExportFormat>('csv');
+  const exportsSelected = ui.scope === 'selected' && selectedCount > 0;
+  const exported = React.useMemo(() => {
+    const input = ui.open ? exportInput(exportsSelected ? 'selected' : 'loaded', format) : null;
+    if (!input) return null;
+    return exportSelectedRows(rowOffset > 0 && input.result.completeness.complete
+      ? { ...input, result: { ...input.result, completeness: { complete: false, reason: 'page' } } }
+      : input);
+  }, [ui.open, exportInput, exportsSelected, format, rowOffset]);
   const label =
-    selectedKeys.length === 1
+    selectedCount === 1
       ? translate('plugins.database.export.titleSelectedOne', 'Export 1 selected…')
-      : selectedKeys.length > 0
-      ? translate('plugins.database.export.titleSelected', 'Export {count} selected…', { count: String(selectedKeys.length) })
+      : selectedCount > 0
+      ? translate('plugins.database.export.titleSelected', 'Export {count} selected…', { count: String(selectedCount) })
       : translate('plugins.database.export.title', 'Export…');
-  const total = page.page.approxTotal;
-  const count = String(exported?.rowCount ?? (exportsSelected ? selectedKeys.length : page.rows.length));
+  const count = String(exported?.rowCount ?? 0);
   // Completeness is said once: chosen rows are never "the whole table", loaded rows are unless more match.
   const completeness = exportsSelected
     ? count === '1'
       ? translate('plugins.database.export.selectedLineOne', '1 selected row · every column')
       : translate('plugins.database.export.selectedLine', '{count} selected rows · every column', { count })
     : exported?.completeness.complete
-      ? translate('plugins.database.export.complete', '{count} rows · the whole result', { count })
-      : total
-        ? props.filtered
-          ? translate('plugins.database.export.partialOf', '{count} loaded rows · not the whole table: ~{total} rows match', { count, total: countLabel(total) })
-          : translate('plugins.database.export.partialOfTable', '{count} loaded rows · not the whole table of ~{total}', { count, total: countLabel(total) })
-        : translate('plugins.database.export.partial', '{count} loaded rows · not the whole table', { count });
+      ? count === '1'
+        ? translate('plugins.database.export.completeOne', '1 row · the whole result')
+        : translate('plugins.database.export.complete', '{count} rows · the whole result', { count })
+      : props.partialLabel(count);
   // The file is the outcome, so Save file leads; Copy puts the same text on the clipboard (lab p7AddNow/export).
   // They are the sheet's footer, in the shared footer's order: the phone sheet stacks them full width under the
   // choices with Save file on top, and the anchored surface ends with them in a row.
@@ -151,7 +190,7 @@ export function RowsExportTrigger(
   );
   return (
     <Popover open={ui.open} onOpenChange={controller.setOpen} trigger={label}
-      triggerHidden={props.folded === true || (chosen.isSelectionMode && chosen.count > 0)}
+      triggerHidden={props.triggerHidden === true}
       triggerAccessibilityLabel={label} triggerAppearance="control" triggerSize="small"
       sheet={{ title: translate('plugins.database.export.sheetTitle', 'Export rows'), footer }}>
       <Stack gap="small">
@@ -162,7 +201,7 @@ export function RowsExportTrigger(
           value={format}
           onChange={(value) => setFormat(value === 'json' ? 'json' : 'csv')}
         />
-        {selectedKeys.length > 0 ? (
+        {selectedCount > 0 ? (
           <Select
             label={translate('plugins.database.export.scope', 'Rows')}
             presentation="segmented"
@@ -218,25 +257,4 @@ export function RowsExportSelectionBar(
       onAction={controller.openSelected}
     />
   );
-}
-
-/**
- * Export of the loaded rows (D27 #8): the one serialization owner the agent Action also uses, so the file is the
- * same either way, and it says how complete it is. A whole-table export is a separate, later flow.
- */
-export function RowsExport(
-  props: Readonly<{
-    page: Page;
-    selection: ListMultiSelectionStore;
-    /** A filter narrows the rows: the estimate is then of the rows that match, not of the table. */
-    filtered: boolean;
-    /** Both placements consume this one chooser and export operation. */
-    children: (controls: Readonly<{ trigger: React.ReactNode; selectionBar: React.ReactNode }>) => React.ReactNode;
-  }>,
-) {
-  const controller = useRowsExportController();
-  return props.children({
-    trigger: <RowsExportTrigger controller={controller} page={props.page} selection={props.selection} filtered={props.filtered} />,
-    selectionBar: <RowsExportSelectionBar controller={controller} page={props.page} />,
-  });
 }

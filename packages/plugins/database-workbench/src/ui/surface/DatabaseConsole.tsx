@@ -40,6 +40,7 @@ import { formatCount } from './sizes.js';
 import { projectColumn } from '../projections.js';
 import { CellText, presentCell, previewCellText, RESTING_CELL_PREVIEW_CHARACTERS } from './cells.js';
 import { InspectedValue } from './InspectedValue.js';
+import { RowsExportChooser, useRowsExportController } from './RowsExport.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
 import { BYLINE_VALUES, GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
@@ -164,7 +165,7 @@ const ResultRows = React.memo(function ResultRows(
       footer={
         // The run's outcome in one quiet line on the page's text edge: how many rows came back, or that only the first
         // ones did.
-        <ContentInset><RunSummary
+        <ContentInset><Row gap="small" align="center" justify="space-between"><RunSummary
           translate={props.translate}
           durationMs={props.result.durationMs}
           label={props.rowOffset > 0
@@ -179,11 +180,20 @@ const ResultRows = React.memo(function ResultRows(
               'Showing the first {count} rows',
               { count: String(rows.length) },
             )}
-        /></ContentInset>
+        />{rows.length > 0 ? <ResultExport result={props.result} rowOffset={props.rowOffset} translate={props.translate} /> : null}</Row></ContentInset>
       }
     />
   );
 });
+
+/** The rows of this result, through the table's own chooser: what is on screen is what the file holds. */
+function ResultExport(props: Readonly<{ result: DatabaseStatementResultV1; rowOffset: number; translate: PluginTranslate }>) {
+  const { result, translate } = props;
+  const controller = useRowsExportController();
+  const exportInput = React.useCallback((_scope: unknown, format: 'csv' | 'json') => ({ format, result }), [result]);
+  return <RowsExportChooser controller={controller} exportInput={exportInput} rowOffset={props.rowOffset}
+    partialLabel={count => translate('plugins.database.export.partialResult', '{count} loaded · not the whole result', { count })} />;
+}
 
 /** A run's outcome and its time, in the one duration format (`formatHappierDuration`). */
 function RunSummary(props: Readonly<{ label: string; durationMs: number | undefined; translate: PluginTranslate }>) {
