@@ -8,12 +8,18 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/pr
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { DeploymentPrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionApprovalInputV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { DEPLOYMENT_PREPARE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveActionRequestPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { createDeploymentSocketHome } from '@/testkit/deploymentSocketHome.testkit.mjs';
 import { createProjectSourceInTx, readProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { auth } from './auth';
+import { verifyExternalActionDomainExecutionRequest } from './externalActionExecutionAuthorization';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { withConfiguredDaemonTestHome } from '../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -48,6 +54,46 @@ beforeAll(async () => {
 afterAll(async () => { await runtime?.dispose(); await pluginReloadController.shutdown(); });
 
 afterEach(() => { vi.restoreAllMocks(); resetInMemoryAccountSettingsContextForTests(); });
+
+it('allows a reviewed Prepare send to look up its committed input and refuses another input', async () => {
+    const home = await createDeploymentSocketHome({ serverId });
+    try {
+        const account = await db.account.findUniqueOrThrow({ where: { id: home.accountId } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, home.accountId, { serverId: home.serverId,
+            requestKey: randomUUID(), name: 'Prepare existing Session', repository: {
+                provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'example/prepare', cloneUrl: 'https://github.com/example/prepare.git' }, protocol: 'https' } }));
+        if (!source.ok) throw new Error(source.error);
+        const input = DeploymentPrepareInputV1Schema.parse({ projectSourceId: source.source.id, sourceRevision: source.source.revision,
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/prepare' },
+            baseCommit: 'a'.repeat(40), workspace: { kind: 'workspace-ref', serverId: home.serverId, id: randomUUID() },
+            sessionRef: { serverId: home.serverId, sessionId: session.id } });
+        const machineTarget = { kind: 'machine' as const, machineId: home.machineId };
+        const envelope = { v: 1 as const, requestId: randomUUID(), target: machineTarget, input };
+        const root = await auth.mintExternalActionExecutionAuthorization({ accountId: account.id,
+            serverIdentityId: home.serverId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+            actionId: DEPLOYMENT_PREPARE_ACTION_ID_V1, machineId: home.machineId, target: machineTarget, requestId: envelope.requestId,
+            admittedMachineRole: 'use', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(DEPLOYMENT_PREPARE_ACTION_ID_V1, input) }, { input });
+        const target = { kind: 'session' as const, sessionId: session.id };
+        const effectActionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+        const reviewedChild = { actionId: effectActionId, role: DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1,
+            inputDigest: computeActionInputApprovalDigestV1(effectActionId, { sessionId: session.id, message: 'Prepare the deployment', reply: 'none' }) };
+        const localId = deriveActionRequestPendingLocalId(deriveActionChildRequestIdV1({ parentRequestId: envelope.requestId,
+            parentActionId: DEPLOYMENT_PREPARE_ACTION_ID_V1, childActionId: effectActionId, position: 0 }));
+        const verifyLookup = (messageId: string) => {
+            const path = `/v2/sessions/${session.id}/messages/by-local-id/${encodeURIComponent(messageId)}`;
+            const request = { authorizationToken: root.token, effectActionId, method: 'GET', path, reviewedChild };
+            const machineSignature = signExternalActionMachineRequestV1({ ...request, target, installationId: home.installationId,
+                requestId: root.binding.requestId, privateKey: home.keys.secretKey });
+            return verifyExternalActionDomainExecutionRequest({ ...request, body: undefined, machineSignature,
+                encodedTarget: encodeExternalActionResolvedTargetV1(target), sessionRouteTarget: target });
+        };
+        await expect(verifyLookup(localId)).resolves.toMatchObject({ effectActionId, target });
+        await expect(verifyLookup(deriveActionRequestPendingLocalId(randomUUID()))).resolves.toBeNull();
+    } finally { await home.close(); }
+});
 
 it.each([false, true])('approves host Prepare/Import and executes its reviewed spawn codec read (import=%s)', async importTool => {
     await withConfiguredDaemonTestHome({ prefix: 'prepare-approved-http-', env: {
