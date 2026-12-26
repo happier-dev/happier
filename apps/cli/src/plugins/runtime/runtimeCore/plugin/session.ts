@@ -266,17 +266,17 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         if (runtimeEventHandlers.size === 0) return;
         const bindingEpoch = runtimeBindingEpoch;
         runtimeEventUnsubscribe = currentOperations.subscribeRuntimeEvents((event) => {
-            if (runtimeClosed || bindingEpoch !== runtimeBindingEpoch) return;
+            if (bindingEpoch !== runtimeBindingEpoch || (runtimeClosed && event.kind !== 'turn-cancelled')) return;
             for (const handler of Array.from(runtimeEventHandlers)) {
                 handler(event);
             }
         });
     };
 
-    const detachRuntimeSources = (): void => {
+    const detachRuntimeSources = (keepRuntimeEvents = false): void => {
         let firstError: unknown;
         let hasError = false;
-        for (const detach of [detachRuntimeEvents, models.detach, modes.detach]) {
+        for (const detach of [...(keepRuntimeEvents ? [] : [detachRuntimeEvents]), models.detach, modes.detach]) {
             try {
                 detach();
             } catch (error) {
@@ -300,8 +300,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         currentOperations.setOnPromptDeliveryOutcome(promptDeliveryOutcomeHandler
             ? (outcome) => {
                 // Retirement itself publishes exact unresolved custody. Keep
-                // that path bound until native disposal has finished; all
-                // other runtime sources are fenced as soon as closing begins.
+                // that path bound until native disposal has finished.
                 if (bindingEpoch !== runtimeBindingEpoch) return;
                 promptDeliveryOutcomeHandler?.(outcome);
             }
@@ -752,7 +751,8 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                 let detachError: unknown;
                 let detachFailed = false;
                 try {
-                    detachRuntimeSources();
+                    // A final Stop can confirm a cancellation during native disposal.
+                    detachRuntimeSources(!nextSessionOpenIntent);
                 } catch (error) {
                     detachError = error;
                     detachFailed = true;
@@ -764,6 +764,14 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                 } finally {
                     runtimeClosed = true;
                     runtimeBindingEpoch += 1;
+                    if (!nextSessionOpenIntent) {
+                        try {
+                            detachRuntimeEvents();
+                        } catch (error) {
+                            if (!detachFailed) detachError = error;
+                            detachFailed = true;
+                        }
+                    }
                 }
                 if (detachFailed) throw detachError;
                 if (nextSessionOpenIntent) {

@@ -20,6 +20,7 @@ import { createCurrentSessionPresentationHost } from '@/session/presentation/cur
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/identity/publication/withHostSession';
 import { createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { projectAgentPreflightSessionControlsCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
@@ -658,6 +659,51 @@ describe('plugin session runtime adapters', () => {
       await result;
       unbind();
     }
+  });
+
+  it('delivers the retiring native turn cancellation through host publication before the runtime closes', async () => {
+    const observers = new Set<(event: AgentSessionRuntimeEvent) => void>();
+    const emit = (event: AgentSessionRuntimeEvent) => {
+      for (const observer of observers) observer(event);
+    };
+    const turn = { sessionId: 'host-session-1', turnId: 'running-turn', emittedAtMs: 1 };
+    const cancellation = {
+      ...turn, sequence: 2, kind: 'turn-cancelled', cause: 'hostShutdown',
+    } satisfies AgentSessionRuntimeEvent;
+    const native: AgentSessionRuntime = {
+      send: async () => ({ status: 'admitted' }),
+      watch(listener) {
+        observers.add(listener);
+        return { dispose() { observers.delete(listener); } };
+      },
+      async dispose() {
+        emit(cancellation);
+        emit({ ...turn, sequence: 3, kind: 'turn-start', turnId: 'late-turn', startedBy: 'provider' });
+      },
+    };
+    const operations = createNativeAgentSessionOperations(native, turn.sessionId, undefined, undefined, undefined, undefined,
+      undefined, {
+        context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
+        cwd: '/tmp/plugin-backend', connectedAccounts: [],
+        capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+        cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+      });
+    const plan = await createPublicPluginSessionRuntimePlan({
+      backend: createBackendFixture(), agent: createAgentFixture(),
+      createSessionRuntime: async () => operations,
+      sessionInput: buildPluginSessionBindingInput({ credentials, startedBy: 'daemon', startingMode: 'remote' }),
+    });
+    const wrapped = withHostSessionRuntimeIdentityPublication({
+      plan, identity: { runtimeDescriptor: null, runtimeCapabilities: null, runtimeFacets: null },
+    });
+    const { operations: runtime } = await wrapped.config.createSessionRuntime!(createHostFactoryParams());
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.subscribeRuntimeEvents(event => events.push(event));
+    emit({ ...turn, sequence: 1, kind: 'turn-start', startedBy: 'provider' });
+    expect(events.map(event => event.kind)).toEqual(['turn-start']);
+
+    await runtime.resetOrDisposeRuntime('host_shutdown');
+    expect(events.map(event => event.kind)).toEqual(['turn-start', 'turn-cancelled']);
   });
 
   it('preserves token-only credentials through the host runtime binding', () => {

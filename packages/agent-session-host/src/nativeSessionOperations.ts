@@ -1131,7 +1131,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         ) {
             observeInputEvidence(event);
         }
-        if (pendingEventPublication || terminalLifecycleSettlement) {
+        if (disposeStarted && event.kind === 'turn-cancelled') {
+            // The runner drains this terminal event before handing over its transcript.
+            publishCanonicalEvent?.(canonicalEvent);
+        } else if (pendingEventPublication || terminalLifecycleSettlement) {
             // Native admission stays synchronous, but no later accepted event may
             // overtake a terminal whose interaction cleanup is still settling.
             const publication = (pendingEventPublication ?? Promise.resolve())
@@ -1229,7 +1232,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (subscription) return;
         let current = true;
         const watch = session.watch((event) => {
-            if (current && !disposeStarted) observeNativeEvent(event);
+            if (current && (!disposeStarted
+                || (event.kind === 'turn-cancelled' && event.turnId === invariant.read().activeTurnId))) {
+                observeNativeEvent(event);
+            }
         });
         subscription = {
             dispose() {
@@ -2668,8 +2674,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             laterAdmission?.abort.abort();
             nativeRealtimeInput?.dispose();
             disposePromise ??= Promise.resolve().then(async () => {
-                // Native evidence is fenced as soon as retirement begins. Preserve
-                // exact unresolved custody before native cleanup can block or fail.
+                // Preserve exact unresolved custody before native cleanup can block or fail.
                 for (const correlation of inputCorrelations.values()) {
                     if (acceptedInputIds.has(correlation.inputId)) continue;
                     if (rejectedInputIds.has(correlation.inputId)) continue;

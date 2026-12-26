@@ -108,6 +108,50 @@ it('holds the wait for the dispatched turn or the autonomous turn that preempted
     }
 });
 
+it('publishes the confirmed cancellation before the source Session can hand over', async () => {
+    let observe: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    const eventBase = { sessionId: 'session', turnId: 'running-turn' };
+    const interactionClosed = Promise.withResolvers<void>();
+    const { operations: runtime } = createNativeAgentSessionOperations({
+        host: {
+            logger: { debug() {}, warn() {}, infoFile() {} },
+            classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); },
+        },
+        session: {
+            watch(listener) {
+                observe = listener;
+                return { dispose() { observe = undefined; } };
+            },
+            async send() { return { status: 'admitted' }; },
+            dispose() {
+                observe?.({ ...eventBase, sequence: 2, emittedAtMs: 2, kind: 'turn-cancelled', cause: 'hostShutdown' });
+                observe?.({ ...eventBase, sequence: 3, emittedAtMs: 3, kind: 'turn-cancelled', cause: 'hostShutdown' });
+                observe?.({ ...eventBase, sequence: 4, emittedAtMs: 4, kind: 'turn-start', turnId: 'late-turn', startedBy: 'provider' });
+            },
+        },
+        expectedSessionId: eventBase.sessionId,
+        conversation: {
+            signal: new AbortController().signal,
+            delivery: ['newTurn'],
+            cancellation: { declared: false },
+        },
+        interactionLifecycle: { onTurnTerminal: () => interactionClosed.promise },
+    });
+    const events: Array<[string, string]> = [];
+    runtime.subscribeRuntimeEvents(event => {
+        if (event.kind === 'turn-start' || event.kind === 'turn-cancelled') {
+            events.push([event.kind, event.turnId]);
+        }
+    });
+    observe?.({ ...eventBase, sequence: 1, emittedAtMs: 1, kind: 'turn-start', startedBy: 'provider' });
+    try {
+        await runtime.resetOrDisposeRuntime('host_shutdown');
+        expect(events).toEqual([['turn-start', 'running-turn'], ['turn-cancelled', 'running-turn']]);
+    } finally {
+        interactionClosed.resolve();
+    }
+});
+
 it.each(['reads', 'never reads because of Stop'] as const)('settles a message written into a turn that ended before the Agent %s it', async (what) => {
     let observe: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     let sequence = 0;

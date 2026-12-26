@@ -157,10 +157,11 @@ function wrapRuntimeTurnOperationsWithPublication(params: Readonly<{
       return await params.runtime.updateSessionRuntimeConfig(update);
     },
     async resetOrDisposeRuntime(reason, nextSessionOpenIntent) {
-      if (!nextSessionOpenIntent) {
-        hub.dispose();
+      try {
+        await params.runtime.resetOrDisposeRuntime(reason, nextSessionOpenIntent);
+      } finally {
+        if (!nextSessionOpenIntent) hub.dispose();
       }
-      await params.runtime.resetOrDisposeRuntime(reason, nextSessionOpenIntent);
     },
   });
 }
