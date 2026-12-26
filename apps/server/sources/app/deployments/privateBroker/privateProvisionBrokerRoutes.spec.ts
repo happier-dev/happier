@@ -773,6 +773,10 @@ describe('private provision broker arm route', () => {
                         expect(cleanups()).toBe(asked);
                         expect(sandboxAbsent).toBe(false);
                         await db.session.update({ where: { id: binding.sessionId }, data: { latestTurnStatus: 'completed' } });
+                        // An Agent that still asks its person holds nothing: the Run it asked for is over.
+                        const asking = { ...binding, sessionId: 'finished-run-question' };
+                        await db.session.create({ data: { id: asking.sessionId, tag: asking.sessionId, accountId, metadata: '{}',
+                            runtimeMachineTarget: asking, latestTurnStatus: 'in_progress', pendingPermissionRequestCount: 1 } });
                         await drainWorker();
                         expect(errors).toEqual([]);
                         expect(sandboxAbsent).toBe(true);

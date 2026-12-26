@@ -198,6 +198,7 @@ type HostedLifecycleRow = Awaited<ReturnType<typeof readHostedLifecyclePage>>[nu
 /**
  * A Broker makes a computer for one Run. The computers here are those whose Run has ended. They are finished when no Session on
  * them is still answering. A turn's end follows its messages on the same way to the Home, so once it is here they are too.
+ * A Session whose Agent asks its person isn't answering: the Run it asked for is over.
  * A Run that the person stopped waits for nothing: the computer may not hear of it, and only its deletion settles that Run.
  */
 async function readBrokerComputersOfEndedRuns(rows: readonly HostedLifecycleRow[]): Promise<ReadonlyMap<string, 'answering' | 'finished'>> {
@@ -209,7 +210,8 @@ async function readBrokerComputersOfEndedRuns(rows: readonly HostedLifecycleRow[
             const state = runs.get(row.admittedActionRequestId);
             if (state === undefined) continue;
             ended.set(row.id, state !== 'cancelled' && await db.session.findFirst({ where: { accountId: row.custodianAccountId,
-                latestTurnStatus: { in: ['in_progress', 'waiting'] }, runtimeMachineTarget: jsonPathEquals(['machineId'], row.enrolledMachineId!) },
+                latestTurnStatus: { in: ['in_progress', 'waiting'] }, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+                runtimeMachineTarget: jsonPathEquals(['machineId'], row.enrolledMachineId!) },
                 select: { id: true } }) ? 'answering' : 'finished');
         }
     }
