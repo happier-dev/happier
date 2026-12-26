@@ -17,6 +17,8 @@ import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } fro
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { SKILL_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
+import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -30,6 +32,7 @@ import { EnvironmentBackupDestinationBindingInputV1Schema } from '@happier-dev/p
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { ConnectedServiceAuthGroupPolicyV2Schema, ConnectedServiceAuthGroupStrategyV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { endpointProtocolLabel } from '@/providers/connection/endpointProtocolLabel';
 import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation';
 import { getPoolStrategyPresentation, resolveRecoveryModeLabel } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import { readActionPolicyAudienceTarget } from '@/components/settings/actions/actionSettingsTargetDefinitions';
@@ -69,6 +72,9 @@ export function formatFieldChoice(key: string, value: unknown, actionId?: string
     if (key === 'manualModelPolicy') {
         if (value === 'allowed') return { label: t('settingsActions.modes.allowed') };
         if (value === 'catalog-only') return { label: t('actionPresentation.fieldLabels.Catalog only') };
+    }
+    if (key === 'source' && actionId && isProviderActionIdV1(actionId) && (value === 'manual' || value === 'probe')) {
+        return { label: t(value === 'manual' ? 'settingsProviders.authoring.fetchModelsNo' : 'settingsProviders.authoring.fetchModelsYes') };
     }
     if (key === 'runsAs' && readRecord(value)?.kind === 'session') {
         return { label: describeRoleRunsAs('session') };
@@ -268,6 +274,7 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
     const fields = [...(spec?.inputHints?.fields ?? []), ...(spec?.approvalPresentation?.inputHints?.fields ?? [])];
     const byPath = new Map(fields.map(field => [field.path, readReviewedFieldTitle(field.title)]));
     const defaultAnswer = actionId === 'actions.policy.set' ? readActionPolicyDefaultAnswer(presentation) : null;
+    const skillAction = SKILL_ACTION_IDS_V1.some(id => id === actionId);
     const rows = presentation.rows.flatMap((row): ApprovalActionFieldsPresentation['rows'] => {
         if (row.kind === 'value' && row.technical) return [row];
         const declared = byPath.get(row.path) === row.title;
@@ -280,12 +287,22 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
         if (value !== null && row.kind === 'value' && value !== row.value) return [{ ...row, title, value },
             // Two Actions can share a name: the exact one stays readable.
             ...(row.path === 'actionId' ? [{ ...row, path: 'actionId.exact', title, technical: true as const }] : [])];
-        const entries = row.kind === 'value' ? row.entries?.map(entry => {
-            if (entry.technical || entry.reference) return entry;
+        if (declared && row.kind === 'value' && row.path === 'template.endpointTemplates.[].protocol' && isProviderActionIdV1(actionId)) {
+            // Provider protocol ids cannot contain the separator used for repeated operands.
+            const protocols = row.value.split(', ').map(endpointProtocolLabel);
+            return [{ ...row, title, value: protocols.join(', ') }];
+        }
+        const entries = row.kind === 'value' ? row.entries?.flatMap(entry => {
+            if (entry.technical || entry.reference) return [entry];
             const label = localizeBuiltinInputFieldTitle(entry.label);
-            return label === entry.label ? entry : { ...entry, label };
+            if (skillAction && entry.label === 'Content kind') {
+                if (entry.value === 'utf8') return [];
+                if (entry.value === 'binary') return [{ ...entry, label, value: t('files.binaryFile') }];
+            }
+            return [label === entry.label ? entry : { ...entry, label }];
         }) : undefined;
-        if (row.kind === 'value' && entries?.some((entry, index) => entry !== row.entries?.[index])) return [{ ...row, title, entries }];
+        if (row.kind === 'value' && entries && (entries.length !== row.entries?.length
+            || entries.some((entry, index) => entry !== row.entries?.[index]))) return [{ ...row, title, entries }];
         return [title === row.title ? row : { ...row, title }];
     });
     return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;

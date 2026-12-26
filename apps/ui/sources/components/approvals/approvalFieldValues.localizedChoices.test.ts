@@ -1,7 +1,11 @@
 import { afterAll, expect, it } from 'vitest';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SKILL_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
+import { skillFileFromBytesV1 } from '@happier-dev/protocol/prompts/library/skills/skillZipV1';
+import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 import { readBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
-import { describeApprovalRequestFields, formatFieldChoice } from './approvalFieldValues';
+import { describeApprovalActionFields, describeApprovalRequestFields, formatFieldChoice } from './approvalFieldValues';
 
 afterAll(() => setPreferredLanguageFromSettings('en'));
 
@@ -54,4 +58,57 @@ it('resolves the reported technical and ordinary labels from existing German cat
         'Reviewed revision', 'Size bytes', 'Unix mode', 'Updated at', 'Workflow trigger set', 'Workflow triggers',
     ];
     expect(labels.filter(label => !readBuiltinInputFieldTitle(label, 'de'))).toEqual([]);
+});
+
+it('omits text encoding while identifying a binary Skill attachment in pending and reopened reviews', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const text = '# Review skill';
+    const actionId = SKILL_CREATE_ACTION_ID_V1;
+    const actionArgs = {
+        name: 'review-skill',
+        files: [
+            skillFileFromBytesV1('SKILL.md', new TextEncoder().encode(text)),
+            skillFileFromBytesV1('asset.bin', new Uint8Array([0xff, 0, 0xfe])),
+        ],
+    };
+    const retained = getActionSpec(actionId).approvalPresentation?.projectInput?.(actionArgs);
+    const readings = [
+        describeApprovalActionFields({ actionId, actionArgs }),
+        describeApprovalRequestFields({ actionId, actionArgs }),
+        describeApprovalRequestFields({ actionId, actionArgs: retained, status: 'executed' }),
+    ];
+    for (const review of readings) {
+        expect(review.unrepresentable).toBeNull();
+        const entries = review.rows.flatMap(row => row.kind === 'value' ? row.entries ?? [] : []);
+        expect(entries.map(entry => entry.value)).toEqual(expect.arrayContaining(['SKILL.md', text, 'asset.bin', t('files.binaryFile')]));
+        expect(entries.filter(entry => entry.label === t('actionPresentation.fieldLabels.Content kind')).map(entry => entry.value))
+            .toEqual([t('files.binaryFile')]);
+    }
+});
+
+it('uses Polish Settings names for custom Provider choices while preserving an unnamed protocol', async () => {
+    await preloadTranslations('pl');
+    setPreferredLanguageFromSettings('pl');
+    const template = buildCustomProviderTemplate({
+        ...createCustomProviderDraft('openai-chat'), name: 'Review gateway', baseUrl: 'https://models.example.test/v1',
+        requiresApiKey: false, catalog: 'manual',
+    });
+    const endpoints = template.endpointTemplates.map(endpoint => ({ ...endpoint, id: 'vendor-endpoint', protocol: 'vendor-protocol' }));
+    const review = describeApprovalRequestFields({
+        actionId: 'providers.connections.create_custom',
+        actionArgs: {
+            action: 'createCustom', connectionId: 'review-gateway',
+            template: { ...template, endpointTemplates: [...template.endpointTemplates, ...endpoints] },
+            savedSecretId: null, enable: false,
+        },
+    });
+    expect(review.unrepresentable).toBeNull();
+    const entries = review.rows.flatMap(row => row.kind === 'value' ? row.entries ?? [] : []);
+    expect(entries.map(entry => entry.value)).toContain(t('settingsProviders.authoring.fetchModelsNo'));
+    expect(entries.map(entry => entry.value)).not.toContain('manual');
+    expect(review.rows.find(row => row.path === 'template.endpointTemplates.[].protocol')).toMatchObject({
+        kind: 'value',
+        value: [t('settingsProviders.authoring.protocol.openai-chat.title'), 'vendor-protocol'].join(', '),
+    });
 });
