@@ -386,8 +386,9 @@ export function isProjectAccountRowActionIdV1(actionId: string): actionId is (ty
     return (PROJECT_ACCOUNT_ROW_ACTION_IDS_V1 as readonly string[]).includes(actionId);
 }
 export const DECISION_ACTION_IDS = ['approval.request.decide', SESSION_PERMISSION_RESPOND_ACTION_ID_V1] as const;
-/** Actions that answer a question, plan or setup prompt waiting for a person. */
 export const PROMPT_DOC_CREATE_ACTION_ID_V1 = 'prompt_doc.create';
+
+/** Actions that answer a question, plan or setup prompt waiting for a person. */
 export const PERSON_PROMPT_ANSWER_ACTION_IDS = [SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, 'action.operations.task.respond',
   'machines.add.ssh.respond', 'machines.managed.bootstrap.respond'] as const;
 import {
