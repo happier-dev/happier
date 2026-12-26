@@ -2,7 +2,7 @@ import '@happier-dev/protocol';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, symlink } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { admitServiceCommandContainerForHost } from '@/daemon/local/services/launch/serviceCommandContainer';
@@ -49,6 +49,122 @@ it.skipIf(!nativePostgresqlAvailable)('lets an app keep reading its table after 
         }
     });
 }, 60_000);
+
+it.skipIf(!liveClientRequested).each(['scoped', 'unscoped'] as const)(
+    'preserves existing schemas and creates missing ones from the %s PostgreSQL 17 archive', async scope => {
+        await withTempDir('managed-pg-schema-', async root => {
+            const tools = join(root, 'bin');
+            await mkdir(tools);
+            await symlink(docker!, join(tools, 'docker'));
+            vi.stubEnv('PATH', `${tools}${delimiter}${process.env.PATH ?? ''}`);
+            const signal = AbortSignal.timeout(45_000);
+            const runtime = createOwnServerNativeRuntime({ cwd: root, signal,
+                nativeIoSignal: new AbortController().signal, isCurrent: () => !signal.aborted });
+            const helperIds: string[] = [];
+            const io = { ...runtime.nativeIo, async run(input: Parameters<typeof runtime.nativeIo.run>[0]) {
+                const result = await runtime.nativeIo.run(input);
+                if (input.args[0] === 'create' && result.exitCode === 0) helperIds.push(result.stdout.trim());
+                return result;
+            } };
+            const run = (args: string[], input?: string | Buffer) =>
+                execFileSync(docker!, args, { input, stdio: ['pipe', 'pipe', 'ignore'] });
+            const id = run(['run', '-d', '--rm', '-e', 'POSTGRES_HOST_AUTH_METHOD=trust',
+                '-p', '127.0.0.1::5432', 'postgres:17']).toString().trim();
+            const archive = join(root, 'archive.pg');
+            const redaction = createProviderRedactionLease({ values: [] });
+            try {
+                while (spawnSync(docker!, ['exec', id, 'pg_isready', '-h', '127.0.0.1'], { stdio: 'ignore' }).status !== 0) {
+                    signal.throwIfAborted();
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                }
+                const sql = (statement: string, database = 'app') => run(['exec', '-i', id, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
+                    '-U', 'postgres', '-d', database], statement).toString().trim();
+                sql('CREATE ROLE "owner with spaces" LOGIN; CREATE ROLE reader; CREATE DATABASE app OWNER "owner with spaces";', 'postgres');
+                sql(`DROP SCHEMA public; CREATE SCHEMA public AUTHORIZATION "owner with spaces";
+                    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO reader;
+                    GRANT USAGE ON SCHEMA public TO reader;
+                    SET ROLE "owner with spaces";
+                    CREATE SCHEMA "Report "" One"; CREATE SCHEMA "Archive "" One";
+                    CREATE TABLE "Report "" One".orders (id integer PRIMARY KEY);
+                    INSERT INTO "Report "" One".orders VALUES (1);
+                    CREATE TABLE "Archive "" One".archived (id integer);
+                    INSERT INTO "Archive "" One".archived VALUES (7);
+                    CREATE TABLE public.orders (id integer PRIMARY KEY); INSERT INTO public.orders VALUES (2);
+                    CREATE EXTENSION hstore;`);
+                const dump = run(['exec', id, 'pg_dump', '-U', 'owner with spaces', '-d', 'app', '-Fc', '--no-owner', '--no-acl',
+                    ...(scope === 'scoped' ? ['--schema="public"', '--schema="Report "" One"', '--schema="Archive "" One"', '--extension=hstore'] : [])]);
+                const schemaRights = () => sql("SELECT oid, nspacl FROM pg_namespace WHERE nspname = 'public'");
+                const publicBefore = schemaRights();
+                expect(publicBefore).toContain('reader=U');
+                const defaultAcl = () => sql("SELECT defaclacl FROM pg_default_acl WHERE defaclnamespace = 'public'::regnamespace");
+                const grants = defaultAcl();
+                const port = run(['port', id, '5432/tcp']).toString().trim().split(':').at(-1);
+                const connectionString = `postgresql://owner%20with%20spaces@127.0.0.1:${port}/app`;
+                const relay = (context: MachineNativeEffectContext) =>
+                    admitNativeServiceCommandForHost({ context, signal, async assertCurrent() { signal.throwIfAborted(); },
+                        async launch() { return { command: process.execPath,
+                            args: ['-e', 'require("node:fs").createReadStream(process.argv[1]).pipe(process.stdout)', archive],
+                            env: {}, secretRedactionLease: redaction, release() {} }; } });
+                const env = { PGHOST: '127.0.0.1', PGPORT: port!, PGUSER: 'owner with spaces', PGDATABASE: 'app' };
+                const stdinPreamble = Buffer.from('*:*:*:*:test-only\n');
+                const restore = async (data: Buffer) => {
+                    await writeFile(archive, data);
+                    return machineNativeEffectAdmission.run({ operation: { operationId: randomUUID(), kind: 'restore' }, keys: [] }, context => {
+                        const assertCurrent = async () => { signal.throwIfAborted(); };
+                        const name = `happier-pg-schema-test-${randomUUID()}`;
+                        const [command, ...args] = buildManagedPostgresDockerClientArgs({
+                            name, image: 'postgres:17', toolName: 'pg_restore', envNames: Object.keys(env),
+                            argv: ['--no-owner', '--no-acl', '--clean', '--if-exists', '--exit-on-error', '--single-transaction', '--dbname=postgresql:///'],
+                        });
+                        return restoreManagedPostgresArchive({ connectionString }, async () => admitServiceCommandStreamForHost({
+                            producer: relay(context),
+                            consumer: await admitServiceCommandContainerForHost({
+                                context, signal, assertCurrent, cwd: root, name, env, stdinPreamble, secretValues: ['test-only'],
+                                createArgs: [command!, '--network=host', ...args],
+                            }, { exec: runtime.exec, io }),
+                        }));
+                    });
+                };
+                const assertRestored = async () => {
+                    const result = await restore(dump);
+                    if (result.kind === 'interrupted') {
+                        const error = result.error;
+                        throw new Error(`Restore interrupted by ${error instanceof Error ? error.name : typeof error} (${error && typeof error === 'object' && 'code' in error ? error.code : 'unknown'}): ${error instanceof Error ? error.stack?.split('\n')[1] : ''}`);
+                    }
+                    expect(result).toMatchObject({ kind: 'completed', exitCode: 0 });
+                    expect(result).not.toHaveProperty('accessNotRestored');
+                };
+                if (scope === 'scoped') {
+                    await assertRestored();
+                    expect(defaultAcl()).toBe(grants);
+                    expect(schemaRights()).toBe(publicBefore);
+                }
+                sql(`SET ROLE "owner with spaces"; UPDATE public.orders SET id = 9;
+                    UPDATE "Report "" One".orders SET id = 8; CREATE TABLE "Report "" One".later (id integer);
+                    INSERT INTO "Report "" One".later VALUES (3); DROP SCHEMA "Archive "" One" CASCADE;
+                    CREATE SCHEMA "Line break
+Archive "" One";`);
+                await assertRestored();
+                expect(sql(`SELECT id FROM public.orders UNION ALL SELECT id FROM "Report "" One".orders
+                    UNION ALL SELECT id FROM "Report "" One".later UNION ALL SELECT id FROM "Archive "" One".archived ORDER BY 1`))
+                    .toBe('1\n2\n3\n7');
+                expect(sql("SELECT extname FROM pg_extension WHERE extname = 'hstore'")).toBe('hstore');
+                expect(defaultAcl()).toBe(grants);
+                expect(schemaRights()).toBe(publicBefore);
+                sql('UPDATE public.orders SET id = 9');
+                await expect(restore(dump.subarray(0, dump.length - 25))).resolves.toMatchObject({ kind: 'completed', exitCode: 1 });
+                expect(sql('SELECT id FROM public.orders')).toBe('9');
+                sql('CREATE TABLE public.later_with_fk (order_id integer REFERENCES public.orders(id));');
+                await expect(restore(dump)).resolves.toMatchObject({ kind: 'completed', exitCode: 1 });
+                expect(sql('SELECT id FROM public.orders')).toBe('9');
+            } finally {
+                redaction.close();
+                for (const helperId of helperIds) spawnSync(docker!, ['container', 'rm', '-f', helperId], { stdio: 'ignore' });
+                spawnSync(docker!, ['container', 'rm', '-f', id], { stdio: 'ignore' });
+                await runtime.settleNative();
+            }
+        });
+    }, 60_000);
 
 it.skipIf(!liveClientRequested)('retains the official PostgreSQL helper, keeps its password out of Docker metadata, and restores binary rows', async () => {
     if (!docker || !isAbsolute(docker) || !nativePostgresqlAvailable || !existsSync('/usr/bin/openssl')) {

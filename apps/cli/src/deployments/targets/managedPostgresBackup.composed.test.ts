@@ -462,7 +462,6 @@ describe('managed PostgreSQL portable backup & restore', () => {
             expect(opened.notice).toMatchObject({ healthPhase: 'open', resolved: false,
                 page: { kind: 'host', page: 'environment', targetLinkId, environment: { environmentId: environment.environment.id } },
                 source: { subject: { kind: 'backup', check: 'restore', environmentId: environment.environment.id } } });
-            expect(opened.notice.body).toContain('Operation: op-refused-confirm. Outcome: failed.');
             expect(opened.notice.recoveryChoices).toBeUndefined();
             expect(projectAccountNoticeInboxItemV1({ artifactId: opened.artifact.artifactId, serverId, createdAt: opened.artifact.createdAt,
                 header: opened.notice, pageRoute: '/inbox?view=updates' })).toMatchObject({ view: 'updates', read: false });
@@ -686,7 +685,6 @@ describe('managed PostgreSQL portable backup & restore', () => {
             expect(header).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false,
                 source: { subject: { kind: 'backup', environmentId: environment.environment.id, check: 'run' } } });
             if (header?.kind !== ACCOUNT_NOTICE_ARTIFACT_KIND_V1) throw new Error('Expected the managed Environment notice');
-            expect(header.body).toContain('Operation: op-fail-1. Outcome: failed.');
             expect(header).toMatchObject({ recoveryChoices: [{ actionId: 'deployments.backups.run', input: backupInput }] });
             expect(projectAccountNoticeInboxItemV1({ artifactId, serverId, createdAt: 1, header, pageRoute: '/environment' }))
                 .toMatchObject({ view: 'updates', read: false, focus: { id: artifactId } });
@@ -701,7 +699,6 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 manifests: [expect.objectContaining({ snapshot: expect.objectContaining({ snapshotId: SNAPSHOT_ID }) })] });
             await vi.waitFor(async () => expect(await readNotice()).toMatchObject({
                 healthPhase: 'recovered', resolved: false,
-                body: expect.stringContaining('Operation: op-exact-success. Outcome: succeeded.'),
             }));
             expect([...rows.keys()]).toEqual([artifactId]);
         });

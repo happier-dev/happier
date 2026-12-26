@@ -245,6 +245,23 @@ PGPASSFILE=$(mktemp ${managedPostgresPasswordDirectory}/pgpass.XXXXXX) || exit 1
 printf '%s\n' "$passline" > "$PGPASSFILE" || exit 1
 unset passline
 export PGPASSFILE
+if [ "$1" = pg_restore ]; then
+    shift
+    # A schema that is already there stays, with its owner, its access rights and what was added later.
+    # The names are compared the way pg_restore lists them, on one line.
+    # Selecting entries reads the archive twice, so it is kept in this container until it exits.
+    scratch=$(mktemp -d) || exit 1
+    cat > "$scratch/archive" || exit 1
+    pg_restore --list "$scratch/archive" > "$scratch/contents" || exit 1
+    psql --no-password -XqAt --dbname=postgresql:/// -v ON_ERROR_STOP=1 -c "SELECT pg_catalog.translate(nspname, E'\n\r', '  ') FROM pg_catalog.pg_namespace" > "$scratch/schemas" || exit 1
+    awk 'NR == FNR { present[$0]; next }
+        match($0, /^[0-9]+; [0-9]+ [0-9]+ SCHEMA - /) {
+            entry = substr($0, RLENGTH + 1)
+            for (name in present) if (index(entry, name " ") == 1) next
+        }
+        { print }' "$scratch/schemas" "$scratch/contents" > "$scratch/restore" || exit 1
+    exec pg_restore --use-list="$scratch/restore" "$@" -- "$scratch/archive"
+fi
 exec "$@"`;
 
 export function buildManagedPostgresDockerClientArgs(input: Readonly<{
