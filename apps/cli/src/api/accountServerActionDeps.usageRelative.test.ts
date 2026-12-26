@@ -9,7 +9,7 @@ import axios from 'axios';
 import { z } from 'zod/mini';
 import { createActionExecutor, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { normalizeUsageQuery, resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
-import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -19,13 +19,32 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 let cleanup: (() => void) | undefined;
 afterEach(() => { cleanup?.(); cleanup = undefined; vi.restoreAllMocks(); });
 
+function serveUsageAccounting(
+  app: ReturnType<typeof fastify>,
+  read: (query: ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>) => Promise<Omit<UsageAnalyticsQueryResponse, 'coverage' | 'contributions'>>,
+) {
+  app.post('/v2/usage/query-batch', async request => {
+    const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+    const results = await Promise.all(queries.map(async query => ({
+      query,
+      value: {
+        ...await read(query),
+        contributions: [],
+        coverage: { status: 'complete', reasons: [], sources: [], missingDimensions: [],
+          range: { ...query.dateRange, complete: true }, ranked: [] },
+      },
+    })));
+    return { v: 1, results };
+  });
+}
+
 it('keeps bound cancellation on a prepared Usage HTTP request', async () => {
   const app = fastify();
   let entered!: () => void;
   let finish!: () => void;
   const reading = new Promise<void>(resolve => { entered = resolve; });
   const held = new Promise<void>(resolve => { finish = resolve; });
-  app.post('/v2/usage/query', async () => {
+  serveUsageAccounting(app, async () => {
     entered();
     await held;
     return { v: 1, totals: { eventCount: 0,
@@ -43,7 +62,7 @@ it('keeps bound cancellation on a prepared Usage HTTP request', async () => {
   const signals: (AbortSignal | undefined)[] = [];
   // Observe only the genuine HTTP boundary; factory, preparation and Usage remain real.
   vi.spyOn(axios, 'request').mockImplementation(async config => {
-    if (new URL(config.url!).pathname === '/v2/usage/query') signals.push(config.signal instanceof AbortSignal ? config.signal : undefined);
+    if (new URL(config.url!).pathname === '/v2/usage/query-batch') signals.push(config.signal instanceof AbortSignal ? config.signal : undefined);
     return await request(config);
   });
   const controller = new AbortController();
@@ -58,7 +77,7 @@ it('keeps bound cancellation on a prepared Usage HTTP request', async () => {
     expect(prepared.kind).toBe('ready');
     if (prepared.kind !== 'ready') throw new Error('Expected a prepared Usage invocation');
     running = prepared.invocation.run();
-    await reading;
+    await Promise.race([reading, running.then(() => { throw new Error('Usage settled before reaching HTTP'); })]);
     controller.abort(new Error('Prepared Usage caller cancelled'));
     expect(signals.length).toBeGreaterThan(0);
     expect(signals.every(signal => signal?.aborted === true)).toBe(true);
@@ -73,7 +92,7 @@ it.each(['cli', 'mcp'] as const)('uses Account night hours for the %s recorded a
   let hours: { startHour: number; endHour: number } | null = { startHour: 23, endHour: 7 };
   const reads: string[] = [];
   app.addHook('preHandler', async request => { reads.push(request.url.split('?')[0]!); });
-  app.post('/v2/usage/query', async () => ({ v: 1, totals: { eventCount: 10,
+  serveUsageAccounting(app, async () => ({ v: 1, totals: { eventCount: 10,
     tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
     cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } }, activity: {
       weekdayHourBuckets: [{ weekday: 5, hour: 0, eventCount: 7 }, { weekday: 5, hour: 12, eventCount: 3 }],
@@ -150,19 +169,14 @@ it.each([
   const requests: ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>[] = [];
   const historyRanges: unknown[] = [];
   const app = fastify();
-  app.post('/v2/usage/query-batch', async request => {
-    const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
-    requests.push(...queries);
+  serveUsageAccounting(app, async query => {
+    requests.push(query);
     // Move the clock and publish any new head before Accounting is answered.
     readClockMs = nowMs + accountingOffset;
     headObservedAt = nowMs + observedOffset;
-    return { v: 1, results: queries.map(query => ({ query, value: {
-      v: 1, totals: { eventCount: 0,
+    return { v: 1, totals: { eventCount: 0,
         tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }, contributions: [],
-      coverage: { status: 'complete', reasons: [], sources: [], missingDimensions: [],
-        range: { ...query.dateRange, complete: true }, ranked: [] },
-    } })) };
+        cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } };
   });
   app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
   app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
