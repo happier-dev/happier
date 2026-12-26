@@ -583,7 +583,8 @@ describe('explicit present-user Workflow parent approval replay', () => {
         await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: server.homeId, createIfMissing: true,
             observation: 'exact', descriptor: { v: 1, homeServerIdentityId: server.homeId,
                 canonicalServerUrl: server.baseUrl, revision: 1, endpoints: [{ kind: 'https', url: server.baseUrl }] } });
-        const credentials: StoredCredentials = { token: server.token, encryption: null };
+        if (!host.token) throw new Error('approval_machine_sign_in_required');
+        const credentials: StoredCredentials = { token: host.token, encryption: null };
         const terminalCredentials: StoredCredentials = { token: await server.createTerminalCredential(), encryption: null,
             credentialProvenance: 'stored_session' };
         const previousNativeBoundary = { ...nativeBoundary };
@@ -617,7 +618,8 @@ describe('explicit present-user Workflow parent approval replay', () => {
         const manager: unknown = Reflect.get(client, 'rpcHandlerManager');
         if (!(manager instanceof RpcHandlerManager)) throw new Error('installed_approval_rpc_manager_required');
         await runWithServerHttpBaseUrl(server.baseUrl, () => new Promise<void>((resolve, reject) => client.connect({
-            onConnect: resolve, onOwnershipConflict: () => reject(new Error('approval_machine_ownership_conflict')) })));
+            onConnect: resolve, onAuthFailed: () => reject(new Error('approval_machine_auth_failed')),
+            onOwnershipConflict: () => reject(new Error('approval_machine_ownership_conflict')) })));
         expect(await manager.waitForRegisteredHandlers([RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED], { timeoutMs: 20_000 }))
             .toEqual({ status: 'ready' });
         const target = { kind: 'machine' as const, machineId: host.id, project: { machineId: host.id, directory } };
@@ -3754,6 +3756,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
             },
         }));
         cleanups.push(async () => { worker.stop(); });
+        void runWithServerHttpBaseUrl(run.server.baseUrl, () => worker.resume());
         deliverToWorker = update => worker.handleServerUpdate(UpdateSchema.parse(update));
         await expect(run.storage.execute({ operation: 'delete', runId: run.runId, expectedRevision: before.revision }))
             .rejects.toMatchObject({ response: { status: 422, data: { error: 'custody_pending' } } });
