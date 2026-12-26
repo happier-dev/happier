@@ -1820,6 +1820,8 @@
   "plugins.design.ui.searchDesignSystems": "Search design systems",
   "plugins.design.ui.loadingDesignSystems": "Loading design systems…",
   "plugins.design.ui.couldNotBeRead3": "{title} could not be read ({code}).",
+  "plugins.design.ui.registryRateLimited": "{title}: too many requests right now. Try again later.",
+  "plugins.design.ui.registryUnreachable": "{title} can’t be reached right now.",
   "plugins.design.ui.loading2": "Loading…",
   "plugins.design.ui.loadMore": "Load more",
   "plugins.design.ui.appWindow": "App window",

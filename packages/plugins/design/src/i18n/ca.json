@@ -1820,6 +1820,8 @@
   "plugins.design.ui.searchDesignSystems": "Cerca sistemes de disseny",
   "plugins.design.ui.loadingDesignSystems": "Carregant els sistemes de disseny…",
   "plugins.design.ui.couldNotBeRead3": "No s’ha pogut llegir {title} ({code}).",
+  "plugins.design.ui.registryRateLimited": "{title}: massa sol·licituds ara mateix. Torna-ho a provar més tard.",
+  "plugins.design.ui.registryUnreachable": "Ara mateix no es pot accedir a {title}.",
   "plugins.design.ui.loading2": "S’està carregant…",
   "plugins.design.ui.loadMore": "Carrega’n més",
   "plugins.design.ui.appWindow": "Finestra d’aplicació",

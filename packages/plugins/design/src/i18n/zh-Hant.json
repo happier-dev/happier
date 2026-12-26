@@ -1820,6 +1820,8 @@
   "plugins.design.ui.searchDesignSystems": "搜尋設計系統",
   "plugins.design.ui.loadingDesignSystems": "正在載入設計系統…",
   "plugins.design.ui.couldNotBeRead3": "無法讀取 {title}（{code}）。",
+  "plugins.design.ui.registryRateLimited": "{title}：目前請求過多。請稍後再試。",
+  "plugins.design.ui.registryUnreachable": "目前無法連線至 {title}。",
   "plugins.design.ui.loading2": "正在載入…",
   "plugins.design.ui.loadMore": "載入更多",
   "plugins.design.ui.appWindow": "應用程式視窗",

@@ -1820,6 +1820,8 @@
   "plugins.design.ui.searchDesignSystems": "Поиск дизайн-систем",
   "plugins.design.ui.loadingDesignSystems": "Загрузка дизайн-систем…",
   "plugins.design.ui.couldNotBeRead3": "Не удалось прочитать: {title} ({code}).",
+  "plugins.design.ui.registryRateLimited": "{title}: сейчас слишком много запросов. Повторите попытку позже.",
+  "plugins.design.ui.registryUnreachable": "{title}: сейчас нет доступа.",
   "plugins.design.ui.loading2": "Загрузка…",
   "plugins.design.ui.loadMore": "Загрузить ещё",
   "plugins.design.ui.appWindow": "Окно приложения",

@@ -1820,6 +1820,8 @@
   "plugins.design.ui.searchDesignSystems": "Cerca design system",
   "plugins.design.ui.loadingDesignSystems": "Caricamento dei design system…",
   "plugins.design.ui.couldNotBeRead3": "Impossibile leggere {title} ({code}).",
+  "plugins.design.ui.registryRateLimited": "{title}: troppe richieste al momento. Riprova più tardi.",
+  "plugins.design.ui.registryUnreachable": "{title} non è raggiungibile al momento.",
   "plugins.design.ui.loading2": "Caricamento…",
   "plugins.design.ui.loadMore": "Carica altro",
   "plugins.design.ui.appWindow": "Finestra dell’app",

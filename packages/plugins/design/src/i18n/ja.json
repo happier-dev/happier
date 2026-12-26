@@ -1820,6 +1820,8 @@
   "plugins.design.ui.searchDesignSystems": "デザインシステムを検索",
   "plugins.design.ui.loadingDesignSystems": "デザインシステムを読み込み中…",
   "plugins.design.ui.couldNotBeRead3": "{title} を読み取れませんでした（{code}）。",
+  "plugins.design.ui.registryRateLimited": "{title}：現在リクエストが多すぎます。後でもう一度お試しください。",
+  "plugins.design.ui.registryUnreachable": "{title} に現在接続できません。",
   "plugins.design.ui.loading2": "読み込み中…",
   "plugins.design.ui.loadMore": "さらに読み込む",
   "plugins.design.ui.appWindow": "アプリのウィンドウ",

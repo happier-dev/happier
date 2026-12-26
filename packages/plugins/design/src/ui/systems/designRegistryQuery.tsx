@@ -185,11 +185,17 @@ export function DesignRegistrySearch({ className, fieldClassName, onSearch, trai
     );
 }
 
+function sourceErrorWords(code: string, title: string) {
+    if (code === 'rate_limited') return say('plugins.design.ui.registryRateLimited', '{title}: too many requests right now. Try again later.', { title });
+    if (code === 'unreachable') return say('plugins.design.ui.registryUnreachable', '{title} can’t be reached right now.', { title });
+    return say('plugins.design.ui.couldNotBeRead3', '{title} could not be read ({code}).', { title, code });
+}
+
 export function DesignRegistryQueryFeedback({ registry }: { registry: ReturnType<typeof useDesignRegistryQuery> }) {
     return <>
         {registry.state === 'loading' ? <p className="dss-dim" role="status">{say('plugins.design.ui.loadingDesignSystems', 'Loading design systems…')}</p> : null}
         {registry.error ? <p className="dss-err" role="alert">{registry.error}</p> : null}
-        {registry.sourceErrors.map(({ sourceId, code, title }) => <p key={sourceId} className="dss-err" role="alert">{say('plugins.design.ui.couldNotBeRead3', '{title} could not be read ({code}).', { title, code })}</p>)}
+        {registry.sourceErrors.map(({ sourceId, code, title }) => <p key={sourceId} className="dss-err" role="alert">{sourceErrorWords(code, title)}</p>)}
         {registry.hasMore ? <button type="button" className="dce-btn secondary" disabled={registry.loadingMore} onClick={() => void registry.loadMore()}>
             {registry.loadingMore ? say('plugins.design.ui.loading2', 'Loading…') : say('plugins.design.ui.loadMore', 'Load more')}
         </button> : null}

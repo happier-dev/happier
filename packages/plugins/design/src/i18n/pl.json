@@ -1820,6 +1820,8 @@
   "plugins.design.ui.searchDesignSystems": "Szukaj systemów projektowych",
   "plugins.design.ui.loadingDesignSystems": "Wczytywanie systemów projektowych…",
   "plugins.design.ui.couldNotBeRead3": "Nie udało się odczytać: {title} ({code}).",
+  "plugins.design.ui.registryRateLimited": "{title}: w tej chwili zbyt wiele żądań. Spróbuj ponownie później.",
+  "plugins.design.ui.registryUnreachable": "{title}: brak połączenia w tej chwili.",
   "plugins.design.ui.loading2": "Wczytywanie…",
   "plugins.design.ui.loadMore": "Wczytaj więcej",
   "plugins.design.ui.appWindow": "Okno aplikacji",

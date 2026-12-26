@@ -1820,6 +1820,8 @@
   "plugins.design.ui.searchDesignSystems": "Rechercher des systèmes de design",
   "plugins.design.ui.loadingDesignSystems": "Chargement des systèmes de design…",
   "plugins.design.ui.couldNotBeRead3": "Impossible de lire {title} ({code}).",
+  "plugins.design.ui.registryRateLimited": "{title} : trop de requêtes pour le moment. Réessayez plus tard.",
+  "plugins.design.ui.registryUnreachable": "{title} est injoignable pour le moment.",
   "plugins.design.ui.loading2": "Chargement…",
   "plugins.design.ui.loadMore": "Charger plus",
   "plugins.design.ui.appWindow": "Fenêtre d’app",
