@@ -311,12 +311,12 @@ describe('TranscriptEventRow', () => {
         expect(StyleSheet.flatten(currentEraRow.props.style)?.opacity).toBeUndefined();
     });
 
-    it('offers to clear the terminal composer for typed terminal draft blocked events', async () => {
+    it.each(['owner', 'view'] as const)('uses %s access for the terminal draft blocked event action', async (level) => {
         const previousSessions = storage.getState().sessions;
         storage.setState({ sessions: {
             ...previousSessions,
             s1: createSessionFixture({
-                id: 's1', serverId: 'home-b', active: true,
+                id: 's1', serverId: 'home-b', active: true, accessLevel: level === 'view' ? level : undefined,
                 agentState: {
                     controlledByUser: false,
                     capabilities: { terminalComposerDraftPresent: true, terminalComposerClearSupported: true },
@@ -338,6 +338,11 @@ describe('TranscriptEventRow', () => {
             );
 
             expect(screen.findByProps({ testID: 'transcript-event-terminal-composer-draft-blocked' })).toBeTruthy();
+            if (level === 'view') {
+                expect(screen.findByTestId('transcriptEvent.clearTerminalComposer')).toBeNull();
+                await screen.unmount();
+                return;
+            }
             expect(screen.findByTestId('transcriptEvent.clearTerminalComposer')).toBeTruthy();
 
             await screen.pressByTestIdAsync('transcriptEvent.clearTerminalComposer');

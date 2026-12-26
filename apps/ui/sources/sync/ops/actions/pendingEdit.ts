@@ -1,4 +1,5 @@
 import { randomUUID } from '@/platform/randomUUID';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { SessionPendingEditResultV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
@@ -69,6 +70,8 @@ export function createUiPendingEditAction(account: LazyActionAccountContext, edi
       // The Pending writer's typed refusal is already the public Action
       // contract. Do not let the generic executor classify it as an unknown
       // exception after this adapter has established no PATCH occurred.
+      const refusal = parseActionExecuteFailure(error);
+      if (refusal) return refusal;
       const code = error instanceof HappyError ? error.code : readRpcErrorCode(error);
       if (code) return failure(code);
       throw error;

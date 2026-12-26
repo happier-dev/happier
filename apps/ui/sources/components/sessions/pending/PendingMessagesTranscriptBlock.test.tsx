@@ -1008,6 +1008,7 @@ describe('PendingMessagesTranscriptBlock', () => {
 
     describe('queued message after the person\'s Machine access was withdrawn', () => {
         const queued = { id: 'pending-withdrawn', localId: 'withdrawn-local', text: 'Check the logs again', createdAt: 0, updatedAt: 0,
+            authorAccountId: 'account-a',
             source: 'server_pending' as const, pendingDeliveryStatus: 'server_queued' as const, rawRecord: {} };
         async function renderQueued() {
             const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
@@ -1019,7 +1020,8 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         it('says it is held and why, keeps Edit, and offers no way to send it', async () => {
             sessionValue = { active: false, presence: 'offline', thinking: false, access: createSessionAccessFixture('edit'),
-                metadata: { path: '/repo', lifecycleStateReason: 'machine_access_withdrawn' } };
+                metadataLayoutVersion: 1, ownerMetadataView: null, lifecycleStateReason: 'machine_access_withdrawn',
+                metadata: { path: '/repo' } };
             const screen = await renderQueued();
             expect(screen.getTextContent()).toContain(t('session.pendingMessages.deliveryStatus.held'));
             expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:pending-withdrawn')).toBeTruthy();

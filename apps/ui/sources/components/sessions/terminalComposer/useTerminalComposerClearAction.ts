@@ -4,6 +4,8 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 
 import { Modal } from '@/modal';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { t } from '@/text';
@@ -11,14 +13,15 @@ import { t } from '@/text';
 const TERMINAL_COMPOSER_CLEAR_ACTION_ID = 'session.terminalComposer.clear' as ActionId;
 
 export function readTerminalComposerDraftAvailability(
-    session: Pick<Session, 'active' | 'agentState'> | null | undefined,
+    session: Pick<Session, 'active' | 'agentState' | 'access' | 'historicalContentReadOnly'> | null | undefined,
 ): 'no_draft' | 'clear_unavailable' | 'clear_available' {
     const capabilities = session?.agentState?.capabilities;
     if (session?.active !== true || (
         capabilities?.terminalComposerDraftPresent !== true
         && capabilities?.inFlightSteerUnavailableReason !== 'user_terminal_draft'
     )) return 'no_draft';
-    return capabilities.terminalComposerClearSupported === true ? 'clear_available' : 'clear_unavailable';
+    return capabilities.terminalComposerClearSupported === true && hasSessionAgentInputAccess(session)
+        ? 'clear_available' : 'clear_unavailable';
 }
 
 function getTerminalComposerClearFailureMessage(status: unknown): string {
@@ -99,7 +102,9 @@ export function useTerminalComposerClearAction(sessionId: string, serverId?: str
             if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return;
             const failureStatus = getTerminalComposerClearFailureStatus(result);
             if (failureStatus) {
-                Modal.alert(t('common.error'), getTerminalComposerClearFailureMessage(failureStatus));
+                const fallback = getTerminalComposerClearFailureMessage(failureStatus);
+                Modal.alert(t('common.error'), result.ok
+                    ? fallback : resolveActionExecutionFailureMessage(result, fallback) ?? fallback);
             }
         } catch (e) {
             Modal.alert(t('common.error'), e instanceof Error ? e.message : t('session.pendingMessages.clearComposer.errors.failed'));

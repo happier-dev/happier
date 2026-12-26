@@ -2520,6 +2520,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
         const localId = message.localId ?? message.id;
         const row = rowsByLocalId.get(localId);
         if (!row) continue;
+        message.authorAccountId = row.authorAccountId;
         applyTranscriptAccountActorMetadata(message, previousActorsByLocalId.get(localId));
         applyTranscriptAccountActorMetadata(message, row);
     }

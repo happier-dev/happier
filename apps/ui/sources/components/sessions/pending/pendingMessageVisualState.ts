@@ -25,6 +25,7 @@ import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/me
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
+import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 export { createSessionInputFailureError, getSessionInputFailureLabelKey } from './sessionInputFailureLabel';
@@ -691,24 +692,48 @@ export function isAnotherAccountsUnsentMessage(message: PendingMessage, viewer: 
         && message.pendingOutboxScope !== undefined && !isViewer(message.pendingOutboxScope);
 }
 
-/** The viewer wrote this message in this Session, so its words may return to their composer. A helper Run's message has no way back. */
-export function isPendingMessageReturnableTo(message: PendingMessage | DiscardedPendingMessage, viewer: ServerAccountScope | null): boolean {
-    const author = message.accountActor;
-    return Boolean(viewer && author && author.accountId === viewer.accountId && !message.pendingSentWithLimitedAccess && !message.recipient
-        && areServerProfileIdentifiersEquivalent(author.serverId, viewer.serverId));
+type PendingSessionAccess = Pick<Session, 'access' | 'accessLevel' | 'historicalContentReadOnly'>;
+
+export function canManagePendingMessages(session: PendingSessionAccess | null | undefined): boolean {
+    return !!session && hasSessionAgentInputAccess(session);
+}
+
+/** Null denotes a row whose original writer the Home did not identify. */
+function isPendingMessageAuthoredBy(message: PendingMessage, viewer: ServerAccountScope | null): boolean | null {
+    if (message.pendingSentWithLimitedAccess) return false;
+    const author = message.accountActor ?? (message.source === 'local_outbound' ? message.pendingOutboxScope : undefined);
+    const authorAccountId = message.authorAccountId ?? author?.accountId;
+    if (!authorAccountId) return null;
+    return viewer !== null && authorAccountId === viewer.accountId
+        && (!author || areServerProfileIdentifiersEquivalent(author.serverId, viewer.serverId));
+}
+
+/** The writer can take the text back; the Session composer cannot deliver to a helper Run. */
+export function isPendingMessageReturnableTo(message: PendingMessage, viewer: ServerAccountScope | null): boolean {
+    return !message.recipient && isPendingMessageAuthoredBy(message, viewer) === true;
 }
 
 /**
- * How Edit works for a message. Once the Session's computer has taken a message in, the transcript holds it and the Home
- * doesn't deliver a changed version, also after the agent refused it. A message under "Not sent" is no longer delivered
- * either. Edit then takes the text back to the composer, to be
- * sent as a new message in the mode chosen there: only its writer can do that, and the composer has no way to a helper Run.
+ * An ordinary edit keeps the queued identity. Once the computer takes the input in, or the row
+ * moves to Not sent, only its writer can take the text back into the composer.
  */
-export function resolvePendingMessageEditMode(message: PendingMessage | DiscardedPendingMessage, viewer: ServerAccountScope | null): 'edit' | 'withdraw' | null {
-    const takenIn = 'discardedAt' in message || message.pendingDeliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
+export function resolvePendingMessageEditMode(
+    message: PendingMessage | DiscardedPendingMessage,
+    viewer: ServerAccountScope | null,
+    session: PendingSessionAccess | null,
+    requestedMode?: 'withdraw',
+): 'edit' | 'withdraw' | null {
+    if (!session || !canManagePendingMessages(session)) return null;
+    const takenIn = requestedMode === 'withdraw' || 'discardedAt' in message
+        || message.pendingDeliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
         || readSessionInputAuthority(message.rawRecord?.meta, 'stored') !== null;
-    if (!takenIn) return 'edit';
-    return isPendingMessageReturnableTo(message, viewer) ? 'withdraw' : null;
+    const authoredByViewer = isPendingMessageAuthoredBy(message, viewer);
+    if (takenIn) {
+        // Explicit wake cancellation already let the owner recover a row without an author.
+        const canRecover = authoredByViewer ?? (requestedMode === 'withdraw' && isSessionAccessOwner(session.access, session.accessLevel));
+        return !message.recipient && canRecover ? 'withdraw' : null;
+    }
+    return (authoredByViewer ?? isSessionAccessOwner(session.access, session.accessLevel)) ? 'edit' : null;
 }
 
 export function hasOrdinaryRowForFirstTurn(messages: readonly PendingMessage[], localId: string, viewer: ServerAccountScope | null): boolean {

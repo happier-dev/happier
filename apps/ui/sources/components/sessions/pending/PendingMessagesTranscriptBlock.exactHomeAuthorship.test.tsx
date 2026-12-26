@@ -140,7 +140,7 @@ describe('pending queue authorship is decided by the exact Home', () => {
         expect(screen.findByTestId('transcript-account-attribution:d1')?.props.children)
             .toBe(t('message.accountActorYou'));
         const queue = screen.findByType('PendingMessagesDragReorderList');
-        expect(queue.props.scope).toEqual({ serverId: homeB, accountId: 'bob' });
+        expect(queue.props.scope).toBeNull();
         expect(queue.props.sessionId).toBe(SHARED_SESSION_ID);
         expect(queue.props.recipient).toBeNull();
     });
@@ -155,6 +155,36 @@ describe('pending queue authorship is decided by the exact Home', () => {
         }));
 
         await vi.waitFor(() => expect(screen.findByTestId('transcript-account-attribution:p2')?.props.children).toBe('Alice'));
+    });
+
+    it.each([
+        { level: 'view', author: 'carol', edit: false, remove: false },
+        { level: 'view', author: 'alice', edit: false, remove: false },
+        { level: 'edit', author: 'carol', edit: false, remove: true },
+        { level: 'edit', author: 'alice', edit: true, remove: true },
+        { level: 'owner', author: 'carol', edit: false, remove: true },
+    ] as const)('offers allowed queue actions for $level on a row by $author', async ({ level, author, edit, remove }) => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.getState().applySessions([createSessionFixture({
+            id: SHARED_SESSION_ID,
+            serverId: homeA,
+            accessLevel: level === 'owner' ? undefined : level,
+            hasOtherNamedCollaborator: true,
+        })]);
+        const { PendingMessagesTranscriptBlock } = await import('./PendingMessagesTranscriptBlock');
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: SHARED_SESSION_ID,
+            serverId: homeA,
+            pendingMessages: [{ ...pending('p-access', homeA, author, author), authorAccountId: author,
+                ...(level === 'owner' ? { accountActor: undefined } : {}) }],
+            discardedMessages: [],
+            onEditPendingMessage: () => {},
+        }));
+        await vi.waitFor(() => expect(screen.findByType('PendingMessagesDragReorderList').props.scope)
+            .toEqual(level === 'view' ? null : { serverId: homeA, accountId: 'alice' }));
+        expect(Boolean(screen.findByTestId('pendingMessages.remove:p-access'))).toBe(remove);
+        expect(Boolean(screen.findByTestId('pendingMessages.edit:p-access'))).toBe(edit);
+        expect(screen.findByTestId('pendingMessages.copy:p-access')).not.toBeNull();
     });
 
     it('suppresses a self byline in a solo Session of the selected Home', async () => {

@@ -44,7 +44,7 @@ import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type Permission
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
 import { resendNewSessionFirstTurn } from '@/components/sessions/pending/resendNewSessionFirstTurn';
 import { readWaitingMessagesForNewSession } from '@/components/sessions/pending/waitingMessagesForNewSession';
-import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, isPendingMessageBlockedUntilRestart, isUnacknowledgedLocalPendingMessage, offersPendingDeliverAndResume, pendingDeliveryWaitsForOwnerInEmbed, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
+import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, isPendingMessageBlockedUntilRestart, isUnacknowledgedLocalPendingMessage, offersPendingDeliverAndResume, pendingDeliveryWaitsForOwnerInEmbed, readQueuedInputDeliverable, resolvePendingMessageContentPresentation, resolvePendingMessageEditMode } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
 import { useComposerTextStore, type ComposerTextSource } from "@/components/sessions/agentInput/composerTextStore";
@@ -4036,6 +4036,8 @@ export function useSessionComposerController({
     });
     const handleEditPendingMessage = React.useCallback(async (request: PendingMessageEditRequest) => {
         if (externalSessionOperationShell.blocksNewOperation) return;
+        const mode = resolvePendingMessageEditMode(request.message, sessionAccountLifetime?.scope ?? null, session, request.mode);
+        if (mode === null || mode !== (request.mode ?? 'edit')) return;
         // A row its Session reader hasn't opened holds a placeholder; the composer never takes it as text.
         if (request.message.pendingDecryption?.kind === 'loading') return;
         // The composer reopens what the reader SAW. A queued turn that expanded
@@ -4176,6 +4178,7 @@ export function useSessionComposerController({
         sessionRouteServerId,
         clearPendingMessageEditDrainHold,
         externalSessionOperationShell.blocksNewOperation,
+        session,
         sessionId,
     ]);
     React.useEffect(() => {
@@ -5840,7 +5843,7 @@ export function useSessionComposerController({
             });
         }, [composerPluginActionController, composerPluginActionScopeSignal, openSessionComposerContributedAction]);
         const composerPluginActionChips = composerPluginPresentation.extraActionChips;
-        const agentInputSendRef = React.useRef<(options?: AgentInputSendOptions) => Promise<ActionExecuteResult>>(async () => ({
+        const agentInputSendRef = React.useRef<(options?: AgentInputSendOptions, pendingLocalId?: string) => Promise<ActionExecuteResult>>(async () => ({
             ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
         }));
         const handleAgentInputSend = React.useCallback(
@@ -5858,6 +5861,11 @@ export function useSessionComposerController({
             },
             [sessionAccountLifetime, sessionId],
         );
+        const mountedPendingLocalId = activeComposerRef.kind === 'pendingMessage' ? activeComposerRef.localId : undefined;
+        const handlePendingEditorSend = React.useCallback((options?: AgentInputSendOptions) => {
+            if (!mountedPendingLocalId) return;
+            fireAndForget(agentInputSendRef.current(options, mountedPendingLocalId), { tag: 'SessionView.composer.dispatch' });
+        }, [mountedPendingLocalId]);
         const canAttachExpression = !isReadOnly
             && !externalSessionOperationShell.blocksNewOperation
             && composerInputEffects.composerInputLock?.mode !== 'editAndSubmit'
@@ -6877,6 +6885,11 @@ export function useSessionComposerController({
             </SessionModelNativeSourceLabelContext.Provider>
         ) : undefined, [existingSessionModelPicker, sessionNativeSourceLabel]);
         const sessionCapabilitiesApplyBadge = sessionCapabilities.applyBadge;
+        const managedWakeProjection = pendingActivationPresentation?.managedWakeProjection;
+        const managedWakeRow = pendingActivationPresentation?.row ?? null;
+        const canWithdrawManagedWakeRow = managedWakeProjection?.canWithdraw === true && managedWakeRow !== null
+            && managedWakeRow.pendingDecryption?.kind !== 'loading'
+            && resolvePendingMessageEditMode(managedWakeRow, sessionAccountScope, session, 'withdraw') === 'withdraw';
         const managedWakeStatusBadge = React.useMemo<AgentInputStatusBadge | null>(() => {
             // While its Start waits for the person, the line says so with Review; the wake stage would only repeat it.
             if (sessionManagedCreation || !pendingActivationPresentation?.managedWakeProjection || sessionStartApprovalId) return null;
@@ -6904,18 +6917,15 @@ export function useSessionComposerController({
                         ? { onRetry: () => fireAndForget(handleManagedWakeRecovery('retry'), { tag: 'SessionView.managedWake.retry' }) } : {})}
                     {...(pendingActivationPresentation.primaryAction === 'resume' && pendingActivationPresentation.row
                         ? { onResume: () => fireAndForget(handleManagedWakeRecovery('resume'), { tag: 'SessionView.managedWake.resume' }) } : {})}
-                    {...(pendingActivationPresentation.managedWakeProjection?.canWithdraw && pendingActivationPresentation.row
-                        && pendingActivationPresentation.row.pendingDecryption?.kind !== 'loading'
+                    {...(canWithdrawManagedWakeRow
                         ? { onWithdraw: () => fireAndForget(handleManagedWakeRecovery('withdraw'), { tag: 'SessionView.managedWake.withdraw' }) } : {})}
                 />,
             };
         }, [sessionManagedCreation, pendingActivationPresentation, managedWakeNames, pendingActivationActionBusy, pendingRecoveryApproval.approvalPending,
             managedWakeController, sessionAccountScope, managedWakeAuthorization, managedPendingMachine,
-            router, handleManagedWakeRecovery, sessionStartApprovalId, t]);
+            router, handleManagedWakeRecovery, canWithdrawManagedWakeRow, sessionStartApprovalId, t]);
         // One-stage work for the queued message (waking an asleep machine) also stands above that message in the
         // transcript (machine-pick-1204 t-wake), from the same projection and recovery as the badge above.
-        const managedWakeProjection = pendingActivationPresentation?.managedWakeProjection;
-        const managedWakeRow = pendingActivationPresentation?.row ?? null;
         // The banner and transcript consume the same failed-start recovery. Resume owns retrying the start. It would
         // leave a refused message waiting: once an account was chosen, that message's own Send now is the next step.
         const startFailureRetry = React.useMemo(() => inactiveUi.shouldShowInput && inactiveUi.noticeKind === 'none'
@@ -6973,7 +6983,7 @@ export function useSessionComposerController({
                     : describeManagedWakeLabel(managedWakeProjection, managedWakeNames),
                 startedAtMs: managedWakeAuthorization?.requestedAt ?? null,
                 busy: pendingActivationActionBusy || pendingRecoveryApproval.approvalPending,
-                ...(managedWakeProjection.canWithdraw && managedWakeRow.pendingDecryption?.kind !== 'loading'
+                ...(canWithdrawManagedWakeRow
                     ? { onCancel: () => fireAndForget(handleManagedWakeRecovery('withdraw'), { tag: 'SessionView.managedWake.withdraw' }) } : {}),
             };
         }, [sessionManagedCreation, pendingMessages, managedCreationStop.pending, managedCreationStop.stopRequested,
@@ -6981,7 +6991,7 @@ export function useSessionComposerController({
             router, sessionId, sessionRouteServerId, sessionAccountLifetime,
             machineId, sessionMachineRecord?.metadata?.platform, creationManagedMachine,
             managedWakeProjection, managedWakeRow, sessionStartApprovalId, managedWakeNames, managedWakeAuthorization?.requestedAt,
-            pendingActivationActionBusy, pendingRecoveryApproval.approvalPending, handleManagedWakeRecovery]);
+            pendingActivationActionBusy, pendingRecoveryApproval.approvalPending, handleManagedWakeRecovery, canWithdrawManagedWakeRow]);
         const hasConnectedServicesAuthChip = Boolean(sessionConnectedServicesAuthSwitch.connectedServicesAuthChip);
         const agentInputStatusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
             const agentTransitionOutcomeBadge = armedContinuationNotice
@@ -7751,12 +7761,14 @@ export function useSessionComposerController({
                 // Stable wrapper (handleAgentInputSend) so AgentInput's memo holds;
                 // the assignment refreshes the latest-send ref with this render's
                 // closure, then the expression evaluates to the stable wrapper (R1).
-                onSend={(agentInputSendRef.current = async (sendOptions) => {
+                onSend={(agentInputSendRef.current = async (sendOptions, pendingLocalId) => {
                     // This operation keeps the presentation it started under: a later show must not revive it.
                     const callerSignal = sessionViewCaller.signal;
                     let submissionResult: ActionExecuteResult = {
                         ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
                     };
+                    // A submit from a retired pending editor cannot submit the ordinary Session draft.
+                    if (pendingLocalId !== undefined && pendingMessageEditRef.current?.localId !== pendingLocalId) return submissionResult;
                     if (!hasWriteAccess) {
                         Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
                         return submissionResult;
@@ -9641,7 +9653,7 @@ export function useSessionComposerController({
                     }
                     }).catch((error: unknown) => presentSessionActionOutcome(error, outboundAccountLifetime));
                     return submissionResult;
-                }, handleAgentInputSend)}
+                }, mountedPendingLocalId ? handlePendingEditorSend : handleAgentInputSend)}
                 isSendDisabled={
                     !shouldShowInput
                     || isResuming

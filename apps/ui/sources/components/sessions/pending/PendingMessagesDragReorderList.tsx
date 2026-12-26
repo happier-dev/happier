@@ -94,7 +94,7 @@ export const PendingMessagesDragReorderList = React.memo<PendingMessagesDragReor
     const binding: EntityFlatReorderBinding = React.useMemo(() => {
         const { scope, sessionId, recipient, messages } = props;
         const reorderableIds = presentation.reorderableIds;
-        const items = presentation.shownRows.filter(row => row.canReorder).map(({ message }) => ({ id: durableId(message), title: prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '' }));
+        const items = scope ? presentation.shownRows.filter(row => row.canReorder).map(({ message }) => ({ id: durableId(message), title: prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '' })) : [];
         return {
             scope, kind: 'pending-input', items,
             getItem: id => scope && reorderableIds.has(id)
@@ -142,11 +142,11 @@ export const PendingMessagesDragReorderList = React.memo<PendingMessagesDragReor
     // Rows redraw exactly when their drawing changes, so the caller keeps `renderItem` stable otherwise.
     const { renderItem } = props;
     const renderListItem = React.useCallback(({ item: { message, index, canReorder } }: { item: PendingMessagePresentation }) => (
-        <EntityFlatReorderRow id={durableId(message)} reorderable={canReorder}>
+        <EntityFlatReorderRow id={durableId(message)} reorderable={props.scope !== null && canReorder}>
             {({ renderHandle, isDragging }) => renderItem({ message, index, isDragging,
                 renderDragHandle: args => renderHandle(args.testID) })}
         </EntityFlatReorderRow>
-    ), [renderItem]);
+    ), [props.scope, renderItem]);
 
     return (
         <EntityFlatReorderList binding={binding} testID="pendingMessages.reorder"

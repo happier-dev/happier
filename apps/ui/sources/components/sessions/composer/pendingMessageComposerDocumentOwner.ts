@@ -6,7 +6,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { createDefaultActionExecutor, UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { awaitActionApprovalResult, createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 
 import {
@@ -41,6 +41,7 @@ export function createPendingMessageComposerDocumentOwner(input: Readonly<{
 export type PendingMessageWithdrawRecoveryResult = Readonly<{
     outcome: PendingMessageWithdrawOutcomeV1;
     status: 'restored' | 'not_removed' | 'context_retired' | 'composer_changed';
+    failure?: ActionExecuteFailure;
 }>;
 
 /** Withdrawal settles pending custody first, then the text goes below whatever draft the composer holds by then. */
@@ -88,15 +89,17 @@ export type PendingMessageApprovalWithdrawalInput = Omit<Parameters<typeof withd
 export async function withdrawPendingMessageToComposerWithActionApproval(
     input: PendingMessageApprovalWithdrawalInput,
 ): Promise<PendingMessageWithdrawRecoveryResult> {
-    return await withdrawPendingMessageToComposer({ ...input, withdraw: async () => {
-        const unknown = (): Readonly<{ outcome: PendingMessageWithdrawOutcomeV1 }> => ({ outcome: 'delivery_unknown' });
-        const result = await awaitActionApprovalResult<unknown, Readonly<{ outcome: PendingMessageWithdrawOutcomeV1 }>>({
+    let failure: ActionExecuteFailure | undefined;
+    const recovery = await withdrawPendingMessageToComposer({ ...input, withdraw: async () => {
+        type Withdrawal = Readonly<{ outcome: PendingMessageWithdrawOutcomeV1; failure?: ActionExecuteFailure }>;
+        const unknown = (): Withdrawal => ({ outcome: 'delivery_unknown' });
+        const result = await awaitActionApprovalResult<unknown, Withdrawal>({
             signal: input.signal,
             succeeded: (value: unknown) => {
                 const parsed = SessionPendingWithdrawResultV1Schema.safeParse(value);
                 return parsed.success ? parsed.data : unknown();
             },
-            failed: unknown,
+            failed: (code, refusal) => ({ ...unknown(), failure: refusal ?? { ok: false, errorCode: code, error: code } }),
             aborted: unknown,
             execute: async (callbacks) => {
                 if (!input.isCurrent() || input.signal?.aborted) return unknown();
@@ -105,7 +108,7 @@ export async function withdrawPendingMessageToComposerWithActionApproval(
                     ...input.context,
                     ...(input.signal ? { signal: input.signal } : {}),
                 });
-                if (!executed.ok) return unknown();
+                if (!executed.ok) return { ...unknown(), failure: executed };
                 const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(executed.result);
                 if (deferred.success) {
                     if (deferred.data.actionId !== 'session.pending.withdraw' || !input.isCurrent()) return unknown();
@@ -125,6 +128,8 @@ export async function withdrawPendingMessageToComposerWithActionApproval(
                 return parsed.success ? parsed.data : unknown();
             },
         });
+        failure = result.failure;
         return result.outcome;
     } });
+    return failure && !isActionApprovalDeclinedErrorCode(failure.errorCode) ? { ...recovery, failure } : recovery;
 }

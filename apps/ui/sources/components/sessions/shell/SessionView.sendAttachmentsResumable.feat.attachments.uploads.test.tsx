@@ -2151,7 +2151,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
-    it('restores non-text composer drafts when a modified pending edit row disappears', async () => {
+    it('restores the draft and ignores a retired editor submit when the computer takes the queued row', async () => {
         const queuedMessage: PendingMessage = {
             id: 'p-edit',
             localId: 'p-edit',
@@ -2226,6 +2226,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             expect(readComposerText(agentInput)).toBe('Edited queued text');
+            const submitPendingEdit = agentInput.props.onSend;
 
             sessionPendingMessagesState.current = [];
             await act(async () => {
@@ -2250,6 +2251,14 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 'routing.executionRunRequestedAction',
             )).toEqual({ v: 1, kind: 'send_now' });
             expect(agentInput.props.statusBadges?.some((badge: any) => badge.key === 'pending-message-edit')).toBe(false);
+
+            await act(async () => {
+                submitPendingEdit({ inputTextOverride: 'Edited queued text' });
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(relayedSends).toEqual([]);
+            expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
+            expect(sendMessageSpy).not.toHaveBeenCalled();
         } finally {
             act(() => {
                 tree?.unmount();
@@ -3463,6 +3472,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         const message: PendingMessage = {
             id: 'p-refused', localId: 'p-refused', text: 'Read this', createdAt: 0, updatedAt: 0, source: 'server_pending',
             pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+            authorAccountId: TEST_SERVER_ACCOUNT_SCOPE.accountId,
             rawRecord: { role: 'user', content: { type: 'text', text: 'Read this' }, meta: { happier } },
         };
         sessionPendingMessagesState.current = [message];

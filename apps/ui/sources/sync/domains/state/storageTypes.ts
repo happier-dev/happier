@@ -227,6 +227,8 @@ export type PendingDeliveryStatus = 'server_queued' | 'server_delivering' | 'ext
 export type { PendingDeliveryBlockedReason };
 
 export interface PendingMessage extends TranscriptAccountActorMetadata {
+    /** Home-recorded author, including rows without a byline projection. */
+    authorAccountId?: string | null;
     /** Home-projected Follow original, separate from person-authored encrypted content. */
     pendingHostFollowInput?: import('@happier-dev/protocol/sessions/follow/sessionFollowInputV1').SessionFollowInputV1;
     recipient?: Extract<import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientRoutingIdentityV1, { kind: 'execution_run' }>;

@@ -55,6 +55,7 @@ import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedbac
 import { ManagedRunTranscriptSurface, SessionManagedRunContext } from './ManagedRunTranscriptSurface';
 import {
     getPendingMessageVisualState,
+    canManagePendingMessages,
     getSessionInputFailureLabelKey,
     isAcceptedLocalPendingProjection,
     isLaunchOwnedPendingMessage,
@@ -85,6 +86,7 @@ import {
     resolvePendingQueueScrollMaxHeightPx,
     resolvePendingMessageActionBandPx,
 } from './pendingQueueContentClipping';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readTerminalComposerDraftAvailability, useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
 import { usePendingInputInterruptAndRunAction } from './usePendingInputInterruptAndRunAction';
 import {
@@ -288,7 +290,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         isPendingMessageForRecipient(message, props.recipient)
     ), [props.discardedMessages, props.recipient]);
     const { theme } = useUnistyles();
-    const session = useSession(props.sessionId);
+    const session = useSession(props.sessionId, props.serverId);
+    const canManageQueue = canManagePendingMessages(session);
     const exactSessionAddress = React.useMemo(
         () => normalizeSessionAddress(props.serverId, props.sessionId),
         [props.serverId, props.sessionId],
@@ -433,7 +436,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     }, []);
 
     const handleEdit = React.useCallback(async (message: PendingMessage) => {
-        const mode = resolvePendingMessageEditMode(message, accountActorViewerScope);
+        const mode = resolvePendingMessageEditMode(message, accountActorViewerScope, session);
         if (!mode) return;
         const taken = await props.onEditPendingMessage?.({
             id: message.id,
@@ -442,8 +445,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             message,
             ...(mode === 'withdraw' ? { mode } : {}),
         });
-        if (taken?.status === 'not_removed') Modal.alert(t('common.error'), t('session.pendingMessages.errors.updateFailed'));
-    }, [accountActorViewerScope, props.onEditPendingMessage]);
+        if (taken?.status === 'not_removed') {
+            const fallback = t('session.pendingMessages.errors.updateFailed');
+            Modal.alert(t('common.error'), taken.failure
+                ? resolveActionExecutionFailureMessage(taken.failure, fallback) ?? fallback : fallback);
+        }
+    }, [accountActorViewerScope, props.onEditPendingMessage, session]);
 
     const setPendingMaterializing = React.useCallback((message: PendingMessage, isMaterializing: boolean) => {
         const key = getPendingMaterializingKey(message);
@@ -489,7 +496,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             ...input, ...fields, serverId,
             ...(message.recipient ? { targetExecutionRunId: message.recipient.runId } : {}),
         }, { surface: 'ui', authority: 'present_user', defaultSessionId: props.sessionId, serverId, expectedAccountId: accountId });
-        if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode)) throw new Error(result.error);
+        if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode)) {
+            throw new Error(resolveActionExecutionFailureMessage(result, result.error) ?? result.error);
+        }
         return result.ok ? result.result : null;
     }, [accountActorViewerScope, pendingRecoveryExecutor, props.sessionId]);
 
@@ -695,7 +704,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         // Height-bearing, so the size estimate reads this same predicate rather than restating it.
         const paintsMessageActionRow = paintsPendingMessageActionRow({
             platformIsWeb: isWeb,
-            canReorderPendingMessages: pendingMessages.length > 1 && presentation.canReorder,
+            canReorderPendingMessages: canManageQueue && pendingMessages.length > 1 && presentation.canReorder,
         });
         const isUncertainDelivery = hasEffectPossibleDelivery && visualState.kind === 'blocked';
         const isServerDeliveryInProgress = isPendingMessageProviderDeliveryInFlight(message)
@@ -844,6 +853,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         icon: 'copy',
                     });
                 }
+                if (!canManageQueue) return items;
                 if (transientAction?.id === 'interrupt_and_run') {
                     items.push({
                         id: 'interruptAndRun',
@@ -854,7 +864,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     });
                 }
                 const editMode = isContentLoading || isHostOnboarding || presentation.returnedAnswer
-                    ? null : resolvePendingMessageEditMode(message, accountActorViewerScope);
+                    ? null : resolvePendingMessageEditMode(message, accountActorViewerScope, session);
                 // The way forward (Steer, Deliver and resume, Send now) leads, right after Copy; Remove stays last.
                 const forwardAt = items.length;
 	            if (launchFailedDraftId) {
@@ -921,7 +931,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 });
                 return;
             }
-            if (itemId === 'copy') await copyPendingMessageText(message, writeClipboard, accountActorViewerScope);
+            if (itemId === 'copy') {
+                await copyPendingMessageText(message, writeClipboard, accountActorViewerScope);
+                return;
+            }
+            if (!canManageQueue) return;
             if (itemId === 'openDraft' && launchFailedDraftId) handleOpenLaunchDraft(launchFailedDraftId);
             if (itemId === 'edit') await handleEdit(message);
             if (itemId === 'remove') {
@@ -1112,7 +1126,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         writeClipboard={writeClipboard}
                                         viewerScope={accountActorViewerScope}
                                         onAction={runRowAction}
-                                        afterCopy={paintsMessageActionRow && pendingMessages.length > 1 && !hasEffectPossibleDelivery && !isLaunchOwnedPendingMessage(message) ? (
+                                        afterCopy={canManageQueue && paintsMessageActionRow && pendingMessages.length > 1 && presentation.canReorder ? (
                                             renderDragHandle({
                                                 children: null,
                                                 testID: `pendingMessages.reorder:${message.id}`,
@@ -1130,7 +1144,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     })}
                                 </View>
                             ) : null}
-                            {retryableFirstTurn && presentation.canMutate && accountActorViewerScope ? (
+                            {canManageQueue && retryableFirstTurn && presentation.canMutate && accountActorViewerScope ? (
                                 <HappierPressable
                                     testID={`pendingMessages.retrySend:${message.id}`}
                                     accessibilityRole="button"
@@ -1142,7 +1156,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     </Text>
                                 </HappierPressable>
                             ) : null}
-                            {deliveryBlockedPresentation?.chooseModel && blockedDeliveryLabel
+                            {canManageQueue && deliveryBlockedPresentation?.chooseModel && blockedDeliveryLabel
                                 ? <PendingMessageChooseModel address={exactSessionAddress} id={message.id} /> : null}
                             {/* The status reads at the row's edge; actions reveal to its left (owner 11-15). */}
                             {isHostOnboarding ? null : <View
@@ -1187,6 +1201,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         accountActorViewerScope,
         writeClipboard,
         authorship.hasOtherNamedCollaborator,
+        canManageQueue,
         canOpenFiles,
         canPreviewMedia,
         props.workspacePath,
@@ -1256,9 +1271,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const menuAnchor = menuPressAnchor?.menuKey === menuKey ? menuPressAnchor.anchor : undefined;
         const isArchivedUncertainty = message.discardedReason === 'dismissed_uncertain'
             || message.discardedReason === 'resent_as_new';
-        const canEdit = !isArchivedUncertainty && !isHostFollowInput && !followInput && !returnedAnswer
+        const canManageDiscarded = canManageQueue && !isArchivedUncertainty;
+        const canEdit = canManageDiscarded && !isHostFollowInput && !followInput && !returnedAnswer
             && message.pendingDecryption?.kind !== 'loading' && !message.pendingDecryptFailure
-            && resolvePendingMessageEditMode(message, accountActorViewerScope) !== null;
+            && resolvePendingMessageEditMode(message, accountActorViewerScope, session) !== null;
         // Under a "Not sent" title, a cause the Session's transcript already says is not repeated on the row.
         const causeSaidBySession = all.every(isRetainedSendFailure)
             && admissionFailure !== null && session?.lastRuntimeIssue?.code === message.discardedReason;
@@ -1270,7 +1286,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 title: t('common.copy'),
                 icon: <Icon name="copy" size={16} color={theme.colors.text.secondary} />,
             } as const] : []),
-            ...(!isArchivedUncertainty ? [
+            ...(canManageDiscarded ? [
                 { id: 'requeue', title: t('session.pendingMessages.actions.requeue'), icon: <Icon name="arrow-elbow-up-left" size={16} color={theme.colors.text.secondary} /> },
                 ...(canEdit ? [{ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: <Icon name="pencil" size={16} color={theme.colors.text.secondary} /> }] : []),
                 // Remove stays last, as on a queued row.
@@ -1291,7 +1307,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 items={menuItems}
                 onSelect={async (itemId, selection) => {
                     setOpenMenuKey(null);
-                    if (itemId === 'copy') await copyPendingMessageText(message, writeClipboard, accountActorViewerScope);
+                    if (itemId === 'copy') {
+                        await copyPendingMessageText(message, writeClipboard, accountActorViewerScope);
+                        return;
+                    }
+                    if (!canManageDiscarded) return;
                     if (itemId === 'requeue') await handleRequeueDiscarded(message.id);
                     if (itemId === 'edit') await handleEdit(message);
                     if (itemId === 'remove') await handleRemoveDiscarded(message.id, selection?.primaryModifier);
@@ -1373,7 +1393,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 {outcomeLabel}
                             </Text> : null}
                         </Pressable>
-                        {imageInputFailure && !message.recipient
+                        {canManageQueue && imageInputFailure && !message.recipient
                             ? <PendingMessageChooseModel address={exactSessionAddress} id={message.id} /> : null}
                         {followInput || isHostFollowInput ? null : (
                             <PendingMessageMedia
@@ -1388,7 +1408,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         )}
                         </PendingUtteranceSurface>
 
-                        {isWeb && (!isArchivedUncertainty || Boolean(text)) ? (
+                        {isWeb && (canManageDiscarded || Boolean(text)) ? (
                             <View
                                 testID={`pendingMessages.discarded.actionsOverlay:${message.id}`}
                                 pointerEvents="auto"
@@ -1402,7 +1422,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         message={message}
                                     />
                                 ) : null}
-                                {!isArchivedUncertainty ? (
+                                {canManageDiscarded ? (
                                     <>
                                         <IconAction
                                             testID={`pendingMessages.discarded.requeue:${message.id}`}
@@ -1436,6 +1456,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         accountActorViewerScope,
         writeClipboard,
         authorship.hasOtherNamedCollaborator,
+        canManageQueue,
         canOpenFiles,
         canPreviewMedia,
         props.workspacePath,
@@ -1449,7 +1470,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         menuPressAnchor,
         menuHangsFromBubble,
         openMenuKey,
-        session?.lastRuntimeIssue?.code,
+        session,
         theme.colors.input.background,
         theme.colors.text.primary,
         theme.colors.text.secondary,
@@ -1615,7 +1636,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 
                         <View style={{ position: 'relative' }}>
                             <PendingMessagesDragReorderList
-                                scope={accountActorViewerScope}
+                                scope={canManageQueue ? accountActorViewerScope : null}
                                 sessionId={props.sessionId}
                                 recipient={props.recipient ?? null}
                                 messages={pendingMessages}
