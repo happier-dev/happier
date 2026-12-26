@@ -668,6 +668,7 @@ export class ApiSessionClient extends EventEmitter {
 
     private readonly token: string;
     readonly sessionId: string;
+    readonly preparedWorkingDirectory?: string;
     private readonly workDepth: number;
     private projectKey: Session['projectKey'];
     /** Read once, at the start: no flow changes where a running Session's conversation is kept. */
@@ -1391,6 +1392,7 @@ export class ApiSessionClient extends EventEmitter {
                 serverUrl: options.transport.serverUrl,
             });
 	        this.sessionId = session.id;
+            this.preparedWorkingDirectory = options.workingDirectory;
             this.protectedSettingsAccountId = options.authenticatedAccountId;
             this.readProtectedSessionSettings = options.readProtectedSessionSettings;
             this.protectedSessionSettings = options.initialProtectedSessionSettings ?? null;
@@ -2137,7 +2139,7 @@ export class ApiSessionClient extends EventEmitter {
                 : {}),
             readOwnerAccountCredentials: () => this.readSessionPersonCredentials(),
             ...(options.actionsSettingsProvider ? { actionsSettingsProvider: options.actionsSettingsProvider } : {}),
-            metadataPath: options.workingDirectory ?? this.metadata?.path ?? sessionWorkingDirectory(),
+            metadataPath: this.preparedWorkingDirectory ?? this.metadata?.path ?? sessionWorkingDirectory(),
             metadata: this.metadata,
             localMachineId: options.localMachineId,
             sessionId: this.sessionId,

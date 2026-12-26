@@ -14,6 +14,21 @@ describe('resolveAttachedRunRuntimeContext', () => {
     expect(resolved.resolvedMetadata).toBe(attachedMetadata);
   });
 
+  it('starts in the prepared destination while the attached Session still describes the source', () => {
+    const attachedMetadata = createTestMetadata({ path: '/source/project' });
+    const session = {
+      getMetadataSnapshot: () => attachedMetadata,
+      preparedWorkingDirectory: '/destination/project',
+    };
+    const resolved = resolveAttachedRunRuntimeContext({
+      session,
+      metadata: createTestMetadata({ path: '/destination/project' }),
+    });
+
+    expect(resolved.runtimeDirectory).toBe('/destination/project');
+    expect(resolved.resolvedMetadata).toBe(attachedMetadata);
+  });
+
   it('keeps the restricted runner directory ahead of owner and startup workspace paths', () => {
     const resolved = resolveAttachedRunRuntimeContext({
       session: { getMetadataSnapshot: () => createTestMetadata({ path: '/owner/private' }) },

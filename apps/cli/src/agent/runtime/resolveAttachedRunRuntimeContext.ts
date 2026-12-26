@@ -8,7 +8,7 @@ export type AttachedRunRuntimeContext = Readonly<{
 }>;
 
 export function resolveAttachedRunRuntimeContext(params: Readonly<{
-  session: Pick<ApiSessionClient, 'getMetadataSnapshot'>;
+  session: Pick<ApiSessionClient, 'getMetadataSnapshot' | 'preparedWorkingDirectory'>;
   metadata: Metadata;
   resolveRuntimeDirectory?: (params: { session: ApiSessionClient; metadata: Metadata }) => string;
   fallbackDirectory?: string;
@@ -23,9 +23,8 @@ export function resolveAttachedRunRuntimeContext(params: Readonly<{
       session: params.session as ApiSessionClient,
       metadata: resolvedMetadata,
     })
-    // Deferred startup can omit the workspace from both metadata views.
-    // Fall back to the launch's admitted working directory.
-    : resolvedMetadata.path || params.metadata.path || undefined;
+    // A replacement attach can still see the source workspace in Session metadata.
+    : params.session.preparedWorkingDirectory ?? (resolvedMetadata.path || params.metadata.path || undefined);
 
   return {
     resolvedMetadata,
