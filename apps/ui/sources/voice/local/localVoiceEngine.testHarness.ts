@@ -1118,7 +1118,7 @@ export function registerLocalVoiceEngineHarnessHooks(options?: Readonly<{
             Object.defineProperty(globalThis, 'document', {
                 configurable: true,
                 writable: true,
-                value: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
+                value: Object.assign(new EventTarget(), { visibilityState: 'visible', getElementById: () => null }),
             });
         }
         audioStreamStart.mockReset();

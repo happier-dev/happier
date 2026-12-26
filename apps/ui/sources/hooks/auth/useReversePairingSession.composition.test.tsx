@@ -107,6 +107,7 @@ describe('requester-displayed Home QR role composition', () => {
             request: Record<string, unknown> | null;
         } | null = null;
         let authorizedResponse: Record<string, unknown> | null = null;
+        let authorizationReadAtMs = 0;
         boundary.fetch.mockImplementation(async (path: string, init?: RequestInit, options?: { includeAuth?: boolean }) => {
             const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
             if (path === '/v2/auth/account/request' && !('pairId' in body)) {
@@ -152,6 +153,7 @@ describe('requester-displayed Home QR role composition', () => {
                 });
             }
             if (path === '/v2/auth/account/request' && 'pairId' in body) {
+                if (authorizedResponse) authorizationReadAtMs = Date.now();
                 return json(200, authorizedResponse ?? { state: 'requested' });
             }
             throw new Error(`Unexpected QR boundary request: ${path}`);
@@ -229,6 +231,7 @@ describe('requester-displayed Home QR role composition', () => {
             ? { token }
             : {
                 token,
+                encryptionOffAtMs: authorizationReadAtMs,
                 encryption: {
                     machineKey: encodeBase64(dataKey),
                     contentRoot: encodeBase64(new Uint8Array(32).fill(91)),

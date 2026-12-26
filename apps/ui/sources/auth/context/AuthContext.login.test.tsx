@@ -795,14 +795,15 @@ describe('AuthContext.login', () => {
         let answer = false;
         const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
             const { secret, onDefer } = config.props as { secret: string; onDefer: () => void };
-            steps.push(`offered ${secret}`);
+            expect(secret === LEGACY_SECRET).toBe(true);
+            steps.push('offered saved recovery key');
             onDefer();
             return 'key-copy';
         });
         const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async (title, message) => {
             steps.push(title);
             messages.push(message ?? '');
-            return title === t('settingsAccount.showRecoveryKey') || answer;
+            return answer;
         });
         const screen = await mountAuth(null);
         const signIn = async (credentials: AuthCredentials) => {
@@ -826,7 +827,7 @@ describe('AuthContext.login', () => {
 
             // The same Account's paired-device key can't stand in for its recovery key.
             await expect(signIn(paired)).resolves.toEqual({ kind: 'kept' });
-            expect(steps).toEqual([t('settingsAccount.showRecoveryKey'), `offered ${LEGACY_SECRET}`, question]);
+            expect(steps).toEqual(['offered saved recovery key', question]);
             expect(messages.at(-1)).not.toContain(t('settingsAccount.accountKeyReplacement.saveLater'));
             await expect(readCredentials(home)).resolves.toMatchObject(saved);
 

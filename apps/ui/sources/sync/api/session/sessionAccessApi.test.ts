@@ -1550,7 +1550,7 @@ describe('Session access exact Account transport', () => {
         });
     });
 
-    it('rejects stale credential responses and extra private output fields', async () => {
+    it('refuses private output fields and treats an issued removal as uncertain after credentials change', async () => {
         const env = await setup();
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const args = { scope: { serverId: env.target.id, accountId: 'target-account' },
@@ -1562,7 +1562,8 @@ describe('Session access exact Account transport', () => {
             await env.TokenStorage.setCredentialsForServerUrl(env.targetUrl, { serverId: env.target.id }, { token: env.token('next-account') });
             return new Response(JSON.stringify({ changed: true, subject: args.input.subject }));
         });
-        await expect(executeSessionAccessHttpAction(args)).rejects.toMatchObject({ code: 'session_access_stale_scope' });
+        await expect(executeSessionAccessHttpAction(args)).rejects.toMatchObject({ code: 'outcome_unknown' });
+        expect(env.request).toHaveBeenCalledTimes(2);
     });
 
 });
