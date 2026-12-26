@@ -3,6 +3,7 @@ import { readJsonIfExists, writeJsonAtomic } from '../utils/fs/json.mjs';
 import { checkDaemonStatePingAware } from '../daemon.mjs';
 import { applyStackDaemonLifecycleScopeEnv } from '../utils/auth/stable_scope_id.mjs';
 import { getRootDir } from '../utils/paths/paths.mjs';
+import { redactFailureDiagnostic } from '../utils/proc/proc.mjs';
 import { listStackCliIdentities, resolveCliHomeDirForIdentity } from '../utils/stack/cli_identities.mjs';
 import { readStackRuntimeDaemonDesiredState } from '../utils/stack/runtime_daemon_state.mjs';
 
@@ -121,6 +122,11 @@ export async function restartStackIdentityDaemons({
     ...(value?.code ? { code: typedReason(value.code) } : {}),
     reason: typedReason(value?.reason ?? value?.error ?? value?.code),
   });
+  const startRefusal = (identity, value) => {
+    const failure = refusal(identity, value);
+    const diagnostic = redactFailureDiagnostic(value?.reason ?? value?.message, env).replace(/\s*[\r\n]+\s*/g, ' ');
+    return { kind: 'refused', identity, failure, diagnostic };
+  };
   const stops = skipped.filter(item => item.reason === UNUSED_SINCE_RELOAD).map(async ({ identity }) => {
     try {
       const result = await stopIdentityDaemonImpl(identity);
@@ -136,11 +142,11 @@ export async function restartStackIdentityDaemons({
         if (result?.reason === 'daemon-stopped-by-owner' || result?.reason === 'already_selected') {
           return { identity, kind: 'skipped', reason: result.reason };
         }
-        return { identity, kind: 'refused', failure: refusal(identity, result) };
+        return startRefusal(identity, result);
       }
       return { identity, kind: 'restored' };
     } catch (error) {
-      return { identity, kind: 'refused', failure: refusal(identity, error) };
+      return startRefusal(identity, error);
     }
   })]);
   for (const item of outcomes) {
@@ -156,6 +162,7 @@ export async function restartStackIdentityDaemons({
     } else {
       failures.push(item.failure);
       outcome = `refused (${item.failure.code ? `code=${item.failure.code} ` : ''}reason=${item.failure.reason})`;
+      if (item.diagnostic && item.diagnostic !== item.failure.reason) outcome += `: ${item.diagnostic}`;
     }
     const line = `[stack] ${stackName}: identity daemon ${item.identity} ${outcome}`;
     if (outcome === 'restored') console.log(line);

@@ -168,6 +168,24 @@ test('a daemon start that did not start is never reported restored', async () =>
   assert.deepEqual(result.failures, [{ identity: 'failed', reason: 'daemon_start_failed' }]);
 });
 
+test('reload reports the redacted cause when a named identity cannot restart', async (t) => {
+  const lines = [];
+  t.mock.method(console, 'warn', line => lines.push(line));
+  const result = await restartStackIdentityDaemons({ stackName: 'outcomes', identities: ['refused', 'threw'] }, {
+    startIdentityDaemonImpl: async identity => {
+      if (identity === 'refused') return { ok: false, reason: 'Daemon status read failed\nBearer fake-auth-value' };
+      throw new Error('Replacement daemon could not be verified');
+    },
+  });
+  assert.deepEqual(result.failures, [
+    { identity: 'refused', reason: 'daemon_start_failed' },
+    { identity: 'threw', reason: 'daemon_start_failed' },
+  ]);
+  assert.match(lines[0], /refused.*daemon_start_failed.*Daemon status read failed Bearer <redacted>/);
+  assert.doesNotMatch(lines[0], /fake-auth-value/);
+  assert.match(lines[1], /threw.*daemon_start_failed.*Replacement daemon could not be verified/);
+});
+
 test('a reload stops a daemon that ran no work for six hours of reloads, and keeps every other one', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'identity-unused-'));
   t.after(() => rm(root, { recursive: true, force: true }));
