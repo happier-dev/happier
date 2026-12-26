@@ -3613,7 +3613,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
         executionSelection: { agentTarget: target }, nativeGoalOwner: false,
         ...(options?.rolePolicy ? { rolePolicy: { status: 'undecidable' as const } } : {}) }),
       resolveWorkflow: async () => ({ definition: builtin.definition }),
-      randomBytes: length => new Uint8Array(length).fill(9), newId: randomUUID,
+      randomBytes: length => new Uint8Array(length).fill(9), newId: () => randomUUID(),
     });
     const action = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true,
       definitions: unexpectedWorkflowDefinitions(), triggers, runs: { execute: unexpected } });
@@ -3728,7 +3728,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
           reconcile: unexpected, delete: unexpected,
         },
         resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
-        resolveSession: unexpected, resolveWorkflow: unexpected, newId: randomUUID,
+        resolveSession: unexpected, resolveWorkflow: unexpected, newId: () => randomUUID(),
       });
       const added = await triggers.add({ target: { kind: 'inline', definition },
         project: {
