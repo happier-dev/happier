@@ -228,6 +228,8 @@ describe('createSessionTurnLifecycle', () => {
         ['(gh pr merge 42)', 'done', undefined],
         ['gh pr create --fill & echo ok', 'https://github.com/team/repo/pull/42', undefined],
         ['gh pr merge 42 --auto', 'done', undefined],
+        ['gh pr merge --help', 'Usage: gh pr merge [flags]', undefined],
+        ['gh pr edit 42 && gh pr merge -h', 'Usage: gh pr merge [flags]', 'updated'],
         ['gh pr create --fill && gh pr merge 42 --auto', 'done', 'opened'],
         ['gh pr edit 42 --add-label ready && gh pr merge 42 && echo ok', 'done', 'merged'],
         ['cd repo; gh -R team/repo pr merge 42', 'done', 'merged'],
@@ -276,6 +278,9 @@ describe('createSessionTurnLifecycle', () => {
         turn('repaired', ['npm test', 'Tests:       1 failed, 5 passed, 6 total', true], ['npm test', 'Tests:       6 passed, 6 total']);
         turn('passed', ['python -m pytest -q', '12 passed, 0 failed in 0.10s']);
         turn('passing-diagnostic', ['pytest -s', 'FAIL: expected diagnostic\n1 passed in 0.01s']);
+        turn('runner help', ['pytest --help | tail -5', 'For example:\n1 failed']);
+        turn('script help', ['npm test --help', 'For example:\n1 failed']);
+        turn('failure before help', ['pytest', '1 failed'], ['pytest --help', 'Usage: pytest [options]']);
         turn('many lines', ['npm test', `${'\n'.repeat(100_000)}6 passed`]);
         turn('denied', ['npm run test:unit', 'The user refused this command', true]);
         turn('read', ['cat vitest.log', '2 failed | 5 passed'], ['npm install vitest', '1 failed']);
@@ -283,7 +288,7 @@ describe('createSessionTurnLifecycle', () => {
         lifecycle.dispose();
 
         expect(mutations.flatMap(mutation => mutation.action === 'complete' && mutation.automationLifecycleFacts?.testsFailed
-            ? [mutation.turnId] : [])).toEqual(['piped', 'structured', 'cut off']);
+            ? [mutation.turnId] : [])).toEqual(['piped', 'structured', 'cut off', 'failure before help']);
     });
 
     it('leaves a quiet native turn active without scheduling silence diagnostics', async () => {

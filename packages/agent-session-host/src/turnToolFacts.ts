@@ -13,7 +13,7 @@ function readCommandWords(command: string): string[][] {
     return command.split(/[;&|\n()]+/).flatMap(part => {
         const words = part.trim().split(/\s+/).filter(Boolean);
         while (words[0] !== undefined && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
-        return words.length === 0 ? [] : [words];
+        return words.length === 0 || words.some(word => word === '--help' || word === '-h') ? [] : [words];
     });
 }
 
