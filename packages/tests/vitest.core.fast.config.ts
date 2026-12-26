@@ -9,19 +9,32 @@ export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
   test: {
     ...resolveVitestWorkers(),
     environment: 'node',
-    include: [
-      'suites/contracts/**/*.test.ts',
-      // In-process layer suites. They were reachable only through `test:core`, which no CI job and
-      // no root CI-shaped script invokes, so 9 tests — including the agent approval-floor security
-      // assertions and the only automated coverage of QA scenarios L2/L7 — executed nowhere.
-      'suites/core-layer/**/*.test.ts',
-      'suites/core-e2e/**/*.test.ts',
-      'suites/runtime-unification/**/*.test.ts',
-      'src/testkit/**/*.{test,spec}.ts',
-      'src/testkit/liveQa/databaseWorkbenchFindingReceipt.test.mjs',
-      'src/testkit/tls/strictHomeGateway.test.mjs',
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'core-in-process',
+          include: [
+            'suites/contracts/**/*.test.ts',
+            'suites/runtime-unification/**/*.test.ts',
+            'src/testkit/**/*.{test,spec}.ts',
+            'src/testkit/liveQa/databaseWorkbenchFindingReceipt.test.mjs',
+            'src/testkit/tls/strictHomeGateway.test.mjs',
+          ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'core-journeys',
+          include: [
+            'suites/core-layer/**/*.test.ts',
+            'suites/core-e2e/**/*.test.ts',
+          ],
+          globalSetup: ['src/testkit/vitest/globalSetup.coreFast.ts'],
+        },
+      },
     ],
-    globalSetup: ['src/testkit/vitest/globalSetup.coreFast.ts'],
     exclude: [`suites/core-e2e/**/*${CORE_E2E_SLOW_TEST_SUFFIX}`, ...resolveVitestFeatureTestExcludeGlobs()],
     testTimeout: 180_000,
     hookTimeout: 180_000,
