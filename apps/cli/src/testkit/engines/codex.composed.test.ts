@@ -1,5 +1,7 @@
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
@@ -21,6 +23,74 @@ vi.mock('node:os', async importOriginal => {
 });
 
 describeEngine('Codex', withCodexEngine, recording);
+
+it.each(['Session', 'Run'] as const)('shows failed Codex tool rows and settled changes in a %s', surface => withCodexEngine(async engine => {
+  const isSession = surface === 'Session';
+  const conversation = isSession ? await openSession(engine, 'Use the tools')
+    : await startRun(engine, 'Use the tools', { attached: createRunParentSession(engine) });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const threadId = '$conversation';
+    const turnId = '$turn';
+    // Codex 0.177.3 v2 ThreadItem completion shapes from the failedtools audit replay.
+    const mcpCall = {
+      type: 'mcpToolCall', server: 'db', tool: 'query', arguments: { q: 1 },
+      environmentId: null, appContext: null, mcpAppUi: null, pluginId: null, readOnlyHint: null,
+    };
+    const mcpResult = (message: string) => ({
+      content: [{ type: 'text', text: message }], structuredContent: null, _meta: null,
+    });
+    const patch = (status: 'failed' | 'declined' | 'completed') => ({
+      type: 'fileChange', id: `patch-${status}`, status,
+      changes: [{
+        path: `src/${status}.ts`, kind: { type: 'update', move_path: null }, diff: '@@ -1 +1 @@\n-a\n+b\n',
+      }],
+    });
+    const items = [
+      { ...mcpCall, id: 'mcp-error', status: 'failed', result: null, error: { message: 'connection refused' }, durationMs: 1 },
+      { ...mcpCall, id: 'mcp-failed-result', status: 'failed', result: mcpResult('table missing'), error: null, durationMs: 1 },
+      { ...mcpCall, id: 'mcp-success', status: 'completed', result: mcpResult('3 rows'), error: null, durationMs: 1 },
+      patch('failed'), patch('declined'), patch('completed'),
+    ];
+    await engine.vendor.replay!([
+      ...items.flatMap(item => [
+        { method: 'item/started', params: { threadId, turnId, item: {
+          ...item, status: 'inProgress', ...('result' in item ? { result: null, error: null, durationMs: null } : {}),
+        } } },
+        { method: 'item/completed', params: { threadId, turnId, item } },
+      ]),
+      { method: 'turn/completed', params: { threadId, turn: { id: turnId, items: [], status: 'completed', error: null } } },
+    ]);
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    const readSources = () => 'readRunTranscriptSources' in conversation
+      ? conversation.readRunTranscriptSources() : conversation.readTranscriptSources();
+    const expectedRows = [
+      { kind: 'tool-call', name: 'mcp__db__query', state: 'error', result: 'connection refused' },
+      { kind: 'tool-call', name: 'mcp__db__query', state: 'error', result: mcpResult('table missing') },
+      { kind: 'tool-call', name: 'mcp__db__query', state: 'completed', result: mcpResult('3 rows') },
+      { kind: 'tool-call', name: 'Patch', state: 'error', result: { status: 'failed' } },
+      { kind: 'tool-call', name: 'Patch', state: 'error', result: { status: 'declined' } },
+      { kind: 'tool-call', name: 'Patch', state: 'completed', result: { status: 'completed' } },
+    ];
+    await vi.waitFor(() => {
+      const { rows, agentState } = readSources();
+      const state = createReducer();
+      const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+      const toolRows = (isSession ? messages : [...state.sidechains.keys()].flatMap(id => projectSidechainMessages(state, id)))
+        .filter(message => message.kind === 'tool-call');
+      const changedFiles = toolRows.flatMap(({ tool }) => {
+        const metadata = readTurnChangeToolMetadataFromToolCall(tool);
+        return metadata ? extractCanonicalDiffFiles(tool.input, metadata).map(file => file.filePath) : [];
+      });
+      expect({
+        rows: toolRows.filter(({ tool }) => tool.name !== 'Diff').map(({ kind, tool }) => ({
+          kind, name: tool.name, state: tool.state, result: tool.result,
+        })),
+        changedFiles,
+      }).toEqual({ rows: expectedRows, changedFiles: isSession ? ['src/completed.ts'] : [] });
+    });
+  } finally { await conversation.dispose(); }
+}));
 
 it('keeps a native command open after the answer', async () => withCodexEngine(async engine => {
   const conversation = await openSession(engine, 'Start the development server');

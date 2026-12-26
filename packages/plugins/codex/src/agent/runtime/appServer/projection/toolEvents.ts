@@ -171,14 +171,16 @@ function unwrapMcpToolCallResultOutput(result: unknown): unknown {
 function readMcpToolCallToolResult(item: Readonly<Record<string, unknown>>): CodexAppServerProjectedToolEvent | null {
   const callId = readFirstString(item, ['callId', 'call_id', 'id', 'itemId', 'item_id']);
   if (!callId) return null;
-  const resultRecord = hasOwn(item, 'result') ? asRecord(item.result) : null;
-  const isError = resultRecord && hasOwn(resultRecord, 'Err') ? true : undefined;
+  const resultRecord = asRecord(item.result);
+  const isError = item.status === 'failed' || (resultRecord !== null && hasOwn(resultRecord, 'Err'));
+  const errorMessage = isError ? trimStringValue(asRecord(item.error)?.message) : null;
+  const output = hasOwn(item, 'result') ? unwrapMcpToolCallResultOutput(item.result) : omitKeys(item, TOOL_OUTPUT_OMITTED_KEYS);
   return {
     type: 'tool-result',
     callId,
-    output: hasOwn(item, 'result') ? unwrapMcpToolCallResultOutput(item.result) : omitKeys(item, TOOL_OUTPUT_OMITTED_KEYS),
+    output: errorMessage || output,
     sidechainId: null,
-    ...(isError === undefined ? {} : { isError }),
+    ...(isError ? { isError: true } : {}),
   };
 }
 
@@ -249,6 +251,7 @@ function readFileChangeToolResult(item: Readonly<Record<string, unknown>>): Code
     callId,
     output,
     sidechainId: null,
+    ...(item.status === 'failed' || item.status === 'declined' ? { isError: true } : {}),
   };
 }
 
