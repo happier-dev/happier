@@ -1,7 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-vi.mock('axios', () => ({ default: { get, post, defaults: {}, interceptors: { request: { use: vi.fn() } } } }));
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createAccountServerPatCurrentnessReader, createAccountServerPatEncryptionAccessReader } from './accountServerPatEncryptionAccess';
 
@@ -11,8 +9,16 @@ const value = { v: 1, accountId: 'account-1', tokenId,
   encryptionAccess: { v: 1, serverIdentityId: 'srv_test', contentPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=',
     wrappedContentPrivateKey: 'A'.repeat(96) } };
 
+let get: ReturnType<typeof vi.spyOn<typeof axios, 'get'>>;
+let post: ReturnType<typeof vi.spyOn<typeof axios, 'post'>>;
+
+beforeEach(() => {
+  get = vi.spyOn(axios, 'get');
+  post = vi.spyOn(axios, 'post');
+});
+afterEach(() => { vi.restoreAllMocks(); });
+
 describe('direct daemon PAT-self wrapping transport', () => {
-  beforeEach(() => { post.mockReset(); });
 
   it('reads from the bound Home with only the caller bearer and preserves the opaque record', async () => {
     post.mockResolvedValue({ status: 200, data: value });

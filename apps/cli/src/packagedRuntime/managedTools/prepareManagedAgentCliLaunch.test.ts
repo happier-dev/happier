@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +26,8 @@ function ohMyPiRuntimeSpec() {
 }
 
 function releaseInstallDeps(assetName: string, download: () => Promise<void> | void) {
+  const executable = '#!/bin/sh\nexit 0\n';
+  const digest = createHash('sha256').update(executable).digest('hex');
   return {
     fetchGitHubLatestRelease: async () => ({
       tag_name: 'v16.1.5',
@@ -32,13 +35,13 @@ function releaseInstallDeps(assetName: string, download: () => Promise<void> | v
         {
           name: assetName,
           browser_download_url: `https://example.test/${assetName}`,
-          digest: 'sha256:testdigest',
+          digest: `sha256:${digest}`,
         },
       ],
     }),
     downloadGitHubReleaseAsset: async (params: Readonly<{ destinationPath: string }>) => {
       await download();
-      await writeFile(params.destinationPath, '#!/bin/sh\nexit 0\n', 'utf8');
+      await writeFile(params.destinationPath, executable, 'utf8');
     },
   };
 }

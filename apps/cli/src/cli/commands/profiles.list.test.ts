@@ -70,7 +70,10 @@ describe('happier profiles list --json', () => {
     if (refusal) read.mockRejectedValue(refusal);
     else read.mockResolvedValue(null);
     expect(await listProfiles()).toMatchObject({
-      ok: true, kind: 'profiles_list', data: { authenticated: false, profiles: [] },
+      ok: true, kind: 'profiles_list', data: { authenticated: false, profiles: [
+        { id: 'builtin:code', isBuiltIn: true },
+        { id: 'builtin:work', isBuiltIn: true },
+      ] },
     });
   });
 
@@ -88,12 +91,12 @@ describe('happier profiles list --json', () => {
     })];
     const payload = await listProfiles();
     expect(payload, JSON.stringify(payload)).toMatchObject({ ok: true, kind: 'profiles_list', data: { authenticated: true,
-      profiles: [expect.objectContaining({ id: 'work', name: 'Work', isBuiltIn: false,
+      profiles: expect.arrayContaining([expect.objectContaining({ id: 'work', name: 'Work', isBuiltIn: false,
         requiredSecretEnvVarNames: ['WORK_TOKEN'], requiredConfigEnvVarNames: ['WORK_HOST'],
         supportedAgentIds: expect.arrayContaining(['claude']),
-      })],
+      })]),
     } });
-    expect(payload.data.profiles[0].supportedAgentIds).not.toContain('codex');
+    expect(payload.data.profiles.find((profile: { id: string }) => profile.id === 'work')?.supportedAgentIds).not.toContain('codex');
   });
 
   it('includes canonical requiresMachineLoginTargetKey without legacy machine-login fields', async () => {
@@ -106,10 +109,10 @@ describe('happier profiles list --json', () => {
       } },
     })];
     const payload = await listProfiles();
-    expect(payload, JSON.stringify(payload)).toMatchObject({ ok: true, data: { profiles: [expect.objectContaining({
+    expect(payload, JSON.stringify(payload)).toMatchObject({ ok: true, data: { profiles: expect.arrayContaining([expect.objectContaining({
       id: 'custom-acp-login', authMode: 'machineLogin',
       requiresMachineLoginTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:custom-preset',
-    })] } });
-    expect(payload.data.profiles[0]).not.toHaveProperty('requiresMachineLogin');
+    })]) } });
+    expect(payload.data.profiles.find((profile: { id: string }) => profile.id === 'custom-acp-login')).not.toHaveProperty('requiresMachineLogin');
   });
 });
