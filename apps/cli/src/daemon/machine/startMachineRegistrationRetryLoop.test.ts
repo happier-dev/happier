@@ -286,6 +286,8 @@ describe('startMachineRegistrationRetryLoop', () => {
 
     expect(registrationRequest).toHaveBeenCalledTimes(1);
     expect(retryWakeSource.source.getState().phase).toBe('shutting_down');
+    // The log file writes its lines on a timer of its own.
+    logger.flushSync();
     expect(vi.getTimerCount()).toBe(0);
   });
 

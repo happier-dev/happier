@@ -342,7 +342,8 @@ describe('launchBorrowedTerminalProcess', () => {
         if (snapshot.status !== 'ok') throw new Error('Source lifetime census unavailable: ' + snapshot.reason);
       `], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } });
       expect(closureAdmission.status, closureAdmission.stderr).toBe(0);
-    });
+      // Real work, no wait: it bundles three parts of the CLI from source, slow on a small computer.
+    }, 120_000);
     afterAll(async () => {
       if (assetsDirectory) await rm(assetsDirectory, { recursive: true, force: true });
     });
