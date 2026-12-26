@@ -1,5 +1,6 @@
 import type { HappierStateSize } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
+import type { StyleProp, TextStyle } from 'react-native';
 
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -14,6 +15,9 @@ export type SurfaceStateContainerSize = HappierStateSize | 'line';
  * explicit `size` on a card still wins; outside any provider the card keeps its unsized centred column.
  */
 const SurfaceStateSizeContext = React.createContext<SurfaceStateContainerSize | undefined>(undefined);
+
+/** A host can give the state summary the same text style as the line it sits on. */
+export const SurfaceStateSummaryTextStyleContext = React.createContext<StyleProp<TextStyle>>(undefined);
 
 /**
  * `quiet`: the container never owns its page's one primary action (a widget card among cards), so every

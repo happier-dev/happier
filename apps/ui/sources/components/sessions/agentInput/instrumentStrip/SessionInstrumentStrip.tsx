@@ -8,6 +8,7 @@ import { INSTRUMENT_DURATIONS, staggerDelayForIndex, useMotionPreferences } from
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
+import { SurfaceStateSummaryTextStyleContext } from '@/components/ui/surfaces/surfaceStateSize';
 import { ACCESSIBILITY_TEXT_GROWTH_FROM } from '@/constants/Typography';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
@@ -397,6 +398,11 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const reducedMotion = motion.reduceMotion;
     const contentInsetStyle = React.useMemo(() => props.contentInsetX === undefined ? null : { paddingHorizontal: props.contentInsetX },
         [props.contentInsetX]);
+    const connectionStatusColor = props.connectionStatus?.color;
+    const connectionTextStyle = React.useMemo(() => [
+        instrumentStripStyles.connectionText,
+        connectionStatusColor === undefined ? null : { color: connectionStatusColor },
+    ], [connectionStatusColor]);
     const hasStatus = props.connectionStatus
         || workBadges.length > 0
         || collapsibleInstruments.length > 0
@@ -432,10 +438,9 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             testID="agent-input-connection-status-text"
                             onLayout={onStatusTextLayout}
                             style={[
-                                instrumentStripStyles.connectionText,
+                                connectionTextStyle,
                                 props.connectionStatus.action?.truncates ? instrumentStripStyles.connectionTextKept : null,
                                 wrapsAction ? instrumentStripStyles.connectionTextWrapping : null,
-                                { color: props.connectionStatus.color },
                             ]}
                             // The status row stays one line (owner 2026-11-11): the sentence gives way with an ellipsis,
                             // its action and the instruments keep their width; its full words stay its accessible text.
@@ -494,16 +499,18 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
             <View style={[instrumentStripStyles.spacer, props.connectionStatus ? instrumentStripStyles.spacerBesideLine : null]} />
 
             <View style={instrumentStripStyles.cluster}>
-                {isCollapsed && collapsibleInstruments.length > 0 ? (
-                    <CollapsedInstrumentsChip instruments={buildCollapsibleInstruments(false)} />
-                ) : (
-                    collapsibleInstruments.map(({ node, yields, presentsImmediately }, index) => (
-                        <InstrumentEntrance key={(node as React.ReactElement).key ?? index} index={index}
-                            enabled={entranceEnabled && !presentsImmediately} yields={yields} leading={index === 0}>
-                            {node}
-                        </InstrumentEntrance>
-                    ))
-                )}
+                <SurfaceStateSummaryTextStyleContext.Provider value={connectionTextStyle}>
+                    {isCollapsed && collapsibleInstruments.length > 0 ? (
+                        <CollapsedInstrumentsChip instruments={buildCollapsibleInstruments(false)} />
+                    ) : (
+                        collapsibleInstruments.map(({ node, yields, presentsImmediately }, index) => (
+                            <InstrumentEntrance key={(node as React.ReactElement).key ?? index} index={index}
+                                enabled={entranceEnabled && !presentsImmediately} yields={yields} leading={index === 0}>
+                                {node}
+                            </InstrumentEntrance>
+                        ))
+                    )}
+                </SurfaceStateSummaryTextStyleContext.Provider>
                 {permissionChip}
             </View>
             {/* The host's own actions are a separate item, so a narrow strip recomposes rather than

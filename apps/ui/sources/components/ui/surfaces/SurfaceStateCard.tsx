@@ -21,7 +21,7 @@ import { useSectionLeadingColumn } from '@/components/ui/lists/sectionLeadingCol
 import { t } from '@/text';
 
 import { readDemoUnavailableSurfaceCopy } from './demoUnavailablePresentation';
-import { usePageSurfaceStateSize, useSurfaceStateCardSize, useSurfaceStateQuietActions } from './surfaceStateSize';
+import { SurfaceStateSummaryTextStyleContext, usePageSurfaceStateSize, useSurfaceStateCardSize, useSurfaceStateQuietActions } from './surfaceStateSize';
 import { useSurfaceStateElapsedSeconds } from './useSurfaceStateElapsedSeconds';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useModalContentId } from '@/modal/ModalProvider';
@@ -233,6 +233,7 @@ export function SurfaceStateCard({ summaryTitle, ...props }: SurfaceStateCardPro
 
 function SurfaceStateSummary(props: Readonly<{ title: string; card: SurfaceStateCardProps }>): React.ReactElement {
     const [open, setOpen] = React.useState(false);
+    const textStyle = React.useContext(SurfaceStateSummaryTextStyleContext) ?? stylesheet.lineText;
     const anchorRef = React.useRef<View>(null);
     const close = React.useCallback(() => setOpen(false), []);
     return (
@@ -246,7 +247,7 @@ function SurfaceStateSummary(props: Readonly<{ title: string; card: SurfaceState
                 onPress={() => setOpen(value => !value)}
                 style={stylesheet.summaryTrigger}
             >
-                <Text numberOfLines={1} ellipsizeMode="tail" style={stylesheet.lineText}>{props.title}</Text>
+                <Text numberOfLines={1} ellipsizeMode="tail" style={textStyle}>{props.title}</Text>
             </Pressable>
             {open ? (
                 <Popover
