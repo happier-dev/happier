@@ -2,7 +2,6 @@ import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 
 import { FilesystemEffectConfigurationSchema, createMemberTranscriptFilesystemEffect, executeFilesystemEffectOperation, invalidOperation } from './filesystemEffectOperation';
-import { createFilesystemEffectByteOwner } from './filesystemEffectBytes';
 import { SessionSecretFileOperationSchema, executeSessionSecretFileOperation } from '@/daemon/sessions/sessionSecretFile';
 import type { DirectoryPreflightRefusal } from '@/session/creation/directoryPreflightDiagnostic';
 
@@ -42,9 +41,12 @@ export async function runFilesystemEffectInternal(input: Readable, output: Writa
         const { kind, ...configuration } = request;
         if (kind !== 'initialize') throw invalidOperation();
         const parsed = FilesystemEffectConfigurationSchema.parse(configuration);
-        owner = parsed.memberTranscript
-          ? createMemberTranscriptFilesystemEffect(parsed.memberTranscript, signal)
-          : createFilesystemEffectByteOwner(parsed, signal, diagnostic => { directoryPreflightRefusal = diagnostic; });
+        if (parsed.memberTranscript) {
+          owner = createMemberTranscriptFilesystemEffect(parsed.memberTranscript, signal);
+        } else {
+          const { createFilesystemEffectByteOwner } = await import('./filesystemEffectBytes');
+          owner = createFilesystemEffectByteOwner(parsed, signal, diagnostic => { directoryPreflightRefusal = diagnostic; });
+        }
         await writeResponse(output, { ok: true, value: { ready: true } });
         continue;
       }
