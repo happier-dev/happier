@@ -108,7 +108,7 @@ export function ComposerChipHoverCard(
                 </Text>
               </View>
               {detail ? (
-                <Text variant="meta" numberOfLines={2} style={styles.detail}>
+                <Text variant="meta" numberOfLines={reference.state === 'removed' ? undefined : 2} style={styles.detail}>
                   {detail}
                 </Text>
               ) : null}
