@@ -1669,6 +1669,7 @@ describe('local voice engine agent behavior', () => {
         { by: 'tap', phase: 'speaking', command: 'Take control' },
         { by: 'voice', phase: 'speaking', command: 'Pause' },
         { by: 'tap', phase: 'speaking', command: 'Pause' },
+        { by: 'tap', phase: 'preparing', command: 'Pause' },
     ] as const)('gives the person the shared Browser during $phase for $command by $by', async ({ by, phase, command }) => {
         const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
         const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
@@ -1754,10 +1755,14 @@ describe('local voice engine agent behavior', () => {
                 try {
                     if (by === 'voice') {
                         emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: command, confidence: 0.9 }] });
-                    } else if (command === 'Take control') {
-                        void feature.browserWork.takeOver();
                     } else {
-                        feature.browserWork.pause();
+                        const { VoiceBrowserWorkCard } = await import('@/components/voice/presence/VoiceBrowserWorkCard');
+                        const card = await renderScreen(React.createElement(VoiceBrowserWorkCard, { onStop: () => feature.browserWork.cancel() }));
+                        mountedUiScreens.add(card);
+                        const id = command === 'Take control' ? 'take' : 'pause';
+                        const button = card.findByTestId(`voice-browser-work-${id}`);
+                        expect(button).not.toBeNull();
+                        await act(async () => button!.props.onPress({ nativeEvent: {} }));
                     }
                     await vi.waitFor(() => expect(holds).toContain('paused'));
                 } finally {
@@ -1770,6 +1775,16 @@ describe('local voice engine agent behavior', () => {
                 expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual(phase === 'speaking' ? [firstText] : []);
                 expect(startTurnRpc).toHaveBeenCalledOnce();
 
+                const freshWords = 'What time is the appointment?';
+                const freshReply = 'The appointment is at noon.';
+                expoSpeechSpeak.mockImplementation((_, options) => { options.onStart?.(); options.onDone?.(); });
+                startTurnRpc.mockResolvedValueOnce({ streamId: 'stream-1' });
+                readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: freshReply }));
+                emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: freshWords, confidence: 0.9 }] });
+                await vi.waitFor(() => expect(expoSpeechSpeak.mock.lastCall?.[0]).toBe(freshReply));
+                expect(startTurnRpc.mock.lastCall?.[0].payload).toMatchObject({ message: expect.stringContaining(freshWords) });
+                await vi.waitFor(() => expect(lifecycle.getSnapshot().canCommitInput).toBe(true));
+
                 const beforeStopSpeaking = speechRecStart.mock.calls.length;
                 emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Stop speaking', confidence: 0.9 }] });
                 await vi.waitFor(() => expect(speechRecStart.mock.calls.length).toBeGreaterThan(beforeStopSpeaking));
@@ -1777,7 +1792,7 @@ describe('local voice engine agent behavior', () => {
 
                 emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Stop', confidence: 0.9 }] });
                 await vi.waitFor(() => expect(feature.browserWork.read()?.phase).toBe('cancelled'));
-                expect(startTurnRpc).toHaveBeenCalledOnce();
+                expect(startTurnRpc).toHaveBeenCalledTimes(2);
             } finally {
                 unsubscribeWork();
             }

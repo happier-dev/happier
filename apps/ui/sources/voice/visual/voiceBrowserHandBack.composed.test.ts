@@ -37,7 +37,10 @@ import '@/sync/syncEngine';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { createElement } from 'react';
+import { act } from 'react-test-renderer';
+import { getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { openHostedVoiceCall, settleHostedVoiceEvents } from './hostedVoiceCall.testkit';
+import type { VoiceVisualFeatureRegistration } from './registerVoiceVisualFeature';
 
 const voiceRequest = vi.fn<(path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>>();
 const sessionRpc = vi.fn<(method: string, params: unknown) => unknown>();
@@ -69,7 +72,77 @@ async function withCall(run: (call: Awaited<ReturnType<typeof openHostedVoiceCal
     try { await run(call); } finally { await call.close(); }
 }
 
-describe('a Browser review in a Hosted call', () => {
+async function checkBrowserHold(
+    call: Awaited<ReturnType<typeof openHostedVoiceCall>>,
+    feature: Extract<VoiceVisualFeatureRegistration, { available: true }>,
+    recipient: HTMLInputElement,
+    control: 'pause' | 'take',
+    phase: 'requested' | 'preparing' | 'speaking',
+): Promise<void> {
+    const fill = (words: string, value: string) => call.askFor(words, 'action_execute', {
+        actionId: 'browser.automation.setValue', input: { payload: { locator: '#to', value } },
+    });
+    const before = call.replyRequests();
+    expect(await fill('Fill in the recipient', 'first@example.test')).toMatchObject({ ok: true });
+    expect(recipient.value).toBe('first@example.test');
+    await vi.waitFor(() => expect(call.replyRequests()).toBe(before + 2));
+    if (phase !== 'requested') call.beginReply('draft-answer');
+    if (phase === 'speaking') call.playReply('draft-answer');
+    await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe(phase === 'speaking' ? 'speaking' : 'thinking'));
+    const playing = call.speaker.sources.at(-1);
+    const sources = call.speaker.sources.length;
+    const cancels = () => call.sent().filter(({ type }) => type === 'response.cancel').length;
+    const beforeCancel = cancels();
+    const card = await renderScreen(createElement(VoiceBrowserWorkCard, { onStop: () => feature.browserWork.cancel() }));
+    try {
+        const press = async (id: string) => {
+            const button = card.findByTestId(`voice-browser-work-${id}`);
+            expect(button).not.toBeNull();
+            await act(async () => button!.props.onPress({ nativeEvent: {} }));
+        };
+        await press(control);
+        await vi.waitFor(() => expect(cancels()).toBe(beforeCancel + 1));
+        if (phase === 'speaking') expect(playing?.stop).toHaveBeenCalledOnce();
+        await act(async () => {
+            if (phase === 'requested') call.beginReply('draft-answer');
+            call.playReply('draft-answer'); // A frame already in flight at cancellation.
+            call.emit({ type: 'response.done', response: { id: 'draft-answer', status: 'cancelled', output: [] } });
+            await settleHostedVoiceEvents();
+        });
+        expect(call.speaker.sources).toHaveLength(sources);
+        expect(call.replyRequests()).toBe(before + 2);
+
+        await vi.waitFor(() => expect(feature.browserWork.read()?.hold).toBe(control === 'pause' ? 'paused' : 'taken'));
+        await act(async () => {
+            const newReply = call.personSays('Can you hear this fresh question?');
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(before + 3));
+            call.beginReply(newReply);
+            call.playReply(newReply);
+            call.endReply(newReply);
+            await vi.waitFor(() => expect(call.speaker.sources).toHaveLength(sources + 1));
+            call.speaker.sources.at(-1)?.onended?.();
+        });
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('idle'));
+
+        if (control === 'pause') {
+            const nextEdit = fill('Change the recipient to the second address', 'second@example.test');
+            try {
+                await act(async () => {
+                    await vi.waitFor(() => expect(call.replyRequests()).toBe(before + 4));
+                    await settleHostedVoiceEvents();
+                });
+                expect(recipient.value).toBe('first@example.test');
+            } finally { await press('continue'); }
+            await act(async () => expect(await nextEdit).toMatchObject({ ok: true }));
+            expect(recipient.value).toBe('second@example.test');
+        } else {
+            await press('hand-back');
+            await vi.waitFor(() => expect(feature.browserWork.read()?.hold).toBeNull());
+        }
+    } finally { await card.unmount(); }
+}
+
+describe('shared Browser work in a Hosted call', () => {
     it.each([
         { source: 'Send tap during the question', alreadyHeld: false, answerWhileHeld: false, tapOnly: false, edited: false },
         { source: 'Browser toolbar', alreadyHeld: false, answerWhileHeld: true, tapOnly: false, edited: true },
@@ -79,7 +152,12 @@ describe('a Browser review in a Hosted call', () => {
         { source: 'Browser toolbar with tap-only approval', alreadyHeld: false, answerWhileHeld: false, tapOnly: true, edited: true },
         { source: 'Browser toolbar without edits', alreadyHeld: false, answerWhileHeld: false, tapOnly: false, edited: false },
         { source: 'Browser toolbar without exact speech', alreadyHeld: true, answerWhileHeld: false, tapOnly: false, edited: true },
-    ] as const)('settles the Browser review after $source', async ({ source, alreadyHeld, answerWhileHeld, tapOnly, edited }) => {
+        { source: 'Pause while preparing', control: 'pause', phase: 'preparing' },
+        { source: 'Pause before response acknowledgement', control: 'pause', phase: 'requested' },
+        { source: 'Pause while speaking', control: 'pause', phase: 'speaking' },
+        { source: 'Take control while preparing', control: 'take', phase: 'preparing' },
+    ] as const)('handles $source', async scenario => {
+        const { source } = scenario;
         const exactSpeech = source !== 'Browser toolbar without exact speech';
         const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -123,7 +201,7 @@ describe('a Browser review in a Hosted call', () => {
                 `browser.automation.${BrowserAutomationActionRequestV1Schema.parse(input).actionKind}`, input, context),
         }));
         const fixture = { answer(_server: string, path: string, answer: HomeDomainAnswer) { answers.set(path, answer); } };
-        for (const actionId of ['browser.automation.queryElements', 'browser.automation.click'] as const) {
+        for (const actionId of ['browser.automation.queryElements', 'browser.automation.click', 'browser.automation.setValue'] as const) {
             await answerExternalActionAccountForHome(fixture, serverId, {
                 actionId, machineId, tokenEpoch: 0, requesterInvocation: 'none',
                 failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
@@ -141,6 +219,13 @@ describe('a Browser review in a Hosted call', () => {
             actionId: 'browser.control.handBack', machineId, tokenEpoch: 0, requesterInvocation: 'none',
             async execute(input) {
                 await machine.service.handBack(person);
+                return { v: 1, commandId: (input as { commandId: string }).commandId, status: 'dispatched', adapterKind: 'externalUrl', events: [] };
+            },
+        });
+        await answerExternalActionAccountForHome(fixture, serverId, {
+            actionId: 'browser.control.takeControl', machineId, tokenEpoch: 0, requesterInvocation: 'none',
+            async execute(input) {
+                await machine.service.recordHumanInput(person);
                 return { v: 1, commandId: (input as { commandId: string }).commandId, status: 'dispatched', adapterKind: 'externalUrl', events: [] };
             },
         });
@@ -169,6 +254,8 @@ describe('a Browser review in a Hosted call', () => {
                 const unmount = registerBrowserRuntimeControlAdapter({ browserSessionId: page.browserSessionId, managedAutomationMachineId: machineId,
                     control: { accountLifetime, readState: () => ({ viewsById: { [page.viewId]: view } }) } as unknown as BrowserRuntimeControlAdapter });
                 try {
+                    if ('control' in scenario) return await checkBrowserHold(call, feature, recipient, scenario.control, scenario.phase);
+                    const { alreadyHeld, answerWhileHeld, tapOnly, edited } = scenario;
                     const askToSend = () => call.askFor('Send the draft', 'action_execute', { actionId: 'browser.automation.click',
                         input: { payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'before@example.test' } } } } });
                     const heardBefore = alreadyHeld ? [] : [expect.stringContaining('before@example.test')];

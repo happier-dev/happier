@@ -264,11 +264,11 @@ export type CreateVoiceConversationController = (
 ) => VoiceConversationController;
 
 export type VoiceToolFollowUp = Readonly<{
-  /** Until its own reply is heard or ends, the person says Stop, or the connection is a new one. */
+  /** Until its reply is heard, ends, is explicitly interrupted, or loses its connection. */
   isUntold(): boolean;
   /** Another reply was made since, so the provider needs to hear again what this one is for. */
   isOvertaken(): boolean;
-  /** The App said it itself. */
+  /** The result no longer needs a spoken reply. */
   noteTold(): void;
 }>;
 
@@ -1601,14 +1601,20 @@ export function createVoiceConversationController(
       for (const id of attempt.activeToolResponseIds) readResponseStop(attempt, id).abort();
     }
     const stopReply = (id: string) => {
-      if (!replyOnly || !attempt.activeToolResponseIds.has(id)) readResponseStop(attempt, id).abort();
+      if (replyOnly && attempt.activeToolResponseIds.has(id)) return;
+      // An explicitly interrupted continuation must not replay its tool result.
+      attempt.responseInputs.get(id)?.followUp?.noteTold();
+      readResponseStop(attempt, id).abort();
     };
     for (const id of attempt.responseInputs.keys()) stopReply(id);
     if (attempt.outputResponseId) stopReply(attempt.outputResponseId);
     if (attempt.responseRequested) {
       // Speech stop can request a response before the provider identifies its input.
       if (deps.clientRequestsResponses) attempt.pendingResponseInput ??= { origin: unattendedTurnOrigin(attempt) };
-      if (attempt.pendingResponseInput) attempt.pendingResponseInput.stopped = true;
+      if (attempt.pendingResponseInput) {
+        attempt.pendingResponseInput.followUp?.noteTold();
+        attempt.pendingResponseInput.stopped = true;
+      }
     }
     if (attempt.connection?.kind === 'webrtc' && (attempt.outputResponseId || attempt.pendingResponseInput?.stopped)) {
       attempt.outputStoppedByPerson = true;
