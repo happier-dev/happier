@@ -553,6 +553,33 @@ it('opens the existing Folder Watch setup from the empty Events feed', async () 
   await screen.unmount();
 });
 
+it.each([{ events: 'none' }, { events: 'some' }] as const)('offers what the list offers beside it, and picking only once there is an event: $events', async ({ events }) => {
+  const { WorkflowEventDetailPage } = await import('./WorkflowEventDetail');
+  const { EmptyState } = await import('@/components/ui/empty/EmptyState');
+  routerPush.mockClear();
+  const runs = events === 'none' ? [] : [createWorkflowRunSummaryFixture({ id: 'only-run', state: 'failed', finishedAt: '2026-09-08T10:01:00.000Z' })];
+  workflowResponse = async actionId => actionId === 'workflow.trigger.list' ? { ok: true, result: { sets: [] } }
+    : { ok: true, result: { runs, projection: 'activity',
+      metadataByRunId: Object.fromEntries(runs.map(run => [run.id, { kind: 'unavailable', reason: 'content_unavailable' }])) } };
+  const { useWorkflowEventsFeed } = await import('./WorkflowEventsList');
+  const feed = await renderHook(() => useWorkflowEventsFeed(true));
+  const screen = await renderScreen(<WorkflowEventDetailPage eventKey={null} />);
+  try {
+    await vi.waitFor(() => expect(feed.getCurrent().feed.retained).not.toBeNull());
+    const title = () => screen.findByType(EmptyState).props.title;
+    if (events === 'some') {
+      await vi.waitFor(() => expect(feed.getCurrent().feed.keys).toHaveLength(1));
+      expect(title()).toBe(t('workflows.events.pickTitle'));
+      expect(screen.findByTestId('workflow-events:watch-folder')).toBeNull();
+      return;
+    }
+    await vi.waitFor(() => expect(title()).toBe(t('workflows.events.empty')));
+    await screen.pressByTestIdAsync('workflow-events:watch-folder');
+    expect(routerPush).toHaveBeenCalledOnce();
+    expect(routerPush.mock.calls[0]?.[0]).toMatchObject({ pathname: '/workflows/[id]', params: { id: 'new' } });
+  } finally { await screen.unmount(); }
+});
+
 it('batches cold Events Session display demand for the viewport and pinned row only', async () => {
   const lifetime = captureActiveServerAccountScopeLifetime()!;
   const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');

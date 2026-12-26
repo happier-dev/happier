@@ -53,7 +53,8 @@ import {
   useWorkflowEventPresentation,
   type WorkflowEventPresentation,
 } from './useWorkflowEventPresentation';
-import { useWorkflowEventsFeed, type WorkflowEventsFeed } from './WorkflowEventsList';
+import { readWorkflowEventsVacancy, useWorkflowEventsFeed, type WorkflowEventsFeed } from './WorkflowEventsList';
+import { useWatchFolderAction } from './useWatchFolderAction';
 import { WorkflowEventMark } from './WorkflowEventMark';
 import { WorkflowEventActionBar, WorkflowEventMoreMenu, type WorkflowEventMenuItem } from './WorkflowEventActionBar';
 import { WorkflowEventStartedRuns } from './WorkflowEventStartedRuns';
@@ -384,7 +385,8 @@ export function WorkflowPluginEventAutomateButton(props: Readonly<{
 
 /**
  * The Events tab's main pane (S1): the picked event's identity (its mark, what happened, what it is about and when),
- * its one action, and what it carries. With nothing picked, one line says what picking does.
+ * its one action, and what it carries. With nothing picked, one line says what picking does; with no event to pick, it
+ * says and offers what the list beside it does.
  */
 type WorkflowEventDetailBodyProps = Readonly<{
   eventKey: string | null;
@@ -427,6 +429,7 @@ const WorkflowEventDetailBody = React.memo(function WorkflowEventDetailBody(prop
     const router = useRouter();
     const picked = useWorkflowEventMatch(presentation, scope);
     const automate = useWorkflowEventIntents(presentation, presented, { match: picked.match, scope });
+    const watchFolder = useWatchFolderAction({ scope, active: presented, testID: 'workflow-events:watch-folder' });
     // On a phone the primary action lives in the footer and other actions are in its menu.
     const phone = useDeviceType() === 'phone';
     // A picked row the feed hasn't settled is waiting or unreachable, not gone: say that, with the feed's Retry.
@@ -445,6 +448,15 @@ const WorkflowEventDetailBody = React.memo(function WorkflowEventDetailBody(prop
                 ? { kind: 'unavailable' as const, title: t('workflows.events.paused') }
                 : { kind: 'loading' as const, title: t('workflows.events.connecting') })}
           />
+        </View>
+        </View>
+      );
+    }
+    if (presentation === null && props.eventKey === null && feed.keys.length === 0 && readWorkflowEventsVacancy(feed) === 'empty') {
+      return (
+        <View style={styles.page}>
+        <View style={styles.pick} testID="workflow-events:pick">
+          <EmptyState layout="centered" iconName="pulse" quietTitle title={t('workflows.events.empty')} primaryAction={watchFolder} />
         </View>
         </View>
       );

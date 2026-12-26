@@ -58,6 +58,22 @@ export function useWorkflowEventsFeed(
   return { feed, scope: lifetime?.scope ?? null };
 }
 
+/**
+ * What a feed without a row to show is: `unreachable` (the listening line presents the failure and its Retry), still
+ * `loading`, or read and `empty`. The list and the main pane beside it both say this answer.
+ */
+export function readWorkflowEventsVacancy(feed: WorkflowEventsFeed): 'unreachable' | 'loading' | 'empty' {
+  // With no retained page, the listening line presents the failure and its Retry.
+  if (feed.keys.length === 0 && (feed.status === 'failed' || feed.status === 'offline'
+    || (feed.retained === null && feed.historyError !== null))) return 'unreachable';
+  // Listening with the retained page not read yet is still loading: "nothing yet" is said only once the
+  // feed has its first page (DESIGN-ACCEPT-1 D9: a remounted feed read as empty while its page was in flight).
+  if (feed.status === 'connecting'
+    || (feed.status === 'live' && feed.retained === null)
+    || (feed.listeningSince === null && feed.status !== 'failed' && feed.status !== 'offline')) return 'loading';
+  return 'empty';
+}
+
 /** Whether the feed is listening, and since when: the truth behind an empty list (glance tier). */
 export const WorkflowEventsListening = React.memo(
   function WorkflowEventsListening(
@@ -290,18 +306,9 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
     </View>
   ) : null;
   if (events.length === 0) {
-    // With no retained page, the listening line presents the failure and its Retry.
-    if (feed.keys.length === 0 && (feed.status === 'failed' || feed.status === 'offline'
-      || (feed.retained === null && feed.historyError !== null))) return null;
-    // Listening with the retained page not read yet is still loading: "nothing yet" is said only once the
-    // feed has its first page (DESIGN-ACCEPT-1 D9: a remounted feed read as empty while its page was in flight).
-    if (
-      feed.status === 'connecting' ||
-      (feed.status === 'live' && feed.retained === null) ||
-      (feed.listeningSince === null && feed.status !== 'failed' && feed.status !== 'offline')
-    ) {
-      return <CollectionSkeletonRows count={5} />;
-    }
+    const vacancy = readWorkflowEventsVacancy(feed);
+    if (vacancy === 'unreachable') return null;
+    if (vacancy === 'loading') return <CollectionSkeletonRows count={5} />;
     return (
       <>
         <View style={collectionListStyles.stateLine}>
