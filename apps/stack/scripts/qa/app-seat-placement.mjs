@@ -3,9 +3,8 @@ import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
-import { commandExecutionUsesTarget, loadDevTargetExecutionConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
+import { commandExecutionUsesTarget, loadDevTargetsConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
 import { resolveDevTargetSshConfigFile } from '../utils/dev_targets/mutagen_runtime.mjs';
-import { resolveRepoStackIdentity } from '../utils/stack/repo_stack_identity.mjs';
 
 const exec = promisify(execFile);
 // Highest cgroup memory.peak by mode on nl1–nl4, Dec 20, 2026.
@@ -21,9 +20,8 @@ const [operation, targetName, reuse, mode = 'both'] = process.argv.slice(2);
 if (operation !== 'configured' && !Object.hasOwn(observedSeatPeakBytes, mode)) {
   throw new Error(`Unknown App seat mode: ${mode}`);
 }
-const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim();
-const { stackName } = resolveRepoStackIdentity({ repoRoot: dirname(commonDir) });
-const { config, path } = await loadDevTargetExecutionConfig({ stackName });
+const { config, path } = await loadDevTargetsConfig({ path: process.env.HAPPIER_EXEC_CONFIG_PATH
+  || execFileSync('git', ['config', '--path', 'happier.workerConfig'], { encoding: 'utf8' }).trim() });
 const registeredTargets = config.targets.filter(target => (!targetName || target.name === targetName)
   && target.platform === 'posix' && !target.managedRuntime && !target.limaInstance);
 
