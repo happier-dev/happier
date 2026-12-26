@@ -5,11 +5,11 @@
 /** Every Action in the registry. */
 export const TOTAL = 1932;
 /** Actions available on each surface (ui, agent, mcp, cli, voice, api, plugin). */
-export const SURFACE_COUNTS = {"ui":1850,"agent":1861,"mcp":1788,"cli":1653,"voice":687,"api":1846,"plugin":1887};
+export const SURFACE_COUNTS = {"ui":1850,"agent":1862,"mcp":1788,"cli":1653,"voice":687,"api":1846,"plugin":1887};
 /** Counts for feature copy that names specific Action id prefixes. */
 export const FEATURE_ACTION_COUNTS = {"discussions":30,"secrets":9,"sharedSecrets":11,"teamCredentials":23,"apiTokens":7};
 /** Default when an agent calls the Action: runs, asks first, or asks only for some inputs. */
-export const TIER_COUNTS = {"allowed":1036,"ask":884,"some":12};
+export const TIER_COUNTS = {"allowed":1035,"ask":885,"some":12};
 /** Browsing areas, each a group of id families. */
 export const AREAS = [{"id":"sessions","label":"Sessions & subagents","n":327},{"id":"workflows","label":"Workflows & automations","n":135},{"id":"code","label":"Code, files & reviews","n":259},{"id":"machines","label":"Machines & deployments","n":445},{"id":"computer","label":"Computer use & browser","n":147},{"id":"teams","label":"Teams, access & approvals","n":249},{"id":"agents","label":"Agents, providers & plugins","n":228},{"id":"app","label":"App, voice & settings","n":142}];
 /** [family, count, area], largest first. */
