@@ -56,7 +56,7 @@ vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
 }));
 
 vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
-    AgentContentView: (props: Record<string, unknown>) => React.createElement('AgentContentView', props),
+    AgentContentView: (props: { corner?: React.ReactNode }) => React.createElement('AgentContentView', props, props.corner),
 }));
 
 vi.mock('@/utils/platform/platform', () => ({

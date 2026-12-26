@@ -1,14 +1,18 @@
 import React from 'react';
-import renderer from 'react-test-renderer';
+import renderer, { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
+import { invokeTestInstanceHandler, pressTestInstance, renderScreen } from '@/dev/testkit';
 import { installTranscriptCommonModuleMocks } from './transcriptTestHelpers';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 // React Native's own dismissal stays observable: on a device the keyboard controller dismisses instead.
 const keyboardDismissMock = vi.fn();
-const nativeKeyboard = vi.hoisted(() => ({ dismiss: vi.fn(async () => undefined) }));
+const nativeKeyboard = vi.hoisted(() => ({
+    dismiss: vi.fn(async () => undefined),
+    onEnd: undefined as ((event: { height: number; progress: number }) => void) | undefined,
+}));
+const landscape = { width: 2400 / 2.625, height: 1080 / 2.625, scale: 2.625, fontScale: 1 };
 
 function flattenStyle(style: unknown): Record<string, unknown> {
     if (!style) return {};
@@ -39,6 +43,8 @@ installTranscriptCommonModuleMocks({
                 OS: 'android',
                 select: (v: any) => v.android ?? v.native ?? v.default,
             },
+            Dimensions: { get: () => landscape },
+            useWindowDimensions: () => landscape,
             View: (props: any) => React.createElement('View', props, props.children),
             ScrollView: (props: any) => React.createElement('ScrollView', props, props.children),
         });
@@ -51,10 +57,19 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
 }));
 
 vi.mock('react-native-safe-area-context', async () => (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock());
+vi.mock('expo-device', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('expo-device')>();
+    return { ...actual, deviceType: actual.DeviceType.PHONE };
+});
+
+// Vitest resolves the extensionless import to web; exercise the Android entry here.
+vi.mock('@/components/sessions/transcript/AgentContentView', () => import('./AgentContentView.native'));
 
 vi.mock('react-native-keyboard-controller', () => ({
     KeyboardAvoidingView: (props: any) => React.createElement('KeyboardAvoidingView', props, props.children),
-    useKeyboardHandler: () => undefined,
+    useKeyboardHandler: (handlers: { onEnd: typeof nativeKeyboard.onEnd }) => {
+        nativeKeyboard.onEnd = handlers.onEnd;
+    },
     useReanimatedKeyboardAnimation: () => ({
         height: { value: 0 },
         progress: { value: 0 },
@@ -74,6 +89,7 @@ vi.mock('react-native-reanimated', async (importOriginal) => {
         },
         useAnimatedStyle: (fn: any) => fn(),
         useSharedValue: (initial: any) => ({ value: initial }),
+        runOnJS: (fn: unknown) => fn,
     };
 });
 
@@ -83,6 +99,30 @@ afterEach(() => {
 });
 
 describe('AgentContentView (android keyboard)', () => {
+    it('withdraws the landscape Back button while the keyboard covers the transcript and restores it on dismissal', async () => {
+        const { SessionViewLayout } = await import('../shell/view/SessionViewLayout');
+        const onBackPress = vi.fn();
+        const screen = await renderScreen(
+            <SessionViewLayout content={null} input={null} placeholder={null}
+                isLandscape deviceType="phone" onBackPress={onBackPress}
+            />,
+        );
+        const findBack = () => screen.findHostByTestId('session-view-landscape-back-button');
+        expect(findBack()).toBeTruthy();
+
+        const onEnd = nativeKeyboard.onEnd;
+        if (!onEnd) throw new Error('Expected the Android keyboard handler');
+        act(() => onEnd({ height: 560 / 2.625, progress: 1 }));
+        expect(findBack()).toBeFalsy();
+
+        act(() => onEnd({ height: 0, progress: 0 }));
+        const back = findBack();
+        if (!back) throw new Error('Expected Back after closing the keyboard');
+        pressTestInstance(back);
+        expect(onBackPress).toHaveBeenCalledOnce();
+        await screen.unmount();
+    });
+
     it('keeps transcript content in normal flex layout while only the composer is lifted on Android', async () => {
         const { AgentContentView } = await import('./AgentContentView.native');
 

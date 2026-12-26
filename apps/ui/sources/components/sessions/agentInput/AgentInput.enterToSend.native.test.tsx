@@ -331,9 +331,9 @@ describe('AgentInput (enter to send on native)', () => {
             nativeDisplay.height = 600;
         });
 
-        function composer(keyboardHeight: number) {
+        function composer(fullScreenLandscapeKeyboard: boolean) {
             return (
-                <AgentInput sessionId="session-1" sessionKeyboardHeight={keyboardHeight}
+                <AgentInput sessionId="session-1" fullScreenLandscapeKeyboard={fullScreenLandscapeKeyboard}
                     maxPanelHeight={150} inputMaxHeight={63 / 2.625} value={'Gallery witness\nSecond line'} placeholder="p"
                     fieldAccessory={<React.Fragment>Dictate</React.Fragment>}
                     onChangeText={mocks.onChangeText} onSend={mocks.onSend}
@@ -347,21 +347,21 @@ describe('AgentInput (enter to send on native)', () => {
         }
 
         it('omits the field tools while the Android keyboard is open and keeps Send', async () => {
-            const screen = await renderScreen(composer(560 / 2.625));
+            const screen = await renderScreen(composer(true));
             expect(screen.findAll((node) => node.props?.testID === 'session-composer-send').length).toBeGreaterThan(0);
             expect(fieldTools(screen)).toHaveLength(0);
             await screen.unmount();
         });
 
         it('brings the field tools back when the Android keyboard closes', async () => {
-            const screen = await renderScreen(composer(560 / 2.625));
-            await screen.update(composer(0));
+            const screen = await renderScreen(composer(true));
+            await screen.update(composer(false));
             expect(fieldTools(screen).length).toBeGreaterThan(0);
             await screen.unmount();
         });
 
         it('makes room for two draft lines above Send despite the measured 24 dp Session cap', async () => {
-            const screen = await renderScreen(composer(560 / 2.625));
+            const screen = await renderScreen(composer(true));
             const field = screen.findAll((node) => node.props?.testID === 'session-composer-input'
                 && typeof node.props?.maxHeight === 'number')[0]!;
             const { maxHeight, paddingTop, paddingBottom } = field.props;

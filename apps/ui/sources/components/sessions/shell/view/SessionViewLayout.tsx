@@ -4,6 +4,7 @@ import { Platform, View, type LayoutChangeEvent, useWindowDimensions } from 'rea
 import { useUnistyles } from 'react-native-unistyles';
 
 import { AgentContentView } from '@/components/sessions/transcript/AgentContentView';
+import { useFullScreenLandscapeKeyboard } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -34,10 +35,40 @@ export type SessionViewLayoutProps = Readonly<{
     corner?: React.ReactNode;
 }>;
 
-export function SessionViewLayout(props: SessionViewLayoutProps) {
+function SessionLandscapeBackButton({ onPress }: Readonly<{ onPress: () => void }>) {
+    const fullScreenLandscapeKeyboard = useFullScreenLandscapeKeyboard();
     const { hiddenProps } = usePaneMainBodyPresentation();
     const { theme } = useUnistyles();
     const safeArea = useChromeSafeAreaInsets();
+    if (fullScreenLandscapeKeyboard) return null;
+
+    // The host View carries the pane owner's pointer, focus and accessibility hiding.
+    return (
+        <View {...hiddenProps} style={{ position: 'absolute', top: safeArea.top + 8, left: 16, zIndex: 1000 }}>
+            <HappierPressable
+                onPress={onPress}
+                testID="session-view-landscape-back-button"
+                style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 22,
+                    backgroundColor: resolveThemeColor(theme.colors.chrome.header.background).alpha(0.9).rgb().string(),
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    ...shadowLevelStyle(theme.colors.shadowLevels[4]),
+                }}
+            >
+                <Icon
+                    name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'}
+                    size={24}
+                    color={theme.colors.text.primary}
+                />
+            </HappierPressable>
+        </View>
+    );
+}
+
+export function SessionViewLayout(props: SessionViewLayoutProps) {
     const { width: windowWidth } = useWindowDimensions();
     const [measuredContentWidth, setMeasuredContentWidth] = React.useState<number | null>(null);
     const showBackButton = props.isLandscape && props.deviceType === 'phone';
@@ -70,38 +101,18 @@ export function SessionViewLayout(props: SessionViewLayoutProps) {
                         content={props.content}
                         input={props.input}
                         placeholder={props.placeholder}
-                        corner={props.corner}
+                        corner={showBackButton ? (
+                            <>
+                                {props.corner}
+                                <SessionLandscapeBackButton onPress={props.onBackPress} />
+                            </>
+                        ) : props.corner}
                         bottomInsetPx={contentPaddingBottom}
                     />
                 </View>
                 {props.companion}
             </View>
 
-            {showBackButton && (
-                // The pane owner's hidden boundary is a host View's (pointer, inert, aria-hidden, native hiding):
-                // the portable pressable takes none of them, so the boundary wraps it.
-                <View {...hiddenProps} style={{ position: 'absolute', top: safeArea.top + 8, left: 16, zIndex: 1000 }}>
-                    <HappierPressable
-                        onPress={props.onBackPress}
-                        testID="session-view-landscape-back-button"
-                        style={{
-                            width: 44,
-                            height: 44,
-                            borderRadius: 22,
-                            backgroundColor: resolveThemeColor(theme.colors.chrome.header.background).alpha(0.9).rgb().string(),
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            ...shadowLevelStyle(theme.colors.shadowLevels[4]),
-                        }}
-                    >
-                        <Icon
-                            name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'}
-                            size={24}
-                            color={theme.colors.text.primary}
-                        />
-                    </HappierPressable>
-                </View>
-            )}
         </>
     );
 }

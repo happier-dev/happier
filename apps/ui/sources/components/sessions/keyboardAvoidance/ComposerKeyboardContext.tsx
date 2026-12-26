@@ -1,5 +1,7 @@
 import * as React from 'react';
+import { Dimensions, Platform, useWindowDimensions } from 'react-native';
 import type { SharedValue } from 'react-native-reanimated';
+import { isPhoneHardware } from '@/utils/platform/isPhoneHardware';
 
 export type ComposerKeyboardLayout = Readonly<{
     availablePanelHeight: SharedValue<number>;
@@ -20,6 +22,8 @@ export type ComposerKeyboardLayout = Readonly<{
 }>;
 
 const ComposerKeyboardContext = React.createContext<ComposerKeyboardLayout | null>(null);
+const FullScreenLandscapeKeyboardContext = React.createContext(false);
+const ignoreKeyboardHeight = () => () => {};
 
 /** When the host lifts a floating composer frame, the frame owns clearance above its bottom sheet. */
 export const ReportComposerBottomSheetHeightContext = React.createContext<((height: number) => void) | null>(null);
@@ -42,13 +46,31 @@ export function ComposerKeyboardProvider(props: Readonly<{
 }>): React.ReactElement {
     const [overlayOpen, setOverlayOpen] = React.useState(false);
     const [transcriptCornerClearance, setTranscriptCornerClearance] = React.useState(0);
+    const { width, height } = useWindowDimensions();
+    const display = Platform.OS === 'android' && isPhoneHardware() && width > height
+        ? Dimensions.get('screen') : null;
+    const fullScreenLandscape = display !== null
+        && width === Math.max(display.width, display.height)
+        && height === Math.min(display.width, display.height);
+    const { getKeyboardHeight, subscribeKeyboardHeight } = props.layout;
+    const getFullScreenLandscapeKeyboard = React.useCallback(
+        () => fullScreenLandscape && (getKeyboardHeight?.() ?? 0) > 0,
+        [fullScreenLandscape, getKeyboardHeight],
+    );
+    const fullScreenLandscapeKeyboard = React.useSyncExternalStore(
+        (fullScreenLandscape ? subscribeKeyboardHeight : undefined) ?? ignoreKeyboardHeight,
+        getFullScreenLandscapeKeyboard,
+        getFullScreenLandscapeKeyboard,
+    );
     return (
         <ComposerKeyboardContext.Provider value={props.layout}>
             <ComposerOverlayReportContext.Provider value={setOverlayOpen}>
                 <ComposerOverlayOpenContext.Provider value={overlayOpen}>
                     <ReportTranscriptCornerClearanceContext.Provider value={setTranscriptCornerClearance}>
                         <TranscriptCornerClearanceContext.Provider value={transcriptCornerClearance}>
-                            {props.children}
+                            <FullScreenLandscapeKeyboardContext.Provider value={fullScreenLandscapeKeyboard}>
+                                {props.children}
+                            </FullScreenLandscapeKeyboardContext.Provider>
                         </TranscriptCornerClearanceContext.Provider>
                     </ReportTranscriptCornerClearanceContext.Provider>
                 </ComposerOverlayOpenContext.Provider>
@@ -59,6 +81,10 @@ export function ComposerKeyboardProvider(props: Readonly<{
 
 export function useComposerKeyboardLayout(): ComposerKeyboardLayout | null {
     return React.useContext(ComposerKeyboardContext);
+}
+
+export function useFullScreenLandscapeKeyboard(): boolean {
+    return React.useContext(FullScreenLandscapeKeyboardContext);
 }
 
 export function useComposerOverlayOpen(): boolean {

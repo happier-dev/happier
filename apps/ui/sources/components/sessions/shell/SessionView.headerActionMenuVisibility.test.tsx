@@ -198,7 +198,9 @@ vi.mock('expo-router/build/react-navigation/native/index', () => ({
 }));
 
 vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
-  AgentContentView: ({ input }: Readonly<{ input?: React.ReactNode }>) => mountedComposer.enabled ? input ?? null : null,
+  AgentContentView: ({ input, corner }: Readonly<{ input?: React.ReactNode; corner?: React.ReactNode }>) => (
+    <>{mountedComposer.enabled ? input : null}{corner}</>
+  ),
 }));
 vi.mock('@/components/appShell/panes/AppPaneScopeHost', () => ({
   AppPaneScopeHost: (props: any) => {

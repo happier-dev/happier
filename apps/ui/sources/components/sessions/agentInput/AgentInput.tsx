@@ -14,7 +14,6 @@ import * as React from 'react';
 import { Image } from 'expo-image';
 import {
     View,
-    Dimensions,
     Platform,
     useWindowDimensions,
     ViewStyle,
@@ -797,7 +796,7 @@ interface AgentInputProps {
     referenceStates?: ReadonlyMap<string, NonNullable<ComposerEditorReference['state']>>;
     onStructuredInputMentionsChange?: (mentions: readonly ComposerStructuredInputMention[]) => void;
     maxPanelHeight?: number;
-    sessionKeyboardHeight?: number;
+    fullScreenLandscapeKeyboard?: boolean;
     /** A cap for the card alone; `maxPanelHeight` is the room of the whole composer, notices above the card included. */
     maxCardHeight?: number;
     /**
@@ -1408,13 +1407,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         : undefined;
     const { width: screenWidth, height: screenHeight } = useWindowDimensions();
     const phoneHardware = isPhoneHardware();
-    const display = Platform.OS === 'android' && phoneHardware && (props.sessionKeyboardHeight ?? 0) > 0
-        ? Dimensions.get('screen')
-        : null;
-    const fullScreenLandscapeKeyboard = screenWidth > screenHeight
-        && display !== null
-        && screenWidth === Math.max(display.width, display.height)
-        && screenHeight === Math.min(display.width, display.height);
+    const fullScreenLandscapeKeyboard = props.fullScreenLandscapeKeyboard ?? false;
     const surfacePresentation = props.surfacePresentation ?? ALWAYS_PRESENTED_SURFACE;
     const surfacePresented = React.useSyncExternalStore(surfacePresentation.subscribe, surfacePresentation.get, surfacePresentation.get);
     const transcriptSource = useOptionalSessionTranscriptSource();

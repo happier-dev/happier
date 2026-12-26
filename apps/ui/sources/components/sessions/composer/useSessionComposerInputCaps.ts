@@ -149,6 +149,5 @@ export function useSessionComposerInputCaps(
     inputMaxHeight,
     inputExpansion,
     cardsMaxHeight,
-    keyboardHeight,
   };
 }
