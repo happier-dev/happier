@@ -998,6 +998,7 @@ function resolveKnownMessage(kind: ReasonCopyKind, reasonCode: string, servicesA
             return key ? t(key) : null;
         }
         case 'localServiceAction': {
+            if (reasonCode === 'project_setup_step_failed') return t('projects.scripts.setup.failed');
             const key = LOCAL_SERVICE_ACTION_KEYS[reasonCode as keyof typeof LOCAL_SERVICE_ACTION_KEYS];
             return key === 'localServices.actions.failure.unavailable' || key === 'localServices.actions.failure.browserViewUnavailable'
                 || key === 'localServices.launcher.unavailableReason.custodyUnavailable'

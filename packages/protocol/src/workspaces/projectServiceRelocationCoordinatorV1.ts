@@ -4,7 +4,7 @@ import { ProjectDefinitionInspectOutputSchema } from '../actions/projectDefiniti
 import { ProjectSetupConsentFailureDetailsV1Schema, type ProjectSetupConsentFailureDetailsV1 } from '../actions/projectSetupConsentFailure.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { LocalServiceActionResultV1Schema, LocalServiceManagedServiceActionTargetV1Schema, type LocalServiceActionTargetV1, type ProjectServiceDeclarationRefV1 } from '../local/services/actions/v1.js';
-import { DaemonLocalServiceLauncherStartResponseV1Schema, isLocalServiceStateRunningV1, LocalServiceLauncherSnapshotV1Schema, type DaemonLocalServiceLauncherStartResponseV1, type LocalServiceLaunchTargetV1 } from '../local/services/launcher/v1.js';
+import { DaemonLocalServiceLauncherStartResponseV1Schema, isLocalServiceStateRunningV1, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartFailureDetailsV1Schema, type DaemonLocalServiceLauncherStartResponseV1, type LocalServiceLaunchTargetV1 } from '../local/services/launcher/v1.js';
 import type { WorkspaceSyncPrepareBetweenRequestV1, WorkspaceSyncPrepareBetweenResultV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { ProjectServicePlacementMutationResultV1Schema, type ProjectServicePlacementMutationResultV1 } from './projectServicePlacementV1.js';
 import { projectServiceMoveSnapshotInput, projectServiceMoveStartInput, projectServiceMoveStopInput, type ProjectServiceRelocateInputV1 } from './projectServiceRelocationV1.js';
@@ -160,8 +160,9 @@ export function createProjectServiceMoveChildPorts(request: ProjectServiceReloca
           || result.errorCode === 'service_move_start_authority_unavailable'
           || result.errorCode === 'service_move_not_starting'
           || result.errorCode === 'project_service_runtime_unavailable';
+        const details = LocalServiceStartFailureDetailsV1Schema.safeParse(result.details);
         return { status: denied ? 'denied' : 'failed', reasonCode: result.errorCode ?? 'launcher_start_failed',
-          ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
+          ...(result.failureCause ? { failureCause: result.failureCause } : {}), ...(details.success ? details.data : {}) };
       }
       const parsed = DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(result.result);
       return parsed.success ? {
@@ -299,11 +300,12 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
       progress('starting', 'Starting service');
       try {
         const started = await ports.startService({ ...input, currentTarget: current.currentTarget }, selected, signal);
-        // Launcher denial is a completed pre-establishment refusal. Failed or
-        // lost establishment may retain native custody and must remain unknown.
         if (started.status !== 'succeeded') {
-          if (started.status === 'denied') progress('stopped', 'Service stopped');
-          const errorCode = started.status === 'denied' ? started.reasonCode ?? 'launcher_start_denied' : 'outcome_uncertain';
+          // A settled Setup step failed before any service was launched.
+          // Failed native establishment can still retain custody.
+          const stopped = started.status === 'denied' || started.reasonCode === 'project_setup_step_failed';
+          if (stopped) progress('stopped', 'Service stopped');
+          const errorCode = stopped ? started.reasonCode ?? 'launcher_start_denied' : 'outcome_uncertain';
           const failureCause = started.failureCause ?? (started.status === 'failed' && started.reasonCode
             ? projectActionFailureCauseV1({ code: started.reasonCode }, 'dispatch', { allowUnknownErrorCode: true })
             : undefined);

@@ -45,7 +45,7 @@ const secret = new Uint8Array(32).fill(31);
 const setupReview = { reviewedEffect: { runs: 'nothing' }, reviewedEffectDigest: 'setup-1' };
 const selection = { kind: 'manifest' as const, name: 'web' };
 
-type Fault = 'copy_conflict' | 'stop_refused' | 'start_refused' | 'start_failed' | 'left_the_page' | undefined;
+type Fault = 'copy_conflict' | 'stop_refused' | 'start_refused' | 'start_failed' | 'setup_failed' | 'setup_uncertain' | 'left_the_page' | undefined;
 
 async function moveWeb(fault?: Fault, setupChoice?: 'accept' | 'decline') {
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
@@ -66,6 +66,11 @@ async function moveWeb(fault?: Fault, setupChoice?: 'accept' | 'decline') {
     const endpoint = { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 };
     const startResult = () => {
         if (fault === 'start_refused') return { status: 'denied', reasonCode: 'launcher_start_denied' };
+        if (fault === 'setup_failed') return {
+            status: 'failed', reasonCode: 'project_setup_step_failed',
+            establishmentFailure: { cause: 'process_exited', exitCode: 3 },
+        };
+        if (fault === 'setup_uncertain') return { status: 'failed', reasonCode: 'outcome_uncertain' };
         if (fault === 'start_failed') return {
             status: 'failed',
             reasonCode: 'plugin_managed_service_establishment_failed',
@@ -214,6 +219,21 @@ describe("an encrypted person moves a service between somebody else's computers"
     it('starts it there also when the person leaves the page after it stopped', async () => {
         const { steps } = await moveWeb('left_the_page');
         expect(steps.at(-1)).toBe(`localServices.launcher.start @ ${TO}`);
+    });
+
+    it('reports a confirmed destination Setup exit and the stopped service', async () => {
+        const { result } = await moveWeb('setup_failed');
+        expect(result).toMatchObject({
+            ok: false,
+            errorCode: 'project_setup_step_failed',
+            details: { serviceStopped: true, establishmentFailure: { cause: 'process_exited', exitCode: 3 } },
+        });
+    });
+
+    it('keeps an unconfirmed destination Setup unknown', async () => {
+        const { result } = await moveWeb('setup_uncertain');
+        expect(result).toMatchObject({ ok: false, errorCode: 'outcome_uncertain' });
+        expect(result).not.toHaveProperty('details.establishmentFailure');
     });
 
     it('reports the confirmed origin stop and the failed destination start together', async () => {

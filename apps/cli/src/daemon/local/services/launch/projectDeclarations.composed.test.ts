@@ -4062,6 +4062,25 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(h.setupProcesses).toEqual([]);
     });
 
+    it('reports the Setup exit code to the Start caller without launching a service', async () => {
+        const h = await fixture(true);
+        const setupReview = await h.starter.resolveStartTarget(h.request, h.ingress, h.context);
+        if (setupReview.ok || !setupReview.reviewedEffectDigest) throw new Error('Expected Setup review');
+        h.trustSetupDigest(setupReview.reviewedEffectDigest);
+        const review = await h.selectStart();
+        const completion = h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
+        await Promise.race([h.setupStarted, completion]);
+        expect(h.setupProcesses).toHaveLength(1);
+        h.setupProcesses[0]!.pty.exit(3);
+
+        expect(await completion).toMatchObject({
+            status: 'failed',
+            reasonCode: 'project_setup_step_failed',
+            establishmentFailure: { cause: 'process_exited', exitCode: 3 },
+        });
+        expect(h.owner.listProjectServices()).toEqual([]);
+    });
+
     it.each([false, true])('waits for setup PTY exit and carries an autostart collision (%s)', async childCollision => {
         const h = await fixture(true);
         const port = 4321;

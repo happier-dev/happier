@@ -3,7 +3,8 @@ import { isMachineSetupCombinedActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MAN
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { randomUUID } from 'node:crypto';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
-import { isProjectCheckoutRemovalActionIdV1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { LocalServiceStartFailureDetailsV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { isProjectCheckoutRemovalActionIdV1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createPendingSessionBirth } from './pendingSessionBirth';
@@ -674,7 +675,11 @@ export function createActionOperationRunner(deps: Readonly<{
               ...(isMachineSetupCombinedActionIdV1(action.actionId) && executionResult.setupRetry
                 ? { setupRetry: executionResult.setupRetry } : {}) };
             // Only named producers carry validated public facts. Arbitrary executor details remain private.
-            const reviewedFailure = action.actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1
+            const reviewedFailure = action.actionId === PROJECT_SERVICE_RELOCATE_ACTION_ID_V1
+              ? ActionOperationFailureV1Schema.safeParse({
+                ...failure, details: LocalServiceStartFailureDetailsV1Schema.safeParse(executionResult.details).data,
+              })
+              : action.actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1
               || isFiniteProjectCommand(action.actionId) || isProjectCheckoutRemovalActionIdV1(action.actionId)
               || action.actionId.startsWith('machines.managed.')
               || action.actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1

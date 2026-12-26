@@ -6,6 +6,7 @@ import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTE
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { LOCAL_SERVICES_PRESENTATION } from '@/cli/actions/localServicesPresentation';
 import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
 
 it('carries the API token refusal from the Home to the terminal', () => {
@@ -77,6 +78,24 @@ it('guides only unfinished recipient enrollment to the existing recovery sign-in
 });
 
 describe('CLI Action failure presentation', () => {
+  it('reports the Setup exit consistently for Start and Move', () => {
+    const actionId = 'localServices.launcher.start';
+    const reasonCode = 'project_setup_step_failed';
+    const establishmentFailure = { cause: 'process_exited', exitCode: 3 };
+    const start = LOCAL_SERVICES_PRESENTATION.classifyResult?.({
+      protocolVersion: 1, machineId: 'machine', targetId: 'web', status: 'failed', reasonCode, establishmentFailure,
+      snapshot: { v: 1, machineId: 'machine', updatedAt: 1, targets: [] },
+    }, { actionId });
+    if (!start) throw new Error('Expected a failed Start');
+    const move = { ok: false as const, error: reasonCode, errorCode: reasonCode, details: { establishmentFailure } };
+    for (const [result, id] of [[start, actionId], [move, 'projects.service.relocate']] as const) {
+      const failure = normalizeActionExecuteResult(result);
+      if (failure.ok) throw new Error('Expected a failed Action');
+      expect(projectCliActionFailure(failure)).toMatchObject({ code: reasonCode, details: { establishmentFailure } });
+      expect(formatCliActionFailureText(undefined, failure, { actionId: id })).toContain('Exit code 3');
+    }
+  });
+
   it('shows the affected People and the next review page of a blocked certificate rule', () => {
     const details = HomeMtlsMappingReviewV1Schema.parse({ error: 'home_mtls_mapping_review', confirmation: null,
       impact: { counts: { automatic: 0, needsAttention: 0, blocked: 2 }, nextCursor: 'next-page',

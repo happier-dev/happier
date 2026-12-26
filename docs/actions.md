@@ -5789,7 +5789,11 @@ into operation settlement, including when the RPC completes successfully. The Ac
 On a bind collision the public code is `project_service_start_unavailable` for
 command and terminal services or `deployment_port_in_use` for Compose. Both
 carry the nested `port_in_use` cause. Setup that autostarts a Service carries the
-same failure details and uses the accepted setup's caller authorization.
+same failure details and uses the accepted setup's caller authorization. A
+Setup step that exits before launch carries its exit code in the Start failure.
+If it happens after a Move has stopped the original service, the Move reports
+the service stopped. If Setup's outcome could not be confirmed, the Move still
+reports an unknown outcome.
 A command that ends with code 0 and leaves its program running with its output sent
 elsewhere (`server > dev.log 2>&1 &`) carries `program_left_in_background`: the failed
 Start ends what is left of the process group it created, and the App asks for a

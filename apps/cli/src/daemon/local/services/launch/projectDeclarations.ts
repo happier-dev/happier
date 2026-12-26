@@ -1,5 +1,6 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { logger } from '@/ui/logger';
 import { composeProjectLaunchEnvironment, prepareProjectLaunchEnvironment, type PreparedProjectLaunchInput } from '@/workspaces/projectSetup/projectLaunchEnvironment';
@@ -951,11 +952,16 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                         ? { ok: false, errorCode: 'project_setup_not_accepted', error: 'project_setup_not_accepted' } : admitted });
                     return admitted;
                 } });
-            if (!setup.ok) throw new ServiceStartRefusal(setup.errorCode);
-            const outcome = await settled;
-            if (outcome.kind === 'outcome_uncertain') { uncertain = true; throw new ServiceStartRefusal('outcome_uncertain'); }
-            if (!outcome.result.ok) throw new ServiceStartRefusal(outcome.result.errorCode);
-            if (!setupInput) throw new ServiceStartRefusal('project_setup_operation_unavailable');
+            const outcome = setup.ok ? await settled : undefined;
+            if (outcome?.kind === 'outcome_uncertain') { uncertain = true; throw new ServiceStartRefusal('outcome_uncertain'); }
+            const result = outcome?.result ?? setup;
+            if (!result.ok) {
+                const exitCode = readFiniteCommandFailureDetailsV1(result.errorCode, result.details)?.exitCode;
+                throw new ServiceStartRefusal(result.errorCode, undefined, typeof exitCode === 'number' ? {
+                    ...result, details: { establishmentFailure: { cause: 'process_exited', exitCode } },
+                } : undefined);
+            }
+            if (!setupInput || !outcome) throw new ServiceStartRefusal('project_setup_operation_unavailable');
             const autostartFailure = await startProjectSetupAutostartServices({ outcome, manifest: current.plan.manifest,
                 context, callerInputAuthorization: ingress.callerInputAuthorization,
                 parent: { actionId: 'localServices.launcher.start', input: projectNativeJsonValueForTransport(request) as Record<string, JsonValue> },

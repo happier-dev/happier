@@ -1529,7 +1529,7 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('actionConfirmations.turnedOffUnnamedMessage'));
     await screen.unmount();
   });
-  it('attaches a front-door accepted Move with its single request identity and consumes native progress and stopped failure', async () => {
+  it.each(['copy', 'setup'] as const)('reports a stopped service after an accepted Move fails at %s', async phase => {
     let operation: ActionOperationSnapshotV1 | undefined;
     let identities: Readonly<{ input: unknown; context: unknown }> | undefined;
     const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
@@ -1565,7 +1565,11 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     await act(async () => {
       setRunning(false);
       operation = { ...operation!, revision: operation!.revision + 1, state: 'failed', settledAt: 2,
-        progress: { kind: 'phase', phase: 'copying', label: 'Copying current files' }, error: { errorCode: 'RPC_FORBIDDEN', error: 'Refused' } };
+        progress: { kind: 'phase', phase: phase === 'setup' ? 'stopped' : 'copying', label: 'Service stopped' },
+        error: phase === 'setup'
+          ? { errorCode: 'project_setup_step_failed', error: 'project_setup_step_failed',
+            details: { establishmentFailure: { cause: 'process_exited', exitCode: 3 } } }
+          : { errorCode: 'RPC_FORBIDDEN', error: 'Refused' } };
       publishActionOperationObservation({ serverId, machineId: 'devbox', observation: 'available', snapshots: [operation] });
     });
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('projectServices.moveFailedStopped'));
@@ -1573,7 +1577,7 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     expect(screen.findByTestId('placement.move.retry')).toBeTruthy();
     expect(screen.findByTestId('service-row-start-row')).toBeTruthy();
     await screen.pressByTestIdAsync('placement.move.operation.details');
-    expect(screen.getTextContent()).toContain('RPC_FORBIDDEN');
+    expect(screen.getTextContent()).toContain(phase === 'setup' ? 'localServices.actions.failure.exitCode' : 'RPC_FORBIDDEN');
     await screen.pressByTestIdAsync('placement.move.retry');
     expect(screen.findByTestId('placement.move.inspect')).toBeTruthy();
     expect(screen.getTextContent()).toContain('projectServices.moveFailedStopped');

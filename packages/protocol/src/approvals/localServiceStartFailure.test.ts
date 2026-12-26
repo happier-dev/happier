@@ -8,7 +8,12 @@ import { DaemonLocalServiceLauncherStartResponseV1Schema } from '../local/servic
 import { ApprovalRequestPublicReadSchema } from './approvalRequestPublicRead.js';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema } from './approvalRequestV1.js';
 
-it('carries the native bind cause from Start into the approved caller result', () => {
+it.each([
+  { status: 'denied', errorCode: 'plugin_managed_service_establishment_failed',
+    establishmentFailure: { cause: 'port_in_use', port: 51437, lastStderrLine: 'EADDRINUSE' } },
+  { status: 'failed', errorCode: 'project_setup_step_failed',
+    establishmentFailure: { cause: 'process_exited', exitCode: 3 } },
+])('carries $errorCode from Start into the approved caller result', ({ status, errorCode, establishmentFailure }) => {
   const actionId = 'localServices.launcher.start';
   const machineId = 'machine';
   const targetId = 'project-service:web';
@@ -18,11 +23,9 @@ it('carries the native bind cause from Start into the approved caller result', (
     executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
       serverId: 'home', accountId: 'account', machineId, actionId, requestId: 'request' },
     decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' } });
-  const errorCode = 'plugin_managed_service_establishment_failed';
   const failureCause = projectActionFailureCauseV1(restorePluginErrorFromWire({ name: 'PluginError', code: 'terminal_unavailable', message: 'Terminal unavailable' }), 'managed_service.establishment');
-  const establishmentFailure = { cause: 'port_in_use', port: 51437, lastStderrLine: 'EADDRINUSE' };
   const result = DaemonLocalServiceLauncherStartResponseV1Schema.parse({ protocolVersion: 1, machineId, targetId,
-    status: 'denied', reasonCode: errorCode, establishmentFailure, failureCause,
+    status, reasonCode: errorCode, establishmentFailure, failureCause,
     snapshot: { v: 1, machineId, updatedAt: 3, targets: [] } });
   const settled = projectSettledApprovalExecution({ request, actionId, exec: { ok: true, result },
     dispatchEffectAttempted: true, executedAtMs: 3 });

@@ -4,6 +4,7 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/pr
 import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
+import { LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { logger } from '@/ui/logger';
@@ -105,6 +106,10 @@ export function formatCliActionFailureText(
   const handoff = projectSessionHandoffFailureDetails(options?.actionId ?? '', {
     errorCode: projected.code, details: projected.details,
   });
+  const establishment = LocalServiceEstablishmentFailureV1Schema.safeParse(
+    isRecord(projected.details) ? projected.details.establishmentFailure : undefined,
+  );
+  const exitCode = establishment.data?.exitCode;
   const terminalField = (value: string) => stripVTControlCharacters(value).replace(/\p{Cc}/gu, ' ');
   const diagnostics = [
     cause && heading !== projected.code ? `Code: ${terminalField(projected.code)}` : null,
@@ -113,6 +118,7 @@ export function formatCliActionFailureText(
     cause && cause.httpStatus !== null ? `HTTP ${cause.httpStatus}` : null,
     cause && 'nativeErrorCode' in cause && cause.nativeErrorCode ? `Native code: ${cause.nativeErrorCode}` : null,
     reason ? `Reason: ${reason}` : null,
+    exitCode !== undefined ? `Exit code ${exitCode}` : null,
     ...(handoff && 'diagnostics' in handoff ? handoff.diagnostics.map(({ code, details }) =>
       `Handoff diagnostic: ${code} (${details.pathKind})`) : []),
     projected.requestId ? `requestId: ${terminalField(projected.requestId)}` : null,

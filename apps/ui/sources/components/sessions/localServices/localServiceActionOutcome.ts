@@ -87,7 +87,8 @@ export function readLocalServiceFailureOutcome(result: unknown): Extract<LocalSe
     if (isActionApprovalDeclinedErrorCode(reasonCode) || reasonCode === 'cancelled') return { kind: 'cancelled' };
     const prerequisite = LocalServiceNativePrerequisiteV1Schema.safeParse(reasonCode === 'native_tool_unavailable'
         ? record?.prerequisite ?? asRecord(record?.details)?.prerequisite : undefined);
-    const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(reasonCode === 'plugin_managed_service_establishment_failed'
+    const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(
+        reasonCode === 'plugin_managed_service_establishment_failed' || reasonCode === 'project_setup_step_failed'
         ? record?.establishmentFailure ?? asRecord(record?.details)?.establishmentFailure : undefined);
     return { kind: 'failed', reasonCode, ...failureFacts, ...(prerequisite.success ? { prerequisite: prerequisite.data } : {}),
         ...(failure.success ? { establishmentFailure: failure.data } : {}) };

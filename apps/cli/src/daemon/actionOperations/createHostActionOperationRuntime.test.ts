@@ -2090,6 +2090,23 @@ describe('finite host operation custody', () => {
     settle();
     expect(await runtime.handlers.get({ operationId: 'managed', waitForTerminal: true })).toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
   });
+  it('reopens a stopped Move with the destination Setup exit code', async () => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'source', resolveAccountId: async () => 'account',
+      generateOperationId: () => 'move' });
+    const details = { establishmentFailure: { cause: 'process_exited', exitCode: 3 } };
+    const accepted = await runtime.observeExecution({ actionId: 'projects.service.relocate', input: { requestId: 'move-setup-failed' },
+      execute: async ({ operationAcceptance, operationOwnerUpdate }) => {
+        operationAcceptance?.accept({ status: 'accepted', operationId: 'move' });
+        operationOwnerUpdate.update({ progress: { phase: 'stopped', label: 'Service stopped' } });
+        return { ok: false, errorCode: 'project_setup_step_failed', error: 'project_setup_step_failed', details };
+      },
+    });
+    expect(accepted).toMatchObject({ ok: true, result: { status: 'accepted' } });
+    expect(await runtime.handlers.getV2({ operationId: 'move', waitForTerminal: true })).toMatchObject({
+      kind: 'found', operation: { state: 'failed', progress: { phase: 'stopped' },
+        error: { errorCode: 'project_setup_step_failed', details } },
+    });
+  });
   it('routes relocation cancellation to its supported owner without settling an unknown native start', async () => {
     const runtime = createHostActionOperationRuntime({ machineId: 'source', resolveAccountId: async () => 'account',
       generateOperationId: () => 'move', supportsCoreCancellation: actionId => actionId === 'projects.service.relocate' });

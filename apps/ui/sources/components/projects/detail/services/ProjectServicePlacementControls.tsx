@@ -434,8 +434,9 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
   const toName = pendingMachineId
     ? (pendingMachineFacts.name ?? pendingMachineId)
     : pendingLabel.name ?? (pendingDestination?.kind === 'primary' ? sourceName : '');
-  const operationFailure = operationError ? describeLocalServiceActionFailure({ reasonCode: operationError.errorCode,
-    failure: { ...operationError, ok: false } }) : null;
+  const operationOutcome = operationError ? readLocalServiceFailureOutcome(operationError) : null;
+  const operationFailure = operationOutcome?.kind === 'failed' ? describeLocalServiceActionFailure(operationOutcome)
+    : operationError ? describeLocalServiceActionFailure({ reasonCode: operationError.errorCode, failure: { ...operationError, ok: false } }) : null;
   const operationBanner = move?.phase === 'operation' ? (
     <AttentionBanner
       testID={`${testID}.move.operation`}

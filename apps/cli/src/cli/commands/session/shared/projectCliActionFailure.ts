@@ -98,6 +98,7 @@ export function resolveActionFailureMessage(
     })) {
     return 'No plugin on that computer offers this Action. Check the Action’s name and where the plugin is installed.';
   }
+  if (errorCode === 'project_setup_step_failed' && (!message || message === errorCode)) return 'A project Setup step failed.';
   if (errorCode === 'home_mtls_mapping_review') return describeCertificateMappingReview(details) ?? message;
   if (errorCode === 'session_crew_unavailable') return 'Could not change this Session’s Crew.';
   if (errorCode === 'session_model_not_saved') return 'The Session uses this model until it ends, but the choice isn’t saved. Only the owner of the Session can save it.';
