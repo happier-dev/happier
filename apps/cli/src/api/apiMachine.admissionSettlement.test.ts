@@ -7,6 +7,10 @@ import nacl from 'tweetnacl';
 import * as installationStore from '@/daemon/identity/store';
 import { MachineAdmissionVerifyResponseV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import {
+    SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1,
+    SessionPendingRequesterBootstrapRequestV1Schema,
+} from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 const { socketIo } = vi.hoisted(() => ({ socketIo: vi.fn() }));
@@ -48,6 +52,30 @@ it('preserves the typed Home receiving admission through the installed ApiMachin
         network.mockRestore();
         installation.mockRestore();
     }
+});
+
+it('reports a waiting guest start refusal using the start listed by Home', async () => {
+    const waiting = { accountId: 'guest', sessionId: 'guest-session', requestId: 'pending-input', requestedAt: 123 };
+    const socket = createApiSessionSocketStub({
+        emitWithAck: (event, payload) => {
+            expect(event).toBe(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1);
+            const request = SessionPendingRequesterBootstrapRequestV1Schema.parse(payload);
+            if (request.operation === 'list_waiting_starts') return { v: 1, ok: true, waitingStarts: [waiting] };
+            expect(request).toEqual({ v: 1, operation: 'refuse_start', sessionId: waiting.sessionId,
+                requestId: waiting.requestId, requestedAt: waiting.requestedAt });
+            return { v: 1, ok: true };
+        },
+    });
+    socketIo.mockReturnValue(socket);
+    const client = new ApiMachineClient('installed-token', { id: 'machine', encryptionMode: 'plain',
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+    try {
+        client.connect();
+        await vi.waitFor(() => expect(socket.connected).toBe(true));
+        const [start] = await client.listWaitingGuestStarts();
+        if (!start) throw new Error('Home did not list the guest start');
+        await expect(client.refuseGuestStart(start)).resolves.toBe(true);
+    } finally { await client.shutdown(); }
 });
 
 it.each(['profile', 'currentness'] as const)('lets an admission joiner cancel without cancelling shared Account identity acquisition (%s)', async phase => {

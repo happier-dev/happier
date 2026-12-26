@@ -4627,9 +4627,9 @@ export class ApiMachineClient {
     }
 
     /** False when the Home no longer waits for exactly this start. */
-    async refuseGuestStart(start: Readonly<{ sessionId: string; requestId: string; requestedAt: number }>): Promise<boolean> {
+    async refuseGuestStart({ sessionId, requestId, requestedAt }: Readonly<{ sessionId: string; requestId: string; requestedAt: number }>): Promise<boolean> {
         if (!this.socket?.connected) throw new Error('Machine socket is unavailable for a guest start refusal.');
-        const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'refuse_start', ...start });
+        const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'refuse_start', sessionId, requestId, requestedAt });
         return SessionPendingRequesterBootstrapResponseV1Schema.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request)).ok;
     }
