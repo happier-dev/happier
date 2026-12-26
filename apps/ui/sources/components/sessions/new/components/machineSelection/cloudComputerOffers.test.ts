@@ -48,7 +48,7 @@ describe('cloud computer offers', () => {
         expect(first?.unavailableText).toContain('Jan 1');
         expect(first?.onSelect).toBeUndefined();
         second?.onSelect?.();
-        expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small' }, null);
+        expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small' }, null, undefined);
     });
 
     it('says that a running computer holds hours, and leads to it where none are left', () => {
@@ -74,7 +74,7 @@ describe('cloud computer offers', () => {
         const offers = build([own, north], { presets, onChoose });
         expect(offers.map(offer => [offer.presetId, offer.id])).toEqual([['mine', 'managed-machine:home-a:preset:mine:2'], ['north-1', 'managed-machine:home-a:preset:north-1:2']]);
         offers[1]?.onSelect?.();
-        expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small', teamId: 'north' }, north1);
+        expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small', teamId: 'north' }, north1, undefined);
     });
 
     it('says once why an encrypted Account can start none', () => {

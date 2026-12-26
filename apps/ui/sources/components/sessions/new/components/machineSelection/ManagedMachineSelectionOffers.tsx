@@ -254,7 +254,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
         if (result.kind === 'succeeded' && result.value.kind === 'saved') return result.value.preset;
         throw new Error(result.kind === 'failed' ? result.code : 'preset_not_saved');
     };
-    const choose = useEventCallback(async (funding: CloudComputerFunding, existing: OpenedManagedMachinePresetV1 | null) => {
+    const choose = useEventCallback(async (funding: CloudComputerFunding, existing: OpenedManagedMachinePresetV1 | null, poolId?: string) => {
         if (making.current || !binding.isCurrent()) return;
         making.current = true;
         try {
@@ -264,7 +264,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
             input.onConfigure?.();
             if (input.onChoosePreset) { input.onChoosePreset(preset); return; }
             input.onUse?.(createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
-                selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision },
+                selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision, ...(poolId ? { poolId } : {}) },
                 presetContentOverride: { content: preset.recipientProjection.content },
                 presetOrigin: { ...managedMachinePresetOrigin(preset), name: preset.name } }));
         } catch {
@@ -280,7 +280,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
             columns: phone ? <MachineSizeFact size={cloudComputerSizeFacts(size)} />
                 : <MachineSizeColumns size={cloudComputerSizeFacts(size)} metrics={MACHINE_PICKER_METRICS} />,
         }),
-        onChoose: (funding, preset) => fireAndForget(choose(funding, preset), { tag: 'ManagedMachineSelectionOffers.cloudComputer' }),
+        onChoose: (funding, preset, poolId) => fireAndForget(choose(funding, preset, poolId), { tag: 'ManagedMachineSelectionOffers.cloudComputer' }),
     }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choose, running, openRunning]);
     return { offers, loading };
 }

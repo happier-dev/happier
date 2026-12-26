@@ -45,7 +45,7 @@ export function buildCloudComputerOffers(params: Readonly<{
     onStopRunning?: (managedIds: readonly string[]) => void;
     nowMs: number;
     partsFor?: (size: HomeComputeSizeV1) => Pick<ManagedMachineSelectionOffer, 'mark' | 'columns'>;
-    onChoose: (funding: CloudComputerFunding, preset: OpenedManagedMachinePresetV1 | null) => void;
+    onChoose: (funding: CloudComputerFunding, preset: OpenedManagedMachinePresetV1 | null, poolId?: string) => void;
 }>): readonly ManagedMachineSelectionOffer[] {
     const { homeId, homeName, offer } = params;
     // The smallest offered size makes the hours last longest.
@@ -77,7 +77,7 @@ export function buildCloudComputerOffers(params: Readonly<{
             sectionNote: note,
             ...(usedUp
                 ? { disabled: true, unavailableText: [whose, t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(params.nowMs) })].filter(Boolean).join(' · ') }
-                : { onSelect: () => params.onChoose(funding, preset) }) },
+                : { onSelect: options => params.onChoose(funding, preset, options?.poolId) }) },
         ...(stoppable.length > 0 ? [{ homeId, kind: 'cloud' as const, provisionerKind: 'cloud' as const, id: `managed-machine:${homeId}:cloud:${source.team?.id ?? 'own'}:stop`,
             title: t('cloudComputers.stopRunning'), subtitle: t('cloudComputers.stopRunningHint'), onSelect: () => params.onStopRunning?.(stoppable) }] : [])];
     });

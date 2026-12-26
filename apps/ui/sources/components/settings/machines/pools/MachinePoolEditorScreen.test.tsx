@@ -584,7 +584,7 @@ describe('MachinePoolEditorScreen', () => {
         ]));
     });
 
-    it('adds a saved preset with its limits, saves the routing choice, and marks a preset the Home refuses', async () => {
+    it('adds a funding-only preset with its limits, saves the routing choice, and marks a preset the Home refuses', async () => {
         const homeId = 'srv_pools_editor_presets';
         await setServerProfileIdentityForUrl('https://machine-pools-editor.test', homeId);
         boundaries.serverId = homeId;
@@ -593,7 +593,9 @@ describe('MachinePoolEditorScreen', () => {
         boundaries.machines = [createMachineFixture({ id: 'machine-a', metadata: machineMetadata('Mac Studio') })];
         boundaries.presets = [createPlainManagedMachinePresetFixture({
             id: 'preset-a', homeId, revision: 1, name: 'Build box', owner: { kind: 'account', accountId: 'account-a' },
-            launch: { provider: { pluginId: 'acme.compute', localId: 'acme' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            funding: { kind: 'home', size: 'small' },
+        }), createPlainManagedMachinePresetFixture({
+            id: 'setup-only', homeId, revision: 1, name: 'Setup only', owner: { kind: 'account', accountId: 'account-a' }, setup: { scripts: [{ body: 'echo ready' }] },
         })];
         await publishBoundaryState();
         const { MachinePoolActionError } = await import('@/sync/api/machines/machinePoolActions');
@@ -604,11 +606,14 @@ describe('MachinePoolEditorScreen', () => {
             { member?: { maximumMachines: number }; onChange?: (member: unknown) => void } | undefined;
         const pick = async () => {
             await screen.pressByTestIdAsync('settings.machinePools.editor.addMachines');
-            return vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props as { onSelect: (id: string) => void; rootStep?: unknown };
+            return vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props as { onSelect: (id: string) => void; rootStep: SelectionListStep };
         };
         await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => String(url).endsWith('/v1/machines/presets/list'))).toBe(true));
         await act(async () => {});
         const picker = await pick();
+        const options = picker.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []);
+        expect(options.find(option => option.id === 'preset-a')).toMatchObject({ label: 'Build box' });
+        expect(options.some(option => option.id === 'setup-only')).toBe(false);
         await act(async () => picker.onSelect('preset-a'));
         expect(sheet()?.member?.maximumMachines).toBe(1);
         await act(async () => sheet()!.onChange!({ ...sheet()!.member, maximumMachines: 3, sessionsPerMachine: 4 }));

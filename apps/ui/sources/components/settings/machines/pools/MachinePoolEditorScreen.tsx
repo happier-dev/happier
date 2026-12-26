@@ -290,7 +290,8 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const presetServerIds = React.useMemo(() => poolProjection?.featureEnabled ? [props.serverId] : [], [poolProjection?.featureEnabled, props.serverId]);
     const presetRead = useMachinePresets(presetServerIds);
     const presets = React.useMemo(() => new Map((presetRead.presetsByServerId[props.serverId] ?? []).flatMap(preset =>
-        isOpenedManagedMachinePresetV1(preset) && hasOpenedManagedMachinePresetCreationV1(preset) && preset.archivedAt === undefined
+        isOpenedManagedMachinePresetV1(preset) && preset.archivedAt === undefined
+            && (hasOpenedManagedMachinePresetCreationV1(preset) || preset.funding?.kind === 'home')
             ? [[preset.id, preset] as const] : [])), [presetRead.presetsByServerId, props.serverId]);
     const availablePresets = React.useMemo(() => {
         const memberIds = new Set(draft.members.map(machinePoolMemberId));
@@ -398,7 +399,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                         const member: MachinePoolMemberInputV1 = preset ? {
                             presetId: id, priorityTier, enabled: true, maximumMachines: 1,
                             // About one Session per core, when the preset says its size.
-                            sessionsPerMachine: isLocalSandboxProvisioner(preset.launch.provider) ? 1
+                            sessionsPerMachine: preset.launch !== undefined && isLocalSandboxProvisioner(preset.launch.provider) ? 1
                                 : Math.max(1, Math.floor(describeManagedPresetSize(preset)?.cpuCores ?? 2)),
                         } : { machineId: id, priorityTier, enabled: true };
                         setDraft((current) => current.members.some((item) => machinePoolMemberId(item) === id) ? current : ({
@@ -543,7 +544,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             component: MachinePoolPresetMemberSheet,
             props: {
                 member,
-                oneSession: preset !== undefined && isLocalSandboxProvisioner(preset.launch.provider),
+                oneSession: preset?.launch !== undefined && isLocalSandboxProvisioner(preset.launch.provider),
                 ...(preset && canKeepPoolPresetReady(preset) ? { keepReadyCost: (count: number) => describeKeepReadyCost(preset, count) } : {}),
                 tiers: Array.from({ length: draft.tierCount }, (_, tier) => ({ tier, label: tierLabel(tier) }))
                     .filter(({ tier }) => tier !== member.priorityTier),
