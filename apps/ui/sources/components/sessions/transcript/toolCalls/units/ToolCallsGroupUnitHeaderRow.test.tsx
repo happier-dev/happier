@@ -91,6 +91,24 @@ describe('ToolCallsGroupUnitHeaderRow', () => {
         expect(screen.findByType(DisclosureCaret).props.expanded).toBe(false);
     });
 
+    it.each([false, true])('shows and speaks only the edit digest alongside a running command (expanded=%s)', async (expanded) => {
+        const common = createTranscriptSessionCommonPropsFixture();
+        const { tool } = createToolCallMessageFixture();
+        const screen = await renderHeaderRow({
+            ...common,
+            expanded,
+            messageDisplayCommon: { ...common.messageDisplayCommon, transcriptDensity: 'compact' },
+            toolChromeCommon: { ...common.toolChromeCommon, transcriptToolCallsCollapsedPreviewCount: 0 },
+            toolMessages: [
+                createToolCallMessageFixture({ id: 'm1', tool: { ...tool, name: 'Edit', state: 'completed', input: { file_path: '/a.ts' } } }),
+                createToolCallMessageFixture({ id: 'm2', tool: { ...tool, name: 'Bash', state: 'running' } }),
+            ],
+        });
+
+        expect(screen.findByTestId('transcript-tool-calls-header')?.props.accessibilityLabel).toBe('Session.toolCallsDigest.edit(count=1)');
+        expect(screen.getTextContent()).not.toContain('Session.toolCallsDigest.edit(count=1) ·');
+    });
+
     it('counts nothing while the only call is the one its live line names', async () => {
         const common = createTranscriptSessionCommonPropsFixture();
         const screen = await renderHeaderRow({

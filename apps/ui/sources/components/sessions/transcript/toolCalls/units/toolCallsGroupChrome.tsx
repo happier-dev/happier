@@ -152,6 +152,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
     const { theme } = useUnistyles();
     const title = props.runLine?.title ?? t('session.toolCalls');
     const count = props.runLine?.count ?? props.count;
+    const showCount = props.runLine?.title == null && count > 0;
     // A fast call keeps the line for its hold, so a run of quick calls reads as steady words.
     const running = useHeldRunningCall(props.runLine?.running ?? null);
     const terminalStatusLabel =
@@ -192,7 +193,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
             <TranscriptFoldHeader
                 testID="transcript-tool-calls-header"
                 caretTestID="transcript-tool-calls-header-caret"
-                accessibilityLabel={count > 0 ? `${title}: ${count}` : title}
+                accessibilityLabel={showCount ? `${title}: ${count}` : title}
                 expanded={props.expanded}
                 onToggle={props.onToggleExpanded}
                 pressFeedback={props.chromeMode === 'activity_feed' ? 'fill' : 'dim'}
@@ -201,7 +202,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
                 title={(
                     <Text style={chromeStyles.title} numberOfLines={1}>
                         {title}
-                        {count > 0 ? <Text style={chromeStyles.subtitle}> · {count}</Text> : null}
+                        {showCount ? <Text style={chromeStyles.subtitle}> · {count}</Text> : null}
                     </Text>
                 )}
                 trailing={status}
