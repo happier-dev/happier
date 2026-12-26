@@ -82,26 +82,33 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
 export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, env = process.env, signal }) {
   // Source-runtime fixtures can omit the entire native source closure.
   if (existsSync(join(repoDir, PROCESS_CUSTODY_ROOT)) || existsSync(join(repoDir, IROH_NATIVE_ROOT, 'rust'))) {
-    const { prepareNativeCustody } = await import('../../../../cli/scripts/prepareNativeCustody.ts');
+    const { prepareNativeCustody, prepareIrohNodeAddon } = await import('../../../../cli/scripts/prepareNativeCustody.ts');
     const { runCapture, redactFailureDiagnostic } = await import('../../utils/proc/proc.mjs');
-    try {
-      await prepareNativeCustody(join(repoDir, 'apps/cli'),
-        (command, args, options) => runCapture(command, args, { ...options, signal }), {
-          env,
-          sessionTargets: false,
-          log: line => { if (line.includes(' rebuilt ')) console.error(line); },
-          resolveCargoTargetDir: async () => {
-            const { readSourceRuntimeIrohInputDigests } = await import('../../utils/fs/workspaceBuildInputs.mjs');
-            return sourceRuntimeCargoTarget(join(dirname(stackBaseDir), 'source-bundles'),
-              sourceRuntimeIrohInputDigest(readSourceRuntimeIrohInputDigests(repoDir)));
-          },
-        });
-    } catch (error) {
+    const { readSourceRuntimeIrohInputDigests } = await import('../../utils/fs/workspaceBuildInputs.mjs');
+    const readIrohInputDigest = () => sourceRuntimeIrohInputDigest(readSourceRuntimeIrohInputDigests(repoDir));
+    const cargoTarget = inputDigest => sourceRuntimeCargoTarget(join(dirname(stackBaseDir), 'source-bundles'), inputDigest);
+    const run = (command, args, options) => runCapture(command, args, { ...options, signal });
+    const log = line => { if (line.includes(' rebuilt ')) console.error(line); };
+    const describeFailure = error => {
       const stderr = error.cause?.err ?? error.cause?.stderr;
-      const reason = typeof stderr === 'string' && stderr.trim()
+      return redactFailureDiagnostic(typeof stderr === 'string' && stderr.trim()
         ? `${error.message.split('\n')[0]}: ${stderr.trim().split(/\r?\n/u).join(' ')}`
-        : error.message.split('\n')[0];
-      throw new Error(redactFailureDiagnostic(reason, env), { cause: error });
+        : error.message.split('\n')[0], env);
+    };
+    try {
+      await prepareNativeCustody(join(repoDir, 'apps/cli'), run, {
+        env, sessionTargets: false, log, resolveCargoTargetDir: async () => cargoTarget(readIrohInputDigest()),
+      });
+    } catch (error) {
+      throw new Error(describeFailure(error), { cause: error });
+    }
+    try {
+      await prepareIrohNodeAddon(join(repoDir, 'apps/cli'), run,
+        { env, log, readInputIdentity: readIrohInputDigest, resolveCargoTargetDir: cargoTarget });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      // Optional: without it a Computer still accepts ordinary Sessions through the Home.
+      console.error(describeFailure(error));
     }
   }
   if (existsSync(join(repoDir, 'packages/plugins'))) {

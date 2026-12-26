@@ -56,6 +56,8 @@ export function resolveSessionHolderSourcePath(projectRoot: string): string {
 type SessionTargetHolderArch = 'x64' | 'arm64'
 
 type SessionHolderBuilder = Readonly<{
+  buildNodeAddon(options: Readonly<{ packageDir: string; runCommand: RunCommand; env: NodeJS.ProcessEnv; cargoTargetDir?: string; addonOnly: true }>): Promise<string>
+  resolveArtifactName(platform: NodeJS.Platform, arch: string): string
   buildSessionHolder(options: Readonly<{ packageDir: string; runCommand: RunCommand; env: NodeJS.ProcessEnv; cargoTargetDir?: string }>): Promise<string>
   readSessionHolderInputIdentity(options: Readonly<{ packageDir: string; env: NodeJS.ProcessEnv }>): string
   SESSION_TARGET_HOLDER_RUST_TARGETS: Readonly<Record<SessionTargetHolderArch, string>>
@@ -215,6 +217,32 @@ export async function prepareNativeCustody(projectRoot: string, runCommand: RunC
       return true
     }))
   }
+}
+
+/**
+ * The Iroh addon a daemon loads from its checkout, by the same readiness rule.
+ * It is a preparation of its own because a Computer works without it, except for direct connections and moves.
+ */
+export async function prepareIrohNodeAddon(projectRoot: string, runCommand: RunCommand,
+  { env, readInputIdentity, resolveCargoTargetDir, log = logNativeCustodyLine }: Readonly<{
+    env: NodeJS.ProcessEnv
+    readInputIdentity: () => string
+    resolveCargoTargetDir: (inputIdentity: string) => string
+    log?: (line: string) => void
+  }>): Promise<void> {
+  const builder = await loadSessionHolderBuilder()
+  const { packageDir } = sessionHolderPublication(projectRoot)
+  const identityPath = join(projectRoot, '.project', 'tmp', 'iroh-node-addon-publication.json')
+  const executablePath = join(packageDir, 'native', builder.resolveArtifactName(process.platform, process.arch))
+  await prepareLoggedArtifact(`iroh-node-addon ${process.platform}-${process.arch}`, log, () => withNativeArtifactPublication(identityPath, async () => {
+    const inputIdentity = readInputIdentity()
+    if (await isPublishedNativeArtifactCurrent({ identityPath, executablePath, executable: false, inputIdentity })) return false
+    await builder.buildNodeAddon({ packageDir, runCommand, env, addonOnly: true, cargoTargetDir: resolveCargoTargetDir(inputIdentity) })
+    if (readInputIdentity() !== inputIdentity) throw new Error('[native-custody] Iroh sources changed during build; prepare again')
+    await recordPublishedNativeArtifact({ identityPath, inputIdentity,
+      sha256: createHash('sha256').update(await readFile(executablePath)).digest('hex') })
+    return true
+  }))
 }
 
 /** Source collection never compiles: this Machine's native programs must already exist. */

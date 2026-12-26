@@ -268,12 +268,16 @@ test('a direct daemon prepares missing and stale native custody before launch', 
   const fixture = await createCheckout(t, 'hstack-direct-daemon-native-');
   const goSource = fixture.path('apps/cli/native/processcustody/main.go');
   const rustSource = fixture.path('packages/iroh-native/rust/happier-session-holder/src/main.rs');
-  for (const dir of ['bin', 'apps/cli/native/processcustody', 'packages/iroh-native/rust/happier-session-holder/src']) {
+  const addonSource = fixture.path('packages/iroh-native/rust/happier-iroh-node/src/lib.rs');
+  for (const dir of ['bin', 'apps/cli/native/processcustody', 'packages/iroh-native/rust/happier-session-holder/src',
+    'packages/iroh-native/rust/happier-iroh-node/src']) {
     await mkdir(fixture.path(dir), { recursive: true });
   }
   await writeFile(fixture.path('apps/cli/native/processcustody/go.mod'), 'module fixture\n');
   await writeFile(goSource, 'go-v1');
   await writeFile(rustSource, 'rust-v1');
+  await writeFile(addonSource, 'addon-v1');
+  await writeFile(fixture.path('packages/iroh-native/rust/Cargo.toml'), '[workspace]\nmembers = ["happier-iroh-node", "happier-session-holder"]\n');
   await writeFile(fixture.path('bin/go'), `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -290,7 +294,8 @@ if (process.env.FAKE_CARGO_FAIL) {
 }
 const output = path.join(process.env.CARGO_TARGET_DIR, args[args.indexOf('--target') + 1], 'release');
 fs.mkdirSync(output, { recursive: true });
-fs.copyFileSync('rust/happier-session-holder/src/main.rs', path.join(output, 'happier-session-holder'));
+if (args.some(arg => arg.includes('happier-iroh-node'))) fs.copyFileSync('rust/happier-iroh-node/src/lib.rs', path.join(output, 'libhappier_iroh_node.so'));
+else fs.copyFileSync('rust/happier-session-holder/src/main.rs', path.join(output, 'happier-session-holder'));
 `, { mode: 0o755 });
   const env = { ...process.env, PATH: [fixture.path('bin'), process.env.PATH].join(delimiter),
     HAPPIER_STACK_STACK: 'direct-native', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
@@ -298,12 +303,16 @@ fs.copyFileSync('rust/happier-session-holder/src/main.rs', path.join(output, 'ha
   const prepare = overrides => resolveStackRuntimeLaunchContext({ env: { ...env, ...overrides }, purpose: 'daemon-start' });
   const custody = fixture.path('apps/cli/tools/unpacked/happier-process-custody');
   const holder = fixture.path(`packages/iroh-native/native/happier-session-holder.linux-${process.arch}`);
+  const addon = fixture.path(`packages/iroh-native/native/happier-iroh-native-lifecycle.linux-${process.arch}.node`);
 
   await prepare();
   assert.equal(await readFile(custody, 'utf8'), 'go-v1');
   assert.equal(await readFile(holder, 'utf8'), 'rust-v1');
+  assert.equal(await readFile(addon, 'utf8'), 'addon-v1', 'a fresh checkout gets the addon its daemon loads');
   const initial = await stat(holder);
+  const initialAddon = await stat(addon);
   await prepare({ FAKE_CARGO_FAIL: '1' });
+  assert.equal((await stat(addon)).ino, initialAddon.ino, 'a current addon is not built again');
   assert.equal((await stat(holder)).ino, initial.ino, 'current parts are not republished');
   await writeFile(goSource, 'go-v2');
   await writeFile(rustSource, 'rust-v2');
@@ -313,6 +322,13 @@ fs.copyFileSync('rust/happier-session-holder/src/main.rs', path.join(output, 'ha
   assert.equal(await readFile(custody, 'utf8'), 'go-v2');
   assert.equal(await readFile(holder, 'utf8'), 'rust-v2');
   assert.notEqual((await stat(holder)).ino, initial.ino, 'publication replaces the old inode');
+  await writeFile(addonSource, 'addon-v2');
+  const diagnostics = t.mock.method(console, 'error', () => {});
+  await prepare({ FAKE_CARGO_FAIL: '1' });
+  assert.equal(await readFile(addon, 'utf8'), 'addon-v1', 'the daemon still starts, with the previous addon');
+  assert.ok(diagnostics.mock.calls.some(call => /iroh-node-addon.*fixture compiler refused source/i.test(call.arguments.join(' '))));
+  await prepare();
+  assert.equal(await readFile(addon, 'utf8'), 'addon-v2');
 });
 
 test('direct commands select the checkout even when the previous daemon came from a retained selection', async t => {
