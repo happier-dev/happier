@@ -176,6 +176,9 @@ run_scoped() { # memory-limit folders(newline separated) command...
   unit=hstack-run-$$-$(date +%s)
   [ -n "${XDG_RUNTIME_DIR-}" ] || [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
   [ -n "$large" ] && more='' || more=' With --large it may use more.'
+  # esbuild and the TypeScript compiler let their memory grow far beyond what they need: a whole CLI build
+  # took 19.9 GB without this limit, 13.7 GB with it, in the same time.
+  export GOMEMLIMIT="${GOMEMLIMIT:-7GiB}"
   if systemctl --user show-environment >/dev/null 2>&1; then
     # The system may kill one process of a run for memory, and the rest then looks like a failed test.
     # The scope counts such kills; the shell in it reads the number.
