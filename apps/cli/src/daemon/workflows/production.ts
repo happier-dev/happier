@@ -60,6 +60,7 @@ import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { ArmedWorkflowCopyV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
@@ -2689,11 +2690,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (restricted && deploymentOccurrence.kind === 'available') return refuse('deployment_occurrence', 'source_unavailable');
       const prepareClaimWorkspace = async () => {
         let workspaceRefs: readonly import('@happier-dev/protocol').WorkspaceRefV1[] = [];
-        const { sessionPlacement, workspaceRefId, ...folder } = claimWorkspace;
+        const { sessionPlacement, workspaceRefId, directory } = claimWorkspace;
         if (restricted && sessionPlacement?.kind === 'in_place') return { ok: false, code: 'workspace_unavailable' } as const;
-        // This computer can't open the person's list of Projects. The folder their device sealed says where it runs.
-        const claimDirectory = { ...folder, ...(workspaceRefId && !restricted ? { workspaceRefId } : {}) };
-        if (claimDirectory.workspaceRefId || sessionPlacement?.kind === 'in_place') {
+        // A preset runs on the computer made for this claim. Its source Project belongs to another computer.
+        const onPreset = sessionPlacement?.kind === 'preset';
+        const claimDirectory = onPreset && !readSessionPlacementProjectFilesV1(sessionPlacement).projectFilesSource
+          ? WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 : directory;
+        // A Restricted computer also can't open the person's list of Projects.
+        const claimWorkspaceRefId = onPreset || restricted ? undefined : workspaceRefId;
+        if (claimWorkspaceRefId || sessionPlacement?.kind === 'in_place') {
           try {
             workspaceRefs = await params.resolveCurrentWorkspaceRefs?.(claim.signal) ?? [];
           } catch {
@@ -2708,7 +2713,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return await (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
           projectTarget: sessionPlacement?.kind === 'pool'
             ? placeWorkflowPoolRunV1({ serverId: workspaceServerId, machineId: params.machineId }, sessionPlacement)
-            : { machineId: params.machineId, ...claimDirectory, ...(sessionPlacement ? { sessionPlacement } : {}) },
+            : { machineId: params.machineId, directory: claimDirectory,
+              ...(claimWorkspaceRefId ? { workspaceRefId: claimWorkspaceRefId } : {}),
+              ...(sessionPlacement ? { sessionPlacement } : {}) },
           executionTargetKind: storedDefinition.data.executionTarget.kind,
           definition: source.definition,
           currentServerId: workspaceServerId,

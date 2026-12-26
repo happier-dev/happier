@@ -1,6 +1,7 @@
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
@@ -211,6 +212,11 @@ import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.te
 import { createProductionDaemonWorkflowRuntime, createWorkflowInvocationRecoveryObserver, resolveWorkflowSessionConversation } from './daemonRuntime';
 import { createWorkflowRunRecoveryReader } from './recovery';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { registerBashHandler } from '@/rpc/handlers/bash';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { createTestGitScmBackendRegistry, runGit } from '@/scm/rpc/__tests__/testRpcHarness';
 
 import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
@@ -568,6 +574,8 @@ function workflowDaemonProcess(input: Readonly<{
   sessionStartup?: WorkflowSessionStartup;
   detachedRun?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['detachedRun'];
   action?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['action'];
+  prepareAcceptedWorkspaceTarget?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['prepareAcceptedWorkspaceTarget'];
+  resolveRequesterFolder?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveRequesterFolder'];
 }>) {
   const workflowMachineId = input.machineId ?? machineId;
   authorizedConversations.set(input.conversationSessionId ?? sessionId, input.directory);
@@ -631,10 +639,11 @@ function workflowDaemonProcess(input: Readonly<{
     },
     // The daemon-applied plugin process is a real boundary. Exercise its real
     // Git registration and SCM logic through the canonical workspace testkit.
-    prepareAcceptedWorkspaceTarget: async () => ({
+    prepareAcceptedWorkspaceTarget: input.prepareAcceptedWorkspaceTarget ?? (async () => ({
       ok: true,
       workspaceTarget: { project: { machineId: workflowMachineId, directory: input.directory, checkoutRootPath: input.directory } },
-    }),
+    })),
+    resolveRequesterFolder: input.resolveRequesterFolder,
     workspaceScm: createGitWorkflowWorkspaceTestDependencies(),
     onCommittedTransition: vi.fn(),
     onReviewEntered: input.onReviewEntered ?? vi.fn(),
@@ -3670,6 +3679,139 @@ describe('composed Automation workflow claim and optional receipt', () => {
     }
     expect(open).not.toHaveBeenCalled();
   });
+
+  it.skipIf(process.platform === 'win32').each(['copy_once', 'none'] as const)(
+    'runs a saved plaintext schedule on a new preset computer with project files set to %s',
+    async kind => {
+      const runId = randomUUID();
+      const sourceMachineId = 'project-source-machine';
+      const projectDirectoryOnPreset = await projectDirectory();
+      const requesterFolder = await projectDirectory();
+      const defaultFolder = await projectDirectory();
+      if (kind === 'copy_once') {
+        runGit(projectDirectoryOnPreset, ['init', '--initial-branch=main']);
+        runGit(projectDirectoryOnPreset, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+          'commit', '--allow-empty', '-m', 'Initial commit']);
+        await writeFile(join(projectDirectoryOnPreset, 'preset-file.txt'), 'brought by the preset');
+      }
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'action', id: 'command', actionId: 'machines.command.run',
+          input: { command: { kind: 'literal', value: 'pwd' } } },
+        ...(kind === 'copy_once' ? [{ kind: 'action' as const, id: 'git-status', actionId: 'scm.status.snapshot' as const, input: {} }] : []),
+      ] };
+      let stored: AutomationDefinitionDetail | undefined;
+      const unexpected = async (): Promise<never> => { throw new Error('unexpected_automation_effect'); };
+      const triggers = createAccountWorkflowTriggerActions({
+        automations: {
+          list: async () => ({ automations: [], nextCursor: null }),
+          listDetails: async () => ({ automations: [], nextCursor: null }),
+          get: async () => stored ?? null,
+          create: async input => {
+            const trigger = input.triggers[0]!;
+            const { automationId, ...created } = input;
+            stored = AutomationDefinitionDetailSchema.parse({ ...created, id: automationId,
+              targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+              assignments: (input.assignments ?? []).map(assignment => ({ ...assignment, priority: 0, updatedAt: 1 })),
+              triggers: [{ ...trigger.trigger, id: trigger.triggerId, revision: 0, nextRunAt: 60_001,
+                triggerDefinitionEnvelope: null, createdAt: 1, updatedAt: 1 }],
+            });
+            return stored;
+          },
+          reconcile: unexpected, delete: unexpected,
+        },
+        resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+        resolveSession: unexpected, resolveWorkflow: unexpected, newId: randomUUID,
+      });
+      const added = await triggers.add({ target: { kind: 'inline', definition },
+        project: {
+          machineId: sourceMachineId, directory: projectDirectoryOnPreset, workspaceRefId: 'saved-project-ref',
+          sessionPlacement: { kind: 'preset', homeId: 'server-1', presetId: 'cold-computer',
+            projectFiles: { kind },
+            ...(kind === 'copy_once' ? { projectFilesSource: {
+              target: { serverId: 'server-1', machineId: sourceMachineId }, directory: projectDirectoryOnPreset,
+            } } : {}),
+          },
+        },
+        trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000,
+          scheduleExpr: null, timezone: null } },
+      }, { surface: 'ui', authority: 'present_user' });
+      if (!added.triggerId || stored?.executionRecipe?.v !== 2) throw new Error('missing_trigger_recipe');
+      const recipe = stored.executionRecipe;
+      const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule',
+        triggerId: added.triggerId, triggerRevision: 0, occurredAt: 60_001, evidence: { scheduledFor: 60_001 },
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: added.triggerId,
+          evidence: { v: 1, kind: 'schedule', scheduledFor: 60_001 } }) });
+      const kit = createWorkflowRunStorageTestkit({ runId, machineId, state: 'claimed',
+        origin: { kind: 'automation', automationId: stored.id } });
+
+      const git = createGitWorkflowWorkspaceTestDependencies();
+      const installationId = 'preset-installation';
+      const handlers = new Map<string, RpcHandler<unknown, unknown>>();
+      const registrar = {
+        registerHandler<TRequest, TResponse>(method: string, handler: RpcHandler<TRequest, TResponse>) {
+          handlers.set(method, (request, context) => handler(request as TRequest, context));
+        },
+      };
+      registerBashHandler(registrar, defaultFolder, {
+        resolveHostHomeServerIdentityId: async () => 'server-1',
+        readAgentIsolation: () => ({ enabled: false }),
+      });
+      registerScmHandlers(registrar, defaultFolder, { machineId, registry: createTestGitScmBackendRegistry() });
+      const credentials = { token: 'token', encryption: null };
+      const deps = createCliActionDeps({
+        token: credentials.token, credentials, sessionId: 'cli-global', serverId: 'server-1', mode: 'plain', ctx: null,
+        machineActionDirectTargetTransport: {
+          machineId,
+          invoke: async (method, request, options) => {
+            const handler = handlers.get(method);
+            if (!handler) throw new Error(`Unexpected preset RPC: ${method}`);
+            const context: RpcHandlerContext = { signal: options?.signal ?? new AbortController().signal,
+              ...options?.rpcContext, localActionContext: options?.localActionContext };
+            if (method === RPC_METHODS.BASH) {
+              expect(context.machineAdmission).toMatchObject({ machineId, actorAccountId: accountId, encryptionMode: 'plain' });
+            }
+            return await handler(request, context);
+          },
+        },
+      });
+      const coordinate = workflowDaemonProcess({
+        storage: kit, directory: defaultFolder, credentials,
+        prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: git.inspectLocation }),
+        resolveRequesterFolder: async () => requesterFolder,
+        action: {
+          executor: createActionExecutor(deps),
+          buildContext: async execution => ({
+            ...buildWorkflowActionContext(execution), serverId: 'server-1', runtimeAccountId: accountId, bypassApprovals: true,
+            // The new computer's receiving admission is the Home transport boundary.
+            machineAdmission: { v: 1, actorAccountId: accountId, custodianAccountId: accountId, machineId,
+              installationId, role: 'manage', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+            externalActionTarget: { kind: 'machine', machineId,
+              project: { machineId, directory: execution.workspace.directory } },
+          }),
+          observeRun: unexpected,
+        },
+      });
+      const outcome = await coordinate({ runId, automationId: stored.id, attempt: 1, expectedRevision: 0,
+        accountCurrentness: currentness, automationCause: cause, causeWorkDepth: 0,
+        definitionEnvelope: createCanonicalJsonSigningInput(recipe.workflow) });
+      const reasons = kit.rows().map(({ index }) => {
+        const { invocationPath, reason } = openRowProgress(kit, index);
+        return { blockId: invocationPath.blockId, reason };
+      });
+      expect(outcome, JSON.stringify({ outcome, reasons })).toMatchObject({ state: 'succeeded' });
+      expect(openRowProgress(kit, rowFor(kit, 'command')!).result).toMatchObject({
+        exitCode: 0, stdout: `${kind === 'copy_once' ? projectDirectoryOnPreset : requesterFolder}\n`,
+      });
+      if (kind === 'copy_once') {
+        expect(openRowProgress(kit, rowFor(kit, 'git-status')!).result).toMatchObject({
+          success: true, snapshot: { repo: { rootPath: projectDirectoryOnPreset }, entries: [
+            expect.objectContaining({ path: 'preset-file.txt' }),
+          ] },
+        });
+      }
+    },
+  );
 
   it('adds and claims a scheduled Agent workflow with its connected profile intact at native launch', async () => {
     const runId = '34343434-3434-4434-8434-343434343434';
