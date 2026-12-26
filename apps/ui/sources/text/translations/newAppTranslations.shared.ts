@@ -1194,7 +1194,7 @@ export const newAppTranslations: Readonly<
     computerNeeded:
       'Ein Agent braucht einen Computer zum Bauen. Füge einen hinzu; nichts von deinem Text geht verloren.',
     addComputer: 'Computer hinzufügen',
-    machineHomeMismatch: "Dieser Computer ist einem anderen Zuhause beigetreten. Verwende ihn dort oder füge hier einen Computer hinzu.",
+    machineHomeMismatch: "Dieser Computer ist einem anderen Home beigetreten. Verwende ihn dort oder füge hier einen Computer hinzu.",
     details: 'Details für Entwickler',
     detailStarter: 'Vorlage',
     detailBuiltWith: 'Gebaut mit',

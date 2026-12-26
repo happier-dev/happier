@@ -57,7 +57,7 @@
   "plugins.telemetry.exceptions.noStackRecorded": "Kein Stacktrace erfasst",
   "plugins.telemetry.exceptions.noStackRecorded.description": "Dieses Vorkommen wurde ohne Stacktrace erfasst.",
   "plugins.telemetry.exceptions.occurrenceHomeUnavailable": "Vorkommen nicht verfügbar",
-  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "Öffne dieses Issue von seiner Startseite aus, um Vorkommen und Stacktraces zu lesen.",
+  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "Öffne dieses Issue von seinem Home aus, um Vorkommen und Stacktraces zu lesen.",
   "plugins.telemetry.exceptions.occurrencesLabel": "Vorkommen dieser Ausnahme, neueste zuerst",
   "plugins.telemetry.exceptions.olderOccurrences": "Ältere Vorkommen",
   "plugins.telemetry.exceptions.readingOccurrences": "Vorkommen werden vom Collector geladen",
