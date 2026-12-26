@@ -798,9 +798,11 @@ it.each([
           const response = DaemonProviderConnectionsDescribeResponseV1Schema.parse(result.result);
           expect(response.status, response.status === 'error' ? response.error.code : undefined).toBe('success');
           if (response.status !== 'success') throw new Error('Expected successful Provider description');
-          expect(response.connections.map(({ connectionId, displayName, authorized, grants, runtime }) => ({
-            connectionId, displayName, authorized, machineGrant: grants.machineState, health: runtime.health,
-          }))).toEqual([{ connectionId, displayName: scopedDisplayName, authorized: true, machineGrant: 'valid', health: 'not_checked' }]);
+          expect(response.connections.map(({ connectionId, displayName, authorized, authorizationError, grants, runtime }) => ({
+            connectionId, displayName, authorized, authorizationError, machineGrant: grants.machineState, health: runtime.health,
+          }))).toEqual([{ connectionId, displayName: scopedDisplayName, authorized: false,
+            authorizationError: expect.objectContaining({ code: 'provider_own_machine_required' }),
+            machineGrant: 'valid', health: 'not_checked' }]);
           expect(response.available).toHaveLength(0);
           expect(response.availableTruncated).toBe(true);
         } else {
