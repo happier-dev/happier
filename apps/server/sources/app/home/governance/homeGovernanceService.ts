@@ -355,23 +355,21 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
     const providerAfterGrant = manualGrant && provider.verified
         ? pickActiveProviderBillingPlan(provider.candidates, table.planOrder, input.now)
         : null;
-    const activePolar = provider.verified
-        ? pickActiveProviderBillingPlan(provider.candidates.filter(candidate => candidate.source === 'polar'), table.planOrder, input.now)
-        : null;
-    const polarCancellationPlans = activePolar && account.effectivePlanSource === 'polar' ? await (async () => {
-        const remaining = provider.candidates.filter(candidate => candidate.source !== 'polar');
+    const polar = provider.candidates.find(candidate => candidate.source === 'polar');
+    const polarCancellationPlans = provider.verified && polar && account.effectivePlanSource === 'polar' ? await (async () => {
+        const remaining = provider.candidates.filter(candidate => candidate !== polar);
         const project = async (now: Date, grant: typeof manualGrant) => {
             const personal = pickAccountBillingPlan(remaining, grant, table.planOrder, now);
             return readProjectedEffectiveAccountPlanIdInTx(tx, { table, accountId: account.accountId, now, personal });
         };
-        const periodEnd = activePolar.endsAt;
+        const periodEnd = polar.endsAt;
         const now = await project(input.now, manualGrant);
         const atPeriodEnd = periodEnd
             ? await project(periodEnd, await readActivePlanGrantInTx(tx, account.accountId, table.planOrder, periodEnd))
             : undefined;
         return { now, ...(atPeriodEnd !== undefined ? { periodEnd: atPeriodEnd } : {}) };
     })() : undefined;
-    const polarSubscriptionId = provider.candidates.find(candidate => candidate.source === 'polar')?.subscriptionId;
+    const polarSubscriptionId = polar?.subscriptionId;
     const retrySubscriptionId = await readHomePolarRefundRetrySubscriptionIdInTx(tx, account.accountId);
     return { status: "ok", result: {
         accountId: account.accountId,

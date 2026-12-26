@@ -149,7 +149,11 @@ export function deriveBillingFacts(input: Readonly<{
     subscriptions: readonly PolarSubscription[];
     orders: readonly PolarOrder[];
     plans: readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[];
-}>): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[]; paid: DerivedPaidPlans } {
+}>): DerivedBillingFacts & {
+    planCandidates: readonly DerivedPlanFacts[];
+    subscriberTerms: readonly SubscriberTerm[];
+    paid: DerivedPaidPlans;
+} {
     const planOrder = input.plans.map(plan => plan.id);
     const isSupportKind = (kind: string | null) => qualifiesForSupporterPack(kind, planOrder);
     const subscriptions = input.subscriptions.map(item => {
@@ -202,8 +206,11 @@ export function deriveBillingFacts(input: Readonly<{
         return startedAt ? [startedAt.getTime()] : [];
     });
 
+    const plan = pickBillingPlan(livePlans, planOrder);
     return {
-        plan: pickBillingPlan(livePlans, planOrder),
+        plan,
+        // The Home names the winning Polar subscription first, with the others still available for previews.
+        planCandidates: plan ? [plan, ...livePlans.filter(candidate => candidate !== plan)] : [],
         subscriberTerms,
         paid: { plans: paidPlans, endedAt: latestDate(paidEnds) },
         supporter: {
@@ -399,7 +406,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         } : null;
         const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
-        const providerPlans = [polar.plan, revenueCat.plan].filter((plan): plan is DerivedPlanFacts => plan !== null);
+        const providerPlans = revenueCat.plan ? [...polar.planCandidates, revenueCat.plan] : polar.planCandidates;
         const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans,
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
         const subscriberFacts = {

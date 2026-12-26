@@ -238,6 +238,90 @@ describe("Home billing mutations", () => {
         }
     });
 
+    it.each(["plus", "pro"] as const)("previews the plan left after cancelling one of two Polar subscriptions (%s listed first)", async (first) => {
+        const products = {
+            plus: "897b5f06-d925-45a8-8de7-af2815372d11",
+            pro: "897b5f06-d925-45a8-8de7-af2815372d12",
+        };
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+            plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => ({ ...plan,
+                prices: plan.prices.map(price => ({ ...price,
+                    ...(price.interval === "month" && (plan.id === "plus" || plan.id === "pro")
+                        ? { polarProductId: products[plan.id] } : {}),
+                })),
+            })),
+        }));
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "fixture-token");
+        vi.stubEnv("POLAR_SERVER", "sandbox");
+        vi.stubEnv("REVENUECAT_SECRET_KEY", "");
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: {
+                publicKey: `billing-cancel-preview-owner-${first}`, homeRole: "owner", encryptionMode: "plain",
+            } });
+            const target = await db.account.create({ data: {
+                publicKey: `billing-cancel-preview-target-${first}`, encryptionMode: "plain",
+            } });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const post = (url: string, payload: object = {}) => app.inject({ method: "POST", url,
+                headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id, ...payload },
+            });
+            const plans = [first, first === "plus" ? "pro" : "plus"] as const;
+            let subscriptions = plans.map(planId => ({
+                id: `preview-${planId}`, status: "active", product_id: products[planId],
+                recurring_interval: "month", recurring_interval_count: 1,
+                current_period_end: new Date(Date.now() + (planId === "pro" ? 1 : 7) * 86_400_000).toISOString(),
+                metadata: { reference_id: target.id },
+            }));
+            vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+                const path = new URL(input instanceof Request ? input.url : input).pathname;
+                if (path === "/v1/subscriptions/" || path === "/v1/orders/") {
+                    const items = path === "/v1/subscriptions/" ? subscriptions : [];
+                    return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+                }
+                if (init?.method === "DELETE" && subscriptions.some(({ id }) => path === `/v1/subscriptions/${id}`)) {
+                    subscriptions = subscriptions.filter(({ id }) => path !== `/v1/subscriptions/${id}`);
+                    return new Response(null, { status: 204 });
+                }
+                throw new Error(`Unexpected Polar request: ${init?.method ?? "GET"} ${path}`);
+            });
+
+            const resynced = await post("/v1/home/billing/resync");
+            expect(resynced.statusCode, resynced.body).toBe(200);
+            const before = await post("/v1/home/billing/people/get");
+            expect(before.statusCode, before.body).toBe(200);
+            expect(before.json()).toMatchObject({
+                effective: { planId: "pro", source: "polar" },
+                polarSubscriptionId: "preview-pro",
+            });
+
+            const cancelled = await post("/v1/home/billing/plan/cancel", {
+                target: "polar", timing: "now", subscriptionId: before.json().polarSubscriptionId,
+            });
+            expect(cancelled.statusCode, cancelled.body).toBe(200);
+            expect(cancelled.json()).toMatchObject({ kind: "polar", subscriptionId: "preview-pro", providerRecoveryNeeded: false });
+            expect(subscriptions.map(({ id }) => id)).toEqual(["preview-plus"]);
+            const after = await post("/v1/home/billing/people/get");
+            expect(after.statusCode, after.body).toBe(200);
+            expect(after.json().effective).toMatchObject({ planId: "plus", source: "polar" });
+            expect(before.json().polarCancellationPlans?.now, "preview must match the effective plan after cancellation")
+                .toBe(after.json().effective.planId);
+            expect(before.json().polarCancellationPlans?.periodEnd).toBe("plus");
+        } finally {
+            await app.close();
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("does not grant over a store payer before underlying provider facts are verified", async () => {
         const saved = process.env.HAPPIER_PLANS__CONFIG;
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
