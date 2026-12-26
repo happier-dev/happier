@@ -4,6 +4,8 @@ import type { SelectedProviderConnectionV1 } from '@happier-dev/protocol/provide
 
 import { withSelectedProvider } from '@/daemon/providers/lentProvider';
 import { traceRunPreparationPhase } from '@/providers/diagnostics';
+import { readProviderProjectionSnapshot } from '@/providers/settings/read';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
@@ -35,6 +37,10 @@ export function assertExecutionRunProviderLaunchPlacement(input: Readonly<{
     }
 }
 
+export type ExecutionRunBroughtProvider = SelectedProviderConnectionV1 & Readonly<{
+    requesterOperation?: SavedSecretOperationContextV1;
+}>;
+
 type RuntimeProviderPreparation = Omit<Parameters<typeof prepareExecutionRunProviderLaunch>[0],
     'featureEnabled' | 'accountSettingsSnapshot' | 'savedSecretOperationContext'> & Readonly<{
     scope: ExecutionRunRetainedInteractionScope;
@@ -43,8 +49,8 @@ type RuntimeProviderPreparation = Omit<Parameters<typeof prepareExecutionRunProv
     providerLaunch?: ExecutionRunProviderLaunchServices;
     resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
     resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
-    /** The connection a Workflow's Run brought for this step, with its key. */
-    broughtProvider?: SelectedProviderConnectionV1;
+    /** The selected connection and key supplied for this Run. */
+    broughtProvider?: ExecutionRunBroughtProvider;
 }>;
 
 export async function prepareExecutionRunRuntimeProviderLaunch(
@@ -55,7 +61,9 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
         resolveAccountSettingsSnapshot, broughtProvider, ...preparation } = input;
     const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => T | Promise<T>) =>
         traceRunPreparationPhase(input.runId, phase, input.signal, work);
-    const accountSettingsSnapshot = await trace('account_snapshot', () => resolveAccountSettingsSnapshot?.({ signal: input.signal })) ?? null;
+    const requesterOperation = broughtProvider?.requesterOperation;
+    const accountSettingsSnapshot = requesterOperation ? null
+        : await trace('account_snapshot', () => resolveAccountSettingsSnapshot?.({ signal: input.signal })) ?? null;
     const selection = input.selection;
     const team = input.teamCredentialModel;
     const sourceBound = selection && isSessionModelRefSourceBound(selection);
@@ -89,12 +97,24 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
         return { ...prepared, explainFailure: cause => explainRejectedProviderModel(cause,
             { happyHomeDir: input.happyHomeDir, machineId: input.machineId, binding }) };
     }
-    const operation = resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined;
-    const brought = operation && broughtProvider && withSelectedProvider(operation, broughtProvider);
+    const operation = requesterOperation ?? resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined;
+    const brought = operation && broughtProvider && (requesterOperation
+        ? projectBroughtRequesterProvider(operation, broughtProvider)
+        : withSelectedProvider(operation, broughtProvider));
     return await trace('provider_launch', () => prepareExecutionRunProviderLaunch({
         ...preparation, featureEnabled: async () => await trace('provider_features', () => resolveProvidersFeatureEnabled?.()) === true,
         accountSettingsSnapshot: brought ? brought.readSnapshot() : accountSettingsSnapshot,
         ...(backgroundTaskDirect ? { backgroundTaskDirect } : {}),
         savedSecretOperationContext: brought ?? operation,
     }));
+}
+
+function projectBroughtRequesterProvider(
+    requester: SavedSecretOperationContextV1,
+    selected: SelectedProviderConnectionV1,
+): SavedSecretOperationContextV1 {
+    const operation = { ...requester, selectedProviderConnection: selected };
+    const snapshot = readProviderProjectionSnapshot(operation);
+    // Detached guests can supply this connection while their Account Settings stay closed.
+    return { ...operation, readSnapshot: () => snapshot };
 }

@@ -23,8 +23,8 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { addressRunProviderConnectionV1, listSelectedProviderSessionGrantsV1, RunProviderConnectionV1Schema, type SelectedProviderConnectionV1 } from '../providers/connections/selectedConnectionV1.js';
 import { ProviderErrorCodeV1Schema } from '../providers/errors.js';
 import { ProviderConnectionIdSchema, type ProviderConnectionId } from '../providers/ids.js';
-import type { SessionModelSelection } from '../providers/selection/v2.js';
-import { readSessionModelSelectionProviderConnectionId } from '../providers/selection/projection.js';
+import { PersonalSessionModelRefSchema, type SessionModelSelection } from '../providers/selection/v2.js';
+import { readSessionModelRefProviderConnectionId, readSessionModelSelectionProviderConnectionId } from '../providers/selection/projection.js';
 import { readRequesterWorkflowRoleSelectionV1, type RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
 import { resolveRoleSelectionV1 } from '../prompts/roles/resolveRoleSelectionV1.js';
 import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
@@ -245,15 +245,19 @@ export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy, roles
   return { agentTargets, connectedServices, providerConnectionIds };
 }
 
-/** What one background Run needs: the accounts it names or, where it names none, the person's default for its Agent. In a Session the default only when it asks for it. */
+/** A background Run brings the sign-ins it names. A named Provider replaces an unasked Agent default. */
 export function readBackgroundRunSignInNeedsV1(input: unknown): ReturnType<typeof readWorkflowRunSignInNeedsV1> {
-  const { connectedServices, sessionId } = readRecord(input);
+  const { connectedServices, sessionId, modelSelection } = readRecord(input);
+  const model = sessionId ? null : PersonalSessionModelRefSchema.safeParse(modelSelection);
+  const provider = model?.success ? readSessionModelRefProviderConnectionId(model.data) : null;
+  const providerConnectionIds = new Set(provider ? [provider] : []);
   if (connectedServices !== undefined) {
     const chosen = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices);
-    return { agentTargets: new Map(), connectedServices: chosen.success ? [chosen.data] : [], providerConnectionIds: new Set(), roleIds: new Set() };
+    return { agentTargets: new Map(), connectedServices: chosen.success ? [chosen.data] : [], providerConnectionIds, roleIds: new Set() };
   }
-  const agent = sessionId && !startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, input) ? null : readBackgroundRunAgentTargetV1(input);
-  return { connectedServices: [], providerConnectionIds: new Set(), roleIds: new Set(), agentTargets: agent ? new Map([[agent.key, agent.target]]) : new Map() };
+  const agent = provider || (sessionId && !startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, input))
+    ? null : readBackgroundRunAgentTargetV1(input);
+  return { connectedServices: [], providerConnectionIds, roleIds: new Set(), agentTargets: agent ? new Map([[agent.key, agent.target]]) : new Map() };
 }
 
 /** The own Agent to send along with this background Run. */

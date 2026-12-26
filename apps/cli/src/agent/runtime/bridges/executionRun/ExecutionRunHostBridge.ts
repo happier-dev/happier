@@ -1,4 +1,4 @@
-import { isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
@@ -61,7 +61,7 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/
 import { readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import { selectRunStartEnvironmentV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeWorkflowStepProviderRefusalV1, selectRunStartEnvironmentV1, selectWorkflowStepProviderV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
@@ -228,7 +228,7 @@ import {
 } from '@/settings/secrets/secretReferenceOverlay';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
-import { readHeldRunProvider, readHeldWorkflowStartEnvironments } from '@/daemon/workflows/heldWorkflowStepSession';
+import { readHeldWorkflowStartEnvironments, selectHeldWorkflowStepProvider, withRunProviderCredentials } from '@/daemon/workflows/heldWorkflowStepSession';
 import { readInstallationIdentityIfExists } from '@/daemon/identity/store';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -2140,8 +2140,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const broughtAgents = workflow?.credentials.heldWorkflowRun
       ? { accountId: workflow.attribution.accountId, agents: workflow.credentials.heldWorkflowRun.birth.signIns?.ownAgents }
       : starter && { accountId: starter.authorization.binding.accountId, agents: starter.runSignIns?.ownAgents };
-    const broughtProvider = workflow && opts.modelSelection && this.machineId
-      ? readHeldRunProvider(workflow.credentials, opts.modelSelection, this.machineId) : undefined;
+    const sentProviders = scope === 'detached' && starter?.runSignIns?.providers ? starter.runSignIns : undefined;
+    const model = (workflow || sentProviders) && opts.modelSelection && createPersonalSessionModelSelection(opts.modelSelection, 0);
+    const lentProvider = model && this.machineId
+      ? workflow ? selectHeldWorkflowStepProvider(workflow.credentials, model, this.machineId)
+        : selectWorkflowStepProviderV1(sentProviders, model, { machineId: this.machineId, own: false })
+      : undefined;
+    if (lentProvider && !lentProvider.ok && !workflow) {
+      throw createExecutionRunCodedError(lentProvider.code, describeWorkflowStepProviderRefusalV1(lentProvider));
+    }
+    const broughtProvider = lentProvider?.ok ? {
+      ...withRunProviderCredentials(lentProvider),
+      ...(sentProviders && starter && !workflow ? { requesterOperation: starter.savedSecretOperationContext } : {}),
+    } : undefined;
     const accountSnapshotResolver = usesSessionAccount
       ? (launchAuthority !== 'requester' || carriesRequester ? sessionAccountSnapshotResolver : undefined)
       : requesterCustody ? Object.assign(async () => requesterCustody.savedSecretOperationContext.readSnapshot(), {

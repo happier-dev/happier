@@ -8,6 +8,49 @@ const agent = (localId: string) => ({ kind: 'agent' as const, identity: { plugin
 const bindings = (binding: Record<string, unknown>) => ({ v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': binding } });
 const work = { connected: { source: 'connected', selection: 'profile', profileId: 'work' }, pool: { source: 'connected', selection: 'group', groupId: 'pool' } };
 
+it('requests the personal Provider without asking for the Agent default', () => {
+  const backendTarget = agent('claude');
+  const modelSelection = { agentTargetKey: buildBackendTargetKeyV2(backendTarget), providerConnectionId: 'pc_personal', modelId: 'model-a' };
+  const input = { backendTarget, modelSelection };
+  expect(readBackgroundRunSignInNeedsV1(input)).toMatchObject({
+    agentTargets: new Map(), connectedServices: [], providerConnectionIds: new Set(['pc_personal']),
+  });
+  expect(readBackgroundRunSignInRefusalV1(input, undefined)).toBeNull();
+});
+
+it('requests a personal Provider alongside the named account and Pool, preserving an account refusal', () => {
+  const backendTarget = agent('claude');
+  const modelSelection = { agentTargetKey: buildBackendTargetKeyV2(backendTarget), providerConnectionId: 'pc_personal', modelId: 'model-a' };
+  const connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+    'happier.agent.claude/anthropic': work.connected, 'happier.agent.codex/openai-codex': work.pool,
+  } });
+  const input = { backendTarget, modelSelection, connectedServices };
+  expect(readBackgroundRunSignInNeedsV1(input)).toMatchObject({
+    agentTargets: new Map(), connectedServices: [connectedServices], providerConnectionIds: new Set(['pc_personal']),
+  });
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{
+    account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: work.connected.profileId },
+    content: { refusal: 'connected_service_credential_reconnect_required' },
+  }] });
+  expect(readBackgroundRunSignInRefusalV1(input, signIns)).toBe('connected_service_credential_reconnect_required');
+});
+
+it('preserves account lending for Runs inside Sessions and Runs on Team Providers', () => {
+  const backendTarget = agent('claude');
+  const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
+  const model = { agentTargetKey, modelId: 'model-a' };
+  const base = { backendTarget, connectedServices: bindings(work.connected) };
+  for (const input of [
+    { ...base, sessionId: 'session', modelSelection: { ...model, providerConnectionId: 'pc_personal' } },
+    { ...base, teamCredentialModel: { ...model, kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'provider', expectedResourceRevision: 1, deliveryMode: 'brokered' } },
+  ]) {
+    expect(readBackgroundRunSignInNeedsV1(input)).toMatchObject({
+      agentTargets: new Map(), connectedServices: [base.connectedServices], providerConnectionIds: new Set(),
+    });
+    expect(readBackgroundRunSignInRefusalV1(input, undefined)).toBe('connected_account_not_lendable');
+  }
+});
+
 it('names only the Agents and accounts the Workflows and their inputs choose', () => {
   const step = (id: string, execution: Record<string, unknown>) => ({ kind: 'step', id, document: { text: 'Go' }, execution });
   const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: agent('claude') },

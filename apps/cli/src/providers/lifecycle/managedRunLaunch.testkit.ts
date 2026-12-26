@@ -295,7 +295,9 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   const changedPluginIds = gateway ? [pluginId, gateway.pluginId] : [pluginId];
   const resolveRuntimeRegistry = () => gateway
     ? gateway.createRegistry(new Set(changedPluginIds))
-    : resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority });
+    : resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority,
+      ...(input.agentIsolation ? { agentIsolation: input.agentIsolation } : {}),
+    });
   if (input.controller && controller.getState().activeRegistry) {
     const adopted = await controller.adoptPreparedRuntimeRegistry({ registry: await resolveRuntimeRegistry(),
       changedPluginIds, runningSessionDisposition: 'retainRunningSessions' });

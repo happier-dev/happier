@@ -125,8 +125,8 @@ async function readSignIns(lender: RunLender,
 }
 
 /** What one background Run on another person's Machine needs: the account it names or this person's default for its Agent, and that Agent when it is their own. */
-export async function readBackgroundRunSignIns(lender: RunLender, input: unknown): Promise<WorkflowRunSignInsV1 | undefined> {
-  const { signIns } = await readSignIns(lender, readBackgroundRunSignInNeedsV1(input));
+export async function readBackgroundRunSignIns(lender: RunLender, input: unknown, machineId: string): Promise<WorkflowRunSignInsV1 | undefined> {
+  const { signIns } = await readSignIns(lender, readBackgroundRunSignInNeedsV1(input), { kind: 'machine', machineId });
   const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
   if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal, error: refusal, effectAttempted: false });
   const own = await prepareRunOwnAgentsV1(listBackgroundRunOwnAgentTargetsV1(input), { required: true, ...createRequesterAgentReads(lender) });

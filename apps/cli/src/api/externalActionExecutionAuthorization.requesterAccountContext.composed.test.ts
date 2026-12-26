@@ -36,6 +36,8 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { createPersonalSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -4632,8 +4634,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   });
 
   it.each(['named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool',
+    'missing Provider', 'named Provider', 'named account and Pool with a Provider', 'unlendable account with a Provider', 'empty Pool with a Provider',
     'own Agent', 'own Agent with a key that computer’s owner shared', 'own Agent with somebody else’s key', 'own Agent that is gone', 'own Agent inside a Session', 'own Agent and named account inside a Session'] as const)(
-    'lends an encrypted Run on another person’s Machine only the account it uses (%s)', async variant => {
+    'lends an encrypted Run on another person’s Machine only the sign-ins it uses (%s)', async variant => {
     const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
     const { randomBytes } = await import('node:crypto');
     const { sealQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
@@ -4654,9 +4657,33 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const selection = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'current' } } };
     const pool = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool' } } };
+    const poolService = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+    const poolAccount = { service: poolService, accountId: 'pool-member' };
+    const namedWithPool = { v: 2, bindingsByServiceId: { ...selection.bindingsByServiceId,
+      'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'group', groupId: 'pool' },
+    } };
+    const both = variant === 'named account and Pool with a Provider';
+    const unlendable = variant === 'unlendable account with a Provider';
+    const emptyWithProvider = variant === 'empty Pool with a Provider';
     const attached = variant.endsWith('inside a Session');
     const onDefault = variant.startsWith('saved default');
     const namesAccount = variant.includes('named account');
+    const namesProvider = variant.endsWith(' Provider');
+    const hasProvider = namesProvider && variant !== 'missing Provider';
+    const providerId = 'pc_guest';
+    const providerKey = formatSharedSavedSecretRefV1('guest-provider-key');
+    const providerValue = 'fixture-provider-value';
+    const modelSelection = { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture-model', providerConnectionId: providerId };
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [providerId, 'pc_unrelated'].map(id => ({
+        v: 1, id, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' }, role: 'named',
+        displayName: id, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+      })),
+      machineGrants: [{ v: 1, connectionId: providerId, machineId: 'alice-machine', connectionSecurityFingerprint: 'fixture',
+        endpointSetFingerprint: 'fixture', confirmedAt: 1 }],
+      secretBindingsByConnectionId: { [providerId]: { account: { apiKey: providerKey } } },
+    });
+    const requestedPaths: Array<string | undefined> = [];
     // Two Agents of this person; the Run names one.
     const sharedKey = formatSharedSavedSecretRefV1('shared-key');
     const lender = variant.endsWith('owner shared') ? 'alice' : variant.endsWith('else’s key') ? 'olivia' : undefined;
@@ -4669,17 +4696,28 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         : { kind: 'builtInAgent', agentId: 'codex' },
       instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
       runClass: 'long_lived', ioMode: 'request_response',
-      ...(onDefault || variant.startsWith('own Agent') && !namesAccount ? {} : { connectedServices: namesAccount ? selection : pool }) };
+      ...(namesProvider ? { modelSelection } : {}),
+      ...(both ? { connectedServices: namedWithPool } : unlendable ? { connectedServices: selection }
+        : onDefault || namesProvider && !emptyWithProvider || variant.startsWith('own Agent') && !namesAccount ? {}
+          : { connectedServices: namesAccount ? selection : pool }) };
     const target = await home('e2ee', events, { originalOwnAction: actionId, backgroundRunInstallation: receiver.installation, switchedRequesterInput: input,
       ...(lender ? { requesterSavedSecrets: { resources: [{ resourceId: 'shared-key', encryptionMode: 'plain', recipientEnvelope: null,
         entry: { ref: sharedKey, source: 'shared_resource', relationship: 'recipient', ownerAccountId: lender, name: 'Shared', kind: 'token', revision: 1, materialStatus: 'ready',
           capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
         storedContent: { t: 'plain', v: { v: 1, name: 'Shared', kind: 'token', value: 'mine-key' } } }] } } : {}),
+      ...(namesProvider ? { requesterProviderCatalog: sealProviderConnectionsContentV1({ mode: 'e2ee', ...sealing,
+        catalog: hasProvider ? catalog : DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 }) } : {}),
+      ...(hasProvider ? { requesterSavedSecrets: { resources: [{ resourceId: 'guest-provider-key', encryptionMode: 'plain', recipientEnvelope: null,
+        entry: { ref: providerKey, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'bob', name: 'Provider key',
+          kind: 'apiKey', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        storedContent: { t: 'plain', v: { v: 1, name: 'Provider key', kind: 'apiKey', value: providerValue } } }] } } : {}),
+      onRequestPath: path => requestedPaths.push(path),
       ...(attached ? { publishedMachineContent: true, sessionsWithoutSignIn: true } : {}),
       switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
       requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }),
       restrictedProfile: { installationXWingPublicKey: receiver.installation.installationXWingPublicKey, observeGrants: async () => {},
-        read: url => url.pathname === '/v4/connect/qualified/credential' ? { ref: account, authenticationModeId: 'oauth',
+        read: url => url.pathname === '/v4/connect/qualified/credential' ? { ref: JSON.parse(url.searchParams.get('ref') ?? 'null'),
+            authenticationModeId: unlendable ? 'fixture-unlendable' : 'oauth',
             revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
             content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', ...sealing,
               payload: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh', expiresAtMs } } }) }
@@ -4694,8 +4732,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           }) }
           : url.pathname === `${PROJECT_TRUST_ROUTE_V1}/list` ? { rows: [{ project: consent.project, revision: 1, content: { t: 'encrypted',
             c: sealAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, ...sealing, payload: consent }) } }] }
-          : url.pathname === '/v4/connect/qualified/group' && variant === 'named Pool' ? { group: { v: 1, ref: { service, groupId: 'pool' },
-            incarnation: 'pool-incarnation', displayName: 'Pool', policy: { v: 2 }, activeConnectedAccountId: 'current',
+          : url.pathname === '/v4/connect/qualified/group' && (variant === 'named Pool' || both) ? { group: { v: 1, ref: { service: both ? poolService : service, groupId: 'pool' },
+            incarnation: 'pool-incarnation', displayName: 'Pool', policy: { v: 2 }, activeConnectedAccountId: both ? poolAccount.accountId : account.accountId,
             generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [] } }
           : undefined } });
     const result = await dispatchOriginalAccountAction({
@@ -4710,18 +4748,41 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(target.readReceived()).toBeUndefined();
       return;
     }
-    if (variant === 'empty Pool' || variant === 'own Agent that is gone') {
-      expect(result).toMatchObject({ ok: false, errorCode: variant === 'empty Pool' ? 'connected_account_not_lendable' : 'ACP_CATALOG_UNAVAILABLE' });
+    if (variant === 'empty Pool' || emptyWithProvider || unlendable || variant === 'own Agent that is gone') {
+      expect(result).toMatchObject({ ok: false, errorCode: variant === 'own Agent that is gone' ? 'ACP_CATALOG_UNAVAILABLE' : 'connected_account_not_lendable' });
       expect(target.readReceived()).toBeUndefined();
       return;
     }
-    expect(events, JSON.stringify(result)).toContain('dispatch');
+    if (namesProvider && !both) {
+      expect(requestedPaths.some(path => path?.startsWith('/v4/connect/qualified/')
+        || path?.startsWith('/v1/account/entity-rows/connected-accounts/'))).toBe(false);
+    }
+    expect(events).toContain('dispatch');
     const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     const address = { authorization: executionAuthorization, purpose: { kind: 'external_action' as const }, includeInvocation: true as const,
       machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) };
     expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
     const opened = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: receiver.opener });
-    expect(opened?.credentials.token).toBe(tokenOnAliceMachine);
+    expect(opened?.credentials.token === tokenOnAliceMachine).toBe(true);
+    if (namesProvider) {
+      expect(opened?.runSignIns?.defaultsByAgentTargetKey).toEqual({});
+      expect(opened?.runSignIns?.accounts.map(({ account }) => account)).toEqual(both ? [account, poolAccount] : []);
+      expect(opened?.runSignIns?.pools).toEqual(both ? [{ service: poolService, groupId: 'pool', accountId: poolAccount.accountId }] : undefined);
+      if (both) {
+        expect(requestedPaths).not.toContain('/v1/account/entity-rows/connected-accounts/purposes');
+        expect(opened?.runSignIns?.accounts.every(({ content }) => !('refusal' in content))).toBe(true);
+      }
+      expect(opened?.runSignIns?.providers?.map(({ connectionId }) => connectionId)).toEqual([providerId]);
+      const model = createPersonalSessionModelSelection(modelSelection, 0);
+      const selected = selectWorkflowStepProviderV1(opened?.runSignIns, model, { machineId: 'alice-machine', own: false });
+      if (hasProvider) {
+        expect(selected?.ok && Object.values(selected.keys).includes(providerValue)).toBe(true);
+        expect(JSON.stringify(target.readReceived()).includes(providerValue)).toBe(false);
+      } else {
+        expect(selected).toEqual({ ok: false, code: 'provider_connection_not_found' });
+      }
+      return;
+    }
     // The Agent this Run names goes with its key beside it, and no other Agent.
     const { API_KEY: _key, ...env } = ownAgents.definitions[0]!.env;
     expect(opened?.runSignIns?.ownAgents).toEqual(variant.startsWith('own Agent') ? [{ definition: { ...ownAgents.definitions[0], env }, secretEnvironment: { API_KEY: 'mine-key' } }] : undefined);

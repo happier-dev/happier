@@ -151,8 +151,8 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
 - **An encrypted guest's background Run on another person's Machine.** Needs
   Full access. The guest's App or CLI checks the installation's signed keys as
   for a Session start and seals to its X-Wing key a sign-in for that Machine and
-  the connected accounts this Run uses: those it names, or the guest's default
-  for its Agent (`runSignIns`, read by `readBackgroundRunSignInNeedsV1`). Each
+  the connected accounts the Run names, or the guest's default for its Agent
+  when neither a Provider nor an account choice is set (`runSignIns`, read by `readBackgroundRunSignInNeedsV1`). Each
   account is cut to what a Session start may lend; its own settings, such as a
   region, go along in the same sealed content, secret ones only for an account
   lent as a whole key. No Account or recovery key goes along. A Pool lends the account it uses at the start (`pools`), and the Run
@@ -167,7 +167,11 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   The Machine keeps the accounts and Agents in
   memory with the Run's requester custody and never writes them to the Run's
   record, so after a daemon restart the Run can't continue and the guest starts
-  a new one. It can't read the guest's Settings: a Preset's Agent, model and
+  a new one. For a detached Run on the guest's own Provider, the device sends
+  that connection and the keys it needs on this Machine in the same sealed
+  content, alongside any connected accounts and Pools the guest names.
+  Choosing a Provider leaves the Agent's unasked default account on the guest's device.
+  It can't read the guest's Settings: a Preset's Agent, model and
   accounts count, its environment values and instructions don't.
   The guest's own App or CLI runs `review.start`: it asks that Machine for its
   Agents and the Session for its changes, creates the Review record and sends

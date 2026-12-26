@@ -3061,7 +3061,7 @@ describe('captured Account Action response decoding', () => {
         }
     });
 
-    it.each(['named account', 'saved default', 'named Pool', 'deleted Pool', 'own Agent', "own Agent with somebody else's secret", "own Agent with that computer owner's secret"] as const)(
+    it.each(['named account', 'saved default', 'named Pool', 'deleted Pool', 'named Provider', 'own Agent', "own Agent with somebody else's secret", "own Agent with that computer owner's secret"] as const)(
         'lends an encrypted background Run on another person’s Machine only the account it uses (%s)', async variant => {
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
@@ -3106,9 +3106,24 @@ describe('captured Account Action response decoding', () => {
         const ownAgent = variant.startsWith('own Agent');
         const ownersKey = variant === "own Agent with that computer owner's secret";
         const [mine, borrowed] = await answerOwnAgents(sealing, ownersKey ? custodian.accountId : undefined);
+        const providerConnectionId = 'pc_guest';
+        if (variant === 'named Provider') {
+            const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+                connections: [{ v: 1, id: providerConnectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+                    role: 'named', displayName: 'Guest connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+                machineGrants: [{ v: 1, connectionId: providerConnectionId, machineId,
+                    connectionSecurityFingerprint: 'connection', endpointSetFingerprint: 'endpoints', confirmedAt: 1 }],
+            });
+            homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
+                content: sealProviderConnectionsContentV1({ mode: 'e2ee', catalog, ...sealing }),
+            } });
+        }
         const input = { machineId, intent: 'delegate', instructions: 'Go', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
             ioMode: 'request_response', backendTarget: ownAgent ? { kind: 'configuredAcpBackend', backendId: variant === 'own Agent' ? 'mine' : 'borrowed' } : { kind: 'backend', backendId: 'codex' },
-            ...(variant === 'saved default' || ownAgent ? {} : { connectedServices: variant === 'named account' ? ownCodex.selection : ownCodexPool(variant === 'named Pool' ? 'pool' : 'deleted') }) };
+            ...(variant === 'named Provider' ? { modelSelection: {
+                agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId, modelId: 'fixture-model',
+            } } : {}),
+            ...(variant === 'saved default' || variant === 'named Provider' || ownAgent ? {} : { connectedServices: variant === 'named account' ? ownCodex.selection : ownCodexPool(variant === 'named Pool' ? 'pool' : 'deleted') }) };
         await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
         homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
             c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }) } } });
@@ -3147,6 +3162,14 @@ describe('captured Account Action response decoding', () => {
         const opened = openExternalActionRequesterAccountContextV1(address);
         if (!opened) throw new Error('Expected the sign-in for that computer');
         expect(opened.credentials.token === createOtherComputerSignInTokenForTests(captured.accountId, machineId)).toBe(true);
+        if (variant === 'named Provider') {
+            expect(homes.requestsFor('/v4/connect/qualified/credential')).toHaveLength(0);
+            expect(homes.requestsFor('/v1/account/entity-rows/connected-accounts/purposes')).toHaveLength(0);
+            expect(opened.runSignIns).toMatchObject({ defaultsByAgentTargetKey: {}, accounts: [],
+                providers: [{ connectionId: providerConnectionId, content: { catalog: { connections: [{ id: providerConnectionId }] } } }],
+            });
+            return;
+        }
         // The Agent this Run names goes with its key beside it, and nothing of the other one.
         expect(JSON.stringify(received.mock.calls)).not.toMatch(/mine-key|somebody-elses-key/u);
         expect(JSON.stringify(opened)).not.toMatch(ownersKey ? /mine-key|guest\/mine/u : /somebody-elses-key|guest\/borrowed/u);

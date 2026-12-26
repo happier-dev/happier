@@ -2,7 +2,6 @@ import type { resolvePoolRunTeamAccount } from '@/session/services/poolTeamCrede
 import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
 import type { RestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import type { SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 
@@ -85,7 +84,7 @@ import {
     type ExecutionRunProviderLaunchServices,
     type PreparedExecutionRunProviderLaunch,
 } from './providerLaunch';
-import { assertExecutionRunProviderLaunchPlacement, prepareExecutionRunRuntimeProviderLaunch } from './providerPreparation';
+import { assertExecutionRunProviderLaunchPlacement, prepareExecutionRunRuntimeProviderLaunch, type ExecutionRunBroughtProvider } from './providerPreparation';
 import { assertExecutionRunStructuredAnalysisModelAllowed, readExecutionRunSelectedModelStructuredOutputSupport, usesExecutionRunProviderModel } from '../structuredOutputAdmission';
 import { createBackgroundTaskRuntime } from './backgroundTaskRuntime';
 import { resolveNestedRunnerExecutable } from '@/packagedRuntime/managedTools/nestedRunnerExecutable';
@@ -189,7 +188,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     /** Already materialized first-launch values; never persisted or used on resume. */
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
     broughtAgents?: ExecutionRunBroughtAgents;
-    broughtProvider?: SelectedProviderConnectionV1;
+    broughtProvider?: ExecutionRunBroughtProvider;
     /** The Preset this Run started with. Every launch reads its current plain values. */
     presetId?: string;
     presetInherited?: boolean;
@@ -991,7 +990,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     secretReferenceOverlay?: SecretReferenceOverlayV1;
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
     broughtAgents?: ExecutionRunBroughtAgents;
-    broughtProvider?: SelectedProviderConnectionV1;
+    broughtProvider?: ExecutionRunBroughtProvider;
     /** The Preset this Run started with. Every launch reads its current plain values. */
     presetId?: string;
     presetInherited?: boolean;
