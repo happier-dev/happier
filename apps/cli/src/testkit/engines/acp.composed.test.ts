@@ -1,13 +1,70 @@
 import { computeContextPercentUsed } from '@happier-dev/protocol/usage/contextUsage';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 
+import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+
 import { withCustomAcpEngine, withDroidEngine, withGeminiEngine, withKiloEngine } from './acp';
 import { expect, it, vi } from 'vitest';
 import { describeEngine } from './engineContract';
-import { openSession, startRun } from './host';
+import { openSession, startRun, withRuntimeObserver } from './host';
 
 describeEngine('Gemini', withGeminiEngine);
 describeEngine('Kilo', withKiloEngine);
+
+it.each([
+  { surface: 'Session', open: openSession },
+  { surface: 'Run', open: startRun },
+])('isolates foreign ACP updates in a $surface', ({ surface, open }) => withDroidEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const conversation = await open(withRuntimeObserver(engine, event => { events.push(event); }), 'First message');
+  try {
+    const { vendor } = engine;
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    const acp = vendor.acp!;
+    const notify = (update: Record<string, unknown>, conversationId?: string) =>
+      acp.notify('session/update', update, conversationId);
+    const session = surface === 'Session' && 'readMetadata' in conversation ? conversation : null;
+    const parentMode = session?.readMetadata()?.sessionModesV2?.currentModeId;
+    const parentChoice = session?.shownChoice();
+    const firstPromptEvent = events.length;
+    notify({ sessionUpdate: 'usage_update', used: 12_775, size: 250_000 });
+    notify({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'parent', description: 'Parent command' }] });
+
+    // The audit's foreign-agent ACP probe, with Droid's mode and model option ids.
+    const child = 'child-9';
+    notify({ sessionUpdate: 'current_mode_update', currentModeId: 'normal' }, child);
+    notify({ sessionUpdate: 'usage_update', used: 777, size: 1000 }, child);
+    notify({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'childonly', description: 'Child command' }] }, child);
+    notify({ sessionUpdate: 'session_info_update', title: 'Child title' }, child);
+    notify({ sessionUpdate: 'plan', entries: [{ content: 'Child plan', priority: 'medium', status: 'pending' }] }, child);
+    notify({ sessionUpdate: 'config_option_update', configOptions: [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'default-model',
+        options: [{ value: 'default-model', name: 'Default model' }, { value: 'chosen-model', name: 'Chosen model' }] },
+    ] }, child);
+    notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child answer' } }, child);
+    await vendor.say('Parent answer');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.shown()).toContain('Parent answer');
+    expect.soft(events.flatMap(event => event.kind === 'available-commands' ? event.commands.map(command => command.name) : [])).toEqual(['parent']);
+    expect.soft(events.flatMap(event => event.kind === 'usage-observed' && event.context ? [event.context.usedTokens] : [])).toEqual([12_775]);
+    expect.soft(events.slice(firstPromptEvent).some(event => event.kind === 'config-options')).toBe(false);
+    const visible = conversation.shown() + JSON.stringify(session?.readMetadata());
+    for (const foreignText of ['Child answer', 'Child title', 'Child plan']) {
+      expect.soft(visible).not.toContain(foreignText);
+    }
+    if (session) {
+      const state = createReducer();
+      const { rows, agentState } = session.readTranscriptSources();
+      reducer(state, rows, agentState);
+      expect.soft(state.latestUsage?.contextSnapshot?.usedTokens).toBe(12_775);
+      expect.soft(session.readMetadata()?.sessionModesV2?.currentModeId).toBe(parentMode);
+      expect(session.shownChoice()).toEqual(parentChoice);
+    }
+  } finally {
+    await conversation.dispose();
+  }
+}));
 
 it('shows the same Droid context occupancy and capacity after reopening a Session', () => withDroidEngine(async engine => {
   const { vendor } = engine;

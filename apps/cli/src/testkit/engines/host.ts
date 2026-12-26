@@ -29,7 +29,7 @@ import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegis
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
-import type { AgentRuntime, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntime, AgentSessionRuntime, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import type { AgentState, Metadata, UserMessage } from '@/api/types';
@@ -785,6 +785,13 @@ export async function startRun(
 }
 
 type NativeCall = (...input: unknown[]) => unknown;
+
+/** Observe publications on the real runtime before a Session or Run host projects them. */
+export const withRuntimeObserver = (engine: SimulatedEngine, observe: Parameters<AgentSessionRuntime['watch']>[0]) =>
+  withConversationCall(engine, 'watch', watch => listener => watch((event: Parameters<typeof observe>[0]) => {
+    observe(event);
+    (listener as typeof observe)(event);
+  }));
 
 /** The same engine, whose conversations throw when the host closes them. */
 export const withFailingClose = (engine: SimulatedEngine, onFailed: () => void) => withConversationCall(engine, 'dispose', close => async (...input) => {

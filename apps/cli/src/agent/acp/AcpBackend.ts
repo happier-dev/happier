@@ -2358,8 +2358,6 @@ export class AcpBackend implements CatalogAcpBackend {
               retained: currentTurnClosed || distinctChild.fromPriorTurn,
             });
             processable.push(update);
-          } else if (!distinctChild && !isPromptTurnSessionUpdate(update)) {
-            processable.push(update);
           }
           continue;
         }
