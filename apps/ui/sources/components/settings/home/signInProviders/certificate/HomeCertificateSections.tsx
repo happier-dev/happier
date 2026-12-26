@@ -322,9 +322,11 @@ function RecogniseSection(props: SectionProps) {
     const domains = draftedEmailDomains(entries, editor.values);
     if (!entry) return null;
     const writable = canWrite(editor, entry);
-    const emailDetail = (
+    const domainDetail = (
         <View style={styles.optionDetail}>
-            <NoticeLine testID={`${testID}.email-warning`} iconName="warning" iconColor={theme.colors.state.warning.foreground} title={t('homeGovernance.certificate.identityEmailWarning')} wrap />
+            {chosen === 'san_email' ? (
+                <NoticeLine testID={`${testID}.email-warning`} iconName="warning" iconColor={theme.colors.state.warning.foreground} title={t('homeGovernance.certificate.identityEmailWarning')} wrap />
+            ) : null}
             {domainsEntry ? (
                 <BodyGroup title={t('homeGovernance.certificate.allowedDomains')} hint={t('homeGovernance.certificate.allowedDomainsHint')}>
                     <DraftListField
@@ -355,7 +357,7 @@ function RecogniseSection(props: SectionProps) {
                     id: option.id,
                     title: option.title,
                     description: option.description,
-                    ...(option.id === 'san_email' && chosen === 'san_email' ? { detail: emailDetail } : {}),
+                    ...(option.id === chosen && (chosen === 'san_email' || chosen === 'san_upn') ? { detail: domainDetail } : {}),
                 }))}
             />
             <FieldErrors editor={editor} keys={[entry.key]} testID={`${testID}.source`} />

@@ -625,6 +625,37 @@ describe('Certificate on Sign-in platforms', () => {
         expect(screen.findByTestId(`${PROXIES}.add`)).toBeNull();
     });
 
+    it('shows the saved domain restriction after switching from email to UPN', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-upn.example', accountId: 'owner-1' });
+        const source = `${MTLS}IDENTITY_SOURCE`;
+        const entries = [
+            ...certificateEntries({
+                [source]: { declaration: { type: 'enum', section: 'features', group: 'mtls', bounds: { values: ['san_email', 'san_upn'] } } },
+            }),
+            homeSettingEntryFixture(`${MTLS}ALLOWED_EMAIL_DOMAINS`, {
+                value: 'staff.example.test',
+                source: 'home',
+                declaration: { type: 'string', section: 'features', group: 'mtls' },
+            } as Partial<HomeSettingEntryV1>),
+        ];
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries }) });
+        harness.answer(serverId, '/v1/home/settings/set', { body: homeSettingsProjectionFixture({ revision: 8, entries }) });
+        routeParams.value = { setting: 'homeAdministration.signInProviders.certificateRecognise' };
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        const recognise = `${ROW}.section:recognise.body`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${recognise}.domains.add`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${recognise}.source:san_upn`);
+        expect(screen.findByTestId(`${recognise}.domains.add`)).not.toBeNull();
+        expect(screen.findByTestId(`${recognise}.email-warning`)).toBeNull();
+
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/home/settings/set').map(request => request.input)).toEqual([
+            { expectedRevision: 7, values: { [source]: 'san_upn' } },
+        ]));
+    });
+
     it('keeps the original certificate revision when a refresh adopts a newer setting while editing', async () => {
         const accountId = 'owner-1';
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-conflict.example', accountId });
