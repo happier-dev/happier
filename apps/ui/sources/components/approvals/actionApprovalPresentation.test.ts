@@ -16,7 +16,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { settleApprovalRequestActionArgs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { describeApprovalActionFields as describeUiApprovalActionFields } from './approvalFieldValues';
-import { toSharedFieldRow } from './approvalFieldRows';
+import { nameApprovalReferenceLabel, toSharedFieldRow } from './approvalFieldRows';
 
 const platform = Platform.OS;
 function runOn(os: 'web' | 'ios'): void { Object.defineProperty(Platform, 'OS', { configurable: true, value: os }); }
@@ -26,6 +26,21 @@ afterEach(() => {
 });
 
 describe('the shared Action approval presentation owner', () => {
+    it('labels the named terminal machine using the App locale', async () => {
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        const actionId = 'machines.terminal.open';
+        const actionArgs = getActionSpec(actionId).inputSchema.parse({
+            serverId: 'home', machineId: 'machine', terminalKey: 'term', cwd: '/checkout',
+            launch: { kind: 'shell_command', command: 'pwd' },
+        });
+        const machine = describeUiApprovalActionFields({ actionId, actionArgs }).rows
+            .find(row => row.kind === 'value' && row.path === 'machineId');
+        expect(machine?.kind).toBe('value');
+        if (machine?.kind !== 'value') throw new Error('No terminal Machine fact');
+        expect(nameApprovalReferenceLabel(machine.title, machine.reference)).toBe(t('contextBar.machine'));
+    });
+
     it('asks where the named gateway should move', () => {
         const actionId = 'providers.connections.update';
         const actionArgs = { connectionId: 'pc_gateway', gatewayPlacement: { kind: 'machine', machineId: 'host-1' } };
