@@ -14,7 +14,7 @@ function compareExecutionRunPublicStates(left: ExecutionRunPublicState, right: E
 export function applyExecutionRunListRequest(
     runs: readonly ExecutionRunPublicState[],
     request: ExecutionRunListRequest,
-): readonly ExecutionRunPublicState[] {
+): ExecutionRunPublicState[] {
     const requestedBackendId =
         typeof request.backendId === 'string' && request.backendId.trim().length > 0 ? request.backendId.trim() : null;
     const requestedBackendTargetKey =

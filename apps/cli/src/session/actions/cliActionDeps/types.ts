@@ -1,4 +1,5 @@
 import type { RpcLocalActionContext } from '@/api/rpc/types';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
@@ -468,7 +469,7 @@ export type CliActionDepsParams = Readonly<{
 
 export type ExecutionRunActionTransportOptions = NonNullable<
   Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2]
->;
+> & Readonly<{ runtimeAccountContext?: RpcActionExecutorContext }>;
 
 export type ResolvedSessionTransport = Extract<
     Awaited<ReturnType<typeof resolveSessionTransportContext>>,

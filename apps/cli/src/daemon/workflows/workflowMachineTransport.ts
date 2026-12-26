@@ -5,6 +5,7 @@ import { ScmComparisonCaptureActionInputSchema } from '@happier-dev/protocol/scm
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import type { RpcLocalActionContext } from '../../api/rpc/types';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { StoredCredentials } from '../../persistence';
 import type { MachineActionDirectTargetTransport } from '../../session/actions/createCliActionDeps';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -54,7 +55,7 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
   transport: MachineActionDirectTargetTransport;
   runActionOperation?: ActionExecutorDeps['runActionOperation'];
   resolveSavedSecretOperationContext(): Promise<import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1 | null>;
-  resolveActionRequesterContext(): Promise<Pick<import('@happier-dev/protocol').ActionExecutorContext,
+  resolveActionRequesterContext(): Promise<Pick<RpcActionExecutorContext,
     'machineAdmission' | 'requesterSessionBootstrap' | 'verifyMachineAdmissionCurrent'> | null>;
   dispose(): Promise<void>;
 }> {

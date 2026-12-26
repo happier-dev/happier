@@ -13,6 +13,7 @@ import {
   getActiveAccountSettingsSnapshotLifetimeToken,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { isWorkflowStepOfOwner, type WorkflowActionAdmission } from './workflowActionAdmission';
+import type { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -258,7 +259,7 @@ export async function readWorkflowActionPolicyContext(input: Readonly<{
 export function createWorkflowActionContextResolver(
   resolveMaterializer: ReturnType<typeof createCredentialedWorkflowMaterializationHostV1>,
   requesterWorkAttributionV1?: RequesterWorkAttributionV1,
-  resolveRequesterContext?: () => Promise<Pick<ActionExecutorContext, 'machineAdmission' | 'requesterSessionBootstrap' | 'verifyMachineAdmissionCurrent'> | null>,
+  resolveRequesterContext?: ReturnType<typeof createWorkflowRunMachineTransport>['resolveActionRequesterContext'],
   requesterHttpHost?: Pick<Parameters<typeof projectExternalActionRequesterHttpAuthorization>[0],
     'serverId' | 'serverIdentityId' | 'serverHttpBaseUrl' | 'installationId' | 'privateKey'>,
 ): (execution: Readonly<{
