@@ -70,6 +70,37 @@ function row(id: string, total: number, metadata: CapturedRow['metadata'], optio
 }
 
 describe('captured usage query projection', () => {
+    it('yields within totals and within a series bucket when a row exhausts the serving slice', () => {
+        const request = UsageAnalyticsQueryRequestSchema.parse({ includeSeries: true });
+        const snapshot: UsageAnalyticsSnapshot = { rows: Array.from({ length: 16 }, (_, index) => row(String(index), 5, null)),
+            legacyReports: [], priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
+        const population = projectUsageAnalyticsPopulation(snapshot, request);
+        let observedRows = 0;
+        const measured = { ...population, totalContributions: population.totalContributions.map(contribution => ({
+            ...contribution,
+            get eventCount() { observedRows += 1; return 3; },
+        })) };
+        expect(measured.totalContributions).toHaveLength(16);
+        const clock = vi.spyOn(performance, 'now').mockImplementation(() => observedRows * 5);
+        try {
+            const projection = prepareUsageAnalyticsProjectionSteps(snapshot, request, bundledUsageModelPriceCatalog, measured);
+            let next = projection.next();
+            expect(observedRows).toBe(4);
+            const readsPerTurn = [observedRows];
+            while (!next.done) {
+                const before = observedRows;
+                next = projection.next();
+                readsPerTurn.push(observedRows - before);
+            }
+            // Both the total and the one series bucket cross several turns.
+            expect(readsPerTurn.filter(Boolean).slice(0, 8)).toEqual(Array(8).fill(4));
+            expect(next.value.value.totals.eventCount).toBe(48);
+            expect(next.value.value.series?.map(bucket => bucket.eventCount)).toEqual([48]);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it.each([false, true])('subtracts cumulative money only from checkpoints of the same kind and currency (keyed thread %s)', keyed => {
         const checkpoints = [
             [100, 10, 2, 'provider_reported_api_equivalent', 'USD'],

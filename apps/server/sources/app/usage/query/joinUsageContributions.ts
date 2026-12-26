@@ -55,7 +55,7 @@ export class UsageContributionJoin {
     add(row: ScopedUsageContribution, order: UsageContributionOrder, referenced = false): void {
         // A reported total names the contributions it covers.
         if (referenced || row.cost.reportedTotalId !== undefined || row.cost.reportedTotalContributionIds !== undefined) {
-            this.single.push({ row: withUsageContextOrder(row, order), order });
+            this.single.push({ row: withUsageContextOrder({ ...row, eventCount: usageContributionEventCount(row) }, order), order });
             return;
         }
         const atMs = row.observedAt.getTime();
@@ -90,7 +90,7 @@ export class UsageContributionJoin {
         const rows = [...this.single];
         for (const { order, last, row, count, eventCount, tokens, longCacheWriteTokens, costs, turns, withoutTurn } of this.joined.values()) {
             if (shouldYield()) yield;
-            if (count === 1) { rows.push({ order, row: withUsageContextOrder(row, last) }); continue; }
+            if (count === 1) { rows.push({ order, row: withUsageContextOrder({ ...row, eventCount }, last) }); continue; }
             const { accounting, subject } = readScopedUsageAccountingEvidence(row);
             rows.push({ order, row: { ...withUsageContextOrder(row, last), tokens, cost: costs!.value(), eventCount, contributingEventIds: [], turnId: null,
                 accountingEvidence: { subject, accounting: accounting && { ...accounting,

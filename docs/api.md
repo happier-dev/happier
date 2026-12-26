@@ -3879,6 +3879,8 @@ to each reader. Closing one reader leaves other readers running; closing all
 readers releases the entry and stops work at the next cooperative boundary.
 Success and failure both release the entry, so a later request captures fresh
 facts rather than reusing a finished response.
+Accounting totals and series buckets reuse the event counts from reconciliation
+and yield within long projections so other Home requests can make progress.
 Raw contributions default to omitted. Presence of `contributionQueries` opts into
 compact slice delivery: an empty list requests no raw rows; a subset of `queries`
 requests detail only for those slices. Each compact result retains its rendered
