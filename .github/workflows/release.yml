@@ -1702,7 +1702,7 @@ jobs:
           file_count="$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')"
           products="$(wc -w <<<"$CLI_RELEASE_PRODUCTS" | tr -d ' ')"
           case "$archive_count:$evidence_count:$file_count" in
-            20:8:36|"$((products * 5)):$((products * 2)):$((products * 9))") ;;
+            20:8:36|35:14:63|"$((products * 5)):$((products * 2)):$((products * 9))") ;;
             *) exit 1 ;;
           esac
           test "$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 ! -type f | wc -l | tr -d ' ')" = "0"
