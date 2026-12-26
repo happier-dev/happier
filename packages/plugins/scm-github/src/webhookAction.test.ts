@@ -74,7 +74,7 @@ const issueCommentInput = {
 };
 
 describe('GitHub webhook Action', () => {
-  it('fans one opened delivery out to existing and lifecycle subscribers with one source read', async () => {
+  it('admits two opened pull requests with their own review subjects', async () => {
     const admissions: unknown[] = [];
     const lifecycleRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
     const openedRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-opened-v1' };
@@ -86,22 +86,31 @@ describe('GitHub webhook Action', () => {
       if (actionId === 'automation.event.source.status.report') return {};
       throw new Error(`unexpected Action ${actionId}`);
     });
-    const body = Buffer.from(JSON.stringify({ action: 'opened', repository: { id: 77, full_name: 'acme/widgets' },
-      pull_request: { id: 455, number: 33, title: 'Preview', created_at: '2026-08-10T12:04:05Z',
-        labels: [{ name: 'agent-ok' }], assignees: [{ login: 'octocat' }],
-        user: { id: 99, login: 'octocat', type: 'User' },
-        head: { sha: 'a'.repeat(40), ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
-        base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } } } }));
-    const result = await createGithubWebhookActionHandlerV1()({ ...input,
-      request: { ...input.request, headers: [{ name: 'x-github-event', value: 'pull_request' }], rawBodyBytes: body.byteLength, rawBodyBase64: body.toString('base64') },
-      verified: { verifier: 'github_hmac_sha256_v1', eventType: 'pull_request' },
-    }, contextWithActions(execute));
-    expect(result).toEqual({ kind: 'settled', disposition: 'accepted' });
-    expect(admissions).toMatchObject([
-      { eventRef: openedRef, payload: { pullRequest: { labels: ['agent-ok'], assignees: ['octocat'] } } },
-      { eventRef: lifecycleRef, payload: { pullRequest: { headSha: 'a'.repeat(40), action: 'opened', labels: ['agent-ok'], assignees: ['octocat'] } } },
-    ]);
-    expect(execute.mock.calls.filter(([actionId]) => actionId === 'automation.event.sources.list')).toHaveLength(1);
+    const handler = createGithubWebhookActionHandlerV1();
+    const deliver = (number: number) => {
+      const body = Buffer.from(JSON.stringify({ action: 'opened', repository: { id: 77, full_name: 'acme/widgets' },
+        pull_request: { id: 455 + number, number, title: 'Preview', created_at: '2026-08-10T12:04:05Z',
+          labels: [{ name: 'agent-ok' }], assignees: [{ login: 'octocat' }],
+          user: { id: 99, login: 'octocat', type: 'User' },
+          head: { sha: 'a'.repeat(40), ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
+          base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } } } }));
+      return handler({ ...input, delivery: { ...input.delivery, providerDeliveryId: `pr-${number}` },
+        request: { ...input.request, headers: [{ name: 'x-github-event', value: 'pull_request' }], rawBodyBytes: body.byteLength, rawBodyBase64: body.toString('base64') },
+        verified: { verifier: 'github_hmac_sha256_v1', eventType: 'pull_request' },
+      }, contextWithActions(execute));
+    };
+    for (const number of [33, 34]) {
+      await expect(deliver(number)).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
+    }
+    expect(admissions).toMatchObject([33, 34].flatMap(number => {
+      const reviewTarget = { entryRef: { source: { pluginId: PLUGIN_MANIFEST.id },
+        kindId: 'pull-request', collisionScope: 'github:77', entryId: String(number) } };
+      return [
+        { eventRef: openedRef, payload: { pullRequest: { number, labels: ['agent-ok'], assignees: ['octocat'] }, reviewTarget } },
+        { eventRef: lifecycleRef, payload: { pullRequest: { number, headSha: 'a'.repeat(40), action: 'opened' }, reviewTarget } },
+      ];
+    }));
+    expect(execute.mock.calls.filter(([actionId]) => actionId === 'automation.event.sources.list')).toHaveLength(2);
   });
 
   it('admits only the issue label addition and preserves the provider delivery identity on redelivery', async () => {

@@ -261,7 +261,8 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened,
     title: { key: 'plugins.scmGithub.text.githubPullRequestOpened', fallback: 'GitHub pull request opened' },
     description: { key: 'plugins.scmGithub.text.aNewPullRequestWasOpenedIn', fallback: 'A new pull request was opened in a GitHub repository.' },
-    payloadSchema: payloadSchema({ pullRequest: GithubPullRequestLifecycleV1Schema.jsonSchema }, ['pullRequest']),
+    payloadSchema: payloadSchema({ pullRequest: GithubPullRequestLifecycleV1Schema.jsonSchema,
+      reviewTarget: TriagePullRequestReviewTargetV1Schema.jsonSchema }, ['pullRequest']),
   }),
   Object.freeze({
     kind: 'push' as const,
@@ -318,17 +319,14 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
     case 'issueLabeled':
       return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, issue: input.issue,
         ...(input.label === undefined ? {} : { label: input.label }) }) });
-    case 'pullRequestOpened': {
-      const { baseSha: _, ...pullRequest } = input.pullRequest;
-      return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, pullRequest }) });
-    }
+    case 'pullRequestOpened':
     case 'pullRequestLifecycle': {
       const entry = buildGithubEntryLocalRef({ kindId: 'pull-request', repositoryId: input.repository.repositoryId,
         nativeItemId: input.pullRequest.number });
       const repository = parseGithubRoutingToken(input.repository.nameWithOwner);
       const locator = repository === null ? null : buildGithubEntryLocator({ ...repository,
         entryNumber: String(input.pullRequest.number), webUrl: undefined });
-      if (entry === null || locator === null) throw new TypeError('GitHub lifecycle occurrence has no representable Review target');
+      if (entry === null || locator === null) throw new TypeError('GitHub pull request occurrence has no representable Review target');
       const { baseSha, ...pullRequest } = input.pullRequest;
       const reviewTarget = TriagePullRequestReviewTargetV1Schema.parse({
         entryRef: { source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 }, ...entry },
