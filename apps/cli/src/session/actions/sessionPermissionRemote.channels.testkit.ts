@@ -55,7 +55,7 @@ export async function createSeparateProcessChannelsIngress(input: Readonly<{
         const now = Date.now();
         input.signal.throwIfAborted();
         await journey.ingest(ConversationProviderObservationIngestInputV1Schema.parse({
-            connectionId, entry: { eventCandidate: null, observation: { kind: 'fullText', observation: {
+            connectionId, authorityEpoch: connection.payload.authorityEpoch, entry: { eventCandidate: null, observation: { kind: 'fullText', observation: {
                 v: 1, occurrenceId: messageId, occurredAt: now, transport: { kind: 'socket' }, endpoint: binding.endpoint,
                 actor: { principalId: 'telegram:user:42', label: 'Ada', kind: 'human', isIntegrationSelf: false },
                 message: { id: messageId, revision: messageId, text, addressingEvidence: 'none', contentProvenance: 'original', providerTimestamp: now },

@@ -49,8 +49,8 @@ export async function runSeparateProcessPermissionMediationJourney(): Promise<vo
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const collaborator = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const row = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
-        await db.sessionShare.create({ data: { sessionId: row.id, sharedByUserId: account.id,
-            sharedWithUserId: collaborator.id, accessLevel: 'edit', canApprovePermissions: true } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: row.id, createdByAccountId: account.id,
+            accountId: collaborator.id, accessLevel: 'edit', canApprovePermissions: true } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
         assert.equal((await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: account.id, sessionId: row.id,
             machineId: machine.id, data: 'fixture-access-key' }))).ok, true);
@@ -82,7 +82,7 @@ export async function runSeparateProcessPermissionMediationJourney(): Promise<vo
             if (authenticatedAccountId !== account.id && authenticatedAccountId !== collaborator.id) {
                 socket.disconnect(true); return;
             }
-            socket.data = { clientType: publisher ? 'session-scoped' : 'user-scoped', sessionId: row.id,
+            socket.data = { userId: authenticatedAccountId, clientType: publisher ? 'session-scoped' : 'user-scoped', sessionId: row.id,
                 authAuthority: 'account_automation', authTokenAuthenticationEvidence: [], accountStoredContentCompatibility: compatibility,
                 ...(publisher ? { sessionScopedBinding: binding.binding } : {}) };
             registerSocketRpcHandlers({ userId: authenticatedAccountId, socket, io: server });
@@ -112,7 +112,7 @@ export async function runSeparateProcessPermissionMediationJourney(): Promise<vo
         await assert.rejects(actions.execute('session.permission.remote.pending.list', source),
             error => isPluginError(error) && error.code === 'ownerMachineUnavailable');
         assert.deepEqual(await readConversationPendingPermissions({ actions, source, signal: lifetime.signal }),
-            { requests: [], truncated: false });
+            { requests: [], truncated: true });
         const ready = createDeferred<ChildMessage>();
         const completions = new Map(['allow-request', 'deny-request', 'question-request'].map(id => [id, createDeferred<ChildMessage>()]));
         for (const pending of completions.values()) void pending.promise.catch(() => {});

@@ -55,7 +55,8 @@ const session = createMutableApiSessionClientFixture({ sessionId, metadata: {}, 
 // Exercise ApiSessionClient's production registration owner, not a test-only
 // installation of the very permission route whose absence this journey must catch.
 const registration = registerSessionHandlers(session.rpcHandlerManager, process.cwd(), { sessionId,
-    transcriptActionExecutor: createActionExecutor(createCliActionDeps({ token: accountId, sessionId, mode: 'plain', ctx: null })) });
+    transcriptActionExecutor: createActionExecutor(createCliActionDeps({ token: accountId, sessionId, mode: 'plain', ctx: null,
+        getCurrentSessionMetadata: () => session.getMetadataSnapshot() })) });
 const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[permission process fixture]' });
 const lifetime = new AbortController();
 const dispose = registerCurrentSessionUiBinding({ sessionId, service: {} as never,
