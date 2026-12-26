@@ -57,7 +57,7 @@
   "plugins.telemetry.exceptions.noStackRecorded": "Трассировка стека не записана",
   "plugins.telemetry.exceptions.noStackRecorded.description": "Данные об этом случае поступили без трассировки стека.",
   "plugins.telemetry.exceptions.occurrenceHomeUnavailable": "Случаи возникновения недоступны",
-  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "Откройте задачу из её раздела «Главная», чтобы просмотреть случаи возникновения и трассировки стека.",
+  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "Откройте задачу из её Home, чтобы просмотреть случаи возникновения и трассировки стека.",
   "plugins.telemetry.exceptions.occurrencesLabel": "Случаи возникновения этого исключения, сначала самые новые",
   "plugins.telemetry.exceptions.olderOccurrences": "Более ранние случаи",
   "plugins.telemetry.exceptions.readingOccurrences": "Чтение случаев возникновения из сборщика",
