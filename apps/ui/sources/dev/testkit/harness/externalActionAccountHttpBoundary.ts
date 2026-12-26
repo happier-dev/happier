@@ -284,7 +284,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             const requesterOperationRead = envelope.v === 2 && envelope.requesterOperationRead
                 && isRequesterOperationActionIdV1(params.actionId);
             const plainDeploymentRead = envelope.v === 2 && !params.encryption && isDeploymentReadOnlyCarrierAdmissionV1(
-                projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: params.actionId, machineId: machine.id, envelope }));
+                projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: params.actionId, envelope }));
             // Requester operations and deployment reads seal to the installation on both Account modes.
             if ((envelope.v === 2) !== Boolean(params.encryption || requesterOperationRead || plainDeploymentRead)) throw new Error('Unexpected external Action fixture Account mode');
             const target = envelope.target;

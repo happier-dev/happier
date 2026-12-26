@@ -107,6 +107,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
             expect((controller ?? signIn)?.invocation?.requesterPolicy?.actionChoices).toBeDefined();
         }
         const request = ExternalActionRequestEnvelopeV2Schema.parse(req.envelope);
+        if (!('authentication' in authorization.binding)) throw new Error('Expected a signed-in person');
         const { actionId, authentication, accountId, requestId, target } = authorization.binding;
         const binding = { serverIdentityId, actionId, authentication, accountId, requestId, target };
         const opened = openExternalActionRequestV2({
