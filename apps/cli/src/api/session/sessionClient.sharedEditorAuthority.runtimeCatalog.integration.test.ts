@@ -30,17 +30,36 @@ const {
     readStoredCredentialsMock,
     fetchSessionByIdCompatMock,
     patchSessionMetadataEnvelopeTupleMock,
+    unreachablePublisherHome,
+    fetchUnreachablePublisherHome,
 } = vi.hoisted(() => ({
     mockIo: vi.fn(),
     readStoredCredentialsMock: vi.fn(),
     fetchSessionByIdCompatMock: vi.fn(),
     patchSessionMetadataEnvelopeTupleMock: vi.fn(),
+    unreachablePublisherHome: 'https://unreachable-publisher.example.test',
+    fetchUnreachablePublisherHome: vi.fn<typeof fetch>(),
 }));
 
 vi.mock('socket.io-client', () => ({ io: mockIo }));
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({
     createLoopbackReadinessProbe: () => async () => ({ status: 'ready' as const }),
 }));
+vi.mock('@/utils/proxy/resolveHomeTransportForUrl', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/proxy/resolveHomeTransportForUrl')>();
+    return {
+        ...actual,
+        createHomeConnectionObservationFetch(recheckManaged: boolean): typeof fetch {
+            const observe = actual.createHomeConnectionObservationFetch(recheckManaged);
+            return (input, init) => {
+                const url = input instanceof Request ? input.url : String(input);
+                return new URL(url).origin === unreachablePublisherHome
+                    ? fetchUnreachablePublisherHome(input, init)
+                    : observe(input, init);
+            };
+        },
+    };
+});
 vi.mock('@/persistence', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/persistence')>()),
     readStoredCredentials: readStoredCredentialsMock,
@@ -113,6 +132,67 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         clients.add(client);
         return client;
     }
+
+    it('backs off after immediate Home failures while a publisher read waits', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const controller = new AbortController();
+        const spin = new Error('Publisher read spun without waiting for the Home');
+        let connectionReads = 0;
+        mockIo.mockImplementation(() => {
+            const socket = createApiSessionSocketStub({ connected: true });
+            let connected = socket.connected;
+            Object.defineProperty(socket, 'connected', {
+                get() {
+                    if (++connectionReads > 200 && !controller.signal.aborted) controller.abort(spin);
+                    return connected;
+                },
+                set(value: boolean) { connected = value; },
+            });
+            return socket;
+        });
+        fetchUnreachablePublisherHome.mockReset().mockRejectedValue(
+            new TypeError('Fixture Home cannot be reached', { cause: { code: 'ENOTFOUND' } }),
+        );
+        const credentials = { token: 'owner-token', encryption: null };
+        const serverUrl = unreachablePublisherHome;
+        const client = new ApiSessionClient(credentials.token, createPlainSessionFixture({ id: 'sess-publisher-offline' }), {
+            localMachineId: 'machine-1',
+            metadataAuthority: { kind: 'owner', credentials },
+            transport: { serverId: 'unreachable-publisher-home', serverUrl,
+                createSessionSocketTransport: ({ sessionId, machineId }) =>
+                    createSessionScopedSocketConnection({ token: credentials.token, serverUrl, sessionId, machineId }) },
+        });
+        const firstRetry = Promise.withResolvers<number>();
+        const secondRetry = Promise.withResolvers<number>();
+        let scheduledRetries = 0;
+        const stop = client.subscribeToSessionConnectionState(state => {
+            if (state.phase === 'offline' && 'nextRetryAt' in state && typeof state.nextRetryAt === 'number') {
+                const waiting = [firstRetry, secondRetry][scheduledRetries++];
+                waiting?.resolve(state.nextRetryAt);
+            }
+        });
+        const pending = client.readCurrentPublisherPreconditionForStartup(controller.signal);
+        const earlySettlement = pending.then(() => { throw new Error('Publisher read settled without the Home'); });
+        try {
+            const retryAt = await Promise.race([firstRetry.promise, earlySettlement]);
+            expect(fetchUnreachablePublisherHome).toHaveBeenCalledTimes(2);
+            expect(mockIo).toHaveBeenCalledTimes(1);
+            const delay = retryAt - Date.now();
+            expect(delay).toBeGreaterThan(0);
+            await vi.advanceTimersByTimeAsync(delay - 1);
+            expect(fetchUnreachablePublisherHome).toHaveBeenCalledTimes(2);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(await Promise.race([secondRetry.promise, earlySettlement])).toBeGreaterThan(Date.now());
+            expect(fetchUnreachablePublisherHome).toHaveBeenCalledTimes(4);
+            expect(mockIo).toHaveBeenCalledTimes(2);
+        } finally {
+            controller.abort();
+            stop();
+            vi.useRealTimers();
+            await client.close();
+            await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        }
+    });
 
     it('contracts an existing Home Team witness through the actual current-publisher client with V1 intent', async () => {
         const credentials = { token: 'owner-token', encryption: null };
