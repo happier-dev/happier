@@ -25755,6 +25755,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         paused: 'No empieza ningún trabajo nuevo hasta que reanudes.',
         resume: 'Reanudar',
         runAgain: 'Volver a ejecutar',
+        runAgainAnyway: 'Volver a ejecutar de todos modos',
         retryStep: 'Reintentar el paso',
         attempt: ({ attempt }) => `Intento ${attempt}`,
         attemptOfTotal: ({ attempt, total }) => `Intento ${attempt} de ${total}`,

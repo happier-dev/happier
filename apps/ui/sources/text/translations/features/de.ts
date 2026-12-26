@@ -25331,6 +25331,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         paused: 'Neue Arbeit beginnt erst, wenn du fortsetzt.',
         resume: 'Fortsetzen',
         runAgain: 'Erneut ausführen',
+        runAgainAnyway: 'Trotzdem erneut ausführen',
         retryStep: 'Schritt wiederholen',
         attempt: ({ attempt }) => `Versuch ${attempt}`,
         attemptOfTotal: ({ attempt, total }) => `Versuch ${attempt} von ${total}`,

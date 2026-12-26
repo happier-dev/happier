@@ -25816,6 +25816,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         paused: 'Nessun nuovo lavoro parte finché non riprendi.',
         resume: 'Riprendi',
         runAgain: 'Esegui di nuovo',
+        runAgainAnyway: 'Esegui comunque di nuovo',
         retryStep: 'Riprova il passaggio',
         attempt: ({ attempt }) => `Tentativo ${attempt}`,
         attemptOfTotal: ({ attempt, total }) => `Tentativo ${attempt} di ${total}`,

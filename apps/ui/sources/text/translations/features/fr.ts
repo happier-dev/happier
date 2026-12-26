@@ -25893,6 +25893,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         paused: 'Aucun nouveau travail ne démarre avant la reprise.',
         resume: 'Reprendre',
         runAgain: 'Relancer',
+        runAgainAnyway: 'Relancer quand même',
         retryStep: 'Réessayer l’étape',
         attempt: ({ attempt }) => `Tentative ${attempt}`,
         attemptOfTotal: ({ attempt, total }) => `Tentative ${attempt} sur ${total}`,

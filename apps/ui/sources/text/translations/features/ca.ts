@@ -25833,6 +25833,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         paused: 'No comença cap feina nova fins que reprenguis.',
         resume: 'Reprèn',
         runAgain: 'Torna-ho a executar',
+        runAgainAnyway: 'Torna-ho a executar igualment',
         retryStep: 'Torna a provar el pas',
         attempt: ({ attempt }) => `Intent ${attempt}`,
         attemptOfTotal: ({ attempt, total }) => `Intent ${attempt} de ${total}`,

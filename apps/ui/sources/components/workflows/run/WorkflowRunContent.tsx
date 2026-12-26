@@ -1727,7 +1727,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         {props.onRunAgainAnyway ? (
                             <ToolbarButton
                                 testID={`${testIDPrefix}-run-again-anyway`}
-                                label={t('workflows.run.runAgain')}
+                                label={t('workflows.run.runAgainAnyway')}
                                 onPress={props.onRunAgainAnyway}
                             />
                         ) : null}

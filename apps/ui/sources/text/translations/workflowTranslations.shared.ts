@@ -975,6 +975,7 @@ export const en = {
         paused: 'No new work starts until you resume.',
         resume: 'Resume',
         runAgain: 'Run again',
+        runAgainAnyway: 'Run again anyway',
         retryStep: 'Retry step',
         attempt: ({ attempt }: { attempt: string }) => `Attempt ${attempt}`,
         attemptOfTotal: ({ attempt, total }: { attempt: string; total: string }) => `Attempt ${attempt} of ${total}`,
