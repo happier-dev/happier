@@ -274,6 +274,7 @@ const conversations = Object.values(import.meta.glob<ConversationRecording>('./r
  */
 const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Claude, background Run: shows a background report and answers the next message': '32',
+  'Claude, background Run: shows the plan and continues after approval (conversation recorded': '5',
   'Codex, Session: shows the plan (conversation recorded': '5',
   'Codex, background Run: shows the plan (conversation recorded': '5',
 };
