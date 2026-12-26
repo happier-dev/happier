@@ -130,6 +130,8 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     return t('voiceSurface.approvalTapRequired');
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'spoken_decision_required') {
+    // The result carries the open question: Voice reads it out instead of asking the person to wait for it.
+    if (typeof record(envelope.details)?.nextStep === 'string') return null;
     return t('voiceSurface.approvalAnsweredEarly');
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'approval_rejected') return t('voiceSurface.requestDeclined');

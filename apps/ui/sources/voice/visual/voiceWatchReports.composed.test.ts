@@ -686,7 +686,7 @@ describe('a call before the person speaks', () => {
         });
     });
 
-    it('reads a new question once and accepts the answer as the first words', async () => {
+    it.each([false, true])('reads a new question once and accepts the answer as the first words (replaced before the answer: %s)', async replaced => {
         const session = prepareSession(null);
         storage.getState().applySessions([session]);
         const { sync } = await import('@/sync/syncEngine');
@@ -697,13 +697,13 @@ describe('a call before the person speaks', () => {
         sessionRpc.mockImplementation(method => method === answerMethod ? { ok: true } : undefined);
         await withCall(async call => {
             useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: environment.accountConnection.home.id, sessionId: session.id });
-            const pushQuestion = async (version: number) => {
+            const pushQuestion = async (version: number, open: Record<string, (typeof requests)['open-folder']> = requests) => {
                 const createdAt = Date.now();
-                environment.sessionHttp.updateAgentState(session.id, { requests }, version);
+                environment.sessionHttp.updateAgentState(session.id, { requests: open }, version);
                 await handleUpdate({ id: `question-${version}`, seq: version, createdAt,
                     body: { t: 'update-session', id: session.id, pendingPermissionRequestCount: 0,
                         pendingUserActionRequestCount: 1, pendingRequestObservedAt: createdAt,
-                        agentState: { version, value: JSON.stringify({ requests }) } } });
+                        agentState: { version, value: JSON.stringify({ requests: open }) } } });
                 await settled();
             };
             expect(call.replyRequests()).toBe(0);
@@ -719,6 +719,37 @@ describe('a call before the person speaks', () => {
             await pushQuestion(3);
             expect(call.spokenTexts()).toEqual([expect.stringContaining(question)]);
             expect(call.replyRequests()).toBe(1);
+
+            if (replaced) {
+                const next = 'Should I delete the blue folder?';
+                await pushQuestion(4, { 'delete-folder': { ...requests['open-folder'],
+                    arguments: { questions: [{ question: next, options: [{ label: 'Yes' }, { label: 'No' }] }] } } });
+                await vi.waitFor(() => expect(call.replyRequests()).toBe(2));
+                call.beginReply('unheard');
+                call.endReply('unheard');
+                await settled();
+                const refused = await call.askFor('Yes', 'answerUserActionRequest', {
+                    sessionId: session.id, requestId: 'open-folder', answers: [{ question, values: ['Yes'] }] });
+                expect(refused).toMatchObject({ errorCode: 'spoken_decision_required' });
+                expect(JSON.stringify(refused)).toContain(next);
+                // Voice reads the open question; a fixed sentence would leave the person waiting for it.
+                await vi.waitFor(() => expect(call.replyRequests()).toBe(4));
+                expect(call.forcedWords()).toEqual([]);
+                call.beginReply('read_next');
+                call.playReply('read_next');
+                await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+                call.endReply('read_next');
+                for (const source of call.speaker.sources) source.onended?.();
+                await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).not.toBe('speaking'));
+                expect(sessionRpc.mock.calls.filter(([method]) => method === answerMethod)).toEqual([]);
+                expect(await call.askFor('Yes', 'answerUserActionRequest', {
+                    sessionId: session.id, requestId: 'delete-folder', answers: [{ question: next, values: ['Yes'] }],
+                })).toMatchObject({ ok: true });
+                expect(sessionRpc.mock.calls.filter(([method]) => method === answerMethod)).toEqual([
+                    [answerMethod, expect.objectContaining({ id: 'delete-folder', answers: { [next]: ['Yes'] } })],
+                ]);
+                return;
+            }
 
             expect(await call.askFor('Yes', 'answerUserActionRequest', {
                 sessionId: session.id, requestId: 'open-folder', answers: [{ question, values: ['Yes'] }],
