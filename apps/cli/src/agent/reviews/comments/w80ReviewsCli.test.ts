@@ -6,7 +6,8 @@ const state = vi.hoisted(() => ({
   peak: 0,
 }));
 
-vi.mock("@/api/artifacts/accountArtifactStore", () => ({
+vi.mock(import("@/api/artifacts/accountArtifactStore"), async (importOriginal) => ({
+  ...await importOriginal(),
   createCredentialedAccountArtifactStore: () => ({
     readForUpdate: vi.fn(async (reviewId: string) => {
       state.inFlight += 1;

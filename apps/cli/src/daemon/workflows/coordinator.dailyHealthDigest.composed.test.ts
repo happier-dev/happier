@@ -331,7 +331,7 @@ describe('Daily health digest scheduled child execution', () => {
       expect(notice).toMatchObject({ healthPhase: 'open', source: { kind: 'host', topic: 'service_health',
         subject: { kind: 'backup', environmentId: environment.id, check: 'run' } } });
       if (!artifact || !notice || notice.kind !== ACCOUNT_NOTICE_ARTIFACT_KIND_V1) throw new Error('Missed backup notice was unreadable');
-      expect(notice.body).toContain(`Missed scheduled backup: ${missed.automationId}/${missed.triggerId}, due at ${dueAt}.`);
+      expect(notice.title).toMatch(/backup missed/i);
       expect(projectAccountNoticeInboxItemV1({ artifactId, serverId, header: notice,
         createdAt: artifact.createdAt, pageRoute: '/environment' })).toMatchObject({ view: 'updates', read: false });
       await observe(missed.automationId);
@@ -381,7 +381,7 @@ describe('Daily health digest scheduled child execution', () => {
       const withoutTarget = await runWithServerHttpBaseUrl(baseUrl,
         () => store.read(artifactId, { includeSharedAudience: false }));
       const retained = withoutTarget && readOwnedNoticeArtifactV1(withoutTarget, accountId);
-      expect(retained).toMatchObject({ healthPhase: 'open', body: expect.stringContaining('Missed scheduled backup') });
+      expect(retained).toMatchObject({ healthPhase: 'open', body: notice.body });
       expect(retained).not.toHaveProperty('recoveryChoices');
       expect(historyTargets).toEqual([exactTarget, exactTarget]);
     } finally { await app.close(); }

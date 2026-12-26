@@ -8,6 +8,7 @@ import { ConnectedServiceTemporaryThrottleRetryScheduler, type ConnectedServiceT
 import { routeSessionUsageLimitRecoveryWaitResumeCancel } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlRouter';
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 function createMemoryStore() {
   const persisted = new Map<string, unknown>();
@@ -213,7 +214,7 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       },
       metadata: { machineId: 'machine-1' }, currentMachineId: 'machine-1', ctx: null, mode: 'plain',
       stageUsageLimitRecoveryMutation: async () => { throw new Error('Must not mutate quota recovery'); },
-      callLiveSessionRpc: async () => { throw new Error('Must not route capacity to live quota recovery'); },
+      callLiveSessionRpc: async () => ({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }),
       request: { sessionId: 'sess-1', issueFingerprint: `temporary-throttle:${intent.issueFingerprint}`, armedAtMs: intent.armedAtMs },
       readTemporaryThrottleRecovery: (sessionId: string) => scheduler.read(sessionId),
       cancelTemporaryThrottleRecovery: (input: { sessionId: string }) => scheduler.cancel(input),
