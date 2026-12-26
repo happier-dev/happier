@@ -142,13 +142,14 @@ export function SeoKeywordLibrarySurface(
       onOpenSite={(siteId) =>
         void host.openSurface(growthView, { siteId }).catch(() => undefined)
       }
-      onAttach={() =>
+      onAttach={() => {
+        if (!selected) return;
         void host.openNewSession({
-          sessionName: selected ? text('plugins.seo.ui.attach', 'Attach {name}', { name: selected.name }) : text('plugins.seo.ui.attachAKeywordList', 'Attach a keyword list'),
-          prompt: `Use the seo-growth skill to attach the keyword list "${selected?.name ?? ''}" to a site with seo_keywords_save, setting each term's target page for that site only.`,
+          sessionName: text('plugins.seo.ui.attach', 'Attach {name}', { name: selected.name }),
+          prompt: `Use the seo-growth skill to attach the keyword list "${selected.name}" to a site with seo_keywords_save. Pass listId ${JSON.stringify(selected.id)}, siteId, and targets for that site.`,
           skills: ['seo-growth'],
-        })
-      }
+        });
+      }}
       aiAdd={
         selected
           ? {
@@ -345,7 +346,7 @@ export function SeoSiteKeywordsSurface(
           props.onAgent({
             skill: 'seo-growth',
             title: text('plugins.seo.ui.attachKeywordsTo', 'Attach keywords to {displayName}', { displayName: site.displayName }),
-            prompt: `Use the seo-growth skill to attach a keyword list from the Account library to ${site.displayName} with seo_keywords_save, setting each term's target page for this site only.`,
+            prompt: `Use the seo-growth skill to attach an Account keyword list to ${site.displayName} with seo_keywords_save. Pass listId, siteId ${JSON.stringify(site.id)}, and targets for this site.`,
           })
         }
         onOpenLibrary={() =>

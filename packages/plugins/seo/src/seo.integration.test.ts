@@ -1078,6 +1078,78 @@ it('reuses Account keywords with a site-specific optional target and consumes ob
     await expect(action('keywords/remove', { listId: saved.list.id })).resolves.toMatchObject({ removed: true });
 });
 
+it('updates only the selected Site when attaching an Account keyword list from a stale read', async () => {
+    const { services, sqlite } = storageAndHttpFixture(fixtureOrigin);
+    const db = sqlite.db;
+    await db.execute(`CREATE TABLE account_test_rows (
+        collection TEXT NOT NULL, rowId TEXT NOT NULL, revision INTEGER NOT NULL, value TEXT NOT NULL,
+        PRIMARY KEY (collection, rowId)
+    )`);
+    const host = await createSeoTestHost({ ...services, storage: { ...services.storage,
+        account: { collection: ({ id }: { id: string }) => ({
+            async get(rowId: string) {
+                const [row] = await db.query<{ revision: number; value: string }>(
+                    'SELECT revision, value FROM account_test_rows WHERE collection = ? AND rowId = ?', [id, rowId]);
+                return row ? { rowId, revision: row.revision, value: JSON.parse(row.value) } : null;
+            },
+            async put(value: Record<string, JsonValue>, { expectedRevision }: { expectedRevision: number | 'absent' }) {
+                const rowId = String(value.id);
+                const revision = expectedRevision === 'absent' ? 1 : expectedRevision + 1;
+                const serialized = JSON.stringify(value);
+                if (expectedRevision === 'absent') {
+                    await db.execute('INSERT INTO account_test_rows VALUES (?, ?, ?, ?)', [id, rowId, revision, serialized]);
+                } else {
+                    const { changes } = await db.execute(
+                        'UPDATE account_test_rows SET revision = ?, value = ? WHERE collection = ? AND rowId = ? AND revision = ?',
+                        [revision, serialized, id, rowId, expectedRevision]);
+                    if (changes !== 1) throw new Error('Account collection revision conflict');
+                }
+                return { rowId, revision, value };
+            },
+        }) },
+    } } as unknown as PluginTestServicesFixture);
+    const action = (id: string, input: JsonValue) => host.invokeAction(id, input, placement);
+    const first = await action(SEO_ACTION_IDS.siteSave, {
+        displayName: 'First', baseUrl: fixtureOrigin, homeMachineId: 'history', serverId: 'server',
+    }) as { site: { id: string } };
+    const second = await action(SEO_ACTION_IDS.siteSave, {
+        displayName: 'Second', baseUrl: 'https://other.example', homeMachineId: 'history', serverId: 'server',
+    }) as typeof first;
+    const original = { id: 'retain', keyword: 'retained phrase', priority: 1, source: 'manual' };
+    const stale = await action(SEO_ACTION_IDS.keywordsSave, {
+        name: 'Terms', terms: [original], siteId: first.site.id,
+        targets: [{ termId: original.id, targetUrl: '/first' }],
+    }) as { list: { id: string; name: string; terms: JsonValue[] } };
+    const { id: listId, name, terms } = stale.list;
+    const currentTerm = { id: 'new', keyword: 'newer phrase', priority: 1, source: 'agent' };
+    const updated = await action(SEO_ACTION_IDS.keywordsSave, { listId, name: 'New name', terms: [original, currentTerm] }) as typeof stale;
+    const readAccountRow = () => db.query<{ revision: number; value: string }>(
+        'SELECT revision, value FROM account_test_rows WHERE collection = ? AND rowId = ?', ['keyword-lists', listId]);
+    const current = await readAccountRow();
+    const attach = { listId, siteId: second.site.id, targets: [{ termId: original.id, targetUrl: '/second' }] };
+
+    await db.execute(`CREATE TRIGGER refuse_site_edit BEFORE UPDATE ON account_test_rows
+        WHEN OLD.collection = 'sites' BEGIN SELECT RAISE(ABORT, 'Site write refused'); END`);
+    await expect(action(SEO_ACTION_IDS.keywordsSave, { ...attach, name, terms })).rejects.toThrow();
+    expect(await readAccountRow()).toEqual(current);
+    await db.execute('DROP TRIGGER refuse_site_edit');
+
+    await expect(action(SEO_ACTION_IDS.keywordsSave, { ...attach, name, terms })).resolves.toEqual(updated);
+    await expect(action(SEO_ACTION_IDS.keywordsSave, { ...attach, targets: [
+        ...attach.targets, { termId: currentTerm.id, targetUrl: '/newer' },
+    ] })).resolves.toEqual(updated);
+    expect(await readAccountRow()).toEqual(current);
+    await expect(action(SEO_ACTION_IDS.keywordsList, { siteId: first.site.id })).resolves.toMatchObject({
+        items: [{ id: listId, terms: [{ id: original.id, targetUrl: fixtureOrigin + '/first' }, { id: currentTerm.id, targetUrl: null }] }],
+    });
+    await expect(action(SEO_ACTION_IDS.keywordsList, { siteId: second.site.id })).resolves.toMatchObject({
+        items: [{ id: listId, terms: [
+            { id: original.id, targetUrl: 'https://other.example/second' },
+            { id: currentTerm.id, targetUrl: 'https://other.example/newer' },
+        ] }],
+    });
+});
+
 it('saves a DataForSEO term to the current list without replacing Site targets or neighboring terms', async () => {
     const { site, action } = await hostFixture(fixtureOrigin);
     const original = { id: 'mapped', keyword: 'retained phrase', priority: 2, source: 'manual' };

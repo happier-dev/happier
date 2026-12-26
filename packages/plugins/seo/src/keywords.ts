@@ -101,26 +101,35 @@ export async function saveKeywords(
             { expectedRevision: before.revision, signal });
         return { list: row.value, insertedTermIds };
     }
-    if (!input.name || !input.terms) throw new PluginError({ code: 'seo_keyword_save_fields_required' });
-    const id = before?.rowId ?? globalThis.crypto.randomUUID();
-    if (input.terms.some(item => item.id.startsWith(KEYWORD_ADDITION_TERM_PREFIX))) {
-        const existingIds = new Set(before?.value.terms.map(item => item.id));
-        if (input.terms.some(item => item.id.startsWith(KEYWORD_ADDITION_TERM_PREFIX) && !existingIds.has(item.id))) {
-            throw new PluginError({ code: 'seo_keyword_operation_invalid' });
-        }
-    }
+    // A Site attachment to an existing list owns only target mappings. Some callers include an older copy of the list.
+    const attachedList = input.siteId ? before?.value : undefined;
+    const name = attachedList?.name ?? input.name;
+    const terms = attachedList?.terms ?? input.terms;
+    if (!name || !terms) throw new PluginError({ code: 'seo_keyword_save_fields_required' });
+    const targetTermIds = attachedList ? new Set(terms.map(item => item.id)) : termIds;
     if (input.targets && !input.siteId) throw new PluginError({ code: 'seo_keyword_site_required' });
     const site = input.siteId ? (await readSite(input.siteId, context)).value : undefined;
     const seen = new Set<string>();
     const targets = site && input.targets?.map(({ termId, targetUrl }) => {
         const url = httpUrl(targetUrl, site.baseUrl);
-        if (!termIds.has(termId) || seen.has(termId) || !url || url.origin !== new URL(site.baseUrl).origin) {
+        if (!targetTermIds.has(termId) || seen.has(termId) || !url || url.origin !== new URL(site.baseUrl).origin) {
             throw new PluginError({ code: 'seo_invalid_keyword_target' });
         }
         seen.add(termId);
         return { termId, targetUrl: url.href };
     });
-    const row = await store.put({ id, name: input.name, terms: input.terms },
+    if (site && attachedList) {
+        await saveSiteKeywordAttachment(site.id, attachedList.id, targets, context);
+        return { list: attachedList };
+    }
+    const id = before?.rowId ?? globalThis.crypto.randomUUID();
+    if (terms.some(item => item.id.startsWith(KEYWORD_ADDITION_TERM_PREFIX))) {
+        const existingIds = new Set(before?.value.terms.map(item => item.id));
+        if (terms.some(item => item.id.startsWith(KEYWORD_ADDITION_TERM_PREFIX) && !existingIds.has(item.id))) {
+            throw new PluginError({ code: 'seo_keyword_operation_invalid' });
+        }
+    }
+    const row = await store.put({ id, name, terms },
         { expectedRevision: before?.revision ?? 'absent', signal });
     if (site) await saveSiteKeywordAttachment(site.id, id, targets, context);
     return { list: row.value };

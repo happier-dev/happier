@@ -2451,6 +2451,24 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     } finally { await owner.dispose(); }
   });
 
+  it('launches attachment for the selected list when two lists share a name', async () => {
+    const boundary = handlers(false, []);
+    const openNewSession = vi.fn();
+    const items = ['first-list', 'selected-list'].map(id => ({
+      id, name: 'Research', terms: [{ id, keyword: id, priority: 1, source: 'manual' }],
+    }));
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, openNewSession,
+      executeAction: async (call: { action: unknown }) =>
+        (call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordsList
+          ? json({ items, nextCursor: null }) : boundary.executeAction(call),
+    }, { view: 'keywords', listId: 'selected-list' });
+    await settle(mounted, 'selected-list');
+    await mounted.pressByName('Attach to a site...');
+    expect(openNewSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      request: expect.objectContaining({ prompt: expect.stringContaining('listId "selected-list"') }),
+    }));
+  });
+
   it('creates two manual keyword lists without a Machine or Session and reopens both', async () => {
     type StoredList = ReturnType<typeof keywordLists.schema.parse>;
     const stored: Array<{ rowId: string; revision: number; value: StoredList }> = [];
