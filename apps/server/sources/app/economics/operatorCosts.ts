@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HomeEconomicsRateCardV1Schema, measuredArtifactBytes, measuredStorageCost, measuredVaultBytes, measuredVoice, type HomeEconomicsRateCardV1,
     type HomeEconomicsRatesApplyInputV1, type HomeEconomicsRatesV1 } from '@happier-dev/protocol/home/economics';
+import { usageMoneyFromNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { calculateHostedVoiceProviderCost } from '@happier-dev/protocol/voice/hostedVoiceCost';
 import { hostedVoiceProviderUsageSchema } from '@happier-dev/protocol/voice/hostedVoice';
 
@@ -206,6 +207,35 @@ async function materializeAccountCosts(
                 + calculateHostedVoiceProviderCost(usage.data, rates.voice));
         }
     }
+    const monthStart = `${dayKey.slice(0, 7)}-01`;
+    const earlierByAccount = new Map<string, { bytes: bigint; booked: number }>();
+    if (storageFetch && dayKey > monthStart) {
+        const storageAccountIds = new Set([...accountIds, ...existing.map(row => row.accountId)]);
+        for (const ids of portableQueryChunks({ values: [...storageAccountIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+            // oxlint-disable-next-line perf-wall/no-prisma-await-in-loop -- One monthly aggregate per provider bind-limit chunk.
+            const earlier = await db.accountDailyCostRollup.groupBy({
+                by: ['accountId'],
+                where: { accountId: { in: [...ids] }, dayKey: { gte: monthStart, lt: dayKey } },
+                _sum: { artifactBytes: true, vaultBytes: true, storageCents: true },
+            });
+            for (const { accountId, _sum } of earlier) {
+                earlierByAccount.set(accountId, {
+                    bytes: (_sum.artifactBytes ?? 0n) + (_sum.vaultBytes ?? 0n),
+                    booked: _sum.storageCents ?? 0,
+                });
+            }
+        }
+    }
+    const storageRate = usageMoneyFromNumber(storageRates.storageUsdPerGiBMonth);
+    const storageRateCents = storageRate.units * 100n;
+    // The rate card uses a 30-day GiB-month. Round only the cumulative decimal amount.
+    const storageDenominator = 2n ** 30n * 30n * 10n ** BigInt(storageRate.scale);
+    const storageBooking = (accountId: string, todayBytes: bigint): number => {
+        const earlier = earlierByAccount.get(accountId);
+        const byteDays = (earlier?.bytes ?? 0n) + todayBytes;
+        const monthToDateCents = (byteDays * storageRateCents + storageDenominator / 2n) / storageDenominator;
+        return Math.max(0, Number(monthToDateCents) - (earlier?.booked ?? 0));
+    };
     const canExecuteRaw = typeof (db as Partial<Pick<Tx, '$executeRaw'>>).$executeRaw === 'function';
     if (storageFetch) {
         const toClear = existing
@@ -219,8 +249,11 @@ async function materializeAccountCosts(
                 vaultBytes: row.vaultBytes,
                 storageCents: row.storageCents,
                 measuredMask: row.measuredMask,
+                nextStorageCents: storageBooking(row.accountId, 0n),
                 nextMeasuredMask: (row.measuredMask & ~measuredVaultBytes) | measuredArtifactBytes | measuredStorageCost,
-            }));
+            }))
+            .filter(row => row.artifactBytes !== 0n || row.vaultBytes !== 0n
+                || row.storageCents !== row.nextStorageCents || row.measuredMask !== row.nextMeasuredMask);
         if (toClear.length > 1 && canExecuteRaw) {
             const { sql, identifier } = storageSql();
             const table = identifier('AccountDailyCostRollup');
@@ -233,8 +266,9 @@ async function materializeAccountCosts(
             const measuredMaskCol = identifier('measuredMask');
             const updatedAtCol = identifier('updatedAt');
             const now = new Date();
-            for (const chunk of portableQueryChunks({ values: toClear, bindingsPerValue: 9, fixedBindings: 3 })) {
-                const decrementCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.storageCents}`), ' ');
+            for (const chunk of portableQueryChunks({ values: toClear, bindingsPerValue: 11, fixedBindings: 3 })) {
+                const storageCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.nextStorageCents}`), ' ');
+                const decrementCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.storageCents - row.nextStorageCents}`), ' ');
                 const maskCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.nextMeasuredMask}`), ' ');
                 const predicates = sql.join(
                     chunk.map(row => sql.sql`(${accountIdCol} = ${row.accountId} AND ${artifactBytesCol} = ${row.artifactBytes} AND ${vaultBytesCol} = ${row.vaultBytes} AND ${storageCentsCol} = ${row.storageCents} AND ${measuredMaskCol} = ${row.measuredMask})`),
@@ -245,7 +279,7 @@ async function materializeAccountCosts(
                     UPDATE ${table}
                     SET ${artifactBytesCol} = 0,
                         ${vaultBytesCol} = 0,
-                        ${storageCentsCol} = 0,
+                        ${storageCentsCol} = CASE ${accountIdCol} ${storageCases} ELSE 0 END,
                         ${totalCentsCol} = ${totalCentsCol} - CASE ${accountIdCol} ${decrementCases} ELSE 0 END,
                         ${measuredMaskCol} = CASE ${accountIdCol} ${maskCases} ELSE ${measuredMaskCol} END,
                         ${updatedAtCol} = ${now}
@@ -260,8 +294,8 @@ async function materializeAccountCosts(
                 const cleared = await db.accountDailyCostRollup.updateMany({
                     where: { accountId: row.accountId, dayKey, artifactBytes: row.artifactBytes,
                         vaultBytes: row.vaultBytes, storageCents: row.storageCents, measuredMask: row.measuredMask },
-                    data: { artifactBytes: 0n, vaultBytes: 0n, storageCents: 0,
-                        totalCents: { decrement: row.storageCents },
+                    data: { artifactBytes: 0n, vaultBytes: 0n, storageCents: row.nextStorageCents,
+                        totalCents: { increment: row.nextStorageCents - row.storageCents },
                         measuredMask: row.nextMeasuredMask },
                 });
                 count += cleared.count;
@@ -404,8 +438,7 @@ async function materializeAccountCosts(
         }
         if (!previous && !voiceByAccount.has(accountId) && artifactBytes === 0 && !vaults.has(accountId)) continue;
         const voiceCents = Math.round(voiceUsd * 100);
-        const storageCents = storageFetch ? Math.round((artifactBytes + vaultBytes) / 2 ** 30
-            * storageRates.storageUsdPerGiBMonth / 30 * 100) : previous?.storageCents ?? 0;
+        const storageCents = storageFetch ? storageBooking(accountId, BigInt(artifactBytes) + BigInt(vaultBytes)) : previous?.storageCents ?? 0;
         const voiceMask = voiceByAccount.has(accountId) && !incompleteVoiceAccounts.has(accountId) ? measuredVoice : 0;
         const storageMask = storageFetch
             ? measuredArtifactBytes | (measuredVaultPrefix ? measuredVaultBytes : 0)

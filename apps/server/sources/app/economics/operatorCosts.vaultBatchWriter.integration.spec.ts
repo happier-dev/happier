@@ -410,7 +410,9 @@ describe.each(['sqlite', 'pglite'] as const)('operatorCosts batched vault rollup
             const hasVoice = voiceAndArtifactIds.has(id);
             const artifactBytes = hasVoice ? 40 : 0;
             const vaultBytes = vaultBytesByAccount.get(id)!;
-            const expectedStorageCents = Math.round(((artifactBytes + vaultBytes) / GIB) * 100);
+            // The first Account has 579 byte-days and 88 cents booked earlier in the month.
+            const earlier = id === existingIds[0] ? { bytes: 579, cents: 88 } : { bytes: 0, cents: 0 };
+            const expectedStorageCents = Math.round(((earlier.bytes + artifactBytes + vaultBytes) / GIB) * 100) - earlier.cents;
             const expectedVoiceCents = hasVoice ? 20 : 0;
             expect(row).toMatchObject({
                 accountId: id,
