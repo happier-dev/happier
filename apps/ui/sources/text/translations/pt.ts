@@ -1335,8 +1335,8 @@ const sessionHandoffTranslationExtensions = {
       },
     },
     progress: {
-      title: 'Transferindo sessao',
-      message: 'Preparando a maquina de destino e movendo o estado da sessao.',
+      title: 'Transferindo sessão',
+      message: 'Preparando a máquina de destino e movendo o estado da sessão.',
         completedMessage: 'Sessão movida. Veja o que aconteceu com o seu workspace.',
       planned: 'Planejado',
       transferred: 'Transferido',
@@ -1374,12 +1374,12 @@ const sessionHandoffTranslationExtensions = {
       movedNotStarted: 'A sessão foi movida, mas ainda não conseguiu iniciar lá. Inicie-a para continuar.',
       moved: 'A sessão foi movida.',
       partialLinked: 'Alguns arquivos foram sincronizados, mas o próximo workspace vinculado precisa de atenção. A sessão não foi retomada no destino. Abra os detalhes para ver o vínculo bloqueado.',
-      title: 'Falha ao transferir a sessao',
-      message: 'Nao foi possivel concluir a transferencia. Voce pode tentar novamente.',
+      title: 'Falha ao transferir a sessão',
+      message: 'Não foi possível concluir a transferência. Você pode tentar novamente.',
     },
     cancelled: {
-      title: 'Transferencia da sessao cancelada',
-      message: 'A transferencia foi cancelada antes de ser concluida. Nada mais esta sendo transferido.',
+      title: 'Transferência da sessão cancelada',
+      message: 'A transferência foi cancelada antes de ser concluída. Nada mais está sendo transferido.',
     },
     recovery: {
       title: 'A sessão foi parada aqui antes de a transferência ser concluída',
@@ -1429,50 +1429,50 @@ const settingsSessionHandoffTranslationExtensions = {
       allFilesTitle: 'Todos os arquivos',
       allFilesSubtitle: 'Inclua toda a pasta autorizada, incluindo workspaces sem Git.',
     },
-    title: 'Transferencia de sessao',
-    groupTitle: 'Transferencia de sessao',
-    groupFooter: 'Escolha as opcoes padrao para mover uma sessao entre maquinas.',
-    entrySubtitle: 'Abrir padroes de transferencia',
+    title: 'Transferência de sessão',
+    groupTitle: 'Transferência de sessão',
+    groupFooter: 'Escolha as opções padrão para mover uma sessão entre máquinas.',
+    entrySubtitle: 'Abrir padrões de transferência',
     workspaceTransfer: {
-      groupTitle: 'Transferencia do espaco de trabalho',
-      groupFooter: 'Decida se a transferencia deve copiar o espaco de trabalho e como os conflitos devem ser tratados por padrao.',
-      title: 'Transferir espaco de trabalho',
-      enabledSubtitle: 'Copie o espaco de trabalho para a maquina de destino por padrao.',
-      disabledSubtitle: 'Mantenha o espaco de trabalho de destino inalterado por padrao.',
+      groupTitle: 'Transferência do espaço de trabalho',
+      groupFooter: 'Decida se a transferência deve copiar o espaço de trabalho e como os conflitos devem ser tratados por padrão.',
+      title: 'Transferir espaço de trabalho',
+      enabledSubtitle: 'Copie o espaço de trabalho para a máquina de destino por padrão.',
+      disabledSubtitle: 'Mantenha o espaço de trabalho de destino inalterado por padrão.',
       strategy: {
-        title: 'Estrategia de transferencia do espaco de trabalho',
-        subtitle: 'Escolha entre transferir um snapshot completo ou sincronizar apenas as alteracoes.',
+        title: 'Estratégia de transferência do espaço de trabalho',
+        subtitle: 'Escolha entre transferir um snapshot completo ou sincronizar apenas as alterações.',
         transferSnapshotTitle: 'Transferir snapshot',
-        transferSnapshotSubtitle: 'Exporte e mova um snapshot completo do espaco de trabalho.',
-        syncChangesTitle: 'Sincronizar alteracoes',
-        syncChangesSubtitle: 'Compare origem e destino e aplique apenas as alteracoes unidirecionais necessarias.',
+        transferSnapshotSubtitle: 'Exporte e mova um snapshot completo do espaço de trabalho.',
+        syncChangesTitle: 'Sincronizar alterações',
+        syncChangesSubtitle: 'Compare origem e destino e aplique apenas as alterações unidirecionais necessárias.',
       },
     },
     conflictPolicy: {
-      title: 'Politica de conflito do espaco de trabalho',
-      subtitle: 'Escolha o que acontece quando o caminho de destino ja existe.',
-      createSiblingCopyTitle: 'Criar copia adjacente',
-      createSiblingCopySubtitle: 'Preserve o caminho de destino existente e crie uma copia adjacente para a transferencia.',
+      title: 'Política de conflito do espaço de trabalho',
+      subtitle: 'Escolha o que acontece quando o caminho de destino já existe.',
+      createSiblingCopyTitle: 'Criar cópia adjacente',
+      createSiblingCopySubtitle: 'Preserve o caminho de destino existente e crie uma cópia adjacente para a transferência.',
       replaceExistingTitle: 'Substituir caminho existente',
-      replaceExistingSubtitle: 'Substitua o caminho de destino existente apos a confirmacao.',
+      replaceExistingSubtitle: 'Substitua o caminho de destino existente após a confirmação.',
     },
     includeIgnoredMode: {
       title: 'Arquivos ignorados',
-      subtitle: 'Escolha como os arquivos ignorados pelo git sao tratados durante a transferencia do espaco de trabalho.',
+      subtitle: 'Escolha como os arquivos ignorados pelo Git são tratados durante a transferência do espaço de trabalho.',
       excludeTitle: 'Excluir arquivos ignorados',
-      excludeSubtitle: 'Ignorar arquivos ignorados por padrao.',
+      excludeSubtitle: 'Ignorar arquivos ignorados por padrão.',
       includeSelectedTitle: 'Incluir arquivos ignorados selecionados',
       includeSelectedSubtitle: 'Copie apenas os caminhos ignorados que correspondem aos globs configurados.',
-      globsTitle: 'Globs de inclusao de ignorados',
+      globsTitle: 'Globs de inclusão de ignorados',
       globsPlaceholder: 'dist/**, .env.local',
     },
     directTargetMode: {
-      title: 'Modo de destino para sessao direta',
-      subtitle: 'Escolha o que deve acontecer ao transferir uma sessao direta.',
-      groupTitle: 'Transferencia de sessao direta',
-      groupFooter: 'Aplica-se apenas quando a sessao de origem esta atualmente em modo direto.',
+      title: 'Modo de destino para sessão direta',
+      subtitle: 'Escolha o que deve acontecer ao transferir uma sessão direta.',
+      groupTitle: 'Transferência de sessão direta',
+      groupFooter: 'Aplica-se apenas quando a sessão de origem está atualmente em modo direto.',
       keepDirectTitle: 'Manter direta',
-      keepDirectSubtitle: 'Retome o destino como uma sessao direta quando o provedor oferecer suporte.',
+      keepDirectSubtitle: 'Retome o destino como uma sessão direta quando o provedor oferecer suporte.',
       convertToPersistedTitle: 'Converter para Happier',
       convertToPersistedSubtitle: 'Importe a transcrição e continue como uma sessão do Happier.',
     },
@@ -6778,11 +6778,11 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         },
       },
       disabledReason: {
-        mdx: 'Editando como texto bruto porque este e um arquivo MDX.',
-        tooLarge: 'Editando como texto bruto porque este arquivo e grande demais para o editor rico.',
-        referenceLinks: 'Editando como texto bruto porque este arquivo contem links de referencia.',
-        footnotes: 'Editando como texto bruto porque este arquivo contem notas de rodape.',
-        htmlOrJsx: 'Editando como texto bruto porque este arquivo contem HTML ou JSX.',
+        mdx: 'Editando como texto bruto porque este é um arquivo MDX.',
+        tooLarge: 'Editando como texto bruto porque este arquivo é grande demais para o editor rico.',
+        referenceLinks: 'Editando como texto bruto porque este arquivo contém links de referência.',
+        footnotes: 'Editando como texto bruto porque este arquivo contém notas de rodapé.',
+        htmlOrJsx: 'Editando como texto bruto porque este arquivo contém HTML ou JSX.',
       },
     },
     commitStrategy: {
@@ -8107,11 +8107,11 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
                 sections: {
                     claudeCodeExperiments: {
                         title: "Experimentos do Claude Code",
-                        footer: "Estas configuracoes se aplicam tanto as sessoes locais do Claude (terminal) quanto as remotas (Agent SDK) iniciadas pelo Happier."
+                        footer: "Estas configurações se aplicam tanto às sessões locais do Claude (terminal) quanto às remotas (Agent SDK) iniciadas pelo Happier."
                     },
                     claudeUnifiedTerminal: {
                         title: "Terminal unificado do Claude",
-                        footer: "Executa o Claude Code em uma sessao hospedada no terminal e permite que o Happier entregue prompts compativeis pelo host de terminal."
+                        footer: "Executa o Claude Code em uma sessão hospedada no terminal e permite que o Happier entregue prompts compatíveis pelo host de terminal."
                     },
                     claudeIdleReclaim: {
                       title: "Sessões inativas",
@@ -8119,13 +8119,13 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
                     },
                     claudeRemoteSdk: {
                         title: "Claude Agent SDK (modo remoto)",
-                        footer: "O modo remoto executa o Claude na sua maquina, mas controlado pela interface do Happier. O modo local e a TUI do Claude Code no terminal. Estas configuracoes afetam apenas o modo remoto."
+                        footer: "O modo remoto executa o Claude na sua máquina sob o controle da interface do Happier. O modo local é a TUI do Claude Code no terminal. Estas configurações afetam apenas o modo remoto."
                     }
                 },
                 fields: {
                     claudeCodeExperimentalAgentTeamsEnabled: {
-                        title: "Forcar ativacao do Agent Teams",
-                        subtitle: "Ativa o Agent Teams experimental do Claude Code (enxame de agentes) em todas as sessoes do Claude iniciadas pelo Happier."
+                        title: "Forçar ativação do Agent Teams",
+                        subtitle: "Ativa o Agent Teams experimental do Claude Code (enxame de agentes) em todas as sessões do Claude iniciadas pelo Happier."
                     },
                     claudeCodeModeEnabled: {
                       title: 'Modo de código',
@@ -8133,41 +8133,41 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
                     },
                     claudeUnifiedTerminalEnabled: {
                         title: "Usar modo de terminal unificado",
-                        subtitle: "Mantem o Claude Code como a sessao de terminal canonica e envia prompts compativeis do Happier para essa sessao."
+                        subtitle: "Mantém o Claude Code como a sessão de terminal canônica e envia prompts compatíveis do Happier para essa sessão."
                     },
                     claudeUnifiedTerminalHost: {
                         title: "Host de terminal",
-                        subtitle: "Escolha qual multiplexador de terminal o Happier usa para sessoes unificadas do Claude.",
+                        subtitle: "Escolha qual multiplexador de terminal o Happier usa para sessões unificadas do Claude.",
                         options: {
                             auto: {
-                                title: "Automatico",
-                                subtitle: "Prefere o melhor host compativel nesta maquina."
+                                title: "Automático",
+                                subtitle: "Prefere o melhor host compatível nesta máquina."
                             },
                             tmux: {
                                 title: "tmux",
-                                subtitle: "Usa tmux quando estiver disponivel."
+                                subtitle: "Usa tmux quando estiver disponível."
                             },
                             zellij: {
                                 title: 'zellij',
-                                subtitle: "Usa Zellij quando estiver disponivel e for compativel."
+                                subtitle: "Usa Zellij quando estiver disponível e for compatível."
                             }
                         }
                     },
                     claudeUnifiedTerminalResumeChoice: {
-                        title: "Retomada de sessoes grandes",
-                        subtitle: "Escolha como o Happier responde quando o Claude pergunta como retomar uma sessao grande.",
+                        title: "Retomada de sessões grandes",
+                        subtitle: "Escolha como o Happier responde quando o Claude pergunta como retomar uma sessão grande.",
                         options: {
                             ask_every_time: {
                                 title: "Perguntar sempre",
-                                subtitle: "Mostra uma acao do usuario na sessao sempre que o Claude perguntar."
+                                subtitle: "Mostra uma ação do usuário na sessão sempre que o Claude perguntar."
                             },
                             resume_from_summary: {
                                 title: "Retomar do resumo",
-                                subtitle: "Usa o resumo do Claude para retomar sessoes grandes mais rapidamente."
+                                subtitle: "Usa o resumo do Claude para retomar sessões grandes mais rapidamente."
                             },
                             resume_full_session: {
-                                title: "Retomar sessao completa",
-                                subtitle: "Carrega todo o contexto da sessao quando o Claude oferecer essa opcao."
+                                title: "Retomar sessão completa",
+                                subtitle: "Carrega todo o contexto da sessão quando o Claude oferecer essa opção."
                             }
                         }
                     },
@@ -8203,19 +8203,19 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
                         options: {
                             api: {
                                 title: "API",
-                                subtitle: "Requisicoes e respostas HTTP/API."
+                                subtitle: "Requisições e respostas HTTP/API."
                             },
                             mcp: {
                                 title: "MCP",
-                                subtitle: "Conexoes de servidores MCP e trafego de ferramentas."
+                                subtitle: "Conexões de servidores MCP e tráfego de ferramentas."
                             },
                             hooks: {
                                 title: "Hooks",
-                                subtitle: "Ciclo de vida de hooks e execucao de comandos."
+                                subtitle: "Ciclo de vida de hooks e execução de comandos."
                             },
                             file: {
                                 title: "Arquivos",
-                                subtitle: "Operacoes de sistema de arquivos e helpers."
+                                subtitle: "Operações de sistema de arquivos e helpers."
                             },
                             '1p': {
                                 title: "1p",
@@ -8224,38 +8224,38 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
                         }
                     },
                     claudeRemoteSettingSourcesV2: {
-                        title: "Fontes de configuracao",
-                        subtitle: "Controla quais configuracoes do Claude sao carregadas.",
+                        title: "Fontes de configuração",
+                        subtitle: "Controla quais configurações do Claude são carregadas.",
                         options: {
                             user: {
-                                title: "Usuario",
-                                subtitle: "Carrega a configuracao global de usuario do Claude."
+                                title: "Usuário",
+                                subtitle: "Carrega a configuração global do usuário do Claude."
                             },
                             project: {
                                 title: "Projeto",
-                                subtitle: "Carrega as configuracoes do repositorio (incluindo CLAUDE.md)."
+                                subtitle: "Carrega as configurações do repositório (incluindo CLAUDE.md)."
                             },
                             local: {
                                 title: "Local",
-                                subtitle: "Carrega substituicoes apenas locais."
+                                subtitle: "Carrega substituições apenas locais."
                             }
                         }
                     },
                     claudeLocalPermissionBridgeEnabled: {
-                        title: "Experimental: ponte local de permissoes",
-                        subtitle: "Encaminha pedidos de permissao do modo local do Claude para o Happier, para que voce possa aprovar ou negar pela interface."
+                        title: "Experimental: ponte local de permissões",
+                        subtitle: "Encaminha pedidos de permissão do modo local do Claude para o Happier, para que você possa aprovar ou negar pela interface."
                     },
                     claudeLocalPermissionBridgeWaitIndefinitely: {
-                        title: "Manter pedidos abertos ate responder",
-                        subtitle: "Quando ativado, o Happier mantem os pedidos de permissao local do Claude pendentes ate voce aprovar ou negar pela interface."
+                        title: "Manter pedidos abertos até responder",
+                        subtitle: "Quando ativado, o Happier mantém os pedidos de permissão local do Claude pendentes até você aprovar ou negar pela interface."
                     },
                     claudeLocalPermissionBridgeTimeoutSeconds: {
-                        title: "Tempo limite opcional de permissao (segundos)",
+                        title: "Tempo limite opcional de permissão (segundos)",
                         subtitle: "Usado apenas quando a espera indefinida estiver desligada. Depois desse tempo, o Happier volta ao prompt de terminal do Claude."
                     },
                     claudeRemoteEnableFileCheckpointing: {
                         title: "Checkpoints de arquivo + /rewind",
-                        subtitle: "Ativa checkpoints de arquivo e /rewind (somente arquivos; nao rebobina a conversa). Use /checkpoints para listar e /rewind --confirm para aplicar (mais sobrecarga)."
+                        subtitle: "Ativa checkpoints de arquivo e /rewind (somente arquivos; não rebobina a conversa). Use /checkpoints para listar e /rewind --confirm para aplicar (mais sobrecarga)."
                     },
                     claudeRemoteIdleReclaimEnabled: {
                       title: "Liberar processos inativos do Claude",
@@ -8266,20 +8266,20 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
                       subtitle: "Escolha por quanto tempo uma sessão remota do Claude com esta opção ativada permanece pronta.",
                     },
                     claudeRemoteMaxThinkingTokens: {
-                        title: "Maximo de tokens de raciocinio",
-                        subtitle: "Limita o orcamento interno de raciocinio do Claude (null = padrao)."
+                        title: "Máximo de tokens de raciocínio",
+                        subtitle: "Limita o orçamento interno de raciocínio do Claude (null = padrão)."
                     },
                     claudeRemoteDisableTodos: {
                         title: "Desativar TODOs",
                         subtitle: "Impede que o Claude crie itens TODO no modo remoto."
                     },
                     claudeRemoteStrictMcpServerConfig: {
-                        title: "Configuracao estrita de servidor MCP",
-                        subtitle: "Falha se qualquer configuracao de servidor MCP for invalida."
+                        title: "Configuração estrita de servidor MCP",
+                        subtitle: "Falha se qualquer configuração de servidor MCP for inválida."
                     },
                     claudeRemoteAdvancedOptionsJson: {
-                        title: "Opcoes avancadas (JSON)",
-                        subtitle: "Substituicoes avancadas do Agent SDK para usuarios experientes (validadas no cliente)."
+                        title: "Opções avançadas (JSON)",
+                        subtitle: "Substituições avançadas do Agent SDK para usuários experientes (validadas no cliente)."
                     }
                 }
             },
@@ -8291,14 +8291,14 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
                         footer: "O modo servidor libera perguntas e fork nativo. O modo ACP e um fallback legado."
                     },
                     server: {
-                        title: "Conexao do servidor",
-                        footer: "Deixe vazio para usar o ciclo de vida do servidor OpenCode gerenciado pelo Happier. Defina uma URL HTTPS absoluta para qualquer servidor que voce mesmo executa, ou HTTP apenas para localhost. Coloque a senha no campo abaixo, nunca na URL."
+                        title: "Conexão do servidor",
+                        footer: "Deixe vazio para usar o ciclo de vida do servidor OpenCode gerenciado pelo Happier. Defina uma URL HTTPS absoluta para qualquer servidor que você mesmo executa, ou HTTP apenas para localhost. Coloque a senha no campo abaixo, nunca na URL."
                     }
                 },
                 fields: {
                     opencodeBackendMode: {
                         title: "Modo de backend do OpenCode",
-                        subtitle: "Escolha o backend de integracao.",
+                        subtitle: "Escolha o backend de integração.",
                         options: {
                             server: {
                                 title: "Servidor (recomendado)",
@@ -9498,7 +9498,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       useExistingWorktreeAction: "Usar worktree existente",
       detailBranch: ({ branch }: { branch: string }) => `Branch: ${branch}`,
       detailPath: ({ path }: { path: string }) => `Caminho: ${path}`,
-      detailLinkedWorkspace: "Vinculado ao espaco de trabalho atual.",
+      detailLinkedWorkspace: "Vinculado ao espaço de trabalho atual.",
     },
     selectSessionTypeTitle: "Selecionar tipo de sessão",
     selectSessionTypeDescription:
@@ -10596,7 +10596,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
 	      laterMessages: "Mensagens posteriores",
 	    },
 	    rollback: {
-	      latestTurnA11y: 'Reverter o ultimo turno',
+	      latestTurnA11y: 'Reverter o último turno',
 	      rewind: sessionRewindTranslations['pt'],
 	      beforeUserMessageA11y: 'Reverter para antes desta mensagem',
 
@@ -11442,7 +11442,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     conversationalTranscriptUnavailable: "A transcrição da conversa não está disponível para esta sessão de voz",
     orbLabel: "Voz",
     orbStartHint: "Inicia uma conversa falada. Deslize para cima para abrir a conversa.",
-    orbEndHint: "Encerra a conversa falada. O trabalho de codigo ja iniciado continua. Deslize para cima para abrir a conversa.",
+    orbEndHint: "Encerra a conversa falada. O trabalho de código já iniciado continua. Deslize para cima para abrir a conversa.",
     orbMinimiseHint: "Minimiza a voz",
     orbExpand: "Expandir voz",
     orbCollapse: "Recolher voz",
@@ -11628,9 +11628,9 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         progressStepFinish: 'Concluir reparo',
     },
     retention: {
-      title: "Politica de retencao",
+      title: "Política de retenção",
       summary: "Resumo",
-      keepForever: "Sem exclusao automatica",
+      keepForever: "Sem exclusão automática",
       automaticDeletionEnabled: "A exclusão automática está ativada",
       detailsUnavailable: "A exclusão automática está ativada, mas este cliente não pode mostrar todas as políticas ativas",
       readFailed: "Não foi possível ler a política de retenção deste Home",
@@ -11640,25 +11640,25 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       relayCleanupAfterDays: ({ domain, count }: { domain: string; count: number }) => `${domain} após ${count} ${plural({ count, singular: 'dia', plural: 'dias' })}`,
       relayCleanupInactiveSessionsAfterDays: ({ count }: { count: number }) => `sessões inativas após ${count} ${plural({ count, singular: 'dia', plural: 'dias' })}`,
       inactiveSessionCloudCopies: 'cópias na nuvem de sessões inativas',
-      deleteInactiveSessionsDays: ({ count }: { count: number }) => `Exclui sessoes inativas apos ${count} ${plural({ count, singular: 'dia', plural: 'dias' })}.`,
-      deleteOlderThanDays: ({ count }: { count: number }) => `Exclui dados apos ${count} ${plural({ count, singular: 'dia', plural: 'dias' })}.`,
-      sessionNotice: ({ count }: { count: number }) => `Este Home exclui sessoes inativas apos ${count} ${plural({ count, singular: 'dia', plural: 'dias' })} de inatividade.`,
-      sessions: "Sessoes",
+      deleteInactiveSessionsDays: ({ count }: { count: number }) => `Exclui sessões inativas após ${count} ${plural({ count, singular: 'dia', plural: 'dias' })}.`,
+      deleteOlderThanDays: ({ count }: { count: number }) => `Exclui dados após ${count} ${plural({ count, singular: 'dia', plural: 'dias' })}.`,
+      sessionNotice: ({ count }: { count: number }) => `Este Home exclui sessões inativas após ${count} ${plural({ count, singular: 'dia', plural: 'dias' })} de inatividade.`,
+      sessions: "Sessões",
       reviews: 'Revisões',
       sidechainMessages: "Transcrições de subagentes",
       usageEvents: "Eventos de utilização",
       providerAccountUsageHistory: "Histórico de utilização do fornecedor",
-      accountChanges: "Alteracoes da conta",
-      voiceSessionLeases: "Concessoes de sessao de voz",
+      accountChanges: "Alterações da conta",
+      voiceSessionLeases: "Concessões de sessão de voz",
       feedItems: "Itens do feed",
-      publicShareAccessLogs: "Logs de acesso a compartilhamentos publicos",
-      terminalAuthRequests: "Solicitacoes de autenticacao do terminal",
-      accountAuthRequests: "Solicitacoes de autenticacao da conta",
-      authPairingSessions: "Sessoes de pareamento de autenticacao",
-      repeatKeys: "Chaves de repeticao",
+      publicShareAccessLogs: "Logs de acesso a compartilhamentos públicos",
+      terminalAuthRequests: "Solicitações de autenticação do terminal",
+      accountAuthRequests: "Solicitações de autenticação da conta",
+      authPairingSessions: "Sessões de pareamento de autenticação",
+      repeatKeys: "Chaves de repetição",
       globalLocks: "Bloqueios globais",
-      automationRuns: "Execucoes de automacao",
-      automationRunEvents: "Eventos de execucao de automacao",
+      automationRuns: "Execuções de automação",
+      automationRunEvents: "Eventos de execução de automação",
       homeAdministrationEvents: 'Atividade (auditoria deste Home)',
     },
     multiServerView: {
@@ -11997,7 +11997,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     },
     sourceControlWorkspace: {
         createTitle: 'Criar workspace vinculado',
-        createSubtitle: 'Adicione este checkout a um espaco de trabalho vinculado e abra suas configuracoes.',
+        createSubtitle: 'Adicione este checkout a um espaço de trabalho vinculado e abra suas configurações.',
         otherCheckoutsTitle: 'Outros checkouts',
         unlinkedWorktreesTitle: 'Worktrees desvinculados',
         createSessionInWorktreeTitle: 'Criar sessão aqui',
@@ -15342,7 +15342,7 @@ settingsSession: {
 	          folderSortModeFoldersFirstSubtitle: 'Agrupe pastas acima das sessões em cada workspace ou pasta.',
 	          folderSortModeMixedTitle: 'Misto',
 	          folderSortModeMixedSubtitle: 'Permita que pastas e sessões mantenham uma ordem compartilhada exata.',
-	          folderSortModeMixedDisabledInDateModeSubtitle: 'A ordem mista de pastas esta disponível na ordem personalizada.',
+	          folderSortModeMixedDisabledInDateModeSubtitle: 'A ordem mista de pastas está disponível na ordem personalizada.',
 	          backgroundWorkAttentionModeTitle: "Respostas não lidas durante o trabalho em segundo plano",
 	          backgroundWorkAttentionModeSubtitle: "Escolha onde mostrar as respostas não lidas enquanto o trabalho continua em segundo plano. As solicitações dirigidas a você continuam precisando de atenção.",
 	          backgroundWorkAttentionKeepWorkingTitle: "Manter o status de trabalho",
@@ -16199,7 +16199,7 @@ settingsSession: {
       },
     },
     ui: {
-      title: "Superficie de voz",
+      title: "Superfície de voz",
       footer: "Como a voz aparece na tela enquanto você fala. Nada disto é gravado na sessão.",
       activityFeedEnabled: "Ativar feed de atividade de voz",
       activityFeedEnabledSubtitle: "Mostrar eventos recentes de voz na tela",
@@ -16213,13 +16213,13 @@ settingsSession: {
           orb: "Orbe",
       },
       orbEnabled: "Orbe de voz flutuante",
-      orbEnabledSubtitle: "Mostrar o companheiro de voz arrastavel neste dispositivo. A voz continua disponivel na barra lateral e no compositor.",
-      scopeTitle: "Escopo padrao da voz",
-      scopeSubtitle: "Escolha se a voz e global (conta) ou por sessao por padrao.",
+      orbEnabledSubtitle: "Mostrar o companheiro de voz arrastável neste dispositivo. A voz continua disponível na barra lateral e no compositor.",
+      scopeTitle: "Escopo padrão da voz",
+      scopeSubtitle: "Escolha se a voz é global (conta) ou por sessão por padrão.",
       scopeGlobal: "Global (conta)",
-      scopeGlobalSubtitle: "A voz continua ativa enquanto voce navega",
-      scopeSession: "Sessao",
-      scopeSessionSubtitle: "A voz e controlada dentro da sessao onde foi iniciada",
+      scopeGlobalSubtitle: "A voz continua ativa enquanto você navega",
+      scopeSession: "Sessão",
+      scopeSessionSubtitle: "A voz é controlada dentro da sessão onde foi iniciada",
       surfaceLocationTitle: "Local",
       surfaceLocationSubtitle: "Escolha onde a superfície de voz aparece.",
       surfaceLocation: {
@@ -19025,17 +19025,17 @@ settingsSession: {
     // Accessibility labels for the rich markdown editor formatting toolbar.
     markdownEditorToolbar: {
       bold: "Negrito",
-      italic: "Italico",
+      italic: "Itálico",
       strikethrough: "Tachado",
-      code: "Codigo em linha",
-      heading1: "Titulo 1",
-      heading2: "Titulo 2",
-      heading3: "Titulo 3",
+      code: "Código em linha",
+      heading1: "Título 1",
+      heading2: "Título 2",
+      heading3: "Título 3",
       bulletList: "Lista com marcadores",
       orderedList: "Lista numerada",
       taskList: "Lista de tarefas",
-      blockquote: "Citacao",
-      codeBlock: "Bloco de codigo",
+      blockquote: "Citação",
+      codeBlock: "Bloco de código",
       horizontalRule: "Separador",
       openLink: "Abrir link",
       unlink: "Remover link",
