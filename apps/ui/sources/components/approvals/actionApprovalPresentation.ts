@@ -201,8 +201,13 @@ export function readApprovalPreviewSummary(preview: unknown, request?: ApprovalS
             },
         }) : null;
     // A generic Action description cannot replace copy supplied by the receiving owner.
-    const authoredSummary = !usesPhrase && canonical && canonical !== spec.description?.trim() && canonical !== spec.inputHints?.description?.trim()
-        ? canonical : storedSummary;
+    // An Action that words its own consequence says it here from the reviewed input and captured facts, in the person's
+    // language: the stored English sentence may come from an older computer and say less. Only a stored sentence that alone
+    // carries a name (copies a restore removes, a saved widget group) stays.
+    const storedNames = restoreReview !== undefined && restoreReview.earlierCopies === undefined
+        || WidgetLayoutFragmentActionIdV1Schema.safeParse(spec.id).success && !readNonEmptyString(readRecord(preview).widgetLibraryName);
+    const authoredSummary = canonical && canonical !== spec.description?.trim() && canonical !== spec.inputHints?.description?.trim()
+        ? !usesPhrase ? canonical : storedNames ? storedSummary : null : storedSummary;
     return presentActionApproval({ ...presentationInput, authoredSummary: captured ? null : authoredSummary }).summary;
 }
 

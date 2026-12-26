@@ -196,3 +196,15 @@ it('translates the captured name of a saved widget group', async () => {
         .toBe('„Old checks“ aus „Deine Widgets“ löschen.');
     expect(readApprovalPreviewSummary({ summary }, request)).toBe(summary);
 });
+
+it('names the command although an older computer stored a sentence without it', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const actionId = 'machines.terminal.open';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+        serverId: 'home', machineId: 'machine', terminalKey: 'terminal', cwd: '/work/project', cols: 80, rows: 24,
+        launch: { kind: 'shell_command', command: 'npm test' },
+    });
+    expect(readApprovalPreviewSummary({ summary: 'Open a terminal in “project”.' }, { actionId, actionArgs, status: 'open' }))
+        .toBe('Ein Terminal in „project“ öffnen und „npm test“ ausführen.');
+});
