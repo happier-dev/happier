@@ -15,7 +15,7 @@ type Joined = {
     order: UsageContributionOrder; last: UsageContributionOrder; row: ScopedUsageContribution;
     count: number; eventCount: number; tokens: ScopedUsageContribution['tokens']; longCacheWriteTokens: number;
     costs?: ReturnType<typeof createUsageCostAccumulator>;
-    turns: Map<string, Turns[number]>; withoutTurn: boolean;
+    turns?: Map<string, Turns[number]>; withoutTurn: boolean;
 };
 
 const tokenFields = ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite', 'total'] as const;
@@ -52,19 +52,22 @@ export class UsageContributionJoin {
     /** Days and hours of the reads begin at these offsets. All begin with a quarter there, also at :30 and :45. */
     constructor(private readonly timeZoneOffsetsMinutes: readonly number[]) {}
 
-    add(row: ScopedUsageContribution, order: UsageContributionOrder, referenced = false): void {
+    quarterOf(atMs: number): string {
+        return this.timeZoneOffsetsMinutes.map(offset => Math.floor((atMs + offset * 60_000) / USAGE_SUM_QUARTER_MS)).join();
+    }
+
+    add(row: ScopedUsageContribution, order: UsageContributionOrder, referenced = false, quarter?: string): void {
         // A reported total names the contributions it covers.
         if (referenced || row.cost.reportedTotalId !== undefined || row.cost.reportedTotalContributionIds !== undefined) {
             this.single.push({ row: withUsageContextOrder({ ...row, eventCount: usageContributionEventCount(row) }, order), order });
             return;
         }
-        const atMs = row.observedAt.getTime();
-        const key = joinKey(row, this.timeZoneOffsetsMinutes.map(offset => Math.floor((atMs + offset * 60_000) / USAGE_SUM_QUARTER_MS)).join());
+        const key = joinKey(row, quarter ?? this.quarterOf(row.observedAt.getTime()));
         let sum = this.joined.get(key);
         const longCacheWriteTokens = readScopedUsageAccountingEvidence(row).accounting?.longCacheWriteTokens ?? 0;
         if (!sum) {
             sum = { order, last: order, row, count: 1, eventCount: usageContributionEventCount(row), tokens: row.tokens, longCacheWriteTokens,
-                turns: new Map(), withoutTurn: false };
+                withoutTurn: false };
             this.joined.set(key, sum);
         } else {
             (sum.costs ??= createUsageCostAccumulator(sum.row.cost)).add(row.cost);
@@ -80,14 +83,16 @@ export class UsageContributionJoin {
         }
         const { sessionId, turnId } = row;
         if (sessionId === null || turnId === null) sum.withoutTurn = true;
-        else if (!sum.turns.has(turnId)) {
-            sum.turns.set(turnId, { sessionId, turnId, executions: [resolveUsageContributionSourceContext(row).execution] });
+        else {
+            const turns = sum.turns ??= new Map();
+            if (!turns.has(turnId)) turns.set(turnId, { sessionId, turnId, executions: [resolveUsageContributionSourceContext(row).execution] });
         }
     }
 
-    /** In the order of the first contribution of each row. */
-    *values(shouldYield: () => boolean): Generator<void, ScopedUsageContribution[], void> {
+    /** Consume the join in the order of the first contribution of each row. */
+    *drain(shouldYield: () => boolean, target: ScopedUsageContribution[]): Generator<void, void, void> {
         const rows = [...this.single];
+        this.single.length = 0;
         for (const { order, last, row, count, eventCount, tokens, longCacheWriteTokens, costs, turns, withoutTurn } of this.joined.values()) {
             if (shouldYield()) yield;
             if (count === 1) { rows.push({ order, row: withUsageContextOrder({ ...row, eventCount }, last) }); continue; }
@@ -95,8 +100,13 @@ export class UsageContributionJoin {
             rows.push({ order, row: { ...withUsageContextOrder(row, last), tokens, cost: costs!.value(), eventCount, contributingEventIds: [], turnId: null,
                 accountingEvidence: { subject, accounting: accounting && { ...accounting,
                     ...(accounting.longCacheWriteTokens === undefined ? {} : { longCacheWriteTokens }) } },
-                [joinedUsageContributions]: { count, lastAtMs: last.atMs, turns: [...turns.values()], withoutTurn } } });
+                [joinedUsageContributions]: { count, lastAtMs: last.atMs, turns: turns ? [...turns.values()] : [], withoutTurn } } });
         }
-        return rows.sort((left, right) => compareUsageContributionOrder(left.order, right.order) || left.row.id.localeCompare(right.row.id)).map(({ row }) => row);
+        this.joined.clear();
+        rows.sort((left, right) => compareUsageContributionOrder(left.order, right.order) || left.row.id.localeCompare(right.row.id));
+        for (const { row } of rows) {
+            target.push(row);
+            if (shouldYield()) yield;
+        }
     }
 }

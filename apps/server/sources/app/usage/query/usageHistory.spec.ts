@@ -42,6 +42,26 @@ const sources = (rows: readonly Row[], options: Read) => project(rows, options).
 const totals = (rows: readonly ScopedUsageContribution[]) => rows.map(row => row.tokens.total);
 
 describe('the history of a period', () => {
+    it('releases completed quarter joins as it reads ordered detail, preserving the totals and their order', () => {
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: noon, endMs: noon + 60 * minute } });
+        const history = new UsageHistory([{ query, timeZoneOffsetsMinutes: [0, 7], single: true, paged: true, modelOrder: false }]);
+        const rows = [13, 14, 8, 7, 17, 15, 25, 29, 24].map((at, index) =>
+            reply(`quarter-${index}`, noon + at * minute, { turnId: null }));
+        history.add(rows.map(toScopedUsageEventRow));
+        let held = 0;
+        const steps = history.project(undefined, () => {
+            held = Math.max(held, history['folds'][0]!['join']['joined'].size);
+            return false;
+        });
+        let next = steps.next();
+        while (!next.done) next = steps.next();
+        expect(next.value[0]?.detail?.length).toBe(rows.length);
+        expect(next.value[0]?.totalContributions.map(row => [row.observedAt.getTime(), row.eventCount, row.tokens.total]))
+            .toEqual([[7, 1, 5], [8, 3, 15], [15, 2, 10], [24, 3, 15]]
+                .map(([at, count, tokens]) => [noon + at! * minute, count, tokens]));
+        expect(held).toBe(1);
+    });
+
     it('releases captured rows after replaying every conversation, before publishing any population', () => {
         const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: noon, endMs: noon + minute } });
         const history = new UsageHistory([{ query, timeZoneOffsetsMinutes: [0], single: true, paged: true, modelOrder: false }]);

@@ -210,18 +210,28 @@ class UsageHistoryPopulationFold {
     *value(shouldYield: () => boolean): Generator<void, UsageAnalyticsPopulation, void> {
         const detail = this.packed?.ordered();
         const evidence = detail && this.population.sessionEvidence ? createUsageAccountingSessionEvidence() : undefined;
+        let totalContributions: ScopedUsageContribution[] = [];
         if (detail) {
+            let quarter: string | undefined;
             for (let index = 0; index < detail.length; index += 1) {
                 const { row, order } = detail.read(index);
-                this.join.add(row, order, this.referenced.has(row.id));
+                const nextQuarter = this.join.quarterOf(row.observedAt.getTime());
+                // Replay is ordered by the contribution's original observation, so
+                // no row after this boundary can join a contribution before it.
+                if (quarter !== undefined && quarter !== nextQuarter) yield* this.join.drain(shouldYield, totalContributions);
+                quarter = nextQuarter;
+                this.join.add(row, order, this.referenced.has(row.id), quarter);
                 evidence?.add({ sessionId: row.sessionId, turnId: row.turnId,
                     sourceContext: resolveUsageContributionSourceContext(row) });
                 if (shouldYield()) yield;
             }
         }
-        const totalContributions = this.population.single && !detail ? this.singles
-            .sort((left, right) => compareUsageContributionOrder(left.order, right.order) || left.row.id.localeCompare(right.row.id)).map(({ row }) => row)
-            : yield* this.join.values(shouldYield);
+        if (this.population.single && !detail) {
+            totalContributions = this.singles
+                .sort((left, right) => compareUsageContributionOrder(left.order, right.order) || left.row.id.localeCompare(right.row.id)).map(({ row }) => row);
+        } else {
+            yield* this.join.drain(shouldYield, totalContributions);
+        }
         yield;
         return { totalContributions, detail, sessionEvidence: evidence?.value(), evidenceRows: [],
             costMode: resolveUsageCostMode(this.population.query.costMode), coverageEvidence: this.evidence.value(),

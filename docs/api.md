@@ -3885,6 +3885,8 @@ Accounting totals and series buckets reuse the event counts from reconciliation
 and yield within long projections so other Home requests can make progress.
 Replay releases captured history after the last conversation and report lookup.
 Contribution pages and totals use the folded operands from that point on.
+Ordered contribution detail finishes each quarter-hour join before moving to the
+next quarter, preserving the read's time-zone boundaries.
 Raw contributions default to omitted. Presence of `contributionQueries` opts into
 compact slice delivery: an empty list requests no raw rows; a subset of `queries`
 requests detail only for those slices. Each compact result retains its rendered
