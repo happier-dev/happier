@@ -1,0 +1,35 @@
+{
+  "agent": "Kilo",
+  "cli": "7.11.3",
+  "madeWith": "Free QA model and isolated native configuration.",
+  "name": "shows the approved command and its answer",
+  "input": "Run the sample command.",
+  "steps": [
+    {
+      "frames": [
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call","toolCallId":"recorded-2","title":"bash","kind":"execute","status":"pending","locations":[{"path":"sample-file"}],"rawInput":{"cwd":"$workspace"}}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-2","status":"in_progress","kind":"execute","title":"printf sample-approval","locations":[{"path":"sample-file"}],"rawInput":{"command":"printf sample-approval","description":"Print sample-approval to stdout","cwd":"$workspace"}}}},
+        {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"$conversation","toolCall":{"toolCallId":"recorded-2","title":"printf sample-approval","kind":"execute","status":"pending","locations":[],"rawInput":{"command":"printf sample-approval","description":"Print sample-approval to stdout"}},"options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"always","kind":"allow_always","name":"Always allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}}
+      ],
+      "approve": true
+    },
+    {
+      "frames": [
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-2","status":"in_progress","kind":"execute","title":"printf sample-approval","locations":[{"path":"sample-file"}],"rawInput":{"command":"printf sample-approval","description":"Print sample-approval to stdout","cwd":"$workspace"}}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-2","status":"in_progress","kind":"execute","title":"printf sample-approval","locations":[{"path":"sample-file"}],"rawInput":{"command":"printf sample-approval","description":"Print sample-approval to stdout","cwd":"$workspace"}}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-2","status":"in_progress","kind":"execute","title":"printf sample-approval","locations":[{"path":"sample-file"}],"rawInput":{"command":"printf sample-approval","description":"Print sample-approval to stdout","cwd":"$workspace"},"content":[{"type":"content","content":{"type":"text","text":"sample-approval"}}]}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-2","status":"in_progress","kind":"execute","title":"printf sample-approval","locations":[{"path":"sample-file"}],"rawInput":{"command":"printf sample-approval","description":"Print sample-approval to stdout","cwd":"$workspace"}}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-2","status":"completed","title":"Print sample-approval to stdout","content":[{"type":"content","content":{"type":"text","text":"sample-approval"}}],"rawOutput":{"output":"sample-approval","metadata":{"output":"sample-approval","exit":0,"description":"Print sample-approval to stdout","truncated":false,"approval":{"source":"manual"}}}}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","messageId":"recorded-3","content":{"type":"text","text":"`"}}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","messageId":"recorded-3","content":{"type":"text","text":"printf sample-"}}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","messageId":"recorded-3","content":{"type":"text","text":"approval` outputs:"}}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","messageId":"recorded-3","content":{"type":"text","text":" `sample-"}}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","messageId":"recorded-3","content":{"type":"text","text":"approval`"}}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"usage_update","used":13981,"size":256000,"cost":{"amount":0,"currency":"USD"}}}},
+        {"jsonrpc":"2.0","id":"$prompt","result":{"stopReason":"end_turn","usage":{"inputTokens":973,"outputTokens":17,"totalTokens":14008,"thoughtTokens":10,"cachedReadTokens":13008}}}
+      ],
+      "status": "completed",
+      "shown": "outputs:"
+    }
+  ]
+}
