@@ -48,7 +48,8 @@ import { planEntrySessionInput } from '../../../../../packages/plugins/triage/sr
 import { CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../../packages/plugins/triage/src/corpus/collections/ids';
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
-import { PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema,
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
+import { PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema,
     PluginCollectionMutationRequestV1Schema, PluginCollectionMutationResultV1Schema,
     PluginCollectionQueryRequestV1Schema, type PluginCollectionRowV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 
@@ -115,8 +116,11 @@ function accountBoundary(signedIn = false, encryptionMode: 'plain' | 'e2ee' = 'p
                 throw new Error(`Unexpected Account GET: ${url}`);
             },
             async post(url) {
-                reads.push(url);
-                if (url.endsWith('/v1/plugins/data/get')) {
+                if (url.endsWith(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'])) {
+                    return { status: 200, data: {} };
+                }
+                if (url.endsWith(PLUGIN_COLLECTION_GET_HTTP_PATH_V1)) {
+                    reads.push(url);
                     return { status: 200, data: PluginCollectionGetResultV1Schema.parse({ absenceEpoch: 0, row: {
                         rowId: '42', revision: 1, projection: { id: '42' },
                         content: { t: 'plain', v: { text: marker } },

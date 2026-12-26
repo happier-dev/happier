@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { definePlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
-import { PluginCollectionGetResultV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
+import { PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PluginCollectionGetResultV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { AddressInfo } from 'node:net';
 
 import axios from '@/api/client/credentialAxios';
@@ -105,7 +106,11 @@ it.each([
             http: {
                 async get() { return { status: 200, data: { mode: 'plain', updatedAt: 1 } }; },
                 // The Home answers with the note of whoever signed the request.
-                async post(_url, _body, config) {
+                async post(url, _body, config) {
+                    if (url.endsWith(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'])) {
+                        return { status: 200, data: {} };
+                    }
+                    if (!url.endsWith(PLUGIN_COLLECTION_GET_HTTP_PATH_V1)) throw new Error(`Unexpected Account POST: ${url}`);
                     const { Authorization } = config.headers as Record<string, string | undefined>;
                     const reader = Authorization === `Bearer ${owner.token}` ? 'owner' : Authorization === `Bearer ${guest.token}` ? 'guest' : 'nobody';
                     collectionReaders.push(reader);
