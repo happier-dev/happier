@@ -149,7 +149,8 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
         );
         return {
             placement: normalizeNewSessionOrganizationPlacement(params.initialPlacement),
-            scope: params.initialPlacementScope ?? (placementServerId === serverId ? binding?.scope ?? null : null),
+            scope: params.initialPlacementScope?.serverId === placementServerId
+                ? params.initialPlacementScope : placementServerId === serverId ? binding?.scope ?? null : null,
             serverId: placementServerId,
         };
     });

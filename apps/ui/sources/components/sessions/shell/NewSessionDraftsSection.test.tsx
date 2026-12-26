@@ -343,7 +343,6 @@ describe('NewSessionDraftsSection', () => {
             pathname: '/new',
             params: {
                 draftId: 'draft-b',
-                spawnServerId: 'home-b',
                 draftServerId: 'home-b',
                 draftAccountId: 'account-b',
             },

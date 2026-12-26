@@ -36,6 +36,7 @@ const automation: NewSessionAutomationDraft = {
     triggers: [{ clientId: definitionId, definition: { kind: 'schedule', enabled: true,
         schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'UTC' } } }],
 };
+const placement = { folderId: 'schedule-project-nested-section', tagIds: ['schedule-project-tag'] };
 const longLine = 'Read every new note in the project folder, compare it with the notes of the day before, and write a short list of what changed and who has to answer.';
 let serverId: string;
 let automations = createWorkflowAutomationHttpBoundary();
@@ -60,7 +61,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await home.reset(); storage.setState(previous); publishAppliedActiveServerSnapshot(applied, available); });
 
-async function renderComposer(prompt: string) {
+async function renderComposer(prompt: string, placementUnavailableReason?: string) {
     const promptStore = createNewSessionPromptStore(prompt);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     expect(accountLifetime).not.toBeNull();
@@ -69,7 +70,7 @@ async function renderComposer(prompt: string) {
     const attachmentEntries = {};
     const router = { push: vi.fn() };
     const buildAuthoringDraft = () => buildNewSessionAuthoringDraftFromTempData({
-        prompt: promptStore.getPrompt(), directory: '/workspace',
+        prompt: promptStore.getPrompt(), directory: '/workspace', organizationPlacement: placement,
         executionTarget: { kind: 'machine', target: { serverId, machineId: 'machine-1' } },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
     });
@@ -78,9 +79,9 @@ async function renderComposer(prompt: string) {
         const composerDocument = useNewSessionComposerDocument({ promptStore, persistedAttachments: attachments,
             composerAttachmentEntriesById: attachmentEntries, scopeKey: 'schedule-owner', canSubmitRef, isSubmitting: false });
         return useNewSessionAutomationCreation({ availability: 'available', draft, setDraft, accountLifetime,
-            buildAuthoringDraft, readComposer: composerDocument.readCurrentDocumentSnapshot, composerDocument, router });
+            buildAuthoringDraft, placementUnavailableReason, readComposer: composerDocument.readCurrentDocumentSnapshot, composerDocument, router });
     });
-    return { hook, write: async (text: string) => { await act(async () => { promptStore.setPrompt(text); }); await hook.rerender(); },
+    return { hook, router, write: async (text: string) => { await act(async () => { promptStore.setPrompt(text); }); await hook.rerender(); },
         create: async () => { await act(async () => { await hook.getCurrent().automationSubmit?.submit(); }); } };
 }
 const refuseSchedule = () => automations.respondWith((method) => method === 'POST'
@@ -88,17 +89,32 @@ const refuseSchedule = () => automations.respondWith((method) => method === 'POS
 const savedPrompt = async () => JSON.stringify((await getWorkflowDefinition({ definitionId })).definition.blocks);
 
 describe('Create automation from the New Session composer', () => {
-    it('creates one scheduled Workflow from a prompt whose first line is longer than an Automation name', async () => {
+    it('creates a scheduled Workflow with the nested Section, Tags and a long prompt', async () => {
         const { hook, create } = await renderComposer(`${longLine}\nThen stop.`);
         await create();
         expect(hook.getCurrent().status).toMatchObject({ kind: 'created' });
         const saved = await getWorkflowDefinition({ definitionId });
+        expect(saved.definition.defaults?.organizationPlacement).toEqual(placement);
         expect(saved.metadata.title.length).toBeLessThanOrEqual(128);
         expect(longLine.startsWith(`${saved.metadata.title} `)).toBe(true);
         expect(await savedPrompt()).toContain(JSON.stringify(`${longLine}\nThen stop.`));
         expect([...automations.rows.values()]).toMatchObject([{ workflowDefinitionId: definitionId, enabled: true,
             triggers: [{ id: definitionId }] }]);
         await hook.unmount();
+    });
+
+    it('surfaces the unavailable Section from the composer for both automation entry points', async () => {
+        const message = 'Section unavailable on this Home';
+        const { hook, router, create } = await renderComposer('Check the inbox', message);
+        try {
+            expect(hook.getCurrent().controls.openEditor(automation.triggers)).toMatchObject({
+                kind: 'incomplete', reason: 'organization_unavailable', message,
+            });
+            expect(router.push).not.toHaveBeenCalled();
+            await create();
+            expect(hook.getCurrent().status).toMatchObject({ kind: 'failed', message });
+            expect(automations.rows.size).toBe(0);
+        } finally { await hook.unmount(); }
     });
 
     it('continues with the Workflow it already saved when the schedule failed and the prompt changed since', async () => {

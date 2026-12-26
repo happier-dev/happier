@@ -926,7 +926,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         activeServerId: activeServerSource.activeServerId,
         serverProfiles: activeServerSource.serverProfiles,
         request: {
-            spawnServerIdParam,
+            spawnServerIdParam: spawnServerIdParam ?? (persistedDraft?.targetServerId ? undefined : draftServerIdParam),
             persistedTargetServerId: tempSessionData?.executionTarget?.kind === 'machine'
                 ? tempSessionData.executionTarget.target.serverId
                 : tempSessionData?.executionTarget?.serverId ?? persistedDraft?.targetServerId,
@@ -2022,7 +2022,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         initialPlacement: persistedDraft?.organizationPlacement ?? sectionEntryPlacement,
         initialSpaceMembership: persistedDraft?.spaceMembership,
         startInActiveSpace: input?.draftOrigin === 'ordinary',
-        initialPlacementServerId: persistedDraft?.targetServerId,
+        initialPlacementServerId: persistedDraft?.targetServerId ?? (sectionEntryPlacement ? spawnServerIdParam : null),
         initialPlacementScope: draftScope,
     });
     const {
@@ -4055,7 +4055,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
             : files?.kind === 'preset' ? files : { kind: 'preset' as const, homeId: selected.homeId, presetId: selected.id };
         return placement ? { placement, record: automationPresetRead.value ?? (automationPresetRead.error ? null : undefined) } : null;
     }, [automationPresetRead.error, automationPresetRead.value, managedMachineSelection, managedPlacementPreset, projectFilesPlacement.localSessionPlacement]);
+    const placementUnavailableReason = organizationPlacementState.valid ? null
+        : `${organizationPlacementState.placement.folderId !== null
+            ? t('sessionsList.moveToFolder') : t('sessionTags.editTagsLabel')} · ${t('common.unavailable')}`;
     const newSessionAutomation = useNewSessionAutomationCreation({
+        placementUnavailableReason,
         availability: automationAvailability,
         draft: automationDraft,
         setDraft: setAutomationDraft,
@@ -5233,9 +5237,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: targetServerId !== null, reason: t('newSession.notConnectedToServer') },
         resolveNewSessionAgentSettingsRequirement({ readiness: selectedAgentScopedPluginSettings.readiness,
             unavailableReason: `${agentLabel} · ${t('settingsAgents.configuration')} · ${t('common.unavailable')}` }),
-        { ready: organizationPlacementState.valid,
-            reason: `${organizationPlacementState.placement.folderId !== null
-                ? t('sessionsList.moveToFolder') : t('sessionTags.editTagsLabel')} · ${t('common.unavailable')}` },
+        { ready: placementUnavailableReason === null, reason: placementUnavailableReason ?? '' },
         // V1 requires the source Session and the target to share a server. Block
         // submission rather than silently dropping the continuation recipe; the
         // user can switch back or remove the chip.

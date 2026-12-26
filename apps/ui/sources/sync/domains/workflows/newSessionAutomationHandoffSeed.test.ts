@@ -9,6 +9,7 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from './workflowAuthoring';
 import { consumeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
 
 import {
@@ -83,10 +84,11 @@ afterEach(() => {
 });
 
 describe('New Session → Automation handoff', () => {
-    it('transfers the composed prompt, selections and exact placement', () => {
+    it('reopens the saved Workflow with the composed prompt, selections and nested Project placement', () => {
+        const organizationPlacement = { folderId: 'project-b-nested', tagIds: ['tag-b'] };
         const seed = readySeed({
             draftId: 'handoff-1',
-            authoring: authoringDraft(),
+            authoring: authoringDraft({ organizationPlacement }),
             automation: automationDraft,
         });
 
@@ -100,6 +102,13 @@ describe('New Session → Automation handoff', () => {
         // Automation uses, so nothing the person chose is silently dropped.
         expect(seed.draft.defaults.agentTarget).toEqual(AGENT_TARGET);
         expect(seed.draft.defaults.permissionMode).toBe('default');
+        const saved = validateWorkflowEditorDraft(seed.draft);
+        expect(saved.issues).toEqual([]);
+        if (!saved.normalizedDefinition) throw new Error('Expected the saved Workflow definition');
+        const reopened = buildWorkflowEditorDraftFromDefinition({
+            draftId: 'saved-workflow', name: seed.name, definition: saved.normalizedDefinition,
+        });
+        expect(reopened.defaults.organizationPlacement).toEqual(organizationPlacement);
     });
 
     /**

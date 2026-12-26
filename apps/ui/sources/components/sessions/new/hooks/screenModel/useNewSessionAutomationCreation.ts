@@ -37,7 +37,8 @@ import type { NewSessionComposerDocument } from './useNewSessionComposerDocument
 
 type Availability = ReturnType<typeof resolveAutomationAuthoringAvailability>;
 export type NewSessionAutomationIncomplete = Extract<NewSessionAutomationHandoffResult, { kind: 'incomplete' }>
-    | Readonly<{ kind: 'incomplete'; reason: 'account_unavailable' | Exclude<Availability, 'available'> }>;
+    | Readonly<{ kind: 'incomplete'; reason: 'account_unavailable' | Exclude<Availability, 'available'> }>
+    | Readonly<{ kind: 'incomplete'; reason: 'organization_unavailable'; message: string }>;
 
 export type NewSessionAutomationControls = Readonly<{
     availability: Availability;
@@ -96,6 +97,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     setDraft: React.Dispatch<React.SetStateAction<NewSessionAutomationDraft>>;
     accountLifetime: ServerAccountScopeLifetime | null;
     buildAuthoringDraft: (automation: NewSessionAutomationDraft) => SessionAuthoringDraft;
+    placementUnavailableReason?: string | null;
     /** The saved preset the composer starts on, when it isn't one of the person's machines. */
     preset?: NewSessionAutomationPreset | null;
     /** The chosen machine is one a Run can't start while it's paused. */
@@ -104,17 +106,20 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     composerDocument: NewSessionComposerDocument;
     router: Pick<ReturnType<typeof useRouter>, 'push'>;
 }>) {
-    const { availability, draft, setDraft, accountLifetime, buildAuthoringDraft, preset, startsFromYourDevices, readComposer, composerDocument, router } = params;
+    const { availability, draft, setDraft, accountLifetime, buildAuthoringDraft, placementUnavailableReason, preset, startsFromYourDevices, readComposer, composerDocument, router } = params;
     const { isCurrent: isComposerCurrent, captureSubmissionSnapshot, clearAcceptedSnapshot, scopeSignal } = composerDocument;
-    const buildSeed = React.useCallback((automation: NewSessionAutomationDraft, snapshot: NewSessionAutomationComposerCapture | null) => (
-        buildNewSessionAutomationHandoffSeed({
+    const buildSeed = React.useCallback((automation: NewSessionAutomationDraft, snapshot: NewSessionAutomationComposerCapture | null) => {
+        if (placementUnavailableReason) {
+            return { kind: 'incomplete', reason: 'organization_unavailable', message: placementUnavailableReason } as const;
+        }
+        return buildNewSessionAutomationHandoffSeed({
             draftId: automation.pendingAutomationId ?? randomUUID(),
             authoring: buildAuthoringDraft(automation),
             automation,
             preset,
             ...(snapshot === null ? {} : { composer: snapshot }),
-        })
-    ), [buildAuthoringDraft, preset]);
+        });
+    }, [buildAuthoringDraft, placementUnavailableReason, preset]);
 
     const handoff = React.useCallback((automation: NewSessionAutomationDraft): NewSessionAutomationIncomplete | null => {
         if (availability !== 'available') return { kind: 'incomplete', reason: availability };
@@ -182,7 +187,8 @@ export function useNewSessionAutomationCreation(params: Readonly<{
         }
         const seed = buildSeed(draft, snapshot);
         if (seed.kind === 'incomplete' || seed.project === null) {
-            setFailure(t('workflows.triggers.composerSentence.editorCannotOpen'));
+            setFailure(seed.kind === 'incomplete' && seed.reason === 'organization_unavailable'
+                ? seed.message : t('workflows.triggers.composerSentence.editorCannotOpen'));
             return;
         }
         // A managed birth chooses its own directory. The Run still needs its Machine routing anchor.

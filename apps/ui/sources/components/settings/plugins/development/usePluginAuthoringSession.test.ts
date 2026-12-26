@@ -239,7 +239,7 @@ describe('ordinary authoring adapters', () => {
             expect(await navigateToSavedNewSessionDraft(seededDraftId, { serverId: 'other-home', accountId: 'account-b' }, () => true)).toBe(true);
         });
         expect(hook.getCurrent()?.host.params).toMatchObject({ draftId: seededDraftId,
-            draftServerId: 'other-home', draftAccountId: 'account-b', spawnServerId: 'other-home' });
+            draftServerId: 'other-home', draftAccountId: 'account-b' });
         expect(push).not.toHaveBeenCalled();
     });
 

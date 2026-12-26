@@ -91,6 +91,7 @@ function toNewSessionAutomationTriggerWhen(when: NewSessionAutomationWhen, nowMs
 }
 
 function editorRefusal(result: NewSessionAutomationIncomplete): string {
+    if (result.reason === 'organization_unavailable') return result.message;
     return result.reason === 'agent_required' ? word('needsAgent')
         : result.reason === 'placement_required' ? word('needsMachine')
             : result.reason === 'cloud_runs_required' ? word('needsCloudRuns') : word('editorCannotOpen');

@@ -1461,6 +1461,106 @@ describe('multi-Home Session creation composition', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['one Home', 'two Homes'])('keeps the nested Project Section and Tags through Send and draft reopen with %s', async mode => {
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { buildNewSessionInFolderRouteParams } = await import('../navigation/newSessionRouteParams');
+        const { buildNewSessionDraftContinueRoute } = await import('@/components/sessions/drafts/newSessionDraftNavigation');
+        const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('@/sync/ops/sessionOrganization');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true }, folders: { enabled: true } } } });
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const draftId = crypto.randomUUID();
+        const address = { kind: 'newSession' as const, draftId };
+        const target = mode === 'two Homes' ? 'b' : 'a';
+        const placement = { folderId: `folder-${target}`, tagIds: [`tag-${target}`] };
+        sessionHttpBoundary = async (url, init) => {
+            const { hostname, pathname } = new URL(url);
+            const home = hostname === 'home-b.example.test' ? 'b' : 'a';
+            const serverId = (home === 'b' ? homeB?.serverIdentityId : homeA?.serverIdentityId) ?? profiles.getActiveServerSnapshot().serverId;
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json({ ...features,
+                capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: serverId } } });
+            if (pathname === '/v1/account/profile') return Response.json({ ...profileDefaults, id: `account-${home}` });
+            if (pathname === '/v2/account/session-drafts/list') return Response.json({ items: [] });
+            if (pathname === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
+            if (pathname === '/v2/session-organization') {
+                const workspace = { t: 'workspaceScope', serverId, machineId: 'machine-b', rootPath: '/workspace/project' };
+                const folder = (folderId: string, parentFolderId: string | null, name: string) => ({
+                    folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId, sortKey: null, archivedAt: null,
+                    display: { t: 'plain', v: { name, workspace } }, createdAt: 1, updatedAt: 1,
+                });
+                return Response.json({ snapshot: { schemaVersion: 1, version: 1, pins: [], folderAssignments: [], orderEntries: [],
+                    labels: [], tagAssignments: [], folders: [
+                        folder(`parent-${home}`, null, `Project ${home}`), folder(`folder-${home}`, `parent-${home}`, `Nested ${home}`),
+                    ], tags: [{ tagId: `tag-${home}`, tagKey: `tag-${home}`, sortKey: null, archivedAt: null, createdAt: 1,
+                        updatedAt: 1, display: { t: 'plain', v: { label: `Tag ${home}` } } }] } });
+            }
+            return coreHttp(pathname) ?? createEmptyAccountBootstrapHttpResponse(pathname, init);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`folder-entry-${target}`, { applyConnectionManager: true }));
+        if (mode === 'two Homes') {
+            await arrangeHomeB();
+            await selectHomeView({ version: 1, activeTargetKind: 'group', activeTargetId: 'folder-entry-homes',
+                groups: [{ id: 'folder-entry-homes', name: 'A and B', serverIds: [homeAScopeId, homeBScopeId] }] });
+        }
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const targetServerId = target === 'b' ? homeBScopeId : homeAScopeId;
+        const workspace = { t: 'workspaceScope' as const, serverId: targetServerId, machineId: 'machine-b', rootPath: '/workspace/project' };
+        routeBoundary.params = buildNewSessionInFolderRouteParams({ draftId,
+            folder: { serverId: targetServerId, folderId: placement.folderId,
+                folderWorkspace: workspace, workspace: undefined, workspaceScopeHint: undefined } });
+        const mount = () => renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId, draftId });
+        const readChip = (screen: Awaited<ReturnType<typeof mount>>, key: string) => {
+            const current = screen.getCurrent();
+            const props = current.variant === 'simple' ? current.simpleProps : current.wizardProps.footer;
+            return props.agentInputExtraActionChips?.find(chip => chip.key === key)?.collapsedOptionsPopover;
+        };
+        let screen = await mount();
+        try {
+            for (const serverId of mode === 'two Homes' ? [homeAScopeId, homeBScopeId] : [homeAScopeId]) {
+                const account = await captureLazyActionAccountContext(serverId);
+                try {
+                    await fetchAndApplySessionOrganizationSnapshot({ credentials: account.credentials, serverId: account.serverId,
+                        requestAtEndpoint: account.request, request: { includeTags: true } });
+                } finally { account.dispose(); }
+            }
+            await vi.waitFor(() => expect(readChip(screen, 'organization-folder')?.label).toBe(`Nested ${target}`));
+            await act(async () => {
+                const tags = readChip(screen, 'organization-tags');
+                const root = tags?.rootStep;
+                const tag = root?.sections?.flatMap(section => section.kind === 'static' ? section.options : [])
+                    .find(option => option.id === placement.tagIds[0]);
+                expect(tag?.onSelect).toBeTypeOf('function');
+                tag?.onSelect?.();
+                const current = screen.getCurrent();
+                (current.variant === 'simple' ? current.simpleProps : current.wizardProps.footer).setSessionPrompt('Folder placement');
+            });
+            await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.organizationPlacement).toEqual(placement));
+            await flushSessionDraftLocally({ scope, address });
+            await screen.unmount();
+            await reloadSessionDraftFromLocalPersistence({ scope, address });
+            routeBoundary.params = buildNewSessionDraftContinueRoute(draftId, scope).params;
+            screen = await mount();
+            await vi.waitFor(() => {
+                expect(readChip(screen, 'organization-folder')?.label).toBe(`Nested ${target}`);
+                expect(readChip(screen, 'organization-tags')?.label).toBe(`Tag ${target}`);
+            });
+            const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+            await vi.waitFor(() => expect(getConnectedAccountCatalogValue({ serverId: targetServerId, accountId: `account-${target}` }, 'purposes'))
+                .toMatchObject({ status: 'ready', stale: false }));
+            socketBoundary.result = { type: 'success', disposition: 'created', sessionId: 'folder-placement-created',
+                executionTarget: { serverId: targetServerId, machineId: 'machine-b' }, organizationPlacement: placement,
+                initialInput: { status: 'accepted', localId: 'folder-placement-input' } };
+            await act(async () => { await readProductionCreateAction(screen.getCurrent())(); });
+            expect(sessionSpawnCalls(), JSON.stringify({ failure: readStartFailure(screen.getCurrent())?.text,
+                alerts: modalBoundary.alert.mock.calls })).toMatchObject([
+                { serverUrl: target === 'b' ? homeB.serverUrl : homeA.serverUrl, input: { organizationPlacement: placement } },
+            ]);
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['explicit', 'resumePrevious', 'resumeAbsent'] as const)('hydrates only the %s New Session before assigning or mounting its composer', async (entry) => {
         const draftId = '00000000-0000-4000-8000-000000000921';
         const secondId = '00000000-0000-4000-8000-000000000922';
