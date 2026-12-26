@@ -77,11 +77,6 @@ type DeploymentEditorsTranslations = Readonly<{
   useNewRevision: string;
   bindingScope: Readonly<{
     title: string;
-    resourceUnavailable: string;
-    revisionChanged: string;
-    grantsRequired: string;
-    requirementsUnavailable: string;
-    reviewBindings: string;
     askManager: string;
   }>;
   reachThrough: string;
@@ -574,11 +569,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: 'Use the new revision',
     bindingScope: {
       title: "Deployment secrets need attention",
-      resourceUnavailable: "The Environment is missing required secret grants. One or more bound secrets are unavailable to rebind.",
-      revisionChanged: "The Environment is missing required secret grants, and a bound secret has a new revision.",
-      grantsRequired: "The Environment is missing grants for one or more required secrets.",
-      requirementsUnavailable: "Happier could not check which secret grants this Environment needs.",
-      reviewBindings: "Check access in Secrets, then review the Environment’s bindings.",
       askManager: "Ask an Environment manager to review its secret bindings.",
     },
     reachThrough: 'Reach it through',
@@ -731,11 +721,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: 'Использовать новую версию',
     bindingScope: {
       title: "Секреты развёртывания требуют внимания",
-      resourceUnavailable: "У среды нет необходимых разрешений на секреты. Один или несколько секретов недоступны для повторной привязки.",
-      revisionChanged: "У среды нет необходимых разрешений на секреты, а у одного из привязанных секретов появилась новая версия.",
-      grantsRequired: "У среды нет разрешений на один или несколько необходимых секретов.",
-      requirementsUnavailable: "Happier не удалось проверить, какие разрешения на секреты нужны этой среде.",
-      reviewBindings: "Проверьте доступ в разделе «Секреты», затем проверьте привязки среды.",
       askManager: "Попросите менеджера среды проверить её привязки секретов.",
     },
     reachThrough: 'Доступ через',
@@ -902,11 +887,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: 'Użyj nowej wersji',
     bindingScope: {
       title: "Sekrety wdrożenia wymagają uwagi",
-      resourceUnavailable: "Środowisko nie ma wymaganego dostępu do sekretów. Co najmniej jednego z powiązanych sekretów nie można ponownie powiązać.",
-      revisionChanged: "Środowisko nie ma wymaganego dostępu do sekretów, a jeden z powiązanych sekretów ma nową wersję.",
-      grantsRequired: "Środowisko nie ma dostępu do co najmniej jednego wymaganego sekretu.",
-      requirementsUnavailable: "Happier nie mógł sprawdzić, jakich uprawnień do sekretów potrzebuje to środowisko.",
-      reviewBindings: "Sprawdź dostęp w sekcji Sekrety, a następnie przejrzyj powiązania środowiska.",
       askManager: "Poproś menedżera środowiska o sprawdzenie powiązań sekretów.",
     },
     reachThrough: 'Dostęp przez',
@@ -1074,11 +1054,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: 'Usar la revisión nueva',
     bindingScope: {
       title: "Los secretos del despliegue requieren atención",
-      resourceUnavailable: "Al entorno le faltan permisos necesarios. Uno o más secretos vinculados no están disponibles para volver a vincularlos.",
-      revisionChanged: "Al entorno le faltan permisos necesarios y un secreto vinculado tiene una nueva revisión.",
-      grantsRequired: "Al entorno le faltan permisos para uno o más secretos necesarios.",
-      requirementsUnavailable: "Happier no pudo comprobar qué permisos de acceso a secretos necesita este entorno.",
-      reviewBindings: "Comprueba el acceso en Secretos y luego revisa los vínculos del entorno.",
       askManager: "Pide a un gestor del entorno que revise sus vínculos de secretos.",
     },
     reachThrough: 'Acceso a través de',
@@ -1246,11 +1221,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: 'Utiliser la nouvelle révision',
     bindingScope: {
       title: "Les secrets du déploiement nécessitent votre attention",
-      resourceUnavailable: "Il manque à l’environnement des autorisations requises. Un ou plusieurs secrets liés sont indisponibles pour refaire la liaison.",
-      revisionChanged: "Il manque à l’environnement des autorisations requises et un secret lié a une nouvelle révision.",
-      grantsRequired: "Il manque à l’environnement une ou plusieurs autorisations d’accès aux secrets requis.",
-      requirementsUnavailable: "Happier n’a pas pu vérifier les autorisations d’accès aux secrets dont cet environnement a besoin.",
-      reviewBindings: "Vérifiez l’accès dans Secrets, puis examinez les liaisons de l’environnement.",
       askManager: "Demandez à un gestionnaire de l’environnement de vérifier ses liaisons de secrets.",
     },
     reachThrough: 'Accès via',
@@ -1418,11 +1388,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: 'Usa la nuova revisione',
     bindingScope: {
       title: "I segreti della distribuzione richiedono attenzione",
-      resourceUnavailable: "All’ambiente mancano autorizzazioni necessarie. Uno o più segreti già collegati non sono disponibili per un nuovo collegamento.",
-      revisionChanged: "All’ambiente mancano autorizzazioni necessarie e un segreto collegato ha una nuova revisione.",
-      grantsRequired: "All’ambiente mancano le autorizzazioni per uno o più segreti necessari.",
-      requirementsUnavailable: "Happier non ha potuto verificare di quali autorizzazioni per i segreti ha bisogno questo ambiente.",
-      reviewBindings: "Controlla l’accesso in Segreti, poi verifica i collegamenti dell’ambiente.",
       askManager: "Chiedi a un gestore dell’ambiente di verificare i collegamenti dei segreti.",
     },
     reachThrough: 'Accesso tramite',
@@ -1589,11 +1554,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: 'Usar a nova revisão',
     bindingScope: {
       title: "Os segredos da implantação precisam de atenção",
-      resourceUnavailable: "O ambiente não tem permissões necessárias. Um ou mais segredos vinculados não estão disponíveis para serem vinculados novamente.",
-      revisionChanged: "O ambiente não tem permissões necessárias e um segredo vinculado tem uma nova revisão.",
-      grantsRequired: "O ambiente não tem permissão para um ou mais segredos necessários.",
-      requirementsUnavailable: "O Happier não conseguiu verificar de quais permissões de acesso a segredos este ambiente precisa.",
-      reviewBindings: "Confira o acesso em Segredos e depois revise os vínculos do ambiente.",
       askManager: "Peça a um gerente do ambiente para revisar os vínculos de segredos.",
     },
     reachThrough: 'Acesso através de',
@@ -1761,11 +1721,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: 'Fes servir la revisió nova',
     bindingScope: {
       title: "Els secrets del desplegament requereixen atenció",
-      resourceUnavailable: "A l’entorn li falten permisos necessaris. Un o més secrets vinculats no estan disponibles per tornar-los a vincular.",
-      revisionChanged: "A l’entorn li falten permisos necessaris i un secret vinculat té una revisió nova.",
-      grantsRequired: "A l’entorn li falten permisos per a un o més secrets necessaris.",
-      requirementsUnavailable: "Happier no ha pogut comprovar quins permisos d’accés als secrets necessita aquest entorn.",
-      reviewBindings: "Comprova l’accés a Secrets i revisa els vincles de l’entorn.",
       askManager: "Demana a un gestor de l’entorn que revisi els vincles dels secrets.",
     },
     reachThrough: 'Accés a través de',
@@ -1932,11 +1887,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: 'Neue Revision verwenden',
     bindingScope: {
       title: "Die Secrets der Bereitstellung erfordern Aufmerksamkeit",
-      resourceUnavailable: "Der Umgebung fehlen erforderliche Berechtigungen. Mindestens ein gebundenes Secret kann nicht erneut gebunden werden.",
-      revisionChanged: "Der Umgebung fehlen erforderliche Berechtigungen und ein gebundenes Secret hat eine neue Revision.",
-      grantsRequired: "Der Umgebung fehlen Berechtigungen für eines oder mehrere erforderliche Secrets.",
-      requirementsUnavailable: "Happier konnte nicht prüfen, welche Berechtigungen für Secrets diese Umgebung benötigt.",
-      reviewBindings: "Prüfe den Zugriff unter „Secrets“ und überprüfe dann die Bindungen der Umgebung.",
       askManager: "Bitte einen Manager der Umgebung, ihre Secret-Bindungen zu prüfen.",
     },
     reachThrough: 'Erreichbar über',
@@ -2103,11 +2053,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: '使用新版本',
     bindingScope: {
       title: "部署密钥需要处理",
-      resourceUnavailable: "环境缺少必需的密钥授权。一个或多个已绑定的密钥无法重新绑定。",
-      revisionChanged: "环境缺少必需的密钥授权，并且一个已绑定的密钥有了新版本。",
-      grantsRequired: "环境缺少一个或多个必需密钥的授权。",
-      requirementsUnavailable: "Happier 无法检查此环境需要哪些密钥授权。",
-      reviewBindings: "请在“密钥”中检查访问权限，然后检查环境的绑定。",
       askManager: "请让环境管理员检查环境的密钥绑定。",
     },
     reachThrough: '访问方式',
@@ -2274,11 +2219,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: '使用新版本',
     bindingScope: {
       title: "部署金鑰需要處理",
-      resourceUnavailable: "環境缺少必要的金鑰授權。一個或多個已繫結的金鑰無法重新繫結。",
-      revisionChanged: "環境缺少必要的金鑰授權，而且一個已繫結的金鑰有了新版本。",
-      grantsRequired: "環境缺少一個或多個必要金鑰的授權。",
-      requirementsUnavailable: "Happier 無法檢查此環境需要哪些金鑰授權。",
-      reviewBindings: "請在「金鑰」中檢查存取權限，然後檢查環境的繫結。",
       askManager: "請環境管理員檢查環境的金鑰繫結。",
     },
     reachThrough: '存取方式',
@@ -2445,11 +2385,6 @@ export const deploymentEditorsTranslations = {
     useNewRevision: '新しいリビジョンを使う',
     bindingScope: {
       title: "デプロイのシークレットに対応が必要です",
-      resourceUnavailable: "環境に必要なシークレットの権限が不足しています。バインド済みのシークレットの一部を再バインドできません。",
-      revisionChanged: "環境に必要なシークレットの権限が不足しており、バインド済みのシークレットに新しいリビジョンがあります。",
-      grantsRequired: "環境に必要なシークレットの権限が不足しています。",
-      requirementsUnavailable: "Happier は、この環境に必要なシークレットの権限を確認できませんでした。",
-      reviewBindings: "「シークレット」でアクセス権を確認してから、環境のバインドを確認してください。",
       askManager: "環境の管理者にシークレットのバインドを確認するよう依頼してください。",
     },
     reachThrough: '到達経路',

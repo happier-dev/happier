@@ -494,6 +494,7 @@ it('offers the same rebind once when the new revision is also blocking launch', 
   await screen.pressByTestIdAsync(`${scopeNoticeId}.repair`);
   expect(readBindings()[0]?.source).toEqual({ kind: 'secret', ref: formatSharedSavedSecretRefV1('resource-a'), resourceRevision: 4 });
   expect(screen.findByTestId('project-deployments.environment.variables.save')).not.toBeNull();
+  expect(screen.findByTestId(scopeNoticeId)).toBeNull();
   expect(materialReads()).toBe(0);
 });
 

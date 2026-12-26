@@ -833,7 +833,8 @@ export const DeploymentVariablesPanel = React.memo(
           testID={`project-deployments.environment.variable.${row.name}.remove.failed`}
           kind="warning" size="line" title={`${row.name} · ${t('common.remove')}`}
           reason={t('projects.deployments.nothingChanged')} diagnosticCode={removalFailure.code} />)}
-        {mode === 'table' ? <DeploymentSecretBindingsNotice
+        {/* Once the draft holds the new revision, Save is the only step left. */}
+        {mode === 'table' && !(revisionRefused && draft.dirty && stale.length === 0) ? <DeploymentSecretBindingsNotice
           serverId={props.scope?.serverId ?? props.controlTarget?.serverId ?? null}
           secretScope={props.secretScope} canManageBindings={draft.canEdit} refresh={props.refreshSecretScope}
           useNewRevision={revisionRefused ? rebindRotated : undefined} controlTarget={props.controlTarget} /> : null}

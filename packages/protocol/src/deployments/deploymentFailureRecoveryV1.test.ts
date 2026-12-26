@@ -34,6 +34,13 @@ it('says a connected Vercel key has no access to the chosen Team, and leads to t
     expect(recovery?.remedy).toMatch(/Vercel.*Team/);
 });
 
+it('leads a deploy refused over its secrets to Variables', () => {
+    for (const code of ['secret_scope_resource_revision_changed', 'secret_scope_resource_unavailable', 'secret_scope_grants_required']) {
+        expect(readDeploymentRefusalRecoveryV1(code), code).toMatchObject({ nextAction: { destination: 'variables' } });
+    }
+    expect(readDeploymentRefusalRecoveryV1('secret_scope_requirements_unavailable')).toMatchObject({ nextAction: { destination: 'review' } });
+});
+
 it('recovers the missing Compose file from the typed cause retained on a failed deploy', () => {
     const outcome = 'deployment_source_unavailable';
     const broad = readDeploymentFailureRecoveryV1(outcome);
