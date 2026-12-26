@@ -35,7 +35,7 @@ export function useVerticalRailNavigation(forwardedRef?: React.Ref<ViewInstance>
                 restore(control, original);
                 originalTabIndexes.delete(control);
             }
-            const eligible = all.filter(isEligibleFocusTarget);
+            const eligible = all.filter(control => isEligibleFocusTarget(control));
             const focused = eligible.find(control => control === root.ownerDocument.activeElement);
             const selected = eligible.find(control => control.getAttribute('aria-pressed') === 'true'
                 || control.getAttribute('aria-selected') === 'true'
