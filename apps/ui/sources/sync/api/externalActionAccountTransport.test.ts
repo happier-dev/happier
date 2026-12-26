@@ -56,7 +56,7 @@ import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1
 import { isExternalActionInvocationTransportFrameV2, openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -70,7 +70,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHostResourceFollowSocketBoundary } from '@/dev/testkit/harness/hostResourceFollowSocketBoundary';
 import { keepHyphenatedNameTogether } from '@/utils/sessions/machineDisplayNames';
 import { readPresentationNotice, retirePresentationNotice, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
@@ -138,6 +138,59 @@ const binding: ExternalActionEncryptionBindingV2 = {
     authentication: { kind: 'account', tokenEpoch: 0 },
     actionId: 'plugins.uninstall', requestId: 'uninstall-1', target: { kind: 'machine', machineId: 'machine-1' },
 };
+
+async function approveGuestSessionStart({ captured, row, actionArgs, requestId, olderAsk }: {
+    captured: NonNullable<typeof account>;
+    row: { id: string; accessClass: 'full' | 'restricted'; access: { custodian: { accountId: string; displayName: string } } };
+    actionArgs: ReturnType<typeof projectSessionSpawnNewActionInputV2>;
+    requestId: string;
+    olderAsk?: boolean;
+}) {
+    const machineId = row.id;
+    const homeId = captured.serverIdentityId;
+    if (!homeId) throw new Error('Expected the Home identity');
+    await initializeRealAppRuntimeForTests();
+    installHomeGovernanceBoundaries(homes);
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+    const { buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+    const { projectRequesterSessionCredentialDisclosure } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+    const artifactId = 'agent-asked-to-start';
+    const ask = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, actionId: 'session.spawn_new', actionArgs,
+        requestedSurface: 'agent', createdBy: { surface: 'agent', sessionId: 'asking-session' },
+        approval: { result: 'required', flow: 'deferred' }, summary: 'Start on this computer with the picked tool and Skill',
+        preview: { requesterCredentialDisclosure: { ...projectRequesterSessionCredentialDisclosure({
+            disposition: 'ordinary_requester', accountId: captured.accountId, machineId,
+            custodian: row.access.custodian, effectiveAccessClass: row.accessClass,
+        }), effectiveAccessClass: olderAsk ? undefined : row.accessClass } },
+        executionOriginV1: { v: 1, serverId: homeId, serverIdentityId: homeId, accountId: captured.accountId,
+            actionId: 'session.spawn_new', machineId, target: { kind: 'machine', machineId }, requestId,
+            authority: 'account_automation', surface: 'agent', caller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 } },
+    });
+    await captured.workflowArtifacts.create({ artifactId, header: buildApprovalRequestArtifactHeaderV1(ask), body: JSON.stringify(ask) });
+    homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
+    homes.answer(serverId, 'GET /v1/machines/machine-1/access', { body: {
+        machineId, custodian: row.access.custodian, access: { ...row.access, effectiveAccessClass: row.accessClass },
+        canManage: false, grants: [], ownDirectGrant: false, ownAccessSources: [],
+    } });
+    homes.answer(serverId, '/v1/actions/approval.request.decide/execution-authorization', {
+        status: 403, body: { error: 'requester_settings_withheld' },
+    });
+    const socketBoundary = installDisconnectedServerSocketBoundary(socket => {
+        configureConnectedServerSocketBoundary(socket);
+        vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+        vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, payload: { method: string; params: unknown }) => {
+            if (event !== SOCKET_RPC_EVENTS.CALL) return { ok: true };
+            expect(payload.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`);
+            return { ok: true, result: createExistingSessionDirectoryPreflightResult(payload.params) };
+        });
+    }, { serverUrl: captured.endpointUrl, token: captured.credentials.token });
+    onTestFinished(() => socketBoundary.dispose());
+    const result = await createDefaultActionExecutor().execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+        { artifactId, decision: 'approve' }, { surface: 'ui', authority: 'present_user', serverId });
+    return result;
+}
 
 /** This person has not saved a default account for any Agent yet. */
 function answerNoAgentDefaults() {
@@ -1164,12 +1217,13 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['caller', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const unfinishedUpgrade = caller === 'unfinished Account upgrade' || caller === 'Team model, unfinished Account upgrade';
         const unopenedModel = caller === 'Team model whose key can\'t be opened';
         const withoutCustodianSignature = caller === 'caller, Full access without a custodian signature';
-        const fullAccess = caller === 'composer, Full access' || withoutCustodianSignature;
-        const composer = caller === 'composer' || caller === 'composer, Full access';
+        const approved = caller === 'approval, Restricted access' || caller === 'approval, Full access';
+        const fullAccess = caller === 'composer, Full access' || caller === 'approval, Full access' || withoutCustodianSignature;
+        const composer = caller === 'composer' || caller === 'composer, Full access' || approved;
         const teamModel = caller === 'Team model' || caller === 'Team model, unfinished Account upgrade' || unopenedModel ? 'direct' as const : caller === 'brokered Team model' ? 'brokered' as const : null;
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply' || teamModel !== null;
         const refusedSignIn = caller === 'refused sign-in for the Machine';
@@ -1178,7 +1232,7 @@ describe('captured Account Action response decoding', () => {
         const ownRefused = caller === 'own connected account that needs a new sign-in';
         // A Crew the person's own app opened; its members are shown from the Session's private facts.
         const { snapshotSessionRolesAtSpawnV1 } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
-        const crewStart = fullAccess && composer ? snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' },
+        const crewStart = fullAccess && composer && !approved ? snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' },
             rows: [{ rowId: 'builder', label: 'Builder', as: 'session', job: 'Fix blockers' }] } }) : undefined;
         const startRole = caller === 'changed Role, Restricted access' ? 'reviewer' : caller === 'unchanged Role, Restricted access' ? 'planner' : undefined;
         const ownAccount = caller === 'own connected account' || caller === 'own connected account, Restricted access' || startRole !== undefined || ownRefused;
@@ -1222,21 +1276,24 @@ describe('captured Account Action response decoding', () => {
             possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(current), signingSeed, getRandomBytes), 'base64url'),
         } };
         const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: recipient.accountId }), accessClass: fullAccess ? 'full' as const : 'restricted' as const,
-            installationId, installationPublicKey, access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
+            installationId, installationPublicKey: encodeBase64(installedEd.publicKey), access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' as const } };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
         }) });
         // The composer's start would use one of this person's tool servers; that Machine can't read their list.
+        const pickedSkillId = 'picked-skill';
+        const pickedSkillFiles = [{ path: 'SKILL.md', contentKind: 'utf8',
+            contentBase64: encodeBase64(new TextEncoder().encode('---\nname: guest-check\ndescription: Check the release\n---\nThe exact picked Skill')) }];
         const toolServer = { id: 'tools', name: 'team-tools' };
         const toolServerEntry = { ...toolServer, transport: 'stdio' as const, stdio: { command: 'private-command', args: [] }, env: {}, createdAt: 1, updatedAt: 1 };
         if (composer) homes.answer(serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
             content: sealMcpServerCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee',
                 material: { type: 'legacy', secret: requesterSecret, contentRoot: deriveAccountContentRootV2(requesterSecret) },
                 catalog: { v: 1, servers: [toolServerEntry],
-                    bindings: [{ id: 'everywhere', serverId: toolServer.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] } }) } });
+                    bindings: approved ? [] : [{ id: 'everywhere', serverId: toolServer.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] } }) } });
         const root = { ...binding, actionId: 'session.spawn_new' as const, requestId: 'restricted-encrypted-birth' };
-        const beforeRules = RestrictedSpawnBeforeActionSelectionV1Schema.parse(moves ? [] : [
+        const beforeRules = RestrictedSpawnBeforeActionSelectionV1Schema.parse(moves || approved ? [] : [
             { automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 3 },
         ]);
         const actionPath = `/v1/actions/${root.actionId}`;
@@ -1277,6 +1334,9 @@ describe('captured Account Action response decoding', () => {
             expect(openExternalActionRequesterAccountContextV1({ ...forInstallation, purpose: { kind: 'external_action' } })).toBeNull();
             const opened = openManagedControllerActionCodecV1({ ...forInstallation, includeInvocation: true });
             if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-prepared birth');
+            if (approved) expect(opened.invocation?.presentUserConfirmation).toMatchObject({
+                actionId: root.actionId, requestId: root.requestId, target: { kind: 'machine', machineId }, inputDigest: expect.any(String),
+            });
             sessionDataKey = decodeBase64(opened.restrictedSessionBirth.sessionDataKey);
             if (moves) {
                 // The Session keeps its id and its key, and the computer learns how to write the Agent's recap.
@@ -1382,6 +1442,16 @@ describe('captured Account Action response decoding', () => {
                 if (ownRefused) return { status: 400, body: { ok: false, error: 'grant_invalid', reason: 'connected_service_credential_reconnect_required' } };
                 return { body: { ok: true, grants: [] } };
             }
+            if (approved) {
+                if (grantRequest.operation !== 'set') throw new Error('Expected the sealed picked Skill');
+                expect(grantRequest.grants.map(grant => grant.credential)).toEqual([{ kind: 'startSkills' }]);
+                await expect(openMachineSessionSecretGrantV1({ sessionCipher: sessionCipher(), issuer: { homeId, accountId: binding.accountId },
+                    grant: grantRequest.grants[0]!, machineId, installationId, sessionId,
+                    installationXWingSeed: new Uint8Array(32).fill(74) })).resolves.toEqual({
+                    kind: 'startSkills', skills: [{ skillId: pickedSkillId, files: pickedSkillFiles }],
+                });
+                return { body: { ok: true, grants: [] } };
+            }
             if (!teamPick || teamModel === 'brokered') {
                 expect(body).toMatchObject({ operation: 'set', machineId, installationId, sessionId, grants: moves
                     ? [{ credential: { kind: 'savedSecret', resourceId: 'own-tool-key', resourceRevision: 2 } }] : [] });
@@ -1437,6 +1507,36 @@ describe('captured Account Action response decoding', () => {
             }
             return response;
         });
+        if (approved) {
+            const actionArgs = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+                creationKey: root.requestId, executionTarget: { serverId: homeId, machineId },
+                directory: { kind: 'path', path: '/tmp' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                identity: { bot: { kind: 'bot' } },
+                memoryEnabled: fullAccess,
+                configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                    permissionIntent: { value: null, updatedAtMs: 0 }, options: { not_an_option_of_this_agent: { value: true, updatedAtMs: 1 } } },
+                capabilitySelection: {
+                    mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [toolServer.id], forceExcludeServerIds: [] },
+                    skills: { v: 1, forceIncludeSkillIds: [pickedSkillId], forceExcludeSkillIds: [], excludeNativeSkillNames: [] },
+                },
+            }));
+            const { createSealingLegacyAccountEncryptionCurrentnessFixture } =
+                await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+            homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
+                ...await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: requesterSecret, homeId, accountId: captured.accountId }),
+                accountScopedWriteV2At: 1,
+            } });
+            await captured.workflowArtifacts.create({ artifactId: pickedSkillId,
+                header: { v: 1, kind: 'prompt_bundle.v2', title: 'Release check', bundleSchemaId: 'skills.skill_md_v1' },
+                body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: pickedSkillFiles }),
+            });
+            const result = await approveGuestSessionStart({ captured, row, actionArgs, requestId: root.requestId });
+            expect(homes.requestsFor(actionPath), JSON.stringify({ result, routes: homes.requests.map(row => row.path) })).toHaveLength(1);
+            expect(result).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+            expect(homes.requestsFor(grantPath)).toHaveLength(1);
+            return;
+        }
         try {
             const result = executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
                 authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules, signal: cancellation.signal,
@@ -3682,6 +3782,99 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor('/v1/actions/session.spawn_new/execution-authorization')).toEqual([]);
         expect(homes.requestsFor('/v1/actions/session.spawn_new')).toEqual([]);
     });
+    it.each([
+        { accessClass: 'restricted', olderAsk: false },
+        { accessClass: 'full', olderAsk: false },
+        { accessClass: 'restricted', olderAsk: true },
+    ] as const)('reviews the plain Session with $accessClass access (older Ask=$olderAsk)', async ({ accessClass, olderAsk }) => {
+        const plainBinding = { ...binding, serverIdentityId: 'srv_plain_approval_transport' };
+        account?.dispose();
+        serverId = await homes.addHome({ name: 'Plain Action Home', serverUrl: 'https://plain-action.test',
+            serverIdentityId: plainBinding.serverIdentityId, accountId: plainBinding.accountId, currentAccount: true });
+        const captured = account = await captureLazyActionAccountContext(serverId);
+        answerNoAgentDefaults();
+        const machineId = 'machine-1';
+        const installationId = 'installation-1';
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installationSeed = installationXWingSeedFixture(installation.publicKey);
+        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }), accessClass, installationId,
+            installationPublicKey: encodeBase64(installation.publicKey),
+            access: { custodian: { accountId: 'custodian', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+                ...(accessClass === 'restricted' ? { sessionStart: 'scoped' as const } : {}) } };
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
+        }) });
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {} } } });
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
+        const skillId = 'picked-skill';
+        const files = [{ path: 'SKILL.md', contentKind: 'utf8',
+            contentBase64: encodeBase64(new TextEncoder().encode('---\nname: guest-check\ndescription: Check the release\n---\nThe exact picked Skill')) }];
+        await captured.workflowArtifacts.create({ artifactId: skillId,
+            header: { v: 1, kind: 'prompt_bundle.v2', title: 'Release check', bundleSchemaId: 'skills.skill_md_v1' },
+            body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: files }),
+        });
+        const tool = { id: 'tool', name: 'picked-tool', transport: 'stdio' as const, stdio: { command: 'private-command', args: [] },
+            env: {}, createdAt: 1, updatedAt: 1 };
+        homes.answer(serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
+            content: { t: 'plain', v: { v: 1, servers: [tool], bindings: [] } } } });
+        const requestId = 'approved-plain-start';
+        const sessionId = 'created-by-approval';
+        const actionId = 'session.spawn_new';
+        const actionPath = `/v1/actions/${actionId}`;
+        const actionArgs = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+            creationKey: requestId, executionTarget: { serverId: plainBinding.serverIdentityId, machineId }, directory: { kind: 'path', path: '/tmp' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: [skillId], forceExcludeSkillIds: [], excludeNativeSkillNames: [] },
+                mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [tool.id], forceExcludeServerIds: [] } },
+        }));
+        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-approved-start', installationRecipient: installationRecipientAnswerFixture(installation, installationId),
+                binding: { ...plainBinding, actionId, requestId, machineId, installationId, accountEncryptionMode: 'plain',
+                    custodianAccountId: 'custodian', ...(accessClass === 'restricted' ? { restrictedTarget: true } : {}),
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), machineRuntimeDemand: 'required' } } };
+        } });
+        homes.answer(serverId, actionPath, { select: async body => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(envelope).toMatchObject({ v: 1, requestId, target: { kind: 'machine', machineId },
+                input: { capabilitySelection: { skills: { forceIncludeSkillIds: [skillId] }, mcp: { forceIncludeServerIds: [tool.id] } } },
+                ...(accessClass === 'restricted' ? { startValues: { mcp: { servers: [{ id: tool.id, name: tool.name }] } } } : {}) });
+            expect(JSON.stringify(body)).not.toContain(tool.stdio.command);
+            expect(JSON.stringify(body)).not.toContain(files[0]!.contentBase64);
+            expect(executionAuthorization?.binding.requestEnvelopeDigest).toBe(computeExternalActionRequestEnvelopeDigestV1(envelope));
+            if (accessClass === 'restricted') expect(executionAuthorization?.requesterAccountContext).toBeUndefined();
+            return { body: { v: 1, actionId, requestId, execution: { ok: true, result: accessClass === 'restricted'
+                ? { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId }
+                : projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId,
+                    executionTarget: { serverId: plainBinding.serverIdentityId, machineId },
+                    organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }) } } };
+        } });
+        homes.answer(serverId, `POST /v1/access-keys/${sessionId}/${machineId}`, { body: { success: true } });
+        homes.answer(serverId, `POST /v1/sessions/${sessionId}/machine-secret-grants`, { select: async body => {
+            const grants = SessionSecretGrantRequestV1Schema.parse(body);
+            if (grants.operation !== 'set') throw new Error('Expected only the picked Skill');
+            expect(grants.grants.map(grant => grant.credential)).toEqual([{ kind: 'startSkills' }]);
+            await expect(openMachineSessionSecretGrantV1({ sessionCipher: null, issuer: { homeId: plainBinding.serverIdentityId, accountId: plainBinding.accountId },
+                grant: grants.grants[0]!, machineId, installationId, sessionId, installationXWingSeed: installationSeed }))
+                .resolves.toEqual({ kind: 'startSkills', skills: [{ skillId, files }] });
+            return { body: { ok: true, grants: [] } };
+        } });
+        const { Modal } = await import('@/modal');
+        const firstUse = vi.mocked(Modal.alertAsync);
+        firstUse.mockClear();
+        const result = await approveGuestSessionStart({ captured, row, actionArgs, requestId, olderAsk });
+        if (olderAsk) {
+            expect(firstUse).toHaveBeenCalledWith(
+                t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Custodian' }), expect.any(String), expect.any(Array));
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+            return;
+        }
+        expect(firstUse).not.toHaveBeenCalled();
+        expect(result, JSON.stringify({ failure: result.ok ? (result.result as { execution?: unknown }).execution : result, routes: homes.requests.map(row => row.path) })).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        expect(homes.requestsFor(actionPath)).toHaveLength(1);
+        expect(homes.requestsFor(`/v1/sessions/${sessionId}/machine-secret-grants`)).toHaveLength(accessClass === 'restricted' ? 1 : 0);
+    });
+
     it.each(['preset', 'shared', 'shared-unclassified', 'full-guest', 'owned-spawn', 'delegated-accepted', 'delegated-automation'] as const)('dispatches Home-admitted finite custody without controller inventory or a consent step (%s)', async recipient => {
         if (!account) throw new Error('Expected captured Account');
         const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));

@@ -174,7 +174,7 @@ import { createApprovalReplay, detachApprovedWorkFromDecider } from './executor/
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
-import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
+import { isRequesterAppSessionStartV1, resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { readLiveCliApprovalOriginScope } from '../approvals/liveCliOrigin.js';
 import { readPluginPublicationApprovalSubject } from '../approvals/creation.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../projects/projectOrganizationV1.js';
@@ -2856,6 +2856,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && (!isSessionListActionId(actionId)
       || origin.data.sessionListAccess === undefined || origin.data.sessionListAccess === 'mounted_ui');
     const reviewedRequesterDisclosure = appOwnedContextReplay ? readConfirmedRequesterDisclosureV1(request.preview) : undefined;
+    const appOwnedSessionStart = appOwnedContextReplay && request.v === 2 && isRequesterAppSessionStartV1(request);
     // Home operands authored with the creator's local profile follow this
     // already-verified Account replay Home. Never rewrite the stored/signed
     // proposal, another target, or exact-daemon/external replay custody.
@@ -2865,6 +2866,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const originServerId = origin.data.serverId;
       const operands = readRecord(input);
       const replayAddress = <T extends Readonly<{ serverId: string }>>(address: T) => ({ ...address, serverId: replayServerId });
+      if (appOwnedSessionStart && replayedActionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+        const target = readRecord(operands.executionTarget);
+        return target.serverId === originServerId ? { ...input, executionTarget: { ...target, serverId: replayServerId } } : input;
+      }
       if (replayedActionId.startsWith('machines.') || replayedActionId === 'deployments.bindings.set'
         || isProjectSourceActionIdV1(replayedActionId)) {
         return operands.serverId === originServerId ? { ...input, serverId: replayServerId } : input;
@@ -3005,6 +3010,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && origin.data.target && reviewedRequesterDisclosure ? {
           externalActionTarget: origin.data.target,
           presentUserConfirmation: { actionId, requesterDisclosure: reviewedRequesterDisclosure } } : {}),
+        ...(appOwnedSessionStart && origin.data.target && actionId ? { externalActionTarget: origin.data.target,
+          ...(reviewedRequesterDisclosure ? { presentUserConfirmation: { actionId, requesterDisclosure: reviewedRequesterDisclosure } } : {}) } : {}),
       } : origin?.success ? {
         authority: origin.data.authority,
         // The immutable caller owns egress custody even when its transport

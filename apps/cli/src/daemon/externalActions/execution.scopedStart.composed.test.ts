@@ -9,6 +9,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -58,6 +59,8 @@ const launchBoundary = 'FIXTURE_LAUNCH_BOUNDARY';
  */
 it.each([
   { origin: 'the app, after the person confirmed', surface: 'ui', receiving: 'Restricted', observe: false },
+  { origin: 'the app, after approving an Agent Ask', surface: 'ui', receiving: 'Restricted', observe: false, approvedAsk: true },
+  { origin: 'the app, after approving an Agent Ask', surface: 'ui', receiving: 'Full', observe: false, approvedAsk: true },
   { origin: 'the app, with nothing left to confirm', surface: 'ui', receiving: 'Full', observe: false },
   { origin: 'their own CLI', surface: 'cli', receiving: 'Restricted', observe: false },
   { origin: 'their own CLI', surface: 'cli', receiving: 'Full', observe: false },
@@ -196,10 +199,17 @@ it.each([
     throw new Error(`Unexpected Home request ${String(config.url)}`);
   });
 
+  const approvedAsk = 'approvedAsk' in row;
+  const pickedSkill = 'release-check-skill';
+  const pickedServer = { id: 'release-tools', name: 'Release tools' };
   const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'member-scoped-start',
     executionTarget: { serverId, machineId: 'machine' }, directory: { kind: 'path', path: h.cwd },
     agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } }, memoryEnabled: false,
     ...(observe ? { observeSessionCommit: true } : {}),
+    ...(approvedAsk ? { capabilitySelection: {
+      skills: { v: 1, forceIncludeSkillIds: [pickedSkill], forceExcludeSkillIds: [], excludeNativeSkillNames: [] },
+      mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [pickedServer.id], forceExcludeServerIds: [] },
+    } } : {}),
     configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1, selectionSource: 'inherited' },
       // As a Preset that only reads leaves it, when the start itself names no mode.
       permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} } });
@@ -218,7 +228,11 @@ it.each([
       dataKey: sessionDataKey, randomBytes: nacl.randomBytes })),
     ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1 } }) };
-  const invocation = { surface: surface === 'api' ? 'ui' as const : surface, authority: 'present_user' as const, caller: { kind: 'host' as const },
+  const proof = approvedAsk ? bindPresentUserActionConfirmationV1('session.spawn_new', input, {
+    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+    runtimeAccountId: starter, serverId, serverIdentityId: homeId, actionRequestId: requestId, externalActionTarget: target,
+  }).presentUserConfirmation : undefined;
+  const invocation = { ...(proof ? { presentUserConfirmation: proof } : {}), surface: surface === 'api' ? 'ui' as const : surface, authority: 'present_user' as const, caller: { kind: 'host' as const },
     // A guest's start brings the choices their Agent follows. They were already asked about the start itself where they made it:
     // a saved "Ask first" for starting Sessions never makes this computer ask again.
     ...(starter === 'member' ? { requesterPolicy: { actionId: 'session.spawn_new' as const, requestId, approvalRequired: true,
@@ -239,6 +253,7 @@ it.each([
       startSavedSecrets: [{ resourceId: 'member-secret', resourceRevision: 2 }] } : {}), custodianAccountId: 'requester', admittedMachineRole: 'use',
     accountEncryptionMode: 'plain', machineId: 'machine', installationId,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(plainEnvelope), restrictedTarget: true } });
+  const approvedStartValues = approvedAsk ? { mcp: { servers: [pickedServer] } } : undefined;
   const authorization = sealManagedControllerActionCodecV1({
     authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-scoped-start', binding: {
       ...envelopeBinding, custodianAccountId: 'requester', admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
@@ -246,6 +261,7 @@ it.each([
       restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
       restrictedTarget: true } }),
     material, invocation, restrictedSessionBirth: birth, randomBytes: nacl.randomBytes,
+    ...(approvedStartValues ? { startValues: approvedStartValues } : {}),
     ...await readOwnInstallationRecipient(h.f.installation)});
 
   // On a Restricted computer the daemon and its Machine client hold the same sign-in: that computer's own.
@@ -293,8 +309,8 @@ it.each([
   const parsed = parseExternalActionDaemonDispatchResult(response);
   if (parsed?.kind !== 'response') throw new Error(JSON.stringify(response));
   const outcome = plain ? parsed.prepared.response : openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
-  expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: undefined }], ownerRuleReads: [] });
-  expect(broughtValues).toEqual([plain ? startValues : undefined]);
+  expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: approvedStartValues }], ownerRuleReads: [] });
+  expect(broughtValues).toEqual([plain ? startValues : approvedStartValues]);
   expect(broughtRoles).toEqual([plain ? startingRole : undefined]);
   if (!byApiToken) {
     expect(JSON.stringify(outcome)).toContain(launchBoundary);

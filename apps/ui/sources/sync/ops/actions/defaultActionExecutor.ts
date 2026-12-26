@@ -117,7 +117,7 @@ import { buildMachineAgentInventoryKey, buildMachineAgentsDetectRequest, project
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, isRequesterAppSessionStartV1, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
@@ -1264,11 +1264,21 @@ function deferActionPort<T>(create: () => T): () => T {
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
       let startsScoped = disposition?.sessionStart === 'scoped';
+      const approval = context.presentUserApproval;
+      const approvedAsk = approval?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && approval.artifactId
+        && approval.artifactId === context.approvedActionReplay?.artifactId && approval.requestId === actionRequestId
+        && context.externalActionTarget?.kind === 'machine';
+      const disclosure = context.presentUserConfirmation?.requesterDisclosure;
+      if (approvedAsk && disclosure && (disposition?.kind !== 'requester'
+        || disclosure.custodianAccountId !== disposition.disclosure.custodian.accountId
+        || disclosure.effectiveAccessClass !== disposition.accessClass?.effective)) {
+        return { ok: false as const, errorCode: 'approval_stale', error: 'The computer’s access changed. Ask to start the Session again.', effectAttempted: false };
+      }
       // The first use of another person's Machine is asked about in the app. A start the Home made scoped says what that
       // person can see; a Full use also offers Restrict where the Home has that choice, which narrows the person's own share first.
       const restrictableSources = startsScoped ? [] : disposition?.kind === 'requester' && disposition.accessClass?.effective === 'full'
         ? disposition.accessClass.restrictableSources : null;
-      if (disposition?.kind === 'requester' && restrictableSources && context.surface === 'ui') {
+      if (!(approvedAsk && disclosure) && disposition?.kind === 'requester' && restrictableSources && context.surface === 'ui') {
         const answer = await askBeforeFirstMachineUse(accountContext, { serverId, machineId: executionTarget.machineId,
           owner: disposition.disclosure.custodian.displayName || disposition.disclosure.custodian.accountId,
           canRestrict: restrictableSources.length > 0 && await isRuntimeFeatureEnabled({ featureId: 'machines.restrictedChoice',
@@ -1310,7 +1320,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ? projectSessionSpawnHome(wireInput, { serverId: accountContext.serverIdentityId, machineId: executionTarget.machineId })
           : wireInput;
         // The core executor recorded the person's approval over its local operand; the Machine compares the Home's.
-        const approvedHere = ownRulesHere && context.presentUserApproval?.actionId === 'session.spawn_new';
+        const approvedHere = approvedAsk || ownRulesHere && context.presentUserApproval?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
         const confirmedContext = confirmInFlow || approvedHere
           ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput,
             approvedHere ? { ...context, presentUserConfirmation: undefined } : context, reviewDigest)
@@ -4732,6 +4742,12 @@ function deferActionPort<T>(create: () => T): () => T {
     get presentUserActionConfirmation() { return readConfirmationPresenter(); },
 
     admitOpenApprovalDecision: ({ artifactId, request }) => {
+      if (isRequesterAppSessionStartV1(request) && (accountContext?.credentialAuthorityKind !== 'account'
+        || request.executionOriginV1.accountId !== accountContext.accountId
+        || request.executionOriginV1.serverIdentityId !== accountContext.serverIdentityId)) {
+        return { ok: false, errorCode: 'present_user_required', effectAttempted: false,
+          error: 'Open this Ask in the Happier App signed in to the Account that requested the Session, then approve it there.' };
+      }
       if (!accountContext) return null;
       const executor = resolveApprovalExecutor(request);
       // Its daemon or the window that waits on it takes the answer only from an Account sign-in. Another one

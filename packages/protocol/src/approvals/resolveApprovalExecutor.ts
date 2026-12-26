@@ -12,7 +12,8 @@ import { isMachinePresetFiniteOperationActionIdV1 } from '../machines/managed/ma
 import { isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isOriginalAccountAskActionIdV1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isOriginalAccountAskActionIdV1, isSessionSpawnNewActionIdV1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isDesignWorkArtifactUploadV1 } from '../artifacts/artifactActionsV1.js';
@@ -53,6 +54,26 @@ export function isRequesterAppWorkflowStartV1(request: Readonly<{ actionId: stri
   const origin = request.executionOriginV1;
   return request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && origin?.caller.kind === 'session' && origin.target?.kind === 'machine'
     && !origin.externalActionExecutionAuthorization && readRecord(request.preview).requesterCredentialDisclosure !== undefined;
+}
+
+/** Starts reviewed for a guest carry that person's picks from their own App. */
+export function isRequesterAppSessionStartV1(request: Pick<StoredApprovalRequestV2,
+  'actionId' | 'actionArgs' | 'preview' | 'approval' | 'executionOriginV1'>): boolean {
+  const origin = request.executionOriginV1;
+  if (!isSessionSpawnNewActionIdV1(request.actionId) || origin.actionId !== request.actionId || request.approval?.flow !== 'deferred'
+    || !origin.accountId || !origin.serverIdentityId || origin.target?.kind !== 'machine'
+    || origin.principalId || origin.credentialId) return false;
+  const selection = SessionSpawnNewMachineActionInputV2Schema.safeParse(request.actionArgs);
+  const target = selection.data?.executionTarget;
+  if (target?.machineId !== origin.target.machineId
+    || (target.serverId !== origin.serverId && target.serverId !== origin.serverIdentityId)) return false;
+  const disclosure = readRecord(readRecord(request.preview).requesterCredentialDisclosure);
+  if (disclosure.disposition !== 'ordinary_requester' || disclosure.accountId !== origin.accountId
+    || disclosure.machineId !== origin.target.machineId) return false;
+  const binding = origin.externalActionExecutionAuthorization?.binding;
+  return binding ? 'authentication' in binding && binding.accountId === origin.accountId
+    && binding.custodianAccountId !== origin.accountId && binding.machineId === origin.target.machineId
+    : origin.caller.kind === 'session';
 }
 
 /** Location, not admission: the chosen executor still runs ordinary Action admission. */
@@ -138,7 +159,7 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
     && (origin.surface === 'cli' || origin.surface === 'mcp' || origin.surface === 'ui')) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }
-  if (isRequesterAppWorkflowStartV1(request)) {
+  if (isRequesterAppWorkflowStartV1(request) || isRequesterAppSessionStartV1(request)) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }
   // An unsigned host MCP answer is a proposal for the person, even with a

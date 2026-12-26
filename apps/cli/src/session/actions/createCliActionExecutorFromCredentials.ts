@@ -213,7 +213,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError } from "@/settings/secrets/savedSecretOperationContext";
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
-import { isRequesterAppWorkflowStartV1, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequestV2, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isRequesterAppSessionStartV1, isRequesterAppWorkflowStartV1, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequestV2, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveCliApprovalDecisionPlacement } from './approvals/decisionPlacement';
 import { isCliTerminalAccountLifecycleActionId, isOriginalCliActionContext } from './cliActionDeps/terminalClientActions';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
@@ -1223,6 +1223,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           }) satisfies NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> }
           : {}),
       admitOpenApprovalDecision: ({ request, context }) => {
+        if (isRequesterAppSessionStartV1(request)) return { ok: false, errorCode: 'present_user_required', effectAttempted: false,
+          error: 'Open this Ask in the Happier App signed in to the Account that requested the Session, then approve it there.' };
         if (readLiveCliApprovalOriginScope(request) !== null || readApprovalRequesterDecisionV1(request, 'approve')) return null;
         if (isRequesterAppWorkflowStartV1(request)) return { ok: false, errorCode: 'present_user_required', effectAttempted: false,
           error: 'Approve this in your App. It starts the Workflow with your accounts.' };
