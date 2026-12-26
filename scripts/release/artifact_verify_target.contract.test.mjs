@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   resolveArtifactVerifyExecution,
@@ -51,7 +51,7 @@ test('artifact verification target helper resolves server execution through the 
     args: [
       '--conditions=happier-source',
       '--import',
-      resolve(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs'),
+      pathToFileURL(resolve(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs')).href,
       resolve(repoRoot, 'scripts', 'pipeline', 'release', 'verify-artifacts.mjs'),
       '--artifacts-dir',
       resolve(repoRoot, 'dist/release-assets/server'),

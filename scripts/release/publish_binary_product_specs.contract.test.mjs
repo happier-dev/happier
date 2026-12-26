@@ -27,7 +27,8 @@ test('binary publish product specs expose the canonical per-product release meta
     rollingNotesSubject: 'CLI binaries',
     versionNotesSubject: 'CLI',
     notarizationEvidenceSuffix: 'cli',
-    optionalComponentProducts: ['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic'],
+    optionalComponentProducts: ['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic', 'happier-ripgrep',
+      'happier-zellij', 'happier-cliproxyapi-managed', 'happier-iroh-native'],
   });
 
   assert.deepEqual(getBinaryPublishProductSpec('hstack'), {
