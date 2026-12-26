@@ -11,6 +11,9 @@ export type CheckRuntimeAuthUsageLimitRecovery = (input: Readonly<{
   waitAgain?: boolean;
 }>) => Promise<unknown> | unknown;
 
+/** Hands a wait's start or cancel to the daemon that keeps it, as a check already goes. */
+export type ForwardUsageLimitWaitToDaemon = (operation: 'enable' | 'cancel', request: Readonly<Record<string, unknown>> & Readonly<{ sessionId: string }>) => Promise<unknown>;
+
 export type ReadCurrentUsageLimitRecoveryIssue = (sessionId: string) => Promise<SessionRuntimeIssueV1 | null>;
 
 export function readRuntimeAuthUsageLimitRecoveryAttemptId(metadata: unknown, currentIssue?: SessionRuntimeIssueV1 | null): string | null {

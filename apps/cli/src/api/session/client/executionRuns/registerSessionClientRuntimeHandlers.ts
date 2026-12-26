@@ -1312,6 +1312,17 @@ export function registerSessionClientRuntimeHandlers(
         } : {}),
     });
     const resolveSessionHostHome = async () => readServerIdentityIdFromFeaturesSnapshot(params.getServerFeaturesSnapshot?.()) ?? null;
+    const callOwnDaemonForUsageLimit = async (method: string, request: Readonly<Record<string, unknown>>): Promise<unknown> => {
+        const machineId = params.getSessionMetadata()?.machineId;
+        if (!machineId) return { ok: false, errorCode: 'session_usage_limit_recovery_control_target_machine_unavailable' };
+        try {
+            const credentials = await readOwnerAccountCredentials();
+            if (!credentials) return { ok: false, errorCode: 'session_usage_limit_recovery_control_target_machine_unavailable' };
+            return await callMachineRpc({ credentials, machineId, serverUrl: params.serverUrl, method, request });
+        } catch (error) {
+            return projectUsageLimitRecoveryMachineFailure(error);
+        }
+    };
     const sessionHandlersRegistration = registerSessionHandlers(params.rpcHandlerManager, workingDirectory, {
         sessionId: params.sessionId,
         readSessionAttachmentNativeRuntime: params.readSessionAttachmentNativeRuntime,
@@ -1343,23 +1354,12 @@ export function registerSessionClientRuntimeHandlers(
             if (!rawSession) throw new Error('usage_limit_recovery_session_unavailable');
             return readLatestUsageLimitFailureIssue(rawSession);
         },
-        checkRuntimeAuthUsageLimitRecovery: async (request) => {
-            const machineId = params.getSessionMetadata()?.machineId;
-            if (!machineId) return { ok: false, errorCode: 'session_usage_limit_recovery_control_target_machine_unavailable' };
-            try {
-                const credentials = await readOwnerAccountCredentials();
-                if (!credentials) return { ok: false, errorCode: 'session_usage_limit_recovery_control_target_machine_unavailable' };
-                return await callMachineRpc({
-                    credentials, machineId, serverUrl: params.serverUrl,
-                    method: RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW,
-                    request: { sessionId: request.sessionId,
-                        ...(request.resumePromptMode !== undefined ? { resumePromptMode: request.resumePromptMode } : {}),
-                    },
-                });
-            } catch (error) {
-                return projectUsageLimitRecoveryMachineFailure(error);
-            }
-        },
+        checkRuntimeAuthUsageLimitRecovery: async (request) => await callOwnDaemonForUsageLimit(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, {
+            sessionId: request.sessionId,
+            ...(request.resumePromptMode !== undefined ? { resumePromptMode: request.resumePromptMode } : {}),
+        }),
+        forwardUsageLimitWaitToDaemon: async (operation, request) => await callOwnDaemonForUsageLimit(operation === 'enable'
+            ? RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE : RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, request),
     });
 
     const transcriptWriter = {

@@ -33,7 +33,7 @@ import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/r
 import { configuration } from '@/configuration';
 import { SkillCatalogItemV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
 import { resolveHappierSkillIdentity } from '@/prompts/skills/runtime/resolveHappierSkillIdentity';
-import { routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery, type ReadCurrentUsageLimitRecoveryIssue } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
+import { readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery, type ForwardUsageLimitWaitToDaemon, type ReadCurrentUsageLimitRecoveryIssue } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
 import { admitNativeUsageLimitResetCreditIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import {
   resolveUsageLimitRecoveryEnabled,
@@ -305,9 +305,17 @@ export function registerSessionControlHandlers(
     waitForSessionRuntimeControls?: (signal?: AbortSignal) => Promise<boolean>;
     isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
     checkRuntimeAuthUsageLimitRecovery?: CheckRuntimeAuthUsageLimitRecovery | null;
+    forwardUsageLimitWaitToDaemon?: ForwardUsageLimitWaitToDaemon | null;
     readCurrentUsageLimitRecoveryIssue?: ReadCurrentUsageLimitRecoveryIssue | null;
   }>,
 ): void {
+  /** A person this Session is shared with can't always reach its computer, so the Session passes a daemon-kept wait on. */
+  const settleUsageLimitWait = async (operation: 'enable' | 'cancel', result: unknown, request: Parameters<ForwardUsageLimitWaitToDaemon>[1]) => {
+    const own = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: request.sessionId });
+    if (own.ok || own.errorCode !== 'unsupported_session_runtime_method' || !opts.forwardUsageLimitWaitToDaemon
+      || !readRuntimeAuthUsageLimitRecoveryAttemptId(opts.getSessionMetadata?.() ?? null)) return own;
+    return normalizeUsageLimitRecoveryOperationResult(await opts.forwardUsageLimitWaitToDaemon(operation, request), { sessionId: request.sessionId });
+  };
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS, async (raw: unknown, context) => {
     const parsed = ManagedSessionHookRequestV1Schema.safeParse(raw);
     if (!parsed.success) return invalidInput();
@@ -710,10 +718,8 @@ export function registerSessionControlHandlers(
         { sessionId: request.sessionId },
       );
     }
-    return normalizeUsageLimitRecoveryOperationResult(
-      await opts.sessionRuntimeControls.enableUsageLimitWaitResume(request),
-      { sessionId: request.sessionId },
-    );
+    const { rememberPreference: _ownersPreference, ...wait } = request;
+    return await settleUsageLimitWait('enable', await opts.sessionRuntimeControls.enableUsageLimitWaitResume(request), wait);
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, async (raw: unknown) => {
@@ -749,10 +755,7 @@ export function registerSessionControlHandlers(
         { sessionId: request.sessionId },
       );
     }
-    return normalizeUsageLimitRecoveryOperationResult(
-      await opts.sessionRuntimeControls.cancelUsageLimitWaitResume(exactRequest),
-      { sessionId: request.sessionId },
-    );
+    return await settleUsageLimitWait('cancel', await opts.sessionRuntimeControls.cancelUsageLimitWaitResume(exactRequest), exactRequest);
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW, async (raw: unknown) => {

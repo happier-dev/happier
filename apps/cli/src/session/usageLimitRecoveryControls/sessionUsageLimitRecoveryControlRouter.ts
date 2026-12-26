@@ -19,7 +19,7 @@ import type {
   ResolveSessionUsageLimitRecoveryControlAdapter,
   SessionUsageLimitRecoveryControlAdapterParams,
 } from './sessionUsageLimitRecoveryControlTypes';
-import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { admitNativeUsageLimitResetCreditIssue, readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
 import { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 export { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
@@ -392,6 +392,11 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
     // The daemon owns this wait, so only the daemon can start it again; a mark in the Session alone would never go on.
     const context = await ensureLocalInactiveControlContext(params);
     if (!context.ok) return context.result;
+    // A card left open since an earlier limit must not start the wait of a later one.
+    const pressed = params.request.issueFingerprint;
+    if (pressed && !isSessionUsageLimitRecoveryForIssue(currentIssue, { issueFingerprint: pressed })) {
+      return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
+    }
     return await routeRuntimeAuthUsageLimitRecoveryCheckNow({
       sessionId: params.sessionId, metadata: context.metadata, currentIssue, waitAgain: true,
       resumePromptMode: params.request.resumePromptMode,

@@ -53,7 +53,14 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { logger } from '@/ui/logger';
 import { deterministicStringify } from '@/utils/deterministicJson';
 
-const boundary = vi.hoisted(() => ({ control: null as unknown }));
+const boundary = vi.hoisted(() => ({ control: null as unknown,
+  machineRpc: null as null | ((request: { method: string; request: unknown }) => Promise<unknown>) }));
+// The Home's relay between a running Session and its own computer.
+vi.mock('@/session/transport/rpc/machineRpc', async original => {
+  const actual = await original<typeof import('@/session/transport/rpc/machineRpc')>();
+  return { ...actual, callMachineRpc: async (request: Parameters<typeof actual.callMachineRpc>[0]) =>
+    await (boundary.machineRpc ? boundary.machineRpc(request) : actual.callMachineRpc(request)) };
+});
 // Substitute only the OS listener; retain the actual startup and private dispatcher.
 vi.mock('@/daemon/controlServer', async original => {
   const actual = await original<typeof import('@/daemon/controlServer')>();
@@ -294,24 +301,19 @@ function startOwnWaitRunner(home: ProtectedRecoveryHome) {
     credentials: home.credentials, accountEncryptionMode: 'e2ee', rawSession: home.row,
   });
   const runner = createWaitRunnerClient(home, home.credentials, { ...home.metadata, ...currentMetadata });
-  onTestFinished(() => runner.close());
+  const relayed: string[] = [];
+  boundary.machineRpc = async ({ method, request }) => {
+    relayed.push(method);
+    return await runWithServerHttpBaseUrl(home.h.requester.bootstrap.serverHttpBaseUrl, () => home.h.rpc.invokeLocal(method, request));
+  };
+  onTestFinished(() => { boundary.machineRpc = null; runner.close(); });
   expect(runner.canWriteOwnerMetadata()).toBe(true);
-  return runner;
+  return Object.assign(runner, { relayed });
 }
 
 function invokeWaitMachine({ h }: ProtectedRecoveryHome, method: typeof RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE
   | typeof RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, input: object) {
   return runWithServerHttpBaseUrl(h.requester.bootstrap.serverHttpBaseUrl, () => h.rpc.invokeLocal(method, input));
-}
-
-function connectedWaitPress(home: ProtectedRecoveryHome, runner: ApiSessionClient, issue: SessionRuntimeIssueV1) {
-  return async () => {
-    const request = { sessionId: home.h.sessionId, issueFingerprint: buildUsageLimitIssueFingerprint(issue), resumePromptMode: 'standard' };
-    await expect(runner.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, request))
-      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_session_runtime_method' });
-    const result = await invokeWaitMachine(home, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, request);
-    expect(result, `Machine wait reply: ${JSON.stringify(result)}`).toMatchObject({ ok: true, status: 'waiting' });
-  };
 }
 
 /** The real protected runner holds the Session key. */
@@ -645,20 +647,20 @@ it.each(['running', 'stopped'] as const)("waits for a connected account's reset 
   home.row.active = activity === 'running';
   const runner = home.row.active ? startOwnWaitRunner(home) : null;
   const cancel = { sessionId: h.sessionId, issueFingerprint, armedAtMs: readRecovery()!.armedAtMs, runtimeAuthRecoveryAttemptId: attemptId };
-  if (runner) {
-    const runnerCancel = await runner.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, cancel);
-    expect(runnerCancel).toMatchObject({ ok: false, errorCode: 'unsupported_session_runtime_method' });
-  }
-  await expect(invokeWaitMachine(home, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, cancel))
-    .resolves.toMatchObject({ ok: true, status: 'cancelled' });
+  // A guest reaches only the running Session, never its computer.
+  const press = async (operation: 'ENABLE' | 'CANCEL', request: object) => runner
+    ? await runner.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS[`SESSION_USAGE_LIMIT_WAIT_RESUME_${operation}`], request)
+    : await invokeWaitMachine(home, RPC_METHODS[`DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_${operation}`], request);
+  await expect(press('CANCEL', cancel)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
   await expect.poll(readRecovery, { timeout: 5_000 }).toMatchObject({ status: 'cancelled' });
   expect(readWaits()).toEqual([expect.objectContaining({ status: 'cancelled' })]);
 
-  const pressWait = runner ? connectedWaitPress(home, runner, issue) : async () => {
-    const request = { sessionId: h.sessionId, issueFingerprint, resumePromptMode: 'standard' };
-    await expect(invokeWaitMachine(home, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, request))
-      .resolves.toMatchObject({ ok: true, status: 'waiting' });
-  };
+  const earlier = buildUsageLimitIssueFingerprint({ ...issue, agentTurnId: 'an-earlier-turn', occurredAt: issue.occurredAt - 60_000 });
+  await expect(press('ENABLE', { sessionId: h.sessionId, issueFingerprint: earlier, resumePromptMode: 'off' }))
+    .resolves.toMatchObject({ ok: false, errorCode: 'session_usage_limit_recovery_control_issue_mismatch' });
+  expect(readWaits()).toEqual([expect.objectContaining({ status: 'cancelled' })]);
+  const pressWait = async () => await expect(press('ENABLE', { sessionId: h.sessionId, issueFingerprint, resumePromptMode: 'standard' }))
+    .resolves.toMatchObject({ ok: true, status: 'waiting' });
   await pressWait();
   await expect.poll(readRecovery, { timeout: 5_000 }).toMatchObject({ status: 'waiting', nextCheckAtMs: resetAtMs });
   expect(readWait()).toMatchObject({ status: 'armed', dueAtMs: resetAtMs });
@@ -696,4 +698,5 @@ it("starts a wait for the provider's own sign-in after an earlier connected wait
   expect(runner.getMetadataSnapshot()?.sessionUsageLimitRecoveryV1).toMatchObject({
     issueFingerprint: request.issueFingerprint, status: 'waiting', selectedAuth: { kind: 'native' },
   });
+  expect(runner.relayed).toEqual([]);
 }, 30_000);

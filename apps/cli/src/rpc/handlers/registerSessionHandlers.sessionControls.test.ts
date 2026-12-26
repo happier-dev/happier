@@ -151,6 +151,38 @@ describe('registerSessionHandlers session controls', () => {
     expect(checkUsageLimitRecoveryNow).not.toHaveBeenCalled();
   });
 
+  it("passes a daemon-kept wait on without the owner's preference, and keeps its own answer for its own wait", async () => {
+    const { registerSessionControlHandlers } = await import('./sessionControls');
+    const { handlers, registrar } = createRegistrar();
+    const forwarded: unknown[] = [];
+    const unsupported = async () => ({ ok: false, errorCode: 'unsupported_session_runtime_method' });
+    let runtimeAuthRecoveryAttemptId: string | undefined = 'runtime-auth-attempt:kept';
+    registerSessionControlHandlers(registrar, {
+      isUsageLimitRecoveryEnabled: () => true,
+      getSessionMetadata: () => ({ path: '/repo', host: 'test-host', machineId: 'machine-1',
+        homeDir: '/tmp', happyHomeDir: '/tmp/.happier', happyLibDir: '/tmp/.happier/lib', happyToolsDir: '/tmp/.happier/tools',
+        sessionUsageLimitRecoveryV1: SessionUsageLimitRecoveryV1Schema.parse({
+          v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:kept',
+          armedAtMs: 1_000, resetAtMs: 5_000, nextCheckAtMs: 5_000, attemptCount: 0,
+          maxAttempts: 3, lastProbeError: null, selectedAuth: { kind: 'native' },
+          ...(runtimeAuthRecoveryAttemptId ? { runtimeAuthRecoveryAttemptId } : {}),
+        }),
+      }),
+      sessionRuntimeControls: { enableUsageLimitWaitResume: unsupported, cancelUsageLimitWaitResume: unsupported },
+      forwardUsageLimitWaitToDaemon: async (operation, request) => {
+        forwarded.push([operation, request]);
+        return { ok: true, status: operation === 'enable' ? 'waiting' : 'cancelled' };
+      },
+    });
+    const enable = () => handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)?.({
+      sessionId: 'session-1', issueFingerprint: 'usage-limit:kept', remember: true });
+    await expect(enable()).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'session-1' });
+    expect(forwarded).toEqual([['enable', { sessionId: 'session-1', issueFingerprint: 'usage-limit:kept' }]]);
+    runtimeAuthRecoveryAttemptId = undefined;
+    await expect(enable()).resolves.toMatchObject({ ok: false, errorCode: 'unsupported_session_runtime_method' });
+    expect(forwarded).toHaveLength(1);
+  });
+
   it.each(['current', 'stale', 'different_session', 'connected_account'] as const)('uses only the addressed live Session’s current native issue for reset credit (%s)', async match => {
     const { handlers, registrar } = createRegistrar();
     const register = await loadRegisterSessionHandlers();
