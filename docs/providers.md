@@ -3206,6 +3206,8 @@ materializer and its private stdin file publisher, rather than command arguments
 
 The runner keeps its own loopback access endpoint across daemon replacement.
 Each new request obtains fresh access through the retained binding.
+In 0.3 development source, a binding lookup that cannot connect to the
+incumbent daemon waits on the existing readiness publication for the replacement.
 On reconnect, the replacement daemon attests the exact Provider source and
 checks that the retained requester's grant is still active. For bundled
 first-party Providers in a development source snapshot, attestation binds the
@@ -3228,9 +3230,11 @@ refusals use the existing HTTP 403 response and retain the typed cause.
 On fresh Session launch, the existing `client_start` failure carries the
 managed Provider preparation phase and the first refusing predicate in its
 nested Action cause. The phase uses fixed host-authored identifiers.
-When the runner's managed Gateway proxy returns `broker_unavailable`, the
-affected turn reports `provider_endpoint_unavailable` and preserves the broker
-code in its failure cause.
+When a ready daemon cannot provide the runner's authority, the affected turn
+reports the daemon authority refusal. A Pending message refused for that cause
+before acceptance shows its cause and holds its place until the person sends it
+again or removes it. Other `broker_unavailable` failures from the managed
+Gateway proxy keep the broker code under `provider_endpoint_unavailable`.
 The native Agent can independently retry a broken response stream within its
 existing turn. Codex reports that decision with `willRetry: true`; its codec
 supersedes unfinished assistant text without resubmitting the host input or

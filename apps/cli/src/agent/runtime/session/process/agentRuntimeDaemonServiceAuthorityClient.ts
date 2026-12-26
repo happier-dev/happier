@@ -978,7 +978,7 @@ type DaemonServiceDispatchInput = Readonly<{
 
 const runningTurnAdmissions = new Map<string, Promise<unknown>>();
 
-async function waitForReplacementTurnAuthority(
+async function waitForReplacementRunnerAuthority(
   expected: AgentRuntimeDaemonServiceAuthorityExpectedInput,
   incumbent: AgentRuntimeDaemonServiceAuthorityDocumentV2,
   signal: AbortSignal,
@@ -987,7 +987,7 @@ async function waitForReplacementTurnAuthority(
   signal.throwIfAborted();
   try {
     // Subscribe before the first read so a publication during the failed
-    // connection or while installing the watcher cannot strand this turn.
+    // connection or while installing the watcher cannot strand this request.
     const watcher = watch(dirname(statePath), { persistent: false });
     const changes = on(watcher, 'change', { signal, close: ['close'] });
     try {
@@ -1108,7 +1108,8 @@ async function dispatchAtAuthority(
   const operation = request.operation;
   if ('witness' in operation && operation.kind !== 'turn.admission.authorize') await runningTurnAdmissions.get(input.authority.path);
   const waitForAttachment = allowAttachmentWait && input.signal && !input.authority.executionRunSnapshotId
-    && isTurnPreparationOperation(operation);
+    && (isTurnPreparationOperation(operation)
+      || (operation.kind === 'plugin_services.managed_provider.read_shared_gateway_access_v1' && !operation.outage));
 
   try {
     const response = await readDaemonControlHttpResponse({
@@ -1144,7 +1145,7 @@ async function dispatchAtAuthority(
       const daemonShuttingDown = settledCandidate !== null && typeof settledCandidate === 'object'
         && 'errorCode' in settledCandidate && settledCandidate.errorCode === 'daemon_shutting_down';
       if (daemonShuttingDown && waitForAttachment && signal) {
-        const replacement = await waitForReplacementTurnAuthority(input.authority, authority, signal);
+        const replacement = await waitForReplacementRunnerAuthority(input.authority, authority, signal);
         if (replacement) return await dispatchAtAuthority(input, replacement, signal, timeoutSignal, false);
       }
       if (await didCurrentRunnerAuthorityRotate({
@@ -1219,7 +1220,7 @@ async function dispatchAtAuthority(
       throw error;
     }
     if (waitForAttachment && signal && !signal.aborted && readNormalizedConnectionErrorCode(error) === 'ECONNREFUSED') {
-      const replacement = await waitForReplacementTurnAuthority(input.authority, authority, signal);
+      const replacement = await waitForReplacementRunnerAuthority(input.authority, authority, signal);
       if (replacement) return dispatchAtAuthority(input, replacement, signal, timeoutSignal, false);
       return unavailableResponse(undefined, projectActionFailureCauseV1(error, 'agent_runtime.daemon_connect'));
     }

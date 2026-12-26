@@ -27,6 +27,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { ProviderBrokerApplicationFailureError, readTrustedProviderBrokerApplicationFailure } from '@/providers/broker/providerBrokerApplicationFailure';
 import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
+import { classifyNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 
 const terminalManagedProviderRefusals = [
     'managed_provider_authorization_changed',
@@ -159,9 +160,12 @@ export function createRunnerManagedProviderHttpBindingRequest(
             const declaredCause = pluginError?.data.failureCause;
             const terminalCode = terminalManagedProviderRefusals.find(code =>
                 code === causeCode || code === declaredCause?.errorCode || code === pluginError?.code);
-            const failureCause = declaredCause || managedProviderRequestOutages.some(code => code === pluginError?.code)
-                ? projectActionFailureCauseV1(error)
-                : terminalCode ? { ...projectActionFailureCauseV1(error), errorCode: terminalCode } : undefined;
+            const authorityUnavailable = classifyNativeAgentSessionEffectBoundaryError(error) === 'authority_unavailable_before_effect';
+            const failureCause = authorityUnavailable
+                ? projectActionFailureCauseV1(error, 'agent_runtime.authority_read', { allowUnknownErrorCode: true })
+                : declaredCause || managedProviderRequestOutages.some(code => code === pluginError?.code)
+                    ? projectActionFailureCauseV1(error)
+                    : terminalCode ? { ...projectActionFailureCauseV1(error), errorCode: terminalCode } : undefined;
             // Startup can wrap a typed authority refusal in a runtime-start
             // failure. The broker still presents the original refusal to the Agent.
             const refusal = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(causeCode).data

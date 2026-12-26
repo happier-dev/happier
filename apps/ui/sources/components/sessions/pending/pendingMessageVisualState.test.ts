@@ -442,6 +442,19 @@ describe('getPendingMessageVisualState', () => {
         expect(state.deliveryMutationPolicy).toBeUndefined();
     });
 
+    it('shows the stored daemon authority failure after the Session recovers', () => {
+        const state = getPendingMessageVisualState(pendingMessage({
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+                source: 'agent_session_error', code: 'native_agent_privileged_effect_authority_unavailable',
+            },
+        }), { session: { active: true, activeAt: 2 } });
+        expect(state.deliveryBlockedPresentation?.message)
+            .toBe(t('session.startFailure.cause.native_agent_privileged_effect_authority_unavailable'));
+    });
+
     it.each([
         'ambiguous_terminal_delivery',
         'delivery_outcome_uncertain',

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import { ChildProcess } from 'node:child_process';
 
@@ -28,7 +29,7 @@ import type { TrackedSession } from '@/daemon/types';
 import * as privateBearerFile from '@/daemon/privateBearerFile';
 import { projectRunnerDaemonPluginServicesFailure } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { prepareRunnerDaemonPluginServices } from './runnerDaemonPluginServices';
-import { encodeRunnerDaemonPluginServiceWireValueV1 } from './agentRuntimeDaemonPluginServicesProtocol';
+import { encodeRunnerDaemonPluginServiceWireValueV1, RunnerDaemonSharedGatewayHttpBindingV1Schema } from './agentRuntimeDaemonPluginServicesProtocol';
 import {
   admitCurrentRunnerSessionInput,
   authorizeCurrentAgentRuntimeDaemonModelTransition,
@@ -43,6 +44,10 @@ import {
   resolveCurrentAgentRuntimeDaemonTurnContributions,
 } from './agentRuntimeDaemonServiceAuthorityClient';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
+import { createRunnerManagedProviderConsumerAccess } from './runnerManagedProviderConsumerAccess';
+import { managedProviderBootstrap } from './runnerManagedProviderBootstrap.testkit';
 
 const sessionChanges = createSessionLiveWorkProducer({
   readSessions: () => [],
@@ -1124,6 +1129,132 @@ describe('current Agent runtime daemon service authority client', () => {
       retryable: true,
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['attached', 'refused'] as const)('settles a retained gateway request when the replacement is %s', async attachment => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-gateway-'));
+    roots.push(happyHomeDir);
+    const authority = await createTestAuthority({ happyHomeDir, runner: {
+      pid: process.pid, processStartTimeMs: 23_346,
+      processCommandHash: hashProcessCommand('happier runner --existing-session session-1'),
+      snapshotIdentity: 'snapshot:runner-a',
+    } });
+    const inference = vi.fn();
+    const gateway = createServer((request, response) => {
+      inference(request.url);
+      response.end('answer');
+    });
+    let binding: { endpointUrl: string; headers: Record<string, string> };
+    const serveBinding = () => createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const { operation } = JSON.parse(Buffer.concat(chunks).toString()) as { operation: { requestId: string } };
+      response.end(JSON.stringify({ ok: true, result: {
+        kind: 'plugin_services.result_v1', requestId: operation.requestId,
+        value: encodeRunnerDaemonPluginServiceWireValueV1(binding),
+      } }));
+    });
+    const listen = async (server: ReturnType<typeof createServer>) => {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
+      return address.port;
+    };
+    const close = async (server: ReturnType<typeof createServer>) => {
+      if (!server.listening) return;
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    };
+    const incumbent = serveBinding();
+    const successor = serveBinding();
+    const lifetime = new AbortController();
+    const daemonStateFile = join(happyHomeDir, 'daemon.state.json');
+    const previousDaemonStateFile = configuration.daemonStateFile;
+    const publishState = (httpPort: number) => writeJsonAtomicSync(daemonStateFile, {
+      pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture',
+    });
+    const { scope, providerPluginHardRevocationRevisionAtAdmission } = managedProviderBootstrap('retained');
+    const evidence = createSessionBrokerApplicationEvidence({ sessionId: 'session-1', pid: process.pid,
+      readActiveTurnId: () => 'turn-1', isCurrent: () => true });
+    const issues: unknown[] = [];
+    const lifecycle = createSessionTurnLifecycle({
+      session: { sessionId: 'session-1', enqueueSessionTurnMutation: mutation => {
+        if (mutation.action === 'fail') issues.push(mutation.issue);
+      } },
+      readTeamCredentialFailureEvidence: evidence.readFailureEvidence,
+    });
+    const connectionRefused = Promise.withResolvers<void>();
+    const diagnostics = channel('undici:request:error');
+    let incumbentOrigin: string;
+    const onError = (message: unknown) => {
+      const event = message as { request?: { origin?: string }; error?: { code?: string } };
+      if (event.request?.origin === incumbentOrigin && event.error?.code === 'ECONNREFUSED') connectionRefused.resolve();
+    };
+    Object.assign(configuration, { daemonStateFile });
+    diagnostics.subscribe(onError);
+    let consumer: Awaited<ReturnType<typeof createRunnerManagedProviderConsumerAccess>> | undefined;
+    try {
+      binding = { endpointUrl: `http://127.0.0.1:${await listen(gateway)}/v1`, headers: {} };
+      const incumbentPort = await listen(incumbent);
+      incumbentOrigin = `http://127.0.0.1:${incumbentPort}`;
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: incumbentPort, capability: 'A'.repeat(43) });
+      publishState(incumbentPort);
+      consumer = await createRunnerManagedProviderConsumerAccess({
+        signal: lifetime.signal, beginRequest: evidence.beginManagedGatewayRequest,
+        credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'],
+          destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
+        readAccess: async options => RunnerDaemonSharedGatewayHttpBindingV1Schema.parse(
+          await dispatchCurrentRunnerDaemonPluginService({ authority, signal: options?.signal,
+            operation: { kind: 'plugin_services.managed_provider.read_shared_gateway_access_v1',
+              requestId: 'binding', invocationId: 'invocation-1',
+              retained: { v: 1, custody: 'daemonShared', scope, providerPluginHardRevocationRevisionAtAdmission } },
+          })),
+        materialize: async ({ endpointUrl, credentialPlaceholder }) => ({ v: 1, kind: 'spawnEnv', env: [
+          { name: 'URL', value: endpointUrl, source: 'provider' },
+          { name: 'TOKEN', value: credentialPlaceholder, source: 'provider' },
+        ] }),
+      });
+      const environment = consumer.transformLaunchEnvironment(Object.fromEntries(
+        consumer.materialization.env.flatMap(entry => entry.value === null ? [] : [[entry.name, entry.value]])));
+      await close(incumbent);
+      publishState(0);
+      const turn = { sessionId: 'session-1', turnId: 'turn-1' };
+      lifecycle.observeRuntimeEvent({ ...turn, kind: 'turn-start', sequence: 1, emittedAtMs: 1, startedBy: 'host' });
+      const pending = fetch(`${environment.URL}/messages`, { method: 'POST', signal: lifetime.signal,
+        headers: { authorization: `Bearer ${environment.TOKEN}` }, body: '{}' });
+      void pending.catch(() => undefined);
+      await Promise.race([connectionRefused.promise, pending.then(() => {
+        throw new Error('The caller settled before the old daemon connection refused');
+      })]);
+      const successorPort = await listen(successor);
+      if (attachment === 'attached') {
+        await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: successorPort, capability: 'B'.repeat(43) });
+      }
+      publishState(successorPort);
+
+      const response = await pending;
+      if (attachment === 'attached') {
+        expect([response.status, await response.text()]).toEqual([200, 'answer']);
+        expect(inference.mock.calls).toEqual([['/v1/messages']]);
+      } else {
+        expect(response.status).toBe(503);
+        await response.text();
+        lifecycle.observeRuntimeEvent({ ...turn, kind: 'turn-failed', sequence: 2, emittedAtMs: 2, diagnostic: {
+          code: 'provider.auth', severity: 'error', message: 'Authentication failed', details: { v: 1, source: 'auth_error' },
+        } });
+        await lifecycle.drainAcceptedLifecycle();
+        expect(issues).toEqual([expect.objectContaining({ code: 'native_agent_privileged_effect_authority_unavailable' })]);
+        expect(inference).not.toHaveBeenCalled();
+      }
+    } finally {
+      diagnostics.unsubscribe(onError);
+      lifetime.abort();
+      lifecycle.dispose();
+      await consumer?.cleanup();
+      await Promise.all([close(incumbent), close(successor), close(gateway)]);
+      Object.assign(configuration, { daemonStateFile: previousDaemonStateFile });
+    }
   });
 
   it('holds retained prompt preparation across the daemon attachment gap', async () => {

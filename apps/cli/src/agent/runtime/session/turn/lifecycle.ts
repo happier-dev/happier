@@ -1,6 +1,7 @@
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';
+import { NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import {
     createSessionTurnLifecycle as createSharedSessionTurnLifecycle,
     type SessionTurnLifecycle,
@@ -39,14 +40,19 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     occurredAt: issue.occurredAt, agentTurnId: issue.agentTurnId,
                     teamCredentialDenial: denial,
                 });
-                else if (evidence?.managedGatewayFailure) issue = classifyPrimarySessionRuntimeIssue({
-                    provider: params.agentId, cause: 'session_error',
-                    error: {
-                        code: 'provider_endpoint_unavailable',
-                        failureCause: { ...evidence.managedGatewayFailure, phase: 'turn', failureReason: 'unknown' },
-                    },
-                    occurredAt: issue.occurredAt, agentTurnId: issue.agentTurnId,
-                });
+                else if (evidence?.managedGatewayFailure) {
+                    const gatewayFailure = evidence.managedGatewayFailure;
+                    const authorityUnavailable = gatewayFailure.actionCause?.errorCode === NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE;
+                    issue = classifyPrimarySessionRuntimeIssue({
+                        provider: params.agentId, cause: 'session_error',
+                        error: {
+                            code: authorityUnavailable ? NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE : 'provider_endpoint_unavailable',
+                            failureCause: { ...gatewayFailure, phase: 'turn', failureReason: 'unknown',
+                                ...(authorityUnavailable ? { code: NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE } : {}) },
+                        },
+                        occurredAt: issue.occurredAt, agentTurnId: issue.agentTurnId,
+                    });
+                }
                 // Agents word a refused request differently, often as a failed sign-in.
                 // One that already names the limit keeps its own report.
                 else if (evidence?.providerLimit && issue.source !== 'usage_limit') issue = classifyPrimarySessionRuntimeIssue({

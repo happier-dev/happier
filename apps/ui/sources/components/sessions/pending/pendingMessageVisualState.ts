@@ -345,9 +345,11 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const reason = message.pendingDeliveryBlockedReason ?? 'unknown';
     const continuation = reason === 'provider_rejected_before_acceptance' && session?.active === false
         ? presentSessionContinuationFailure(session.lastRuntimeIssue) : null;
-    const providerRefusal = reason === 'provider_rejected_before_acceptance' && message.pendingDeliveryRuntimeIssue
+    const runnerAuthorityUnavailable = reason === 'provider_unavailable_before_acceptance'
+        && message.pendingDeliveryRuntimeIssue?.code === 'native_agent_privileged_effect_authority_unavailable';
+    const providerRefusal = reason === 'provider_rejected_before_acceptance' || runnerAuthorityUnavailable
         ? presentSessionRuntimeIssue(message.pendingDeliveryRuntimeIssue) : null;
-    const providerMessage = providerRefusal?.transcriptSummary ?? providerRefusal?.cause;
+    const providerMessage = runnerAuthorityUnavailable ? providerRefusal?.cause : providerRefusal?.transcriptSummary ?? providerRefusal?.cause;
     // A claim the Machine check refused after the withdrawal: say the Session's own withdrawal words, as its banner
     // and a held queued row do, instead of the generic block.
     const cause = machineAccessRemoved && (reason === 'runtime_config_blocked' || reason === 'session_input_target_unavailable')
@@ -358,7 +360,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
     // A message no start took, because the conversation is gone, waits for the same Continue as one the Agent refused.
     const neverTaken = reason === 'session_input_target_unavailable' && !message.pendingDeliveryRuntimeIssue && session?.active === false
         && readConversationGoneIssue(session.lastRuntimeIssue) !== null;
-    const startFailure = !cause && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue || neverTaken) && session
+    const startFailure = !cause && !runnerAuthorityUnavailable
+        && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue || neverTaken) && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true, session,
             queuedInputDeliverable: true, conversationGoneIssue }) : null;
     const refusedStart = !cause && reason === 'session_input_target_unavailable'

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -10,7 +11,7 @@ import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { materializeNextPendingMessage } from './materializeNextPendingMessage';
-import { blockPendingDelivery, enqueuePendingMessage, resolveAcceptedPendingDelivery } from './pendingMessageService';
+import { blockPendingDelivery, deletePendingMessage, enqueuePendingMessage, resolveAcceptedPendingDelivery, updatePendingRequestedAction } from './pendingMessageService';
 
 const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
 
@@ -52,8 +53,12 @@ describe('a blocked Pending input and the messages behind it', () => {
             reopen: async () => { publisherAuthority = await open(); },
             claimNext: () => materializeNextPendingMessage({ ...actor, publisherAuthority, deliveryState: 'provider',
                 deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }),
-            block: async (localId: string) => expect(await blockPendingDelivery({ ...actor, publisherAuthority, localId,
-                reason: 'provider_unavailable_before_acceptance' })).toMatchObject({ ok: true }),
+            block: async (localId: string, runtimeIssueV1?: SessionRuntimeIssueV1) => expect(await blockPendingDelivery({ ...actor, publisherAuthority, localId,
+                reason: 'provider_unavailable_before_acceptance', runtimeIssueV1 })).toMatchObject({ ok: true }),
+            sendAgain: async (localId: string) => expect(await updatePendingRequestedAction({ ...actor, authentication, localId,
+                requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: false })).toMatchObject({ ok: true }),
+            remove: async (localId: string) => expect(await deletePendingMessage({ ...actor, authentication, localId, withdraw: true }))
+                .toMatchObject({ ok: true, outcome: 'removed' }),
             answer: async (localId: string) => {
                 const turnId = randomUUID();
                 await db.sessionTurn.create({ data: { sessionId: lead.id, turnId, status: 'completed', startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
@@ -117,6 +122,31 @@ describe('a blocked Pending input and the messages behind it', () => {
         await f.settleWithoutTurn(command);
         expect(await f.replyOf(command)).toMatchObject({ outcome: { kind: 'terminal_no_result' } });
         expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: next } });
+    });
+
+    it('holds later messages after daemon authority is lost until the person sends again or removes the blocked message', async () => {
+        const f = await fixture('plain');
+        const code = 'native_agent_privileged_effect_authority_unavailable';
+        for (const recovery of ['sendAgain', 'remove'] as const) {
+            const blocked = await f.write('could not be delivered');
+            expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: blocked } });
+            await f.block(blocked, { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                occurredAt: Date.now(), code });
+            const later = await f.write('later message');
+            await f.reopen();
+            expect(await f.row(blocked)).toMatchObject({ status: 'queued', deliveryState: 'blocked',
+                deliveryBlockedReason: 'provider_unavailable_before_acceptance', deliveryFailure: { code } });
+            expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor' });
+
+            await f[recovery](blocked);
+            if (recovery === 'sendAgain') {
+                expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: blocked } });
+                await f.answer(blocked);
+            }
+            expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: later } });
+            await f.answer(later);
+        }
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: false });
     });
 
     it("keeps the order of the person's own messages when one of them is blocked", async () => {
