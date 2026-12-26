@@ -185,6 +185,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Voice conversation": "settingsVoice.history.conversationUntitled",
   "Workspace transfer": "settingsSession.handoff.workspaceTransfer.groupTitle",
   "Working directory": "newSession.recipeComposerDirectory",
+  "cwd": "newSession.recipeComposerDirectory",
   "Workspace root": "sessionsList.workspaceRoot",
   "Keep running as bot": "newSession.crewStart.keepRunningAsBot",
   "Use my own account for this start": "newSession.startAs.useOwnAccount",

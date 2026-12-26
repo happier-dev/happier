@@ -56,6 +56,22 @@ it('uses the App’s German path labels in filesystem and terminal approvals', a
     }
 });
 
+it('uses the App’s German working directory label in Git approval details', async () => {
+    await preloadTranslations('de');
+    const language = getPreferredLanguage();
+    setPreferredLanguageFromSettings('de');
+    try {
+        const actionId = 'scm.remote.push';
+        const actionArgs = getActionSpec(actionId).inputSchema.parse({
+            cwd: '/checkout', remote: 'origin', branch: 'main',
+        });
+        expect(describeApprovalRequestFields({ actionId, actionArgs, status: 'open' })
+            .rows.find(row => row.path === 'cwd')?.title).toBe(t('newSession.recipeComposerDirectory'));
+    } finally {
+        setPreferredLanguageFromSettings(language);
+    }
+});
+
 it('uses the localized described value in settings approval details', async () => {
     await preloadTranslations('de');
     const language = getPreferredLanguage();
