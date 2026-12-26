@@ -86,7 +86,7 @@ export async function createMemoryDecisionHomeFixture(options: Readonly<{
     }
     if (path.startsWith('/v1/projects/sources/qa-writable')) {
       if (init?.method === 'PATCH') {
-        if (failAttachment) return Response.json({ error: 'database_transaction_conflict_exhausted' }, { status: 503 });
+        if (failAttachment) return Response.json({ error: 'database_transaction_conflict_exhausted', statusCode: 503 }, { status: 503 });
         const input = ProjectSourcesUpdateInputV1Schema.parse(JSON.parse(String(init.body)));
         if (input.patch.attachment?.kind !== 'attach') throw new Error('Expected existing attachment writer');
         source = { ...source, revision: source.revision + 1, attachments: [...(source.attachments ?? []), input.patch.attachment.attachment] };

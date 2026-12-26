@@ -179,20 +179,26 @@ describe('/restore/manual', () => {
         const screen = await renderManualRestoreScreen();
         await act(async () => { screen.changeTextByTestId('restore-manual-secret-input', '  ' + secret + '  '); });
         expect(screen.findByTestId('restore-manual-secret-input')?.props.value?.trim()).toBe(secret);
+        const startedAt = Date.now();
         await screen.pressByTestIdAsync('restore-manual-submit');
         // The host press starts an async action without returning its promise. Wait for
         // durable browser custody and completion, rather than treating the press as login.
         await act(async () => {
-            await vi.waitFor(() => {
-                expect([...localStorage.store.values()].includes(JSON.stringify({ token, secret }))).toBe(true);
-                expect(navigation.dismissTo).toHaveBeenCalledWith('/');
-            });
+            await vi.waitFor(() => expect(navigation.dismissTo).toHaveBeenCalledWith('/'));
         });
+        const credentials = await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id });
+        const encryptionOffAtMs = credentials && 'encryptionOffAtMs' in credentials
+            ? credentials.encryptionOffAtMs
+            : undefined;
+        expect(encryptionOffAtMs).toBeGreaterThanOrEqual(startedAt);
+        expect(encryptionOffAtMs).toBeLessThanOrEqual(Date.now());
+        const expectedCredentials = { token, secret, encryptionOffAtMs };
+        expect([...localStorage.store.values()]).toContain(JSON.stringify(expectedCredentials));
         expect(authRequests).toHaveLength(1);
         expect(JSON.parse(String(authRequests[0].body))).toMatchObject({
             publicKey: expect.any(String), challengeId: 'challenge-srv_manual_restore', signature: expect.any(String),
         });
-        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token, secret });
+        expect(credentials).toEqual(expectedCredentials);
         expect(getActiveServerSnapshot().serverId).toBe('srv_manual_restore');
         expect(navigation.back).not.toHaveBeenCalled();
         expect(navigation.replace).not.toHaveBeenCalled();

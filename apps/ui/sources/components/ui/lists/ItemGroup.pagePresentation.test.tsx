@@ -51,7 +51,10 @@ function sectionHeader(screen: Awaited<ReturnType<typeof renderScreen>>) {
         .reduce<unknown>((current, entry) => entry.flexDirection ?? current, undefined);
     const containsAction = (node: ReactTestInstance) =>
         node.findAll((child) => child.props?.testID === 'section-action').length > 0;
-    const header = () => screen.findAll((node) => directionOf(node) !== undefined && containsAction(node)).at(-1)!;
+    const containsTitle = (node: ReactTestInstance) =>
+        node.findAll((child) => child.props?.accessibilityRole === 'header').length > 0;
+    const header = () => screen.findAll((node) => directionOf(node) !== undefined
+        && containsTitle(node) && containsAction(node)).at(-1)!;
     const action = () => header().findAll((node) => typeof node.props?.onLayout === 'function'
         && containsAction(node)).at(-1);
     return { header, action, direction: () => directionOf(header()) };
