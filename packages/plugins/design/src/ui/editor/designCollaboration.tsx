@@ -910,6 +910,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     const basis = say('plugins.design.ui.basedOnRevision', 'based on version {bodyVersion}', { bodyVersion: proposal.baseRevision.bodyVersion });
     const details = refusal?.details;
     const lockedNodeId = locked && isRecord(details) && typeof details.nodeId === 'string' ? details.nodeId : null;
+    const previewReason = readableDesignMessage(refusal?.message);
     const lockedName = lockedNodeId === null ? null
         : { id: lockedNodeId, name: designLayerName(props.work.frames[proposal.frameId]!, lockedNodeId) };
     const sendingAsk = asked?.tone === 'busy';
@@ -947,8 +948,8 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                         <DesignIcon name={locked ? 'lock' : 'alert'} size={16} />
                         <div>
                             <b>{lockedName ? say('plugins.design.ui.isLocked', '{name} is locked.', { name: lockedName.name }) : say('plugins.design.ui.theProposalPreviewIsUnavailable', 'The proposal preview is unavailable.')}</b>
-                            <span>{lockedName ? say('plugins.design.ui.askTheAgentToAdjust', 'Ask the agent to adjust the surrounding layout, or unlock {name} to change it.', { name: lockedName.name })
-                                : readableDesignMessage(refusal?.message) ?? say('plugins.design.ui.youCanStillDecideOn', 'You can still decide on the changes listed here.')}</span>
+                            {lockedName ? <span>{say('plugins.design.ui.askTheAgentToAdjust', 'Ask the agent to adjust the surrounding layout, or unlock {name} to change it.', { name: lockedName.name })}</span>
+                                : previewReason ? <span>{previewReason}</span> : null}
                             {lockedName && props.canDecide && (onAskForAnotherChange || onUnlock) ? (
                                 <span className="ac">
                                     {onAskForAnotherChange ? <button type="button" className="dce-btn secondary" onClick={() => openAsk(say('plugins.design.ui.adjustTheSurroundingLayoutAnd', 'Adjust the surrounding layout and leave {name} unchanged.', { name: lockedName.name }))}>{say('plugins.design.ui.adjustAroundIt', 'Adjust around it')}</button> : null}
@@ -1013,14 +1014,14 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                 <footer className="dce-propfoot">
                     {asked ? <span className="st" role="status"><DesignIcon name="check" size={14} />{asked.text}</span> : stale
                         ? <span className="st warn"><DesignIcon name="history" size={14} />{say('plugins.design.ui.basedOnRevisionTheWork', 'Based on version {bodyVersion} · the design is now at {bodyVersion2}', { bodyVersion: proposal.baseRevision.bodyVersion, bodyVersion2: proposal.currentRevision.bodyVersion })}</span>
-                        : props.canDecide && !locked ? <span className="st"><DesignIcon name="checkCircle" size={14} />{say('plugins.design.ui.acceptingSavesRevision', 'Accepting saves version {value}', { value: proposal.currentRevision.bodyVersion + 1 })}</span> : null}
+                        : props.canDecide && after ? <span className="st"><DesignIcon name="checkCircle" size={14} />{say('plugins.design.ui.acceptingSavesRevision', 'Accepting saves version {value}', { value: proposal.currentRevision.bodyVersion + 1 })}</span> : null}
                     <span className="sp" />
                     {props.canDecide ? (
                         <>
                             <button type="button" className="dce-btn ghost" onClick={() => props.onDecide('decline')}>{say('plugins.design.ui.decline', 'Decline')}</button>
                             {onAskForAnotherChange && !lockedName ? <button ref={askButton} type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={() => openAsk()}>{say('plugins.design.ui.askForAnotherChange', 'Ask for another change')}</button> : null}
                             {props.onRequestTweak ? <button type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={props.onRequestTweak}>{stale ? say('plugins.design.ui.askToUpdateIt', 'Ask {proposer} to update it', { proposer: proposal.proposer }) : say('plugins.design.ui.requestTweak', 'Request tweak')}</button> : null}
-                            {stale ? null : <button type="button" className="dce-btn primary" disabled={locked || refusal?.code === 'design_invalid_edit'} onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />{say('plugins.design.ui.accept', 'Accept')}</button>}
+                            {after ? <button type="button" className="dce-btn primary" onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />{say('plugins.design.ui.accept', 'Accept')}</button> : null}
                         </>
                     ) : <span className="dce-none">{say('plugins.design.ui.onlyPeopleWhoCanEdit', 'Only people who can edit this design decide proposals.')}</span>}
                 </footer>

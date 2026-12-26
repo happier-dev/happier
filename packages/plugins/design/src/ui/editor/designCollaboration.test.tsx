@@ -418,19 +418,21 @@ describe('Design collaboration', () => {
         expect(changes[0]!.detail).toContain('Start a trial');
     });
 
-    it('keeps decisions available after a browser randomness failure and omits comparison controls without After', async () => {
+    it('withholds Accept when the proposal preview fails and restores it when the preview opens', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const proposal: DesignProposalReviewItem = {
             id: 'p1', ref: proposalRef, proposer: 'Agent', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
-            baseRevision: 14, currentRevision: 14,
+            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 },
             operations: [{ op: 'duplicate', nodeId: cta, parentId: null }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Duplicate the button' }],
         };
         // The real edit succeeds with the real randomness source before the platform fault is introduced.
         expect(designProposedFrame(work, proposal)).not.toBeNull();
         const onDecideProposal = vi.fn();
-        const editor = await mount({ work, proposals: [proposal], canEdit: true, onDecideProposal });
+        const onAskForAnotherChange = vi.fn();
+        const props = { work, proposals: [proposal], canEdit: true, onDecideProposal, onAskForAnotherChange };
+        const editor = await mount(props);
         // Randomness is an OS/browser boundary. Keep the scene reducer and proposal preview real.
         const randomUUID = vi.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(() => {
             throw new DOMException('The browser random source failed.', 'OperationError');
@@ -439,7 +441,8 @@ describe('Design collaboration', () => {
             await act(async () => editor.button('proposed a change')!.click());
             expect(editor.container.querySelector('.dce-propview [role="alert"]')?.textContent).toContain('preview is unavailable');
             expect(editor.container.querySelectorAll('.dce-propview .dpc-preview')).toHaveLength(1);
-            expect(editor.button('Accept')?.disabled).toBe(false);
+            expect(editor.button('Accept')).toBeUndefined();
+            expect(editor.button('Ask for another change')).toBeDefined();
             expect(editor.button('Decline')?.disabled).toBe(false);
             // Nothing to compare: the views are gone with the After they would show.
             expect(editor.button('Slider')).toBeUndefined();
@@ -447,12 +450,22 @@ describe('Design collaboration', () => {
             expect(editor.container.querySelector('.dce-propview .rule')).toBeNull();
             expect(editor.container.querySelector('.dce-propview .slider')).toBeNull();
             expect(editor.container.querySelector('.dce-propview figcaption')?.textContent).not.toContain('After');
-            await act(async () => editor.button('Accept')!.click());
-            expect(onDecideProposal).toHaveBeenCalledWith(proposal, 'accept');
+            await act(async () => editor.button('Decline')!.click());
+            expect(onDecideProposal).toHaveBeenCalledWith(proposal, 'decline');
             expect(editor.container.querySelector('[aria-label="Proposal"]')).toBeNull();
         } finally {
             randomUUID.mockRestore();
             await editor.unmount();
+        }
+
+        const recovered = await mount(props);
+        try {
+            await act(async () => recovered.button('proposed a change')!.click());
+            expect(recovered.container.querySelectorAll('.dce-propview .dpc-preview')).toHaveLength(2);
+            await act(async () => recovered.button('Accept')!.click());
+            expect(onDecideProposal).toHaveBeenLastCalledWith(proposal, 'accept');
+        } finally {
+            await recovered.unmount();
         }
     });
 
@@ -501,7 +514,7 @@ describe('Design collaboration', () => {
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast' }],
         }] });
         await act(async () => editor.button('proposed a change')!.click());
-        expect(editor.button('Accept')!.disabled).toBe(true);
+        expect(editor.button('Accept')).toBeUndefined();
         await act(async () => editor.button('Unlock')!.click());
         expect(onEdit).toHaveBeenCalledWith('pricing-page', [expect.objectContaining({ nodeId: holder })], { allowLocked: true });
         await editor.unmount();
