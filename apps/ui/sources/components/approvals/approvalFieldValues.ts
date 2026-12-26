@@ -23,6 +23,7 @@ import {
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { DatabaseTargetV1Schema, type DatabaseTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
+import { WidgetInstanceActionIdV1Schema, WidgetSizeV1Schema } from '@happier-dev/protocol/widgets';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -55,7 +56,11 @@ export function isPermissionFieldPath(path: string): boolean {
 }
 
 /** Review choices read exactly as the controls that author them, across every Action. */
-function formatFieldChoice(key: string, value: unknown): PermissionChoiceDescription | null {
+export function formatFieldChoice(key: string, value: unknown, actionId?: string): PermissionChoiceDescription | null {
+    if (key === 'size' && WidgetInstanceActionIdV1Schema.safeParse(actionId).success) {
+        const size = WidgetSizeV1Schema.safeParse(value);
+        return size.success ? { label: t(`widgetAdd.sizes.${size.data}`) } : null;
+    }
     if (typeof value === 'boolean') return { label: t(value ? 'common.yes' : 'common.no') };
     if (isPermissionModeFieldPath(key)) return describePermissionChoice(value);
     if (key === 'transcriptStorage' || key === 'sessionStorageMode' || key === 'targetSessionStorageMode') {
@@ -242,7 +247,7 @@ function localizeAnsweringApp(presentation: ApprovalActionFieldsPresentation): A
 /** All UI readings use the program's quantity formatter; Protocol still owns the fields. */
 export function describeApprovalActionFields(input: Parameters<typeof describeProtocolApprovalActionFields>[0]) {
     const presentation = describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
-        formatFieldChoice,
+        formatFieldChoice: (key, value) => formatFieldChoice(key, value, input.actionId),
         phrase: resolveApprovalPhrase,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels() } });
@@ -253,15 +258,16 @@ export function describeApprovalActionFields(input: Parameters<typeof describePr
 export function describeApprovalRequestFields(input: Parameters<typeof describeProtocolApprovalRequestFields>[0],
     environmentName?: string | null, automationName?: string | null,
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
+    const actionId = 'actionId' in input ? input.actionId : undefined;
     const presentation = describeProtocolApprovalRequestFields(input, {
-        formatFieldChoice,
+        formatFieldChoice: (key, value) => formatFieldChoice(key, value, actionId),
         phrase: resolveApprovalPhrase,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels(environmentName),
     });
-    const localized = 'actionId' in input && typeof input.actionId === 'string'
-        ? localizeHostApprovalFieldTitles(input.actionId, presentation)
+    const localized = typeof actionId === 'string'
+        ? localizeHostApprovalFieldTitles(actionId, presentation)
         : localizeAnsweringApp(presentation);
     return presentTriggerUpdateAutomationName(localized, automationName);
 }
@@ -274,7 +280,7 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
 export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest | TargetActionApprovalRequestV1,
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
     const admission = resolveProtocolApprovalRequestApproveAdmission(request, {
-        formatFieldChoice,
+        formatFieldChoice: (key, value) => formatFieldChoice(key, value, 'actionId' in request ? request.actionId : undefined),
         phrase: resolveApprovalPhrase,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });

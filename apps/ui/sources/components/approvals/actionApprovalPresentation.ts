@@ -37,6 +37,7 @@ import { describeManagedAcquireApprovalLine } from '@/components/settings/machin
 import { describeApprovalActionFields, readPackageScriptApprovalName, readScmApprovalRepository, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation, readTeamMemberSeatApproval,
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveApprovalPhrase, resolveBotDraftActionTitle } from '@/text/actionTitles';
+import { formatFieldChoice } from './approvalFieldValues';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { getTranslationValue, t } from '@/text';
 import { describeBrowserAction } from '@/components/sessions/transcript/references/browserActionPhrase';
@@ -47,7 +48,7 @@ import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { showsHostedPrices } from '@/sync/domains/purchases/purchaseFlow';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
-import { WidgetLayoutFragmentActionIdV1Schema, WidgetSizeV1Schema, readWidgetApprovalPresentationV1 } from '@happier-dev/protocol/widgets';
+import { WidgetLayoutFragmentActionIdV1Schema, readWidgetApprovalPresentationV1 } from '@happier-dev/protocol/widgets';
 import { presentLocalServiceControlApproval, presentLocalServiceShareApproval, readLocalServiceControlSubject } from './localServiceControlApprovalPresentation';
 import { isRequesterAppWorkflowStartV1, type ApprovalRequest, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -620,11 +621,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         ? usesPhrase ? buildApprovalPreviewSummary(spec, input.actionArgs, {
             ...summaryContext,
             phrase: resolveApprovalPhrase,
-            formatFieldChoice: (key, value) => {
-                if (key !== 'size') return null;
-                const size = WidgetSizeV1Schema.safeParse(value);
-                return size.success ? { label: t(`widgetAdd.sizes.${size.data}`) } : null;
-            },
+            formatFieldChoice: (key, value) => formatFieldChoice(key, value, spec.id),
             readSettingDeclaration: anchor => {
                 const declaration = readVoiceSettingsDeclaration(anchor);
                 if (!declaration) return null;

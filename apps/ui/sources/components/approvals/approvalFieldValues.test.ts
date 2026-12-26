@@ -75,6 +75,28 @@ it('uses the localized described value in settings approval details', async () =
     }
 });
 
+it('uses the localized size label in widget approval details', async () => {
+    await preloadTranslations('de');
+    const language = getPreferredLanguage();
+    setPreferredLanguageFromSettings('de');
+    try {
+        const actionId = 'widgets.item.add';
+        const actionArgs = getActionSpec(actionId).inputSchema.parse({
+            surface: { serverId: 'home', accountId: 'account', owner: { kind: 'sessionBoard', sessionId: 'session' } },
+            instance: { v: 1, id: 'travel-widget', definition: { kind: 'artifact', artifactId: 'travel-widget' },
+                bindings: {}, displayName: 'Reiseplan' },
+            size: 'small',
+        });
+        expect(describeApprovalRequestFields({ actionId, actionArgs, status: 'open' })
+            .rows.find(row => row.path === 'size')).toMatchObject({
+            kind: 'value',
+            value: t('widgetAdd.sizes.small'),
+        });
+    } finally {
+        setPreferredLanguageFromSettings(language);
+    }
+});
+
 it('names each backup credential and its saved secret, not the way they are stored', () => {
     const binding = (role: string, ref: string) => ({ purpose: 'backupDestination', configKey: 'destination', role,
         source: { kind: 'secret', ref, resourceRevision: 1 } });
