@@ -38,13 +38,14 @@ const account = createMachineProvisionerApiKeyAccount({
     },
   },
 });
-export const connectedAccountRuntime: ConnectedAccountRuntime = {
-  ...account.runtime,
-  async materialize(request, context, options) {
+// The API-key account always supplies the shared portable materializer.
+const materializeApiKey = account.portableRuntime.materialize!;
+const materialize: NonNullable<ConnectedAccountPortableRuntime['materialize']> =
+  async (request, context, options) => {
     if (request.kind === 'environment' && request.keys.length === 1 && request.keys[0] === 'FLY_REGISTRY_TOKEN') {
       // Reuse the credential owner and token validation; this transient value
       // reaches only the native cold builder through private stdin.
-      const material = await account.runtime.materialize({ kind: 'httpHeaders', origin: 'https://api.machines.dev',
+      const material = await materializeApiKey({ kind: 'httpHeaders', origin: 'https://api.machines.dev',
         headerNames: ['authorization'] }, context, options);
       if (material.kind !== 'httpHeaders') throw new PluginError({ code: 'credential_unavailable' });
       const token = new Headers(material.headers).get('authorization');
@@ -58,15 +59,19 @@ export const connectedAccountRuntime: ConnectedAccountRuntime = {
       if (typeof organizationSlug !== 'string' || !organizationSlug.trim()) throw new PluginError({ code: 'credential_unavailable' });
       return { kind: 'environment', env: { FLY_ORGANIZATION: organizationSlug } };
     }
-    return account.runtime.materialize(request, context, options);
-  },
+    return materializeApiKey(request, context, options);
+  };
+export const connectedAccountRuntime: ConnectedAccountRuntime = {
+  ...account.runtime,
+  materialize,
 };
 export const nativeFetch = account.nativeFetch;
 
-export const flyAccountAuthentication: ConnectedAccountPortableRuntime = {
+export const flyAccountRuntime: ConnectedAccountPortableRuntime = {
   authentication: connectedAccountRuntime.authentication,
+  materialize,
 };
 
 export function activate(api: PluginAccountApi): void {
-  api.connectedAccounts.register(ACCOUNT_ID, flyAccountAuthentication);
+  api.connectedAccounts.register(ACCOUNT_ID, flyAccountRuntime);
 }

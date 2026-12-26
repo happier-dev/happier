@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ConnectedAccountReadContext, ConnectedAccountAuthenticationContext } from '@happier-dev/plugin-sdk/connected-accounts';
-import { connectedAccountRuntime } from './account.js';
+import { connectedAccountRuntime, flyAccountRuntime } from './account.js';
 
 // Only the host credential store and HTTP boundary are substituted.
 function context(status: number): ConnectedAccountReadContext {
@@ -12,6 +12,16 @@ function context(status: number): ConnectedAccountReadContext {
   } as unknown as ConnectedAccountReadContext;
 }
 describe('fly captured account health', () => {
+  it('lets the Home materialize the selected organization and its Machines API authorization', async () => {
+    const materialize = flyAccountRuntime.materialize;
+    expect(materialize).toBeDefined();
+    expect(await materialize!({ kind: 'environment', keys: ['FLY_ORGANIZATION'] }, context(200)))
+      .toEqual({ kind: 'environment', env: { FLY_ORGANIZATION: 'team' } });
+    expect(await materialize!({ kind: 'httpHeaders', origin: 'https://api.machines.dev', headerNames: ['authorization'] }, context(200)))
+      .toEqual({ kind: 'httpHeaders', headers: { Authorization: 'Bearer private-token' } });
+    await expect(materialize!({ kind: 'httpHeaders', origin: 'https://example.test', headerNames: ['authorization'] }, context(200)))
+      .rejects.toMatchObject({ code: 'credential_unavailable' });
+  });
   it('connects and materializes the documented FlyV1 token without adding Bearer', async () => {
     const token = 'FlyV1 fm2_constructed-not-a-real-key';
     const calls: Readonly<Record<string, string>>[] = [];

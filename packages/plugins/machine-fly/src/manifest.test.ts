@@ -139,6 +139,41 @@ describe('public fly machine provisioner', () => {
       expect(runtime.materializations.filter(request => request.kind === 'environment')).toHaveLength(1);
     } finally { await client.dispose(); await host.dispose(); }
   });
+  it('cancels the owned empty app when only the launch and managed id survived acquisition', async () => {
+    let appPresent = false;
+    const app = { id: 'app-created', name: 'managed' };
+    const newLaunch = { ...launch, app: { name: app.name, ownership: 'created', organizationSlug: 'selected-org' },
+      volume: { kind: 'create', sizeGb: 1 } };
+    const runtime = await activated(request => {
+      if (request.url.includes('/apps?')) return { total_apps: 0, apps: [] };
+      if (request.url.endsWith('/apps') && request.method === 'POST') {
+        const body = JSON.parse(new TextDecoder().decode(request.body));
+        expect(body).toMatchObject({ app_name: app.name, org_slug: 'selected-org', idempotency_key: 'managed-empty' });
+        appPresent = true;
+        return app;
+      }
+      if (request.url.endsWith('/volumes') || request.url.endsWith('/machines')) return [];
+      if (request.url.endsWith('/graphql') && new TextDecoder().decode(request.body).includes('certificates')) {
+        return { data: { app: { name: app.name, certificates: { totalCount: 0 }, ipAddresses: { totalCount: 0 },
+          egressIpAddresses: { totalCount: 0 }, addOns: { totalCount: 0 }, secrets: [], services: [], allocations: [], hasDeploymentSource: false } } };
+      }
+      if (request.method === 'DELETE') appPresent = false;
+      return app;
+    }, request => request.method === 'DELETE' ? 202
+      : request.method === 'POST' && request.url.endsWith('/volumes') ? 503
+      : request.url.endsWith(`/apps/${app.name}`) && !appPresent ? 404 : 200);
+    const acquisition = { launch: newLaunch, managedId: 'managed-empty' };
+    expect(await runtime.handlers.get('acquire')!(acquisition, runtime.context)).toMatchObject({ kind: 'pending' });
+    expect(appPresent).toBe(true);
+    const recovered = MachineProvisionerAcquireResultV1Schema.parse(await runtime.handlers.get('reconcile')!(
+      { correlation: { ...acquisition, requestId: 'original-action' } }, runtime.context));
+    if (recovered.kind !== 'pending') throw new Error('Expected to recover an unconfirmed acquisition');
+    expect(await runtime.handlers.get('destroy')!({ nativeOperation: recovered.nativeOperationRef.value }, runtime.context))
+      .toEqual({ kind: 'confirmed' });
+    expect(runtime.requests.filter(request => request.method === 'DELETE').map(request => new URL(request.url).pathname))
+      .toEqual([`/v1/apps/${app.name}`]);
+    expect(appPresent).toBe(false);
+  });
   it('continues delayed paid attachment cleanup without replaying the Machine DELETE', async () => {
     let machinePresent = true;
     let volumePresent = true;

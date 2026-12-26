@@ -14,7 +14,7 @@ import { createFlyNativeClient, isLaunchAvailable, type FlyCleanup } from './mac
 import { createFlyPreparationClient, FlyPreparationInputSchema, FlyPreparationOperationSchema, FlyPreparedArtifactSchema,
   FLY_PREPARATION_HOME, PREPARATION_SCHEMAS } from './machine/preparation.js';
 import { FLY_DEFAULT_IMAGE, FLY_GUEST_BOOT, FLY_ROLE_SCHEMAS, FlyLaunchQueryV1Schema, FlyLaunchV1Schema, FlyNativeOperationV1Schema, FlyResourceV1Schema, resolveFlyLaunchQueryCandidate, type FlyAcquireOperationV1, type FlyLaunchV1, type FlyResourceV1 } from './machine/schemas.js';
-import { flyAccountAuthentication, ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime, nativeFetch } from './account.js';
+import { flyAccountRuntime, ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime, nativeFetch } from './account.js';
 import { FLY_CONFIGURATION_LABELS } from './ui/translations.js';
 
 export const PLUGIN_ID = 'happier.machine.fly';
@@ -127,7 +127,7 @@ export const PLUGIN = definePlugin({
       configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
         { id: 'organizationSlug', title: { key: 'plugins.machineFly.text.organization', fallback: 'Organization' }, schema: { type: 'string', minLength: 1 }, required: true, secret: false },
       ] },
-    }] } }, runtime: connectedAccountRuntime, accountRuntime: flyAccountAuthentication,
+    }] } }, runtime: connectedAccountRuntime, accountRuntime: flyAccountRuntime,
   } },
   machineProvisioners: { [PROVISIONER_ID]: MACHINE_PROVISIONER },
   ui: { translations: [
