@@ -189,14 +189,10 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     if (environment.contentArtifactId === null) throw new PluginError({ code: 'deployment_content_unavailable' });
                     const existing = await existingRead;
                     const patch = { telemetryFunnel: resolveFunnelPatch(input, existing?.funnel ?? null) };
-                    type EnvironmentPatch = NonNullable<PluginActionInputById['deployments.environments.update']['patch']>;
-                    const update = {
+                    const update: PluginActionInputById['deployments.environments.update'] = {
                         serverId, environmentId, expectedRevision: environment.revision,
                         contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
-                        contentBodyVersion: environment.contentBodyVersion,
-                        // The native Action validates this private leaf. The generated DTO
-                        // projection follows committed Protocol inputs.
-                        patch: patch as typeof patch & EnvironmentPatch,
+                        contentBodyVersion: environment.contentBodyVersion, patch,
                     };
                     const result = await context.services.actions.execute('deployments.environments.update', update, { signal: context.signal });
                     if (!('ok' in result) || !result.ok) throw new PluginError({ code: 'ok' in result ? result.error : 'approval_required' });

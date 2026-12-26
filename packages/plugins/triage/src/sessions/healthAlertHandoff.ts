@@ -133,7 +133,7 @@ async function readFailureSubject(
     let affected: { serverId: string; machineId: string } | undefined;
     let workspace = context.workspace;
     let projectSourceId: string | undefined;
-    let environmentContentId: string | undefined;
+    let environmentContentId: string | null = null;
     const environmentPlacement = async (environmentId: string) => {
         const result = await read('deployments.environments.get', { serverId, environmentId });
         if (!result.ok || result.environment.id !== environmentId) return false;
