@@ -93,7 +93,7 @@ export function DesignPresenceStack(props: { viewers: readonly DesignPresenceVie
 
 /* ───────── comments ───────── */
 
-export type DesignCommentAuthor = Readonly<{ name: string; initials: string; color: string; agent: boolean; relation?: string }>;
+export type DesignCommentAuthor = Readonly<{ name: string; initials: string; color: string; agent: boolean; relation?: string; avatarUrl?: string }>;
 export type DesignCommentExpression = NonNullable<ReturnType<typeof readDiscussionMessageExpressionV1>>;
 type MutateDiscussionReaction = NonNullable<PluginUiHostApi['mutateDiscussionReaction']>;
 export type DesignReactionChange = Parameters<MutateDiscussionReaction>[0]['change'];
@@ -168,6 +168,7 @@ export type DesignCommentThread = Readonly<{
     nodeId: string;
     where: string;
     resolved: boolean;
+    canResolve?: boolean;
     canRestore?: boolean;
     messages: readonly DesignCommentMessage[];
     /** When its first comment was written; the list reads newest first. */
@@ -224,7 +225,7 @@ function DesignCommentRow(props: { thread: DesignCommentThread; index: number | 
         <button type="button" role="listitem" className={`dce-cm${first.hidden ? ' hid' : ''}`} onClick={() => props.onOpen(thread.id)}>
             {props.index === null ? <span className="n dot" /> : <span className="n">{props.index}</span>}
             <span className="x">
-                <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}>{first.author.initials}</span><b>{first.author.name}</b>
+                <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}>{first.author.avatarUrl ? <img src={first.author.avatarUrl} alt="" /> : first.author.initials}</span><b>{first.author.name}</b>
                     {first.author.relation ? <span className="rel">{first.author.relation}</span> : null}<span className="tm">{first.at}</span></span>
                 <span className="p">{first.text}</span>
                 <span className="f">{thread.where}{thread.messages.length > 1 ? <>{thread.where ? <i>·</i> : null}{sayCount(thread.messages.length - 1, ['plugins.design.ui.1Reply', '1 reply'], ['plugins.design.ui.replies', '{count} replies'])}</> : null}</span>
@@ -651,7 +652,7 @@ export function DesignCommentPopover(props: {
                 {props.thread.messages.map((message) => (
                     <div key={message.id} className={`msg${message.hidden ? ' hid' : ''}`}>
                         <span className={`dce-av sm${message.author.agent ? ' agent' : ''}`} style={message.author.agent ? undefined : { background: message.author.color }}>
-                            {message.author.agent ? <DesignIcon name="sparkle" size={11} /> : message.author.initials}
+                            {message.author.agent ? <DesignIcon name="sparkle" size={11} /> : message.author.avatarUrl ? <img src={message.author.avatarUrl} alt="" /> : message.author.initials}
                         </span>
                         <div className="body">
                             <div className="who"><b>{message.author.name}</b>{message.author.relation ? <span className="rel">{message.author.relation}</span> : null}

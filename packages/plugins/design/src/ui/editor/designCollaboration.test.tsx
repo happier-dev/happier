@@ -645,7 +645,7 @@ describe('Design collaboration', () => {
     it('a thread can be resolved from its head', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
-        const thread: DesignCommentThread = { id: 't1', frameId: 'pricing-page', nodeId: cta, where: 'Pricing › Start a Team', resolved: false, parent: null,
+        const thread: DesignCommentThread = { id: 't1', frameId: 'pricing-page', nodeId: cta, where: 'Pricing › Start a Team', resolved: false, canResolve: true, parent: null,
             messages: [{ id: 'm1', author: { name: 'Jules Ortega', initials: 'JO', color: '#E0862D', agent: false }, text: 'More contrast?', at: '10:14' }] };
         const onResolveThread = vi.fn(async () => true);
         const editor = await mount({ work, comments: [thread], onResolveThread, initialSelection: null });

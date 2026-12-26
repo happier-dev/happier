@@ -1652,7 +1652,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       }}
       {...(openedThread?.reviewNote && props.onRefineNote ? { onRefineNote: () => props.onRefineNote?.(openedThread) } : {})}
       onAskAgent={async (draft) => props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null)}
-      {...(props.onResolveThread && openedThread && !openedThread.resolved && openedThread.source !== 'link' ? { onResolve: async () => {
+      {...(props.onResolveThread && openedThread?.canResolve && !openedThread.resolved ? { onResolve: async () => {
         if (await props.onResolveThread?.(openedThread.id)) setThread(current => current === thread ? null : current);
       } } : {})}
       {...(props.onModerateComment && openedThread?.source === 'link'
@@ -2892,6 +2892,12 @@ function Canvas(props: CanvasProps) {
           if (author?.agent) {
             face.className = 'agent';
             face.innerHTML = designIconMarkup('sparkle', 11);
+          } else if (author?.avatarUrl) {
+            face.className = 'dce-av';
+            const photo = document.createElement('img');
+            photo.src = author.avatarUrl;
+            photo.alt = '';
+            face.append(photo);
           } else {
             face.style.background = author?.color ?? 'var(--dce-text)';
             face.textContent = author?.initials ?? '';

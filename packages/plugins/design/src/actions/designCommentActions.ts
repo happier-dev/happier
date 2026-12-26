@@ -26,15 +26,19 @@ function isDesignReview(message: DiscussionOpenedMessageV1): boolean {
 }
 
 /** The author as the App's Discussions name them (`AccountByline`): You, a name, Former member, Happier member. */
-function authorName(message: DiscussionOpenedMessageV1, selfAccountId?: string | null): string {
+function commentAuthor(message: DiscussionOpenedMessageV1, selfAccountId?: string | null) {
     const agent = message.producerV1?.kind === 'agent';
     const actor = agent ? message.requesterAccountActor : message.accountActor;
     const label = actor ? classifyAccountActorLabelV1(actor, actor.accountId === selfAccountId) : null;
     const name = label?.kind === 'self' ? 'You' : label?.kind === 'profile' ? label.label : null;
     // On a shared Work the review names whose run wrote it, so its words never read as Happier's own verdict.
-    if (isDesignReview(message)) return name ? `Design review · ${name}` : 'Design review';
-    if (agent) return label?.kind === 'self' ? 'Your agent' : name ? `${name}’s agent` : 'Agent';
-    return name ?? (message.producerV1?.kind === 'workflow' ? 'Workflow' : label?.kind === 'former' ? 'Former member' : 'Happier member');
+    if (isDesignReview(message)) return { name: name ? `Design review · ${name}` : 'Design review' };
+    if (agent) return { name: label?.kind === 'self' ? 'Your agent' : name ? `${name}’s agent` : 'Agent' };
+    const avatarUrl = !message.producerV1 && label?.kind !== 'former' ? actor?.profile?.avatarUrl : null;
+    return {
+        name: name ?? (message.producerV1?.kind === 'workflow' ? 'Workflow' : label?.kind === 'former' ? 'Former member' : 'Happier member'),
+        ...(avatarUrl ? { avatarUrl } : {}),
+    };
 }
 
 /** What a comment shows, piece by piece: its words, and stickers or GIFs with the name that stands in for them. */
@@ -61,12 +65,13 @@ export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1, s
         ? [decision, proposal.rationale, ...new Set(operations?.map(changeDetail))].filter(Boolean).join(' · ')
         : parts.map(part => part.text).join('');
     const projectedProposal = proposal ? { ...proposal, operations } : undefined;
-    const name = authorName(row, selfAccountId);
+    const author = commentAuthor(row, selfAccountId);
+    const { name } = author;
     if (!body) return { row, name, comment: null, proposal: projectedProposal };
     return { row, name, comment: {
         id: row.id, text: body, ...(parts.length ? { parts } : {}),
         ...(row.reactions?.length ? { reactions: row.reactions } : {}),
-        author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
+        author: { ...author, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
             color: 'var(--dce-accent)', agent: row.producerV1?.kind === 'agent' },
         at: formatDesignTime(row.createdAt),
     }, proposal: projectedProposal };
@@ -143,7 +148,7 @@ export async function readDesignCanvasDiscussions(
         threads: result.discussions.flatMap(thread => {
             const canvas = thread.anchor?.kind === 'canvas' ? thread.anchor.canvas : null;
             return canvas?.ref.serverId === ref.serverId && canvas.ref.artifactId === ref.artifactId && thread.firstMessage
-                ? [{ canvas, first: thread.firstMessage, archived: thread.archivedAt !== null, canRestore: thread.capabilities.restore,
+                ? [{ canvas, first: thread.firstMessage, archived: thread.archivedAt !== null, capabilities: thread.capabilities,
                     messageSeq: thread.messageSeq }] : [];
         }),
     };

@@ -430,6 +430,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const observationLifetime = new AbortController();
   const observationSignal = AbortSignal.any([input.signal, observationLifetime.signal]);
   let actionResults: Awaited<ReturnType<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>> | undefined;
+  type ResolutionCapabilities = Pick<ReturnType<typeof DiscussionDetailsResultV1Schema.parse>['discussion']['capabilities'], 'archive' | 'restore'>;
   type Discussion = {
     first: DiscussionOpenedMessageV1;
     messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage>>;
@@ -437,7 +438,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     /** The newest message the Discussion list has reported. */
     listedSeq?: number;
     resolved: boolean;
-    canRestore: boolean;
+    capabilities: ResolutionCapabilities;
     projection: ReturnType<typeof projectDesignDiscussionRead>;
   };
   const discussions = new Map<string, Discussion>();
@@ -523,12 +524,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ? { kind: 'accepted', revision: outcome.acceptedRevision } : { kind: 'declined' });
   }
 
-  function addDiscussion(first: DiscussionOpenedMessageV1, resolved = false, canRestore = false) {
+  function addDiscussion(first: DiscussionOpenedMessageV1, resolved: boolean, capabilities: ResolutionCapabilities) {
     const existing = discussions.get(first.discussionId);
-    if (existing) { existing.resolved = resolved; existing.canRestore = canRestore; projected = undefined; return; }
+    if (existing) { existing.resolved = resolved; existing.capabilities = capabilities; projected = undefined; return; }
     const { ref, revision } = artifactBasis();
     const message = projectDesignDiscussionMessage(first, input.selfAccountId);
-    const discussion: Discussion = { first, resolved, canRestore, messages: new Map([[first.id, message]]), projection: projectDesignDiscussionRead(first, [message], ref, work, revision) };
+    const discussion: Discussion = { first, resolved, capabilities, messages: new Map([[first.id, message]]), projection: projectDesignDiscussionRead(first, [message], ref, work, revision) };
     discussions.set(first.discussionId, discussion);
     projected = undefined;
   }
@@ -562,7 +563,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function adoptListedDiscussion(thread: NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['threads'][number]) {
-    addDiscussion(thread.first, thread.archived, thread.canRestore);
+    addDiscussion(thread.first, thread.archived, thread.capabilities);
     const discussion = discussions.get(thread.first.discussionId);
     if (!discussion) return;
     const known = discussion.listedSeq;
@@ -641,13 +642,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (checkSummary) {
           const summary = DiscussionDetailsResultV1Schema.parse(await input.executeAction('discussion.get', { discussionId }, { signal }));
           if (!active() || summary.serverId !== ref.serverId || summary.discussion.id !== discussionId) return;
-          discussion.canRestore = summary.discussion.capabilities.restore;
+          const capabilities = summary.discussion.capabilities;
+          const capabilitiesChanged = discussion.capabilities.archive !== capabilities.archive || discussion.capabilities.restore !== capabilities.restore;
+          discussion.capabilities = capabilities;
           const resolved = summary.discussion.archivedAt !== null;
           if (resolved && !discussion.resolved) {
             finishThreadResolution(discussionId);
             return;
           }
-          if (discussion.resolved !== resolved) {
+          if (discussion.resolved !== resolved || capabilitiesChanged) {
             discussion.resolved = resolved;
             projected = undefined;
             render();
@@ -1074,7 +1077,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return;
     }
     discussion.resolved = false;
-    discussion.canRestore = false;
+    discussion.capabilities = DiscussionDetailsResultV1Schema.parse(restored).discussion.capabilities;
     discussions.set(discussionId, discussion);
     projectDiscussion(discussion);
     projected = undefined;
@@ -1084,7 +1087,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function reopenDiscussion(discussionId: string) {
     const discussion = discussions.get(discussionId);
-    if (!discussion?.canRestore) return;
+    if (!discussion?.capabilities.restore) return;
     try {
       await restoreDiscussion(discussionId, discussion);
     } catch (error) {
@@ -1100,7 +1103,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     projected = undefined;
     render();
-    if (discussion) {
+    if (discussion?.capabilities.restore) {
       const undo = {
         label: say('plugins.design.ui.undo', 'Undo'),
         async run() {
@@ -1113,7 +1116,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         },
       };
       input.onStatus(say('plugins.design.ui.discussionResolved', 'Discussion resolved.'), undo);
-    }
+    } else if (discussion) input.onStatus(say('plugins.design.ui.discussionResolved', 'Discussion resolved.'));
   }
 
   async function resolveThread(discussionId: string): Promise<boolean> {
@@ -1124,6 +1127,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         input.onStatus(say('plugins.design.ui.approveTheRequestToResolve', 'Approve the request to resolve this discussion.'));
         return false;
       }
+      const discussion = discussions.get(discussionId);
+      if (discussion) discussion.capabilities = DiscussionDetailsResultV1Schema.parse(result).discussion.capabilities;
       finishThreadResolution(discussionId);
       return true;
     } catch (error) {
@@ -1165,7 +1170,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if ('firstMessage' in receipt) {
       if (receipt.serverId !== input.serverId) return;
       const { firstMessage } = receipt;
-      addDiscussion(firstMessage);
+      addDiscussion(firstMessage, false, receipt.discussion.capabilities);
       return firstMessage.messageRef;
     }
     return applyPostedMessage(receipt);
@@ -1184,7 +1189,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const created = posted.kind === 'thread' ? posted.created : undefined;
       if (created) {
         if (created.serverId !== input.serverId) return;
-        addDiscussion(created.firstMessage);
+        addDiscussion(created.firstMessage, false, created.discussion.capabilities);
       } else if (posted.kind === 'reply') applyPostedMessage(posted.post);
       preparedComment = undefined;
       input.onStatus('');
@@ -2410,7 +2415,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const projection = Array.from(discussions.values(), discussion => ({
         ...discussion.projection,
         proposals: discussion.resolved ? [] : discussion.projection.proposals,
-        thread: discussion.projection.thread ? { ...discussion.projection.thread, resolved: discussion.resolved, canRestore: discussion.canRestore } : null,
+        thread: discussion.projection.thread ? { ...discussion.projection.thread, resolved: discussion.resolved, canResolve: discussion.capabilities.archive, canRestore: discussion.capabilities.restore } : null,
       }));
       projected = {
         comments: [...projection.flatMap(item => item.thread ? [item.thread] : []),

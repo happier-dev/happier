@@ -352,18 +352,19 @@ describe('hosted Design editor mounted observation', () => {
         let failArchived = true;
         let outcome: 'approval' | 'refused' | 'restored' = 'approval';
         const onStatus = vi.fn();
+        const readSummary = () => ({
+            firstMessage, id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+            anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+            creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+            recentAuthorAccountIds: [], archivedAt, capabilities: { postMessages: archivedAt === null, rename: true,
+                archive: archivedAt === null, restore: archivedAt !== null && canRestore, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+            latestMessage: { id: 'comment', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
+        });
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === 'discussion.list') {
                 const archived = DiscussionListQueryV1Schema.parse(value).state === 'archived';
                 if (archived && failArchived) { failArchived = false; throw new Error('Resolved comments unavailable.'); }
-                const row = {
-                    firstMessage, id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
-                    anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
-                    creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
-                    recentAuthorAccountIds: [], archivedAt, capabilities: { postMessages: archivedAt === null, rename: true,
-                        archive: archivedAt === null, restore: archivedAt !== null && canRestore, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
-                    latestMessage: { id: 'comment', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
-                };
+                const row = readSummary();
                 const { messageRef: originalReference, ...activeMessage } = { ...firstMessage, id: 'active-comment', discussionId: 'active-design-thread',
                     content: { ...firstMessage.content, content: { v: 1, parts: [{ t: 'text', text: 'An active decision.' }] } } };
                 const active = { ...row, id: activeMessage.discussionId, archivedAt: null,
@@ -380,7 +381,8 @@ describe('hosted Design editor mounted observation', () => {
                 if (outcome === 'approval') return { kind: 'approval_request_created', artifactId: 'restore-approval', actionId: id };
                 if (outcome === 'refused') throw new PluginError({ code: 'forbidden', message: 'Reopening was refused.' });
                 archivedAt = null;
-                return { discussion: { id: discussionId, archivedAt } };
+                const { firstMessage: _first, ...discussion } = readSummary();
+                return { v: 1, serverId: 'home', discussion };
             }
             throw new Error(id);
         });
@@ -1433,6 +1435,16 @@ describe('hosted Design editor mounted observation', () => {
             pushDiscussion = listener;
             return { dispose: disposeDiscussion };
         });
+        const readDetails = (archived: number | null) => ({ v: 1, serverId: 'home', discussion: {
+            id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+            anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+            creationLocalId: null, archivedAt: archived, messageSeq: 7, lastReadSeq: null, unreadCount: 0,
+            unreadMentionCount: 0, recentAuthorAccountIds: [],
+            latestMessage: { id: 'sticker', seq: 7, localId: null, authorAccountId: 'designer',
+                accountActor: null, producerV1: null, createdAt: 1 },
+            capabilities: { postMessages: archived === null, rename: true, archive: archived === null,
+                restore: archived !== null, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+        } });
         const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === 'discussion.list' && input && typeof input === 'object' && 'cursor' in input) {
                 return emptyDiscussions;
@@ -1447,18 +1459,7 @@ describe('hosted Design editor mounted observation', () => {
                     latestMessage: { id: 'open', seq: 4, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
                 }],
             };
-            if (id === 'discussion.get') {
-                return { v: 1, serverId: 'home', discussion: {
-                    id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
-                    anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
-                    creationLocalId: null, archivedAt, messageSeq: 7, lastReadSeq: null, unreadCount: 0,
-                    unreadMentionCount: 0, recentAuthorAccountIds: [],
-                    latestMessage: { id: 'sticker', seq: 7, localId: null, authorAccountId: 'designer',
-                        accountActor: null, producerV1: null, createdAt: 1 },
-                    capabilities: { postMessages: archivedAt === null, rename: true, archive: archivedAt === null,
-                        restore: archivedAt !== null, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
-                } };
-            }
+            if (id === 'discussion.get') return readDetails(archivedAt);
             if (id === 'discussion.read') {
                 if (input && typeof input === 'object' && 'afterSeq' in input) {
                     const messages = input.afterSeq === 2 ? [declined, open, remote, sticker] : input.afterSeq === 5 ? [remote, sticker] : [];
@@ -1475,10 +1476,10 @@ describe('hosted Design editor mounted observation', () => {
                 message: message('latest-reply', 5, { v: 1, parts: [{ t: 'text', text: 'Looks clearer now.' }] }) };
             if (id === 'discussion.archive') return archiveRequiresApproval
                 ? { kind: 'approval_request_created', artifactId: 'archive-approval', actionId: id }
-                : { discussion: { id: discussionId, archivedAt: 20 } };
+                : readDetails(20);
             if (id === 'discussion.restore') return restoreRequiresApproval
                 ? { kind: 'approval_request_created', artifactId: 'restore-approval', actionId: id }
-                : { discussion: { id: discussionId, archivedAt: null } };
+                : readDetails(null);
             throw new Error(id);
         });
         let detach: (() => void) | undefined;
@@ -1691,7 +1692,7 @@ describe('hosted Design editor mounted observation', () => {
             expect.objectContaining({ frameId: frame.frameId, operations: accepted.inverse }), expect.anything());
     });
 
-    it('lets a person with view access reply on a Work comment as themselves (signed-in link joiners)', async () => {
+    it.each(['capability', 'picture', 'owner view'])('shows the signed-in review with the projected %s', async aspect => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -1701,27 +1702,43 @@ describe('hosted Design editor mounted observation', () => {
         const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
         const ref = { serverId: 'home', artifactId: 'work' };
         const discussionId = 'owner-thread';
+        const ownerView = aspect === 'owner view';
+        const ownerAvatar = 'https://example.test/owner.png';
+        const reviewerAvatar = 'https://example.test/reviewer.png';
+        const actor = (accountId: string, name: string, avatarUrl: string | null, accessibility = 'current') => ({
+            v: 1, accountId, accessibility,
+            profile: { name, firstName: null, lastName: null, username: null, avatarUrl },
+        });
         const firstMessage = {
             id: 'comment', seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer',
-            accountActor: null, producerV1: null, mentionedAccountIds: [],
+            accountActor: actor('designer', 'Design owner', ownerAvatar), producerV1: null, mentionedAccountIds: [],
             messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'comment' },
             content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
                 frameRevision: frame.frameRevision, nodeId: layerIdByName(work, frame.frameId, 'Start a Team') },
                 content: { v: 1, parts: [{ t: 'text', text: 'Is the contrast enough?' }] } },
         };
+        const fallback = (id: string, profile: ReturnType<typeof actor>, seq: number) => ({ ...firstMessage, id, seq,
+            authorAccountId: profile.accountId, accountActor: profile, content: { v: 1, parts: [{ t: 'text', text: id }] },
+            messageRef: { ...firstMessage.messageRef, messageId: id } });
+        const messages = [firstMessage,
+            fallback('Photo removed', actor('participant', 'No picture', null), 2),
+            fallback('Former reply', actor('former', 'Hidden name', 'https://example.test/former.png', 'former'), 3),
+            ...(ownerView ? [fallback('Reads fine to me.', actor('joiner', 'Link reviewer', reviewerAvatar), 4)] : []),
+        ];
         const executeAction = vi.fn(async (id: string) => {
             if (id === 'discussion.list') return { ...emptyDiscussions, discussions: [{
                 firstMessage, id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
-                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'view', keyReadiness: true, dataEncryptionKey: null,
-                creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
-                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: false, archive: false,
+                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: ownerView ? 'owner' : 'view', keyReadiness: true, dataEncryptionKey: null,
+                creationLocalId: null, messageSeq: messages.length, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: ownerView, archive: ownerView,
                     restore: false, askAgent: false, sendToSession: false, manageAccess: false, leave: true },
                 latestMessage: { id: 'comment', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
             }] };
-            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
-                hasMoreOlder: false, messageSeq: 1, incomplete: false };
-            if (id === 'discussion.reply') return { v: 1, serverId: 'home', messageSeq: 2, message: { ...firstMessage, id: 'viewer-reply', seq: 2,
-                authorAccountId: 'viewer', content: { v: 1, parts: [{ t: 'text', text: 'Reads fine to me.' }] },
+            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages,
+                hasMoreOlder: false, messageSeq: messages.length, incomplete: false };
+            if (id === 'discussion.reply') return { v: 1, serverId: 'home', messageSeq: 4, message: { ...firstMessage, id: 'viewer-reply', seq: 4,
+                authorAccountId: 'joiner', accountActor: actor('joiner', 'Link reviewer', reviewerAvatar),
+                content: { v: 1, parts: [{ t: 'text', text: 'Reads fine to me.' }] },
                 messageRef: { ...firstMessage.messageRef, messageId: 'viewer-reply' } } };
             throw new Error(id);
         });
@@ -1731,12 +1748,20 @@ describe('hosted Design editor mounted observation', () => {
         // A signed-in link joiner holds a view grant: the Work opens without edit tools, and comments stay open.
         await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
             serverId: 'home', chrome: 'studio', opened: { artifactId: 'work', revision, title: 'Pricing', work, canEdit: false }, canEdit: false,
-            readOnly: true, selfAccountId: 'joiner', expressionHost: { mutateDiscussionReaction },
+            readOnly: true, selfAccountId: ownerView ? 'designer' : 'joiner', expressionHost: { mutateDiscussionReaction },
             onStatus() {},
         }); });
         const pin = host.querySelector<HTMLButtonElement>('.dce-pin');
         expect(pin, host.dataset.status).not.toBeNull();
         await act(async () => pin!.click());
+        if (ownerView) {
+            expect(host.querySelector('.dce-thread [aria-label="Resolve"]')).not.toBeNull();
+            expect(host.querySelector('.dce-thread')?.textContent).toContain('Link reviewer');
+            expect([...host.querySelectorAll('.dce-thread .dce-av img')].map(img => img.getAttribute('src')))
+                .toEqual([ownerAvatar, reviewerAvatar]);
+            return;
+        }
+        if (aspect === 'capability') expect(host.querySelector('.dce-thread [aria-label="Resolve"]')).toBeNull();
         const composer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea');
         expect(composer).not.toBeNull();
         await act(async () => {
@@ -1747,6 +1772,13 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction).toHaveBeenCalledWith('discussion.reply',
             expect.objectContaining({ discussionId, replyTarget: { kind: 'message', messageId: firstMessage.id } }), expect.anything());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Reads fine to me.');
+        if (aspect === 'picture') {
+            expect(pin?.querySelector('img')?.getAttribute('src')).toBe(ownerAvatar);
+            expect([...host.querySelectorAll('.dce-thread .dce-av img')].map(img => img.getAttribute('src')))
+                .toEqual([ownerAvatar, reviewerAvatar]);
+            expect(host.querySelector('.dce-thread')?.textContent).toContain('Former member');
+            expect(host.querySelector('.dce-thread')?.textContent).toContain('No picture');
+        }
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add reaction"]')!.click());
         await act(async () => document.querySelector<HTMLButtonElement>('.dce-react [aria-label="👍"]')!.click());
         expect(mutateDiscussionReaction).toHaveBeenCalledWith({ discussionId, messageId: firstMessage.id,
