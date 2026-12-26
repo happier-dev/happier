@@ -1715,7 +1715,6 @@ const SessionItemContent = React.memo(
                     popoverAnchorAlign="end"
                     variant="slim"
                     matchTriggerWidth={false}
-                    maxWidthCap={260}
                     showCategoryTitles={false}
                     popoverPortalWebTarget="body"
                     trigger={({ toggle }) => (
@@ -2104,7 +2103,6 @@ const SessionItemContent = React.memo(
                         placement="auto"
                         variant="slim"
                         showCategoryTitles={false}
-                        maxWidthCap={260}
                     />
                 ) : null}
                 {supportsTag && tagMenuOpen ? (
