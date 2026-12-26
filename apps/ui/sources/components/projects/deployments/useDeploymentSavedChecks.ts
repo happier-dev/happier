@@ -74,6 +74,7 @@ export function useDeploymentSavedCheckSnapshot(
     return { snapshot, retry };
 }
 
+/** The caller has asked the person already, naming the check. */
 export async function removeCheckFromSharedHealthSource(lifetime: ServerAccountScopeLifetime,
     { automationId, triggerId, checkId, machineId }: Readonly<{ automationId: string; triggerId: string; checkId: string; machineId: string }>,
     operation?: UiActionOperation) {
@@ -85,7 +86,7 @@ export async function removeCheckFromSharedHealthSource(lifetime: ServerAccountS
         return savedHealthRemovalResultSchema.parse(await execute('action.invoke', {
             action: HEALTH_REMOVE_ACTION_REF,
             input: { automationId, triggerId, checkId },
-        }, { ...operation, externalActionTarget: { kind: 'machine', machineId } }));
+        }, { ...operation, confirmed: true, externalActionTarget: { kind: 'machine', machineId } }));
     } catch (error) {
         const approval = readActionApprovalRequestCreatedError(error);
         if (approval) return { status: 'approvalRequested' as const, ...approval };

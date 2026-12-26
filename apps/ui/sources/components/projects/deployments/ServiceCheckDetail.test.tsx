@@ -6,7 +6,8 @@ import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/cont
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/plugin-sdk';
 import { plugin as healthPlugin } from '../../../../../../packages/plugins/machine-services/src/manifest';
-import { HEALTH_CHECK_NOW_ACTION_REF } from '../../../../../../packages/plugins/machine-services/src/actionIds';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { HEALTH_CHECK_NOW_ACTION_REF, HEALTH_REMOVE_ACTION_REF } from '../../../../../../packages/plugins/machine-services/src/actionIds';
 import { healthResultProjectionAt } from '../../../../../../packages/plugins/machine-services/src/healthResultProjection';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
@@ -261,7 +262,7 @@ it('keeps Address editing on the Check page when the saved source needs recovery
   }
 });
 
-async function restoreSavedHttpCheck(onDelete?: () => void, runs = false) {
+async function restoreSavedHttpCheck(onDelete?: () => void, runs = false, second?: Readonly<{ checkId: string; config: object }>) {
   const id = 'service-observer-offline';
   const checkId = 'readiness';
   const triggerId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333332');
@@ -293,7 +294,9 @@ async function restoreSavedHttpCheck(onDelete?: () => void, runs = false) {
           subject: { kind: 'machineService', machineId: observer.id, serviceId: 'systemd:qa-health' },
           checks: [{ checkId, kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
             binding: { kind: 'healthCheck' }, config: { endpoint, expectStatus: 200 }, periodMs: 60_000,
-            consecutiveFailuresBeforeAlerting: 1 }],
+            consecutiveFailuresBeforeAlerting: 1 },
+          ...(second ? [{ checkId: second.checkId, kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'certificate' },
+            binding: { kind: 'healthCheck' }, config: second.config, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }] : [])],
         },
       },
     })),
@@ -435,7 +438,6 @@ it('keeps a check after declining deletion and removes it after confirming', asy
   const { Modal, ModalProvider } = await import('@/modal');
   const confirm = vi.mocked(Modal.confirm);
   const { router } = await import('expo-router');
-  const { SERVICES_ROUTE } = await import('./deploymentNavigation');
   const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
   const removed = vi.fn();
   const { row } = await restoreSavedHttpCheck(removed);
@@ -458,12 +460,68 @@ it('keeps a check after declining deletion and removes it after confirming', asy
     expect(removed).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
     await chooseDelete(true);
-    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith(SERVICES_ROUTE));
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith('/monitoring'));
     expect(removed).toHaveBeenCalledOnce();
     expect(storage.getState().automations[row.automationId]).toBeUndefined();
   } finally {
     await screen.unmount();
     disposeLoader();
+  }
+});
+
+it('names the check and asks once when its source holds another one', async () => {
+  const k = 'projects.deployments.services' as const;
+  const { Modal, ModalProvider } = await import('@/modal');
+  const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+  const confirm = vi.mocked(Modal.confirm).mockResolvedValue(true);
+  const { router } = await import('expo-router');
+  vi.mocked(router.replace).mockClear();
+  const second = { checkId: 'certificate', config: {} };
+  const { row, scope, observer } = await restoreSavedHttpCheck(undefined, true, second);
+  const parsed = ingestPluginManifestV2(healthPlugin.manifest);
+  if (!parsed.ok) throw new Error('Expected the bundled Machine Services declaration');
+  const manifest = parsed.manifest;
+  const { inputSchema: _input, resultSchema: _result, changesAccount: _changes, ...projected } = manifest.contributes.actions
+    .find(action => action.id === HEALTH_REMOVE_ACTION_REF.localId)!;
+  const unpublish = publishCommittedAppShellPluginUiProjection(() => ({
+    ...EMPTY_PLUGIN_UI_PROJECTION,
+    actionsById: { [`${manifest.id}/${projected.id}`]: {
+      ...PluginProjectedActionV2Schema.parse({ ...projected, pluginId: manifest.id, occurrenceId: 'remove-check', available: true }),
+      [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: {
+        machineId: observer.id, serverId: scope.serverId, executionOrigin: null, phase: 'current', interactionEnabled: true,
+      },
+    } },
+  }));
+  storage.getState().applyMachineActivityUpdates([{ id: observer.id, active: true, activeAt: Date.now() }],
+    { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+  const requests = vi.fn();
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    actionId: 'action.invoke', machineId: observer.id, installationId: 'observer-installation', tokenEpoch: 0,
+    machine: { ...observer, active: true, activeAt: Date.now() }, requesterInvocation: 'optional',
+    failure: () => null,
+    execute: input => { requests(input); return { status: 'removed' }; },
+  });
+  const current = captureActiveServerAccountScopeLifetime()!.scope;
+  const shared: ManagedConfiguredCheckRow = { ...row, scope: current, checkId: second.checkId, definitionFacts: { kind: 'available', observerMachineId: observer.id,
+    checks: [{ checkId: second.checkId, name: 'Certificate', targetLabel: null, titleTarget: null, periodMs: 60_000, domainId: null, keyFlow: null }] } };
+  const disposeLoader = await installRealActionExecutorModuleLoader();
+  const screen = await renderScreen(<ModalProvider><ServiceCheckDetail row={shared} checkId={second.checkId} nowMs={NOW}
+    renderHeader={actions => actions} /></ModalProvider>);
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('services.check.settings.from')).not.toBeNull());
+    await screen.pressByTestIdAsync('services.check.menu');
+    await vi.waitFor(() => expect(screen.findByTestId('services.check.menu.delete')).not.toBeNull());
+    await screen.pressByTestIdAsync('services.check.menu.delete');
+    await vi.waitFor(() => expect(requests).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      action: HEALTH_REMOVE_ACTION_REF, input: expect.objectContaining({ checkId: second.checkId }) })));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(t(`${k}.deleteCheck`), 'Certificate',
+      { confirmText: t('common.delete'), destructive: true });
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/monitoring'));
+  } finally {
+    confirm.mockReset();
+    await screen.unmount();
+    disposeLoader();
+    unpublish();
   }
 });
 

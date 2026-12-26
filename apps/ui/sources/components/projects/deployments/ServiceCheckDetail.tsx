@@ -75,7 +75,6 @@ import { canEditHomeCheck, showHomeCheckEditSheet } from './HomeCheckEditSheet';
 import { HomeHeartbeatAddress } from './HomeHeartbeatAddress';
 import { useEnvironmentName } from './useEnvironmentName';
 import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
-import { SERVICES_ROUTE } from './deploymentNavigation';
 import { homeCheckOf, sharedCheckWatcherMachineId, useServiceCheckActions } from './useServiceCheckActions';
 
 const k = 'projects.deployments.services' as const;
@@ -314,8 +313,7 @@ export function ServiceCheckDetail(
   const savingAddress = Boolean(addressEdit?.submission && !addressEdit.submission.error);
   const actions = useServiceCheckActions(row, {
     checkId: retainedCheckId, seeds: { seed, placementSeed }, blocked: savingAddress,
-    // Deployments lists what machines watch; a check the Home runs is listed on Monitoring.
-    onDeleted: () => router.replace(home ? '/monitoring' : SERVICES_ROUTE),
+    onDeleted: () => router.replace('/monitoring'),
   });
   const { enabled } = actions;
   // The shared header menu, so a phone's bar folds its rows into the one "⋯" instead of nesting a second one.
