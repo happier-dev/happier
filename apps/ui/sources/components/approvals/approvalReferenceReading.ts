@@ -103,19 +103,18 @@ import { useApprovalWorkflowRunRow } from './useApprovalWorkflowRunRow';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { describeWidgetGroupAmong } from '@/components/widgets/group/widgetGroupMenu';
-import { ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 import { listAccountSignIns } from '@/sync/api/account/accountSignIns';
 import { resolveReviewCommentBodyPromptDefault } from '@/components/reviews/content';
 import { createReviewCommentExecutor } from '@/sync/domains/reviews/comments/reviewRunComments';
-import { listCurrentAccountApiTokens } from '@/sync/api/account/apiTokens';
+import { readAccountApiTokenLabel } from '@/sync/ops/account/readAccountApiTokenLabel';
 import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
 import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema } from '@happier-dev/protocol/registries';
 import { ReviewCommentGetResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
-import { accountApiTokenLabelBindingV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { nameListedAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
 import { isApprovalUsageReference, readApprovalUsageText } from './approvalUsageReading';
@@ -372,15 +371,8 @@ async function readApprovalSignIns(account: LazyActionAccountContext, signal?: A
 /** An API token by its name and the day it was created (connections may share a name), or null when it can't be read. */
 async function readApprovalApiTokenName(tokenId: string, account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
     try {
-        const read = await readConfirmationGetUnlessAskFirst(account, ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1,
-            () => listCurrentAccountApiTokens({ tokenId, includeChildren: true }, { accountContext: account, signal }));
-        const token = read && 'tokens' in read ? read.tokens.find(row => row.tokenId === tokenId) : undefined;
-        if (!token) return null;
-        const name = await createPrivateLabelClientForActionAccountContext(account).open({
-            binding: accountApiTokenLabelBindingV1(tokenId), label: token.label, signal,
-            readPolicy: { kind: 'account-owned', contentEncryptionMode: await account.resolveAccountMode(signal) },
-        });
-        return name ? [name, t('settingsApiTokens.detail.created', { date: formatCalendarDate(Date.parse(token.createdAt), undefined) })].join(' · ') : null;
+        const token = await readAccountApiTokenLabel(tokenId, account, { includeChildren: true, signal });
+        return token ? [token.name, t('settingsApiTokens.detail.created', { date: formatCalendarDate(Date.parse(token.createdAt), undefined) })].join(' · ') : null;
     } catch {
         return null;
     }

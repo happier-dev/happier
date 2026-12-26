@@ -7,6 +7,7 @@ import { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } fro
 export { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } from './actionRequestAttributionSchemaV1.js';
 export { ActionActorV1Schema, ActionRequestRequesterV1Schema, type ActionActorV1 } from './actionActorV1.js';
 import type { ActionId } from './actionIds.js';
+import { isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand, readInitiatingActionCallerV1 } from './invocationAuthority.js';
 
 /** Authenticated requester identity is independent of terminal consent authority. */
@@ -27,12 +28,18 @@ export function readActionWorkflowOriginRunIdV1(context: ActionExecutorContext):
 export function deriveActionActorV1(context: ActionExecutorContext, actionId: ActionId,
   witnessedApproval?: Readonly<Pick<NonNullable<ActionExecutorContext['presentUserApproval']>, 'decidingAccountId'>>): ActionActorV1 | undefined {
   const approval = witnessedApproval ?? context.presentUserApproval;
+  const binding = context.externalActionExecutionAuthorization?.binding;
+  const original = context.approvedActionReplay?.origin;
+  const caller = readInitiatingActionCallerV1(original?.caller ?? context.actionCaller);
+  if ((!caller || caller.kind === 'host') && isDeploymentRolloutActionIdV1(actionId)
+    && binding?.actionId === actionId && binding.homeMcp && 'credentialId' in binding && binding.grant.oauth
+    && (!approval || approval.decidingAccountId === binding.accountId)) {
+    return { actorKind: 'person', accountId: binding.accountId, mcpClientCredentialId: binding.credentialId };
+  }
   if (approval) {
     const approver = approval.decidingAccountId;
     return approver ? { actorKind: 'person', accountId: approver } : undefined;
   }
-  const original = context.approvedActionReplay?.origin;
-  const caller = readInitiatingActionCallerV1(original?.caller ?? context.actionCaller);
   const requester = context.actionRequestAttributionV1 ? context.actionRequestAttributionV1.requester
     : caller?.kind === 'workflowRun' ? caller.authenticatedStarterV1?.requester : undefined;
   const onBehalfOf = requester ? { onBehalfOf: { ...requester } } : {};
@@ -42,7 +49,6 @@ export function deriveActionActorV1(context: ActionExecutorContext, actionId: Ac
     automationId: caller.automationId, ...onBehalfOf };
   if (!caller || caller.kind === 'host') {
     const confirmation = context.presentUserConfirmation?.actionId === actionId ? context.presentUserConfirmation.accountId : undefined;
-    const binding = context.externalActionExecutionAuthorization?.binding;
     const accountId = confirmation ?? (binding && (isHomeAdmittedPresentUserHostInvocation(context, actionId) || isTypedTerminalCommand(context, actionId))
       ? readAuthenticatedActionRequesterAccountIdV1(binding)
       : isPresentUserHostInvocation(context) ? context.runtimeAccountId : undefined);

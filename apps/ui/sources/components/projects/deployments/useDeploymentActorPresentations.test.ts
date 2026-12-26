@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -77,6 +79,31 @@ describe('deployment actor display through the existing scoped owners', () => {
             { actorKind: null, displayName: null, onBehalfOf: null }, { actorKind: null, displayName: null, onBehalfOf: null },
         ]);
         expect(homes.requestsFor('/v1/user/profiles').map(request => request.input)).toEqual([{ ids: ['ana', 'withheld'] }]);
+    });
+
+    it('opens the viewer’s MCP connection once for repeated receipts and leaves another person’s connection private', async () => {
+        const scope = await createHome();
+        const tokenId = '656be187-6b2e-4808-8f2a-a88023020c07';
+        const otherTokenId = '064590ef-b2c8-4d38-aed1-ef88ad85f080';
+        homes.answer(scope.serverId, '/v1/user/profiles', { body: { users: [] } });
+        homes.answer(scope.serverId, `POST ${ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1}`, {
+            body: AccountApiTokensListActionOutputV1Schema.parse({ tokens: [{
+                tokenId, label: { content: { t: 'plain', v: 'Desk assistant' }, recipientEnvelope: null },
+                displayPrefix: 'hap_v1_4c87c5ec', createdAt: new Date(0).toISOString(), lastUsedAt: null, expiresAt: null,
+                hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1,
+                parentTokenId: null, activeChildCount: 0, embedConfig: null,
+            }] }),
+        });
+        const actors: readonly ActionActorV1[] = [
+            { actorKind: 'person', accountId: scope.accountId, mcpClientCredentialId: tokenId },
+            { actorKind: 'person', accountId: 'ana', mcpClientCredentialId: otherTokenId },
+            { actorKind: 'person', accountId: scope.accountId, mcpClientCredentialId: tokenId },
+        ];
+        const hook = await renderHook(() => useActors(scope, actors));
+        await vi.waitFor(() => expect(hook.getCurrent().map(actor => actor.mcpClientName))
+            .toEqual(['Desk assistant', undefined, 'Desk assistant']));
+        expect(homes.requestsFor(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1).map(request => request.input))
+            .toEqual([{ tokenId }]);
     });
 
     it('names the exact Session Agent and keeps an external on-behalf reference qualified', async () => {

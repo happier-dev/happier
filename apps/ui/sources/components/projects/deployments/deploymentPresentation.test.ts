@@ -335,6 +335,17 @@ describe('deploy and Action actor labels (lab envOv/fAct; owner ruling 05:14Z: a
         expect(deploymentActorLabel(none, undefined, viewer)).toBeNull();
     });
 
+    it('keeps the MCP client beside the person in deployment history', async () => {
+        const { deploymentActorIsViewer, deploymentActorLabel } = await import('./deploymentPresentation');
+        const actor = { actorKind: 'person', accountId: viewer, mcpClientCredentialId: 'connection' } as const;
+        const person = { actorKind: 'person', displayName: 'Dana Baker', onBehalfOf: null } as const;
+        expect(deploymentActorIsViewer(actor, viewer)).toBe(false);
+        expect(deploymentActorLabel({ ...person, mcpClientName: 'Reading list assistant' }, actor, viewer))
+            .toBe('You · Reading list assistant');
+        expect(deploymentActorLabel(person, actor, viewer)).toBe('You · MCP');
+        expect(deploymentActorLabel(person, actor, 'other-viewer')).toBe('Dana Baker · MCP');
+    });
+
     it('names an agent with whose session it is, and a workflow by its name', async () => {
         const { deploymentActorLabel } = await import('./deploymentPresentation');
         const onBehalfOf = (accountId: string, displayName: string) => ({ serverId: 'server-a', accountId, displayName });

@@ -778,7 +778,8 @@ export function deploymentActorLabel(
 ): string | null {
   if (!actor || presentation.actorKind === null) return null;
   if (actor.actorKind === 'person') {
-    return actor.accountId === viewerAccountId ? t('projects.deployments.overviewStatus.activityYou') : presentation.displayName;
+    const person = actor.accountId === viewerAccountId ? t('projects.deployments.overviewStatus.activityYou') : presentation.displayName;
+    return person && actor.mcpClientCredentialId ? `${person} · ${presentation.mcpClientName ?? 'MCP'}` : person;
   }
   if (actor.actorKind === 'workflow') return presentation.displayName ?? t('projects.deployments.overviewStatus.actorAWorkflow');
   const agent = presentation.displayName ?? t('projects.deployments.overviewStatus.actorAnAgent');
@@ -790,7 +791,7 @@ export function deploymentActorLabel(
 
 /** The viewer acted in person (not an agent or workflow acting for them): the "by you" facts read this, never the requester. */
 export function deploymentActorIsViewer(actor: ActionActorV1 | null | undefined, viewerAccountId: string | null): boolean {
-  return actor?.actorKind === 'person' && actor.accountId === viewerAccountId;
+  return actor?.actorKind === 'person' && actor.accountId === viewerAccountId && !actor.mcpClientCredentialId;
 }
 
 export function readManagedDatabaseBackupRebind(code: string, cause: ActionFailureCauseV1 | undefined) {

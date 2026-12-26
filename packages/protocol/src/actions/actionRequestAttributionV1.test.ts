@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { deriveActionActorV1, deriveActionRequestActorV1, deriveSessionInputActionRequestAttributionV1, materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
+import { ActionActorV1Schema } from './actionActorV1.js';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import type { ActionCaller, ActionExecutorContext } from './executor/types.js';
 import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRefV1.js';
@@ -94,6 +96,34 @@ describe('host request attribution custody', () => {
       externalActionExecutionAuthorization }, 'deployments.deploy')).toBeUndefined();
     expect(deriveActionRequestActorV1({ actionCaller, runtimeAccountId, surface: 'cli', authority: 'present_user',
       externalActionExecutionAuthorization }, 'deployments.deploy')).toBeUndefined();
+  });
+
+  it('attributes encrypted MCP deploy and rollback to the admitted person and client through approval', () => {
+    const accountId = 'd71dfd69-e2d9-4f92-8453-d4fd74f8f2b1';
+    const custodianAccountId = '5e3a0581-6f3d-4e73-bf40-383db0be6c3e';
+    const credentialId = '150baf4e-ee97-4360-93df-1f557fb01853';
+    for (const actionId of [DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1]) {
+      const binding = {
+        accountId, custodianAccountId, credentialId, principalId: 'mcp-principal', homeMcp: true,
+        grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource: 'https://home.example/mcp', scope: 'mcp:tools' } },
+        accountEncryptionMode: 'e2ee', serverIdentityId: 'home', machineId: 'machine',
+        installationId: 'installation', actionId, requestId: 'mcp-request',
+        target: { kind: 'machine', machineId: 'machine' }, requestEnvelopeDigest: 'a'.repeat(43),
+      };
+      const context = {
+        actionCaller: { kind: 'host' }, runtimeAccountId: custodianAccountId,
+        externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture', binding }),
+      } satisfies ActionExecutorContext;
+      const actor = { actorKind: 'person', accountId, mcpClientCredentialId: credentialId };
+      expect(deriveActionActorV1(context, actionId)).toEqual(actor);
+      expect(deriveActionActorV1(context, actionId, { decidingAccountId: accountId })).toEqual(actor);
+      expect(deriveActionActorV1(context, actionId, { decidingAccountId: custodianAccountId }))
+        .toEqual({ actorKind: 'person', accountId: custodianAccountId });
+      expect(deriveActionActorV1(context, actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
+        ? DEPLOYMENT_ROLLBACK_ACTION_ID_V1 : DEPLOYMENT_DEPLOY_ACTION_ID_V1)).toBeUndefined();
+      expect(ActionActorV1Schema.parse(actor)).toEqual(actor);
+      expect(ActionActorV1Schema.parse({ actorKind: 'person', accountId })).toEqual({ actorKind: 'person', accountId });
+    }
   });
 
   it('names the signed-in person who typed the exact deployment Action in the CLI', () => {

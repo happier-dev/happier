@@ -10,12 +10,15 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { readAutomationDefinitionDisplaysByIds } from '@/sync/engine/automations/syncAutomations';
+import { readAccountApiTokenLabel } from '@/sync/ops/account/readAccountApiTokenLabel';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { buildSessionListReachabilityRenderableKey, useSessionListRowRenderablesForItems } from '@/sync/store/hooks';
 
 export type DeploymentActorPresentation = Readonly<{
     actorKind: ActionActorV1['actorKind'] | null;
     displayName: string | null;
+    mcpClientName?: string;
     avatar?: ReturnType<typeof resolveAccountActorPresentation>['avatar'];
     onBehalfOf: Readonly<{ serverId: string; accountId: string; displayName: string }> | null;
 }>;
@@ -41,6 +44,11 @@ export function useDeploymentActorPresentations(input: Readonly<{
             ? [actor.onBehalfOf.accountId] : []) : [], [active, actors, scope.serverId]);
     const people = useDiscussionParticipantProfiles({ scope, roster: null, accountIds,
         enabled: active && accountIds.length > 0, accountLifetime });
+
+    const mcpCredentialIdsKey = React.useMemo(() => JSON.stringify(active
+        ? [...new Set(actors.flatMap(actor => actor?.actorKind === 'person' && actor.accountId === scope.accountId
+            && actor.mcpClientCredentialId ? [actor.mcpClientCredentialId] : []))].sort() : []), [active, actors, scope.accountId]);
+    const clientNames = useDeploymentMcpClientNames(isCurrent ? accountLifetime : null, mcpCredentialIdsKey);
 
     const sessionIdsKey = React.useMemo(() => JSON.stringify(active
         ? [...new Set(actors.flatMap(actor => actor?.actorKind === 'agent' ? [actor.sessionId] : []))].sort() : []), [active, actors]);
@@ -84,7 +92,9 @@ export function useDeploymentActorPresentations(input: Readonly<{
                 const person = active ? people.accounts.get(actor.accountId) : undefined;
                 const view = person ? resolveAccountActorPresentation(person, scope) : null;
                 return { actorKind: 'person', displayName: view?.name ?? (active && people.status !== 'loading' ? resolveUnknownAccountActorName('value') : null),
-                    ...(view ? { avatar: view.avatar } : {}), onBehalfOf: null };
+                    ...(view ? { avatar: view.avatar } : {}),
+                    ...(actor.accountId === scope.accountId && actor.mcpClientCredentialId
+                        ? { mcpClientName: clientNames?.get(actor.mcpClientCredentialId) } : {}), onBehalfOf: null };
             }
             const reference = actor.onBehalfOf;
             const onBehalfOf = reference ? { ...reference, displayName:
@@ -94,9 +104,37 @@ export function useDeploymentActorPresentations(input: Readonly<{
                 ? namesBySessionId.get(actor.sessionId) ?? null : namesByRunId.get(actor.runId)
                     ?? (actor.automationId ? namesByAutomationId.get(actor.automationId) : null) ?? null, onBehalfOf };
         });
-    }, [actors, active, scope, people.accounts, people.status, namesBySessionId, namesByRunId, namesByAutomationId]);
+    }, [actors, active, scope, people.accounts, people.status, namesBySessionId, namesByRunId, namesByAutomationId, clientNames]);
 }
 
+
+function useDeploymentMcpClientNames(lifetime: ServerAccountScopeLifetime | null, idsKey: string) {
+    const [opened, setOpened] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime; idsKey: string; names: ReadonlyMap<string, string>;
+    }> | null>(null);
+    React.useEffect(() => {
+        if (!lifetime || idsKey === '[]') return;
+        const ids: string[] = JSON.parse(idsKey);
+        const abort = new AbortController();
+        const retirement = lifetime.onRetire(() => abort.abort());
+        const open = async () => {
+            const account = await captureLazyActionAccountContext(lifetime.scope.serverId, abort.signal, undefined, lifetime.scope);
+            try {
+                const results = await Promise.allSettled(ids.map(async id => {
+                    const label = await readAccountApiTokenLabel(id, account, { signal: abort.signal });
+                    return label ? [id, label.name] as const : null;
+                }));
+                if (!abort.signal.aborted) setOpened({ lifetime, idsKey, names: new Map(results.flatMap(result =>
+                    result.status === 'fulfilled' && result.value ? [result.value] : [])) });
+            } finally {
+                account.dispose();
+            }
+        };
+        void open().catch(() => { /* The actor still has an MCP source when its private name is unavailable. */ });
+        return () => { abort.abort(); retirement.dispose(); };
+    }, [lifetime, idsKey]);
+    return opened?.lifetime === lifetime && opened.idsKey === idsKey ? opened.names : null;
+}
 
 type AutomationDisplay = { observation: string; name: string | null; status: 'pending' | 'admitted' | 'failed' };
 type ActorDisplaySelection = {
