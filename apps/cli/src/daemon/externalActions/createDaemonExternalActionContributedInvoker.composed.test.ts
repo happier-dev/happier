@@ -999,6 +999,13 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     try {
       const first = await Promise.race([created.then(() => ({ created: true as const })),
         pending.then(result => ({ created: false as const, result }))]);
+      // The Action acts for Alice's Account, so her saved Allow answers for everybody she lets use the bot.
+      if (waive) {
+        expect(first, JSON.stringify(first)).toMatchObject({ created: false, result: { ok: true } });
+        expect(row.request).toBeNull();
+        expect(effects).toBe(1);
+        return;
+      }
       if (requester === 'unknown') {
         expect(first, JSON.stringify(first)).toMatchObject({ created: false,
           result: { ok: false, errorCode: 'approval_requester_unavailable' } });
