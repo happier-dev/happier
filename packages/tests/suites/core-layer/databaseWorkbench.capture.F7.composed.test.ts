@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { createConnection } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import {
   DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
   DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
@@ -39,7 +39,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { listPendingQueueV2DeliveryStatusesFromServer } from '../../../../apps/cli/src/api/session/pendingQueueV2Transport';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { buildDatabaseFindingBriefV1 } from '../../../plugins/database-workbench/src/insights/brief';
-import { installDatabaseCapturePluginFixture, startDatabaseWorkbenchAgent, startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
+import { installAppCaptureRuntimeFixture, installDatabaseCapturePluginFixture, startDatabaseWorkbenchAgent, startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
 import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../src/testkit/fakeClaude';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -85,6 +85,7 @@ type NativePostgres = {
 };
 
 it('P5-F7-known-good-capture records a Happier-started service query and turns recording off', async () => {
+  onTestFinished(await installAppCaptureRuntimeFixture());
   const testDir = run.testDir('dbw-capture-f7');
   // Extract the pinned fixture dependencies on Linux. The reviewed launcher owns the service process and its loopback listeners.
   const image = process.platform === 'linux' ? `happier-f7-app:${randomUUID()}` : undefined;
@@ -120,7 +121,6 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       controlToken: fixture.machine.daemon.state.controlToken });
     const project = { serverId: fixture.serverId, machineId: fixture.machine.target.machineId, projectId: target.projectKey };
     const source = { kind: 'worktree' as const, ...project, workspaceId: target.workspace.workspaceId };
-    const telemetryServiceName = `${source.projectId}/${source.workspaceId}:${serviceName}`;
     async function capture(actionId: typeof DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1 | typeof DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_STATUS_ACTION_ID_V1
       | typeof DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1
       | typeof DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1
@@ -288,7 +288,7 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
         if (!requests.ok) return false;
         const request = requests.items.find(row => row.endpointRoute === '/orders');
         if (!request) return false;
-        expect(request.serviceName).toBe(telemetryServiceName);
+        expect(request.serviceName).toBe(serviceName);
         traceId = request.traceId ?? '';
         return traceId.length > 0;
       }, { context: 'F7 SDK request visible through Traces Action' }).catch(async error => {
@@ -358,15 +358,15 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
           .toMatchObject({ ok: false, errorCode: 'database_agent_access_none' });
         expect(await agent.execute(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, { source, page }))
           .toMatchObject({ ok: true, result: { ok: true, source, items: expect.arrayContaining([
-            expect.objectContaining({ traceId, endpointRoute: '/orders', serviceName: telemetryServiceName }),
+            expect.objectContaining({ traceId, endpointRoute: '/orders', serviceName }),
           ]) } });
         expect(await agent.execute(DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, { source, page }))
           .toMatchObject({ ok: true, result: { ok: true, source, items: expect.arrayContaining([
-            expect.objectContaining({ serviceName: telemetryServiceName, method: 'GET', route: '/orders', requestCount: 1, errorCount: 0 }),
+            expect.objectContaining({ serviceName, method: 'GET', route: '/orders', requestCount: 1, errorCount: 0 }),
           ]) } });
-        expect(await agent.execute(DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, { source, serviceName: telemetryServiceName, page }))
+        expect(await agent.execute(DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, { source, serviceName, page }))
           .toMatchObject({ ok: true, result: { ok: true, source, items: expect.arrayContaining([
-            expect.objectContaining({ traceId, source: 'otlp', bodyPrefix: 'Orders query completed', serviceName: telemetryServiceName }),
+            expect.objectContaining({ traceId, source: 'otlp', bodyPrefix: 'Orders query completed', serviceName }),
           ]) } });
         expect(await fixture.executeDatabase(DATABASE_ACCESS_SET_ACTION_ID_V1, { target: databaseTarget, agentAccess: 'read' }))
           .toMatchObject({ ok: true, result: { ok: true, agentAccess: 'read' } });
@@ -374,13 +374,13 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       const endpoints = DatabaseCaptureEndpointsListResultV1Schema.parse(await capture(DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
         { source, page: { limit: 20 } }));
       expect(endpoints).toMatchObject({ ok: true, items: expect.arrayContaining([
-        expect.objectContaining({ serviceName: telemetryServiceName, method: 'GET', route: '/orders', requestCount: 1, errorCount: 0 }),
+        expect.objectContaining({ serviceName, method: 'GET', route: '/orders', requestCount: 1, errorCount: 0 }),
       ]) });
       const logs = DatabaseCaptureLogsListResultV1Schema.parse(await capture(DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1,
-        { source, serviceName: telemetryServiceName, page: { limit: 20 } }));
+        { source, serviceName, page: { limit: 20 } }));
       if (!logs.ok) throw new Error(`F7 selected logs read refused (${logs.code})`);
       const ordersLog = logs.items.find(row => row.traceId === traceId);
-      expect(ordersLog).toMatchObject({ source: 'otlp', bodyPrefix: 'Orders query completed', serviceName: telemetryServiceName });
+      expect(ordersLog).toMatchObject({ source: 'otlp', bodyPrefix: 'Orders query completed', serviceName });
       const traceAction = { pluginId, localId: databaseActionLocalIdV1(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1) };
       const traceInvocation = { action: traceAction, input: { source, traceId, page: { limit: 20 } } };
       const tracePlacement = { externalActionTarget: { kind: 'machine' as const, machineId: project.machineId } };
@@ -818,4 +818,4 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       finally { if (image && imageBuilt) await execute('docker', ['image', 'rm', image], dockerOptions); }
     }
   }
-});
+}, 1_800_000);

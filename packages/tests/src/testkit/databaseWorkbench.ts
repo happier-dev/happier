@@ -39,6 +39,17 @@ export function installDatabaseCapturePluginFixture(params: FixturePluginInstall
   return installDatabaseFixturePlugin(params, 'telemetry', DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId);
 }
 
+/** What a built App carries of Capture. With it, a guest's own App names and sends the saved choice a request needs. */
+export async function installAppCaptureRuntimeFixture(): Promise<() => void> {
+  const [{ installAppPluginAccountRuntime }, { PLUGIN_MANIFEST }, { TELEMETRY_ACCOUNT_EXECUTION }] = await Promise.all([
+    import('./appPluginAccountRuntime'), import('../../../plugins/telemetry/src/manifest'),
+    import('../../../plugins/telemetry/src/exceptions/sourceActions'),
+  ]);
+  return installAppPluginAccountRuntime({ manifest: PLUGIN_MANIFEST, target: TELEMETRY_ACCOUNT_EXECUTION.account,
+    projectPath: 'packages/plugins/telemetry', entryPath: 'packages/plugins/telemetry/src/exceptions/accountRuntime.ts',
+    packageName: '@happier-dev/plugins-telemetry' });
+}
+
 async function installDatabaseFixturePlugin(params: FixturePluginInstallation, packageName: string, pluginId: string) {
   const sourceRoot = join(repoRootDir(), 'packages/plugins', packageName);
   const packageJsonPath = join(sourceRoot, 'package.json');
