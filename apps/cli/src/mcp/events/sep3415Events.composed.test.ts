@@ -1501,32 +1501,35 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     const transport = createMcpClientSep3415Transport(client);
     const checkpointStore = createInMemoryCheckpointStore();
     const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    const statuses: Sep3415ObserverStatusEvent[] = [];
 
     const manager = createSep3415EventObserverManager({
       resolveTransport: () => transport,
       checkpointStore,
+      onStatus: (status) => { statuses.push(status); },
       admitOccurrence: async (occurrence) => {
         admitted.push(occurrence);
       },
     });
 
+    const sourceA: Sep3415SubscriptionSpec = {
+      subscriptionId: 'sub-live-a',
+      serverId: 'github-mcp',
+      eventName: 'issues.opened',
+      input: { repo: 'happier/a' },
+      mode: 'stream',
+    };
+    const sourceB: Sep3415SubscriptionSpec = {
+      ...sourceA,
+      subscriptionId: 'sub-live-b',
+      input: { repo: 'happier/b' },
+    };
+
     try {
       await Promise.race([
         manager.reconcileSubscriptions([
-          {
-            subscriptionId: 'sub-live-a',
-            serverId: 'github-mcp',
-            eventName: 'issues.opened',
-            input: { repo: 'happier/a' },
-            mode: 'stream',
-          },
-          {
-            subscriptionId: 'sub-live-b',
-            serverId: 'github-mcp',
-            eventName: 'issues.opened',
-            input: { repo: 'happier/b' },
-            mode: 'stream',
-          },
+          sourceA,
+          sourceB,
         ]),
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('reconcileSubscriptions hung awaiting terminal events/stream RPC')), 1_500),
@@ -1572,9 +1575,46 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(admitted.filter(a => a.subscriptionId === 'sub-live-a').map(a => a.eventId)).toEqual(['evt-meta-a-1']);
       expect(admitted.filter(a => a.subscriptionId === 'sub-live-b').map(a => a.eventId)).toEqual(['evt-meta-b-1']);
 
+      await vi.waitFor(async () => {
+        expect(await checkpointStore.loadCursor(sourceA.subscriptionId)).toBe('cur-meta-a-1');
+        expect(await checkpointStore.loadCursor(sourceB.subscriptionId)).toBe('cur-meta-b-1');
+      });
+      const unnamed = {
+        eventId: 'evt-ambiguous',
+        name: sourceA.eventName,
+        timestamp: '2026-12-09T07:00:02.000Z',
+        data: { repo: 'happier/a' },
+        cursor: 'cur-ambiguous',
+      };
+      // The payload merely resembles an argument. The MCP descriptor gives
+      // no rule binding the two, and neither stream owns this cursor.
+      await server.notification({ method: 'notifications/events/event', params: unnamed });
+      await vi.waitFor(() => {
+        expect(statuses.filter(status => status.code === 'historyGap')).toEqual(expect.arrayContaining([
+          expect.objectContaining({ subscriptionId: sourceA.subscriptionId, state: 'attention', cursor: 'cur-meta-a-1' }),
+          expect.objectContaining({ subscriptionId: sourceB.subscriptionId, state: 'attention', cursor: 'cur-meta-b-1' }),
+        ]));
+      });
+      expect(admitted.map(({ eventId }) => eventId)).not.toContain('evt-ambiguous');
+      expect(await checkpointStore.loadCursor(sourceA.subscriptionId)).toBe('cur-meta-a-1');
+      expect(await checkpointStore.loadCursor(sourceB.subscriptionId)).toBe('cur-meta-b-1');
+
+      // Keep two subscriptions open, but make the catalog name identify one.
+      await manager.reconcileSubscriptions([sourceA, { ...sourceB, eventName: 'issues.closed' }]);
+      await server.notification({
+        method: 'notifications/events/event',
+        params: { ...unnamed, eventId: 'evt-unique-name', cursor: 'cur-unique-name' },
+      });
+      await vi.waitFor(async () => {
+        expect(admitted.filter(({ eventId }) => eventId === 'evt-unique-name').map(({ subscriptionId }) => subscriptionId))
+          .toEqual([sourceA.subscriptionId]);
+        expect(await checkpointStore.loadCursor(sourceA.subscriptionId)).toBe('cur-unique-name');
+      });
+      expect(await checkpointStore.loadCursor(sourceB.subscriptionId)).toBe('cur-meta-b-1');
+
       await manager.dispose();
       await vi.waitFor(() => {
-        expect(abortedStreams).toBe(2);
+        expect(abortedStreams).toBe(3);
       });
     } finally {
       await manager.dispose();

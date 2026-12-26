@@ -159,6 +159,7 @@ function readNotificationCorrelationIds(
 }
 
 type RegisteredStreamCallbacks = Readonly<{
+  sourceIdentity: string;
   onEvent: (event: McpEventEnvelopeV1) => Promise<void> | void;
   onActive?: (active: Sep3415EventStreamActiveInfo) => Promise<void> | void;
   onHeartbeat?: (heartbeat?: Sep3415EventStreamHeartbeatInfo) => Promise<void> | void;
@@ -312,9 +313,15 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
       }
       const listeners = eventListenersByName.get(event.name);
       if (!listeners || listeners.size === 0) return;
-      for (const listener of [...listeners]) {
-        await listener.onEvent(event);
+      const candidates = [...listeners];
+      const sourceIdentity = candidates[0]?.sourceIdentity;
+      if (candidates.some(listener => listener.sourceIdentity !== sourceIdentity)) {
+        // A catalog name does not bind input arguments to an event payload.
+        // Keep each candidate's cursor and surface the existing history gap.
+        for (const listener of candidates) listener.onTruncated?.();
+        return;
       }
+      for (const listener of candidates) await listener.onEvent(event);
     });
     client.setNotificationHandler(McpEventsActiveNotificationSchema.shape.method.value, { params: McpEventsActiveNotificationSchema.shape.params }, async (params) => {
       const { stream } = findCorrelatedStream(params);
@@ -403,6 +410,11 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
       let closed = false;
 
       const callbacks: RegisteredStreamCallbacks = {
+        sourceIdentity: buildMcpEventSourceIdentity({
+          serverId: 'connected-peer',
+          eventName: params.name,
+          input: params.arguments,
+        }),
         onEvent: handlers.onEvent,
         onActive: handlers.onActive,
         onHeartbeat: handlers.onHeartbeat,
