@@ -188,6 +188,9 @@ function resolvePickerRowPresentation(machine: PresentedPluginOrigin) {
 
 function resolveCandidatePresentationDetail(candidate: PluginExecutionOriginCandidateV1): string {
     const version = `${t('common.version')} ${getPluginExecutionOriginCandidateVersion(candidate)}`;
+    if (candidate.accountReleaseChoice === 'newer') {
+        return t('settingsPlugins.accountReleaseSelection.entrySubtitle', { version: getPluginExecutionOriginCandidateVersion(candidate) });
+    }
     if (candidate.releaseContent === 'conflict') {
         return `${t('settingsPlugins.executionOriginReleaseContentConflict')} · ${version}`;
     }
@@ -315,10 +318,13 @@ export function resolvePluginMachineExecutionOriginPresentation(
         };
     }
     if (selection.state.kind === 'conflict') {
+        const newer = selection.candidates.find(candidate => candidate.accountReleaseChoice === 'newer');
         return {
             title: t('common.warning'),
             needsPerson: true,
-            detail: selection.state.reasons.map(originReasonDetail).join(' · '),
+            detail: newer && selection.state.reasons.every(reason => reason === 'content_conflict')
+                ? resolveCandidatePresentationDetail(newer)
+                : selection.state.reasons.map(originReasonDetail).join(' · '),
             selected: false,
             unavailable: false,
         };
@@ -346,6 +352,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     pluginId?: string;
     /** The page's picker, handed over by the page that built this chip (see `usePluginMachineExecutionOriginPagePickerState`). */
     pagePicker?: PluginOriginPagePicker | null;
+    renderAccountReleaseChoice?: (onSelected: () => void) => React.ReactNode;
     selection: PluginMachineExecutionOriginSelectionV1;
     testIDPrefix?: string;
     /** Contextual label for the machine scope this selector presents. */
@@ -530,7 +537,8 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
                         testIdPrefix={props.testIDPrefix ? `${props.testIDPrefix}.picker` : undefined}
                         testID={props.testIDPrefix ? `${props.testIDPrefix}.picker-list` : undefined}
                         maxHeight={maxHeight}
-                        bodyFooter={hasChoice || settlementError ? <>
+                        bodyFooter={props.renderAccountReleaseChoice || hasChoice || settlementError ? <>
+                            {props.renderAccountReleaseChoice?.(close)}
                             {hasChoice ? <Item
                                 testID={clearTestID}
                                 title={t('settingsPlugins.targetSelection.clear')}

@@ -74,7 +74,10 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
     reader: PluginAccountAvailabilityReader | null;
     installedDistribution?: InstalledPluginCapabilityDistributionV1 | null;
     /** The live raw daemon projection, if this Account action can use it. */
-    projection: PluginProjectionV2 | null;
+    projection?: PluginProjectionV2 | null;
+    /** Availability has already offered the exact release on the plugin page. */
+    presentation?: 'choice';
+    onSelected?: () => void;
     daemon: Readonly<{
         serverId: string | null;
         serverIdentityId: string | null;
@@ -83,7 +86,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
     testID: string;
 }>): React.ReactElement | null {
     const [pending, setPending] = React.useState(false);
-    const [releaseEligibility, setReleaseEligibility] = React.useState(() => readPluginAccountReleaseSelectionEligibility({
+    const [releaseEligibility, setReleaseEligibility] = React.useState(() => props.presentation === 'choice' ? null : readPluginAccountReleaseSelectionEligibility({
         pluginId: props.pluginId, version: props.version, reader: props.reader,
         installedDistribution: props.installedDistribution,
         serverIdentityId: props.daemon.serverIdentityId, machineId: props.daemon.machineId,
@@ -122,6 +125,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
     }, [props.pluginId, props.reader, requestApproval]);
 
     React.useEffect(() => {
+        if (props.presentation === 'choice') return;
         const update = () => {
             const lifetime = controllerLifetimeRef.current;
             if (!lifetime?.current) return;
@@ -139,7 +143,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
         };
         update();
         return props.reader?.subscribe(update, props.pluginId);
-    }, [props.pluginId, props.reader, props.version, props.daemon.serverIdentityId, props.daemon.machineId, props.installedDistribution]);
+    }, [props.pluginId, props.reader, props.version, props.daemon.serverIdentityId, props.daemon.machineId, props.installedDistribution, props.presentation]);
 
     React.useEffect(() => {
         const reader = props.reader;
@@ -209,6 +213,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
                 });
                 if (lifetime.current && controllerLifetimeRef.current === lifetime) {
                     showResult(result);
+                    if (result.kind === 'selected') props.onSelected?.();
                 }
             } catch (error) {
                 if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
@@ -219,16 +224,17 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
                 if (lifetime.current && controllerLifetimeRef.current === lifetime) setPending(false);
             }
         })();
-    }, [pending, props.daemon, props.pluginId, props.projection, props.reader, version]);
+    }, [pending, props.daemon, props.onSelected, props.pluginId, props.projection, props.reader, version]);
 
     if (version === null && hostedStatus === 'unavailable') return null;
+    const offersChoice = props.presentation === 'choice' || releaseEligibility?.kind === 'eligible';
 
     return (
         <ItemGroup
             title={t('settingsPlugins.accountReleaseSelection.groupTitle')}
             description={version === null
                 ? t('settingsPlugins.accountReleaseSelection.hostedGroupFooter')
-                : releaseEligibility.kind === 'eligible' ? t('settingsPlugins.accountReleaseSelection.groupFooter') : undefined}
+                : offersChoice ? t('settingsPlugins.accountReleaseSelection.groupFooter') : undefined}
         >
             {approvalReview.waiting ? (
                 <ActionApprovalPendingNotice
@@ -238,7 +244,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
                     onOpenApproval={approvalReview.reopen}
                 />
             ) : null}
-            {version !== null && releaseEligibility.kind === 'ineligible' ? (
+            {version !== null && releaseEligibility?.kind === 'ineligible' ? (
                 <Item
                     testID={`${props.testID}.machineLocal`}
                     title={t('settingsPlugins.machineMatrix.state.localOnly')}
@@ -246,7 +252,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
                     showChevron={false}
                 />
             ) : null}
-            {version !== null && releaseEligibility.kind === 'eligible' ? (
+            {version !== null && offersChoice ? (
                 <Item
                     testID={props.testID}
                     title={t('settingsPlugins.accountReleaseSelection.entryTitle')}

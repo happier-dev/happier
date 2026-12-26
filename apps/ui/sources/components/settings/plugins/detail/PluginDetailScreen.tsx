@@ -108,6 +108,8 @@ function PluginDetailCurrentContent(props: Readonly<{
     const [presetHandoff, setPresetHandoff] = React.useState<Readonly<{ choice: StorePresetChoice; item: StorePresetDoorItem }> | null>(null);
     const closePresetHandoff = React.useCallback(() => setPresetHandoff(null), []);
     const accountReleaseVersion = installed?.version ?? props.projection?.version ?? null;
+    const archiveSettingsUnavailable = (installed?.source.kind ?? props.projection?.provenance?.sourceKind) === 'archive'
+        && props.accountAvailability?.readCurrentSettingsDeclaration({ pluginId: props.pluginId })?.kind !== 'available';
     const capabilities = installed ? projectInstalledPluginLifecycleCapabilities(installed) : null;
     const actionsDisabled = !state.canRefreshInstalledPlugins
         || (installed ? state.isPluginActionInFlight(installed.pluginId) : true);
@@ -216,6 +218,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                 pluginId={props.pluginId}
                 projection={props.projection}
                 accountSettingsDeclaration={props.accountSettingsDeclaration}
+                accountSettingsUnavailable={archiveSettingsUnavailable}
                 machineId={state.executionMachineId}
                 serverId={state.executionServerId}
                 accountServerIdentityId={state.accountServerIdentityId}

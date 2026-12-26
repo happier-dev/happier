@@ -1,5 +1,6 @@
 import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
+import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 import type {
     PackageAssetArchiveDescriptorV1,
     PluginAccountAvailabilityIntentReadResponseV1,
@@ -175,6 +176,8 @@ export type PluginAccountAvailabilityReleaseClassificationV1 = Readonly<{
     serverIdentityId: string;
     materializationRef: PluginMachineMaterializationRefV1;
     releaseContent: 'matched' | 'conflict' | 'unknown';
+    /** An explicit Account release choice the UI can offer without admitting execution. */
+    accountReleaseChoice?: 'initial' | 'newer';
     validation:
         | Readonly<{ kind: 'admitted' }>
         | Readonly<{
@@ -1448,7 +1451,8 @@ function classifyMaterializationRelease(
     if (current.kind !== 'available') {
         const installed = readInstalledReleaseAdmission(state, scope, materialization.pluginId, identity);
         if (installed && isExactPluginMachineMaterializationReleaseCorrespondenceV1(materialization, installed.release)) {
-            return Object.freeze({ ...identity, releaseContent: 'matched', validation: Object.freeze({ kind: 'admitted' }) });
+            return Object.freeze({ ...identity, releaseContent: 'matched', accountReleaseChoice: 'initial',
+                validation: Object.freeze({ kind: 'admitted' }) });
         }
         return Object.freeze({
             ...identity,
@@ -1469,9 +1473,15 @@ function classifyMaterializationRelease(
     )
         ? 'matched'
         : 'conflict';
+    const offersNewerRelease = releaseContent === 'conflict' && current.intent.enabled
+        && materialization.enabled && materialization.trustState === 'trusted'
+        && compareSemVer(materialization.version, current.release.ref.version) === 1
+        && (state?.releasesByPluginId.get(materialization.pluginId) ?? []).some(release =>
+            isExactPluginMachineMaterializationReleaseCorrespondenceV1(materialization, release));
     return Object.freeze({
         ...identity,
         releaseContent,
+        ...(offersNewerRelease ? { accountReleaseChoice: 'newer' as const } : {}),
         validation: current.intent.enabled
             ? Object.freeze({ kind: 'admitted' as const })
             : Object.freeze({ kind: 'rejected' as const, reason: 'disabled' as const }),
@@ -2421,6 +2431,7 @@ function sameReleaseClassification(
     if (!left) return false;
     if (left.serverIdentityId !== right.serverIdentityId
         || left.releaseContent !== right.releaseContent
+        || left.accountReleaseChoice !== right.accountReleaseChoice
         || left.materializationRef.machineId !== right.materializationRef.machineId
         || left.materializationRef.materializationId !== right.materializationRef.materializationId
         || left.materializationRef.pluginId !== right.materializationRef.pluginId

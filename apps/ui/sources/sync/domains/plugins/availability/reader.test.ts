@@ -3085,6 +3085,55 @@ describe('Plugin Account Availability reader', () => {
             .toEqual({ kind: 'rejected', reason: 'non_portable' });
     });
 
+    it('offers an explicit Account choice for a new Reading List archive without treating it as executable', () => {
+        const pluginId = 'local.reading-list';
+        const response = intentRead();
+        const releaseAt = (version: string, digest: string) => ({
+            ...response.release!,
+            ref: { pluginId, version },
+            normalizedManifest: { ...response.release!.normalizedManifest, id: pluginId, version },
+            archiveDigestSha256: `sha256:${digest.repeat(64)}`,
+        });
+        const selected = releaseAt('0.1.0', 'a');
+        const update = releaseAt('0.2.0', 'b');
+        const archiveAt = (release: typeof selected) => PluginMachineMaterializationV1Schema.parse({
+            ...snapshot().materializations[0]!, pluginId, sourceClass: 'versionedArchive',
+            enabled: true, trustState: 'trusted', version: release.ref.version,
+            archiveDigestSha256: release.archiveDigestSha256, uiArtifacts: release.uiSlots,
+        });
+        const updatedArchive = archiveAt(update);
+        const conflictingArchive = archiveAt(releaseAt('0.1.0', 'c'));
+        const readerFor = (materialization: typeof updatedArchive, hasChoice: boolean) => createPluginAccountAvailabilityReader({
+            scope,
+            snapshot: snapshot({
+                materializations: [materialization], releases: [selected, update],
+                snapshots: [{ serverIdentityId: materialization.serverIdentityId, machineId: materialization.machineId,
+                    materializations: [materialization] }],
+                intentReads: [{ pluginId, response: { ...response, uiArtifacts: [],
+                    intent: hasChoice ? { ...response.intent!, pluginId, desiredVersion: selected.ref.version } : null,
+                    release: hasChoice ? selected : null,
+                } }],
+            }),
+        });
+
+        const updating = readerFor(updatedArchive, true);
+        expect(updating.classifyRelease(updatedArchive)).toMatchObject({
+            releaseContent: 'conflict', accountReleaseChoice: 'newer',
+        });
+        expect(updating.readCurrentReleaseSelection({ pluginId })).toMatchObject({
+            kind: 'available', release: { ref: { version: '0.1.0' } },
+        });
+        expect(readerFor(conflictingArchive, true).classifyRelease(conflictingArchive)).toMatchObject({ releaseContent: 'conflict' });
+        expect(readerFor(conflictingArchive, true).classifyRelease(conflictingArchive)).not.toHaveProperty('accountReleaseChoice');
+        const unselected = readerFor(updatedArchive, false);
+        expect(unselected.classifyRelease(updatedArchive)).toMatchObject({
+            releaseContent: 'matched', accountReleaseChoice: 'initial',
+        });
+        expect(unselected.readCurrentSettingsDeclaration({ pluginId })).toMatchObject({
+            kind: 'unavailable', code: 'artifact_not_current',
+        });
+    });
+
     it('keeps a source-runtime bundled Channels census descriptive until its daemon source is admitted', () => {
         const materialization = PluginMachineMaterializationV1Schema.parse({
             ...machineBoundMaterialization(),

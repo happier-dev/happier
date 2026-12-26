@@ -2292,6 +2292,17 @@ describe('PluginDetailGenericSettingsSection', () => {
 
     // UI-T28: the host-rendered settings form is the recovery path for a plugin
     // whose executable side is down. It must stay usable exactly then.
+    it('shows Account fields only once their release declaration is available', async () => {
+        const { element, screen } = await renderSection(createProjection(1, SETTINGS_FIELDS, 'account'));
+        expect(screen.findByTestId(SWITCH_ID)).not.toBeNull();
+
+        await screen.update(React.cloneElement(element, { accountSettingsUnavailable: true }));
+        expect(screen.findByTestId(SWITCH_ID)).toBeNull();
+
+        await screen.update(element);
+        expect(screen.findByTestId(SWITCH_ID)).not.toBeNull();
+    });
+
     it('stays editable for a plugin whose daemon activation failed', async () => {
         machinePluginSettingsSetMock.mockResolvedValue(settingsSetResult({
             endpoint: 'https://api.repaired.test',

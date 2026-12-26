@@ -67,7 +67,7 @@ export type PluginAccountReleaseSelectionController = Readonly<{
         version: string;
         reader: PluginAccountAvailabilityReader | null;
         /** Current raw daemon projection, never marketplace metadata. */
-        projection: PluginProjectionV2 | null;
+        projection?: PluginProjectionV2 | null;
         daemon: Readonly<{
             serverId: string | null;
             serverIdentityId: string | null;
@@ -205,7 +205,7 @@ export function createPluginAccountReleaseAdministration(
                     availabilityCursor: targetRelease.availabilityCursor,
                     facts: targetRelease.facts,
                 },
-                projection: input.projection,
+                projection: input.projection ?? null,
                 reader: input.reader,
                 accountLifetime,
                 daemon: input.daemon,
@@ -447,9 +447,12 @@ export function createPluginAccountReleaseSelectionController(options: Readonly<
         }
     };
     return Object.freeze({
-        select: input => execute('plugins.account.release.select', {
-            pluginId: input.pluginId, version: input.version, daemon: input.daemon,
-        }, input.isCurrent, () => input.projection),
+        select: input => {
+            const projection = input.projection;
+            return execute('plugins.account.release.select', {
+                pluginId: input.pluginId, version: input.version, daemon: input.daemon,
+            }, input.isCurrent, projection === undefined ? undefined : () => projection);
+        },
         readHostedArtifactStatus: administration.readHostedArtifactStatus,
         setHostedArtifactsEnabled: input => execute('plugins.account.hosting.set', {
             pluginId: input.pluginId, enabled: input.enabled,

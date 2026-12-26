@@ -1002,6 +1002,7 @@ export type PluginSettingsAccountContentProjection = Readonly<
 export type PluginSettingReveal = Readonly<{ fieldId: string; requestId: string }>;
 
 type PluginDetailGenericSettingsSectionProps = Readonly<{
+    accountSettingsUnavailable?: boolean;
     pluginId: string;
     projection: PluginProjectionEntry | null;
     /** Current Account-release declaration used only while daemon projection is absent. */
@@ -1147,7 +1148,7 @@ export function PluginDetailGenericSettingsSection(props: PluginDetailGenericSet
     });
     const observeOnly = props.presentation?.kind === 'setupPresence';
     const { accountGroups, daemonGroups } = React.useMemo(() => {
-        const accountGroups = groups.filter(group => group.scope.kind === 'account');
+        const accountGroups = props.accountSettingsUnavailable ? [] : groups.filter(group => group.scope.kind === 'account');
         const daemonGroups = groups.filter(group => group.scope.kind === 'daemon');
         const relevant = (scopedGroups: typeof groups) => !observeOnly || scopedGroups.some(group =>
             group.fields.some(field => field.presentation?.hidden !== true && requiresPluginSettingSetup(field)));
@@ -1155,7 +1156,7 @@ export function PluginDetailGenericSettingsSection(props: PluginDetailGenericSet
             accountGroups: relevant(accountGroups) ? accountGroups : [],
             daemonGroups: relevant(daemonGroups) ? daemonGroups : [],
         };
-    }, [groups, observeOnly]);
+    }, [groups, observeOnly, props.accountSettingsUnavailable]);
     // Daemon storage authority stays exact-machine, but its mounted record,
     // LKG, and parked watch are UI Account-lifetime state. Capture the one
     // incumbent lifetime for either Settings scope so Account A cannot leak

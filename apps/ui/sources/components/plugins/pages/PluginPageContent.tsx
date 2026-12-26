@@ -43,6 +43,8 @@ import { isPluginSurfaceMachineBound, usePluginSurfaceExecutionOrigin } from '@/
 import { t } from '@/text';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginDetailNavigation } from './pluginDetailNavigation';
+import { PluginAccountReleaseSelectionSection } from '@/components/settings/plugins/PluginAccountReleaseSelectionSection';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { PluginPageCanvasChromeContext, PluginPageNavigationContext } from './pluginPageNavigationContext';
 import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionCanvasChip } from '@/components/settings/machines/pluginMachineExecutionChipFit';
@@ -91,6 +93,7 @@ function PluginPageRouteActions(props: Readonly<{
     contextualExecutionTarget?: React.ComponentProps<typeof PluginSurfacePlacementHost>['contextualExecutionTarget'];
     accountLifetime: PluginUiProjectionCurrentness['accountLifetime'];
     pagePicker: PluginOriginPagePicker;
+    renderAccountReleaseChoice?: (onSelected: () => void) => React.ReactNode;
     compact: boolean;
     headerActions: Omit<React.ComponentProps<typeof PluginPageHeaderActions>, 'isDaemonExecutionCurrent'> | null;
 }>): React.ReactElement {
@@ -117,6 +120,7 @@ function PluginPageRouteActions(props: Readonly<{
         : props.headerActions?.actionAuthority;
     return <>
         {needsMachineExecution && !fixedMachine && execution.canChooseMachine ? <PluginMachineExecutionOriginSelectorView pluginId={props.pluginId} pagePicker={props.pagePicker} selection={execution.selection} presentation="chip" compact={props.compact}
+            renderAccountReleaseChoice={props.renderAccountReleaseChoice}
             groupTitle={t('settingsPlugins.executionOriginTitle')} testIDPrefix="plugin-page-execution" /> : null}
         {props.headerActions ? <PluginPageHeaderActions {...props.headerActions}
             actionAuthority={actionAuthority}
@@ -469,9 +473,39 @@ export function PluginPageContent(props: Readonly<{
     // The page owns its picker and hands it to the Machine chip the bar mounts, outside the page's providers.
     const pageIdentity = JSON.stringify([accountLifetime?.scope?.serverId, accountLifetime?.scope?.accountId, props.pluginId, props.localId]);
     const pagePicker = usePluginMachineExecutionOriginPagePickerState(props.pluginId, pageIdentity);
+    const releaseChoiceEnabled = props.appChrome === true && !props.reviewContext && props.subPath !== null
+        && page?.target.kind === 'app' && !props.contextualExecutionTarget;
+    const availability = usePluginAccountAvailabilityReader(accountLifetime?.scope ?? null, props.pluginId, {
+        observeOnly: true, exact: true, enabled: isVisible && releaseChoiceEnabled,
+    });
+    const installedPlugins = releaseChoiceEnabled ? availability?.readInstalledPlugins() : null;
+    const installations = installedPlugins?.kind === 'available'
+        ? installedPlugins.plugins.find(plugin => plugin.pluginId === props.pluginId)?.installations : undefined;
+    const rendererUnavailable = (page?.disabledReasonCode ?? page?.disabledReason) === 'renderer_unavailable';
+    const releaseChoices = React.useMemo(() => installations?.filter(({ execution }) =>
+        execution.accountReleaseChoice === 'newer' || (rendererUnavailable && execution.accountReleaseChoice === 'initial')),
+    [installations, rendererUnavailable]);
+    const renderAccountReleaseChoice = React.useCallback((onSelected?: () => void) => accountLifetime
+        ? releaseChoices?.map(({ materialization }) => (
+                <PluginAccountReleaseSelectionSection
+                    key={JSON.stringify([materialization.serverIdentityId, materialization.machineId, materialization.materializationId])}
+                    pluginId={props.pluginId}
+                    version={materialization.version}
+                    reader={null}
+                    daemon={{
+                        serverId: accountLifetime.scope.serverId,
+                        serverIdentityId: materialization.serverIdentityId,
+                        machineId: materialization.machineId,
+                    }}
+                    presentation="choice"
+                    onSelected={onSelected}
+                    testID="plugin-app-page-account-release"
+                />
+            )) : null, [accountLifetime, props.pluginId, releaseChoices]);
     const routeActions = React.useMemo(() => <PluginPageRouteActions
         pluginId={props.pluginId}
         pagePicker={pagePicker}
+        renderAccountReleaseChoice={releaseChoices?.length ? renderAccountReleaseChoice : undefined}
         page={page}
         projection={projection.pluginUiProjection}
         // A phone keeps the Machine chip compact (its mark), so a name arriving late never widens the head and wraps it
@@ -500,6 +534,8 @@ export function PluginPageContent(props: Readonly<{
         isPageHeaderActionCurrent,
         page,
         pagePicker,
+        releaseChoices?.length,
+        renderAccountReleaseChoice,
         props.contextualExecutionTarget,
         props.pluginId,
         props.projectContext?.target,
@@ -620,14 +656,16 @@ export function PluginPageContent(props: Readonly<{
         return renderPage(
             <>
                 {props.appChrome ? <PluginPageRouteChrome title={chromeTitle ?? pluginName ?? t('common.unavailable')} options={headerOptions} /> : null}
-                <PluginSurfaceFallback
+                {unavailableReasonCode === 'renderer_unavailable' && releaseChoices?.length ? <View style={pluginPageContentFrameStyle}>
+                    {renderAccountReleaseChoice()}
+                </View> : <PluginSurfaceFallback
                     testID="plugin-app-page-unavailable"
                     subjectName={pluginName ?? props.pluginId}
                     reasonCode={unavailableReasonCode}
                     reason={catalogState === 'offline' ? t('pluginSurfaces.state.offline.titleNothingLoaded')
                         : page?.disabledReasonCode ? page.disabledReason ?? undefined : undefined}
                     action={recoveryAction}
-                />
+                />}
             </>
         );
     }
@@ -647,6 +685,7 @@ export function PluginPageContent(props: Readonly<{
                 ) : null}
                 <FloatingChromeClearedFrame testID="plugin-app-page-host" style={canvasPage ? pluginCanvasPageFrameStyle : pluginPageContentFrameStyle}>
                     <PluginPageColumnEdges canvas={canvasPage}>
+                    {renderAccountReleaseChoice()}
                     <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}

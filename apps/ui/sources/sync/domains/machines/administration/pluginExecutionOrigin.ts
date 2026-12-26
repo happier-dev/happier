@@ -6,7 +6,7 @@ import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/accoun
 import type { ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
 import { resolveFleetSnapshotMachineRejection, resolveFleetSupplyAgreement } from './fleetUnion';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
-import type { PluginAccountInstalledPluginsAdmission } from '@/sync/domains/plugins/availability/reader';
+import type { PluginAccountAvailabilityReleaseClassificationV1, PluginAccountInstalledPluginsAdmission } from '@/sync/domains/plugins/availability/reader';
 
 export type PluginMachineOriginRejectionReasonV1 =
     | 'content_conflict'
@@ -37,6 +37,7 @@ export type PluginMachineExecutionOriginCandidateV1 = Readonly<{
     materialization: PluginMachineMaterializationV1;
     /** Artifact-owned immutable release-fact comparison result. */
     releaseContent: 'matched' | 'conflict' | 'unknown';
+    accountReleaseChoice?: PluginAccountAvailabilityReleaseClassificationV1['accountReleaseChoice'];
     /** Result of Artifact-owned currentness/release/compatibility validation. */
     validation:
         | Readonly<{ kind: 'admitted' }>
@@ -45,7 +46,7 @@ export type PluginMachineExecutionOriginCandidateV1 = Readonly<{
 
 export type PluginMachineReleaseClassificationV1 = Pick<
     PluginMachineExecutionOriginCandidateV1,
-    'releaseContent' | 'validation'
+    'releaseContent' | 'validation' | 'accountReleaseChoice'
 >;
 
 /** Plugin-scoped projection refusals for one exact Machine; these never grant execution authority. */
@@ -287,6 +288,7 @@ export function buildPluginMachineExecutionOriginCandidates(params: MachineFactI
             return Object.freeze({
                 materialization,
                 releaseContent: release.releaseContent,
+                ...(release.accountReleaseChoice ? { accountReleaseChoice: release.accountReleaseChoice } : {}),
                 validation: resolvePluginMachineMaterializationValidation({ materialization, release,
                     machineRejection: readMachineFact(params, materialization).rejection
                         ?? rejections.get(machineTargetKey(materialization)) ?? null }),
