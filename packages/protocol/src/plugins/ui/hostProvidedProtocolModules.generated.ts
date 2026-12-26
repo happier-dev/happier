@@ -746,6 +746,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/agents/antigravity/oauth-profile': () => import('../../agents/antigravity/oauthProfile.js'),
     '@happier-dev/protocol/agents/antigravity/oauthProfile': () => import('../../agents/antigravity/oauthProfile.js'),
     '@happier-dev/protocol/agents/claude': () => import('../../agents/claude/index.js'),
+    '@happier-dev/protocol/agents/claude/assistantModel': () => import('../../agents/claude/assistantModel.js'),
     '@happier-dev/protocol/agents/claude/connected-account-materialization': () => import('../../agents/claude/connectedAccountMaterialization.js'),
     '@happier-dev/protocol/agents/claude/connectedAccountMaterialization': () => import('../../agents/claude/connectedAccountMaterialization.js'),
     '@happier-dev/protocol/agents/claude/index': () => import('../../agents/claude/index.js'),
