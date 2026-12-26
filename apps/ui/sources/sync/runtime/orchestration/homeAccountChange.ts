@@ -1,4 +1,5 @@
 import { isProjectSourceAccountChangeEntityIdV1, isProjectSourceRowOnlyWakeV1, type ProjectSourceRowChangeHintV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { readSessionDraftAccountChangeEntityIdV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { ReviewChangeScopeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, projectPushedChangesPageAt, readPushedAccountChangesPageV1, type PushedAccountChangesPageV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
@@ -830,12 +831,20 @@ export function publishConsumedAccountSettingsChange(
     });
 }
 
-export function readProjectSourcePushedChangesPage(
+function readProjectSourcePushedChangesPage(
     wake: HomeAccountChangeWake,
 ): PushedAccountChangesPageV1 | undefined {
     return wake.t === 'account-change' && isProjectSourceRowOnlyWakeV1(wake.entityIds)
         ? readPushedAccountChangesPageV1(wake) ?? undefined
         : undefined;
+}
+
+export function readPushedChangesPageForAccountCatchUp(wake: HomeAccountChangeWake): PushedAccountChangesPageV1 | undefined {
+    if (wake.t !== 'account-change' || !wake.rows) return;
+    const { rows } = wake;
+    if (isProjectSourceRowOnlyWakeV1(wake.entityIds)) return rows;
+    if (rows.page.changes.length && rows.page.changes.every(row =>
+        row.kind === 'account' && readSessionDraftAccountChangeEntityIdV2(row.entityId) !== null)) return rows;
 }
 
 export function projectContiguousPushedAccountChangesPage(

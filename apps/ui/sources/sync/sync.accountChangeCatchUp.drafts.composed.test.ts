@@ -29,7 +29,7 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
                 if (path === '/v2/account/session-drafts/read') {
                     const { address } = SessionDraftReadRequestV2Schema.parse(JSON.parse(String(init?.body)));
                     const record = records.find(record => canonicalSessionDraftAddressV2(record.address) === canonicalSessionDraftAddressV2(address));
-                    return jsonResponse(record ? { status: 'present', record } : { status: 'absent' });
+                    return jsonResponse(record ? { status: record.content === null ? 'deleted' : 'present', record } : { status: 'absent' });
                 }
                 return undefined;
             } });
@@ -110,15 +110,44 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
         author.writeNewSessionDraft({ scope, draftId: previous.address.draftId, materializationIntent: 'userEdit', patch: { text: 'advanced during Account wake' } });
         records[0] = { ...records[0]!, revision: 3, updatedAt: 3,
             content: await cipher.seal(previous.address, author.getSessionDraftSnapshot(scope, previous.address)!.document) };
-        feed.push({ ...feed[0]!, cursor: 190, changedAt: 3, hint: { ...feed[0]!.hint, revision: 3 } });
+        const advanced = { ...feed[0]!, cursor: 190, changedAt: 3, hint: { ...feed[0]!.hint, revision: 3 } };
+        feed.push(advanced);
+        changesResponse.mockClear();
         changesResponse.mockImplementation(async ({ url }: { url: string }) => ({
             changes: feed.filter(change => change.cursor > Number(new URL(url).searchParams.get('after'))), nextCursor: '190',
         }));
-        await harness.handleUpdate({ ...accountChangeWake('one-draft-advanced'), seq: 190 });
+        await harness.handleUpdate({
+            ...accountChangeWake('one-draft-advanced'), seq: 190,
+            body: {
+                t: 'account-change', changeKinds: ['account'], entityIds: [advanced.entityId],
+                rows: { v: 1, after: 187, page: { changes: [advanced], nextCursor: 190 } },
+            },
+        });
         await harness.resumeInFlight;
         expect(paths.filter(path => path.includes('/session-drafts/'))).toEqual(['/v2/account/session-drafts/read']);
         expect(drafts.getSessionComposerDraftSnapshot(scope, previous.address)?.composer.text.value).toBe('advanced during Account wake');
         expect(loadChangesCursor(harness.getChangesCursorScope())).toBe('190');
+        expect(changesResponse).not.toHaveBeenCalled();
+
+        // A later wake withholds a feed row, so the durable feed must repair the gap.
+        records[0] = { ...records[0]!, revision: 4, updatedAt: 4, content: null };
+        const deleted = { ...advanced, cursor: 192, changedAt: 4,
+            hint: { ...advanced.hint, revision: 4, status: 'deleted' } };
+        feed.push({ ...feed[1]!, cursor: 191 }, deleted);
+        changesResponse.mockImplementation(async ({ url }: { url: string }) => ({
+            changes: feed.filter(change => change.cursor > Number(new URL(url).searchParams.get('after'))), nextCursor: '192',
+        }));
+        await harness.handleUpdate({
+            ...accountChangeWake('one-draft-deleted-with-gap'), seq: 192,
+            body: {
+                t: 'account-change', changeKinds: ['account'], entityIds: [deleted.entityId],
+                rows: { v: 1, after: 191, page: { changes: [deleted], nextCursor: 192 } },
+            },
+        });
+        await harness.resumeInFlight;
+        expect(changesResponse).toHaveBeenCalledOnce();
+        expect(drafts.getSessionDraftSnapshot(scope, previous.address)).toBeNull();
+        expect(loadChangesCursor(harness.getChangesCursorScope())).toBe('192');
 
         // An incomplete snapshot retains its reconnect recovery until the
         // Session's independently admitted encryption context becomes available.
@@ -128,7 +157,7 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
             content: await cipher.seal(sessionAddress, author.getSessionDraftSnapshot(scope, sessionAddress)!.document) });
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected an active draft Account');
-        changesResponse.mockResolvedValue({ changes: [], nextCursor: '190' });
+        changesResponse.mockResolvedValue({ changes: [], nextCursor: '192' });
         await sync.resumeSync('manual');
         expect(drafts.getSessionDraftSnapshot(scope, sessionAddress)).toBeNull();
         sessionContextAvailable = true;
@@ -142,7 +171,7 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
         try {
             await vi.advanceTimersByTimeAsync(180_000);
             expect(paths.filter(path => path.includes('/session-drafts/'))).toEqual([]);
-            expect(drafts.listNewSessionDraftProjections(scope)).toHaveLength(188);
+            expect(drafts.listNewSessionDraftProjections(scope)).toHaveLength(187);
         } finally {
             vi.useRealTimers();
             drafts.resetSessionDraftRepositoryForTests();

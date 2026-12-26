@@ -50,7 +50,7 @@ import {
     publishSessionRecordHistorySocketUpdate,
     projectContiguousPushedAccountChangesPage,
     readHomeAccountReadRevision,
-    readProjectSourcePushedChangesPage,
+    readPushedChangesPageForAccountCatchUp,
     subscribeHomeAccountChange,
     subscribeHomeCredentialChange,
 } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -16355,7 +16355,7 @@ class Sync {
                       ? parsedUpdate.seq : undefined;
                   const pushedPage = wakeCursor !== undefined && !this.embedSessionScope
                       && context.credentials === this.credentials && shouldContinue()
-                      ? readProjectSourcePushedChangesPage(wake) : undefined;
+                      ? readPushedChangesPageForAccountCatchUp(wake) : undefined;
                   this.requestChangesCatchUp(wakeCursor, pushedPage);
               },
               artifactDataKeys: this.artifactDataKeys,
