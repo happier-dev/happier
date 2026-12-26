@@ -21,6 +21,8 @@ const CLAUDE_PASTED_CONTENT_MARKER_LINE = /^<(\/?)pasted_content id="([^"]*)">$/
 
 export function normalizeClaudeUnifiedPromptIdentityText(value: string): string {
   const lines = value
+    // Claude shows and records accented letters composed (NFC), however they were sent.
+    .normalize('NFC')
     // Claude 2.1.346 drops these paste characters before hooks and JSONL. It also drops
     // joiners in ASCII text, but can preserve them in emoji and non-ASCII scripts.
     .replace(/[\u200b\u2060\ufeff]/gu, '')
