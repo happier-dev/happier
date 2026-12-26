@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
 
 import { resolveLimitTable } from '@/app/plans/accountLimits';
@@ -481,8 +482,14 @@ export async function recordVerifiedPolarTeamOrders(
     }, { isolationLevel: 'Serializable' });
 }
 
+type RevenueCatReferralEffect =
+    | Readonly<{ kind: 'revoke'; orderId: string }>
+    | Readonly<{ kind: 'schedule'; recipient: ReferralCreditRecipient; config: PlansConfigV1 }>;
+
 /** RevenueCat's authenticated event ID distinguishes charged renewals sharing a transaction ID. */
-export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+export async function recordRevenueCatEvent(
+    event: RevenueCatWebhookEvent, env: NodeJS.ProcessEnv,
+): Promise<RevenueCatReferralEffect | undefined> {
     if (!isServerFeatureEnabledForRequest('plans', env) || event.environment === 'SANDBOX' || event.store === 'TEST_STORE') return;
     const id = event.id && `revenuecat:event:${event.id}`;
     const transactionId = event.transaction_id;
@@ -500,13 +507,14 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
     const absoluteCents = Math.abs(Math.round(price * 100));
     if (!occurredAt) return;
     const plans = resolveLimitTable(env);
-    const nativeReferral = plans.ok && plans.config
-        ? getNativeReferralReceipt(event, env, plans.config)
+    const config = plans.ok ? plans.config : null;
+    const nativeReferral = config
+        ? getNativeReferralReceipt(event, env, config)
         : null;
     if (absoluteCents === 0 && !nativeReferral?.appleOffer) return;
     const candidateId = event.app_user_id;
     const accountId = candidateId && isAccountIdForStorageKey(candidateId) ? candidateId : null;
-    return inTx(async tx => {
+    return inTx<RevenueCatReferralEffect | undefined>(async tx => {
         const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
         if (presentAccountId && nativeReferral?.appleOffer && purchaseTime) {
             await settleAppleReferralCreditInTx(tx, presentAccountId, nativeReferral.appleOffer, purchaseTime);
@@ -561,6 +569,7 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
             });
             if (linked.count > 0) correctedPurchaseId = relatedEntryId;
         }
+        let recipient: ReferralCreditRecipient | undefined;
         if (correctedPurchaseId) {
             const purchase = await tx.billingRevenueEntry.findUnique({
                 where: { id: correctedPurchaseId },
@@ -568,13 +577,15 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
             });
             if (purchase?.corrections[0]?.kind === 'refund') {
                 await revokeUnusedReferralRewardsForOrderInTx(tx, correctedPurchaseId);
-                return correctedPurchaseId;
-            } else if (purchase?.accountId && purchase.nativeReferralChain && purchase.featureKey) {
-                await earnNativeReferralRewardInTx(tx, purchase.accountId, purchase.nativeReferralChain, purchase.featureKey);
+                return { kind: 'revoke', orderId: correctedPurchaseId };
+            }
+            if (purchase?.accountId && purchase.nativeReferralChain && purchase.featureKey) {
+                recipient = await earnNativeReferralRewardInTx(tx, purchase.accountId, purchase.nativeReferralChain, purchase.featureKey);
             }
         } else if (entry.accountId && entry.nativeReferralChain && entry.featureKey) {
-            await earnNativeReferralRewardInTx(tx, entry.accountId, entry.nativeReferralChain, entry.featureKey);
+            recipient = await earnNativeReferralRewardInTx(tx, entry.accountId, entry.nativeReferralChain, entry.featureKey);
         }
+        if (recipient && config) return { kind: 'schedule', recipient, config };
     }, { isolationLevel: 'Serializable' });
 }
 
@@ -616,6 +627,6 @@ async function earnNativeReferralRewardInTx(tx: Tx, accountId: string, chain: st
     if (!first) return;
     const renewal = settled.find(receipt => receipt.nativeReferralMilestone === 'renewal'
         && receipt.occurredAt > first.occurredAt && receipt.providerTransactionId !== first.providerTransactionId);
-    await recordVerifiedReferralMilestoneInTx(tx, first.id, attribution.referralCode,
+    return recordVerifiedReferralMilestoneInTx(tx, first.id, attribution.referralCode,
         renewal ? { id: renewal.id, at: renewal.occurredAt, amount: renewal.grossCents } : undefined);
 }

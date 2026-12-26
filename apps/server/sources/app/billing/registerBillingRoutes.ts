@@ -20,14 +20,14 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 import { inReadSnapshot } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 
-import { createPolarClient, PolarDisputeWebhookSchema, PolarRefundSchema, PolarRequestError, teamCustomerId, type PolarOrder } from "./polarClient";
+import { createPolarClient, PolarDisputeWebhookSchema, PolarRefundSchema, PolarRequestError, teamCustomerId, type PolarClient, type PolarOrder } from "./polarClient";
 import { verifyPolarWebhookSignature } from "./polarWebhookSignature";
 import { readBillingConfig } from "./readBillingConfig";
 import { isBillingRef, reconcileBillingForRef } from "./reconcileBilling";
 import { polarCheckoutUnavailable, readPolarCheckoutForCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import type { PolarPaidOrderNotice } from "@/app/voice/voicePacksConfig";
-import { createRevenueCatClient, RevenueCatRequestError, RevenueCatWebhookEventSchema } from "./revenueCatClient";
+import { createRevenueCatClient, RevenueCatRequestError, RevenueCatWebhookEventSchema, type RevenueCatClient } from "./revenueCatClient";
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { qualifyTeamBillingOwnerInTx, registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
@@ -38,7 +38,9 @@ import { AffonsoReferralUnavailableError, createAffonsoReferralValidator } from 
 import { readNativeReferralOffers, resolveAppleReferralReward, resolveNativeReferralOffer } from './nativeReferralOffers';
 import { hasCustomerReferralPrice, readNewPayingCustomerStatus } from './customerReferralEligibility';
 import { readPolarAccountPlanSubscription } from './accountPlanSubscription';
-import { removeRevokedPolarReferralCredits } from './customerReferralRewards';
+import {
+    removeRevokedPolarReferralCredits, schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal,
+} from './customerReferralRewards';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { DEFAULT_PLAN_RETURN_URL } from '@/app/plans/planReturnUrl';
@@ -186,8 +188,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         });
     }
     if (config.revenueCat?.webhookAuth) {
-        registerRevenueCatWebhookRoute(app, config.revenueCat.webhookAuth, reconcile,
-            (orderId) => removeRevokedPolarReferralCredits(polar, [orderId]), deps.env);
+        registerRevenueCatWebhookRoute(app, config.revenueCat.webhookAuth, reconcile, { polar, revenueCat, env: deps.env });
     }
 
     // Check again on Cloud, with an optional receipt for the exact authorized hosted checkout.
@@ -239,7 +240,7 @@ type BillingReconcile = (ref: string, request: object, transferFrom?: readonly s
 /** RevenueCat sends a configured Authorization header. Its events only identify records to re-read. */
 function registerRevenueCatWebhookRoute(
     app: Fastify, authorization: string, reconcile: BillingReconcile,
-    removeRevokedReferralCredits: (orderId: string) => Promise<void>, env?: NodeJS.ProcessEnv,
+    deps: Readonly<{ polar: PolarClient | null; revenueCat: RevenueCatClient | null; env?: NodeJS.ProcessEnv }>,
 ): void {
     const expected = createHash("sha256").update(authorization).digest();
     app.post("/v1/billing/revenuecat", async (request, reply) => {
@@ -262,8 +263,19 @@ function registerRevenueCatWebhookRoute(
                 }
             } else if (type !== "TEST" && app_user_id) {
                 await reconcile(app_user_id, request);
-                const revokedOrderId = await recordRevenueCatEvent(parsed.data.event, env ?? await readRequestHomeEnv(request));
-                if (revokedOrderId) await removeRevokedReferralCredits(revokedOrderId);
+                const env = deps.env ?? await readRequestHomeEnv(request);
+                const effect = await recordRevenueCatEvent(parsed.data.event, env);
+                if (effect?.kind === 'revoke') {
+                    await removeRevokedPolarReferralCredits(deps.polar, [effect.orderId]);
+                } else if (effect?.kind === 'schedule') {
+                    const { recipient, config } = effect;
+                    const referrers = new Map([[recipient.id, null]]);
+                    if (recipient.source === 'polar' && deps.polar) {
+                        await schedulePolarReferralCreditsForRenewal(deps.polar, config, referrers, env);
+                    } else if (recipient.source === 'play' && deps.revenueCat) {
+                        await schedulePlayReferralCredits(deps.revenueCat, config, referrers, new Date());
+                    }
+                }
             }
         } catch (error) {
             if (!isProviderError(error)) throw error;

@@ -48,8 +48,8 @@ describe('native customer referral offers', () => {
 
     it('assigns the one Apple code once, falls back on empty stock, and selects the configured Play offer', async () => {
         const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        const [referrer, appleFirst, appleSecond, play, unclaimed, paidInStore, appleReferrer] = await Promise.all([
-            account(), account(), account(), account(), account(), account(), account(),
+        const [referrer, appleFirst, appleSecond, play, unclaimed, paidInStore, appleReferrer, playReferrer, playFriend] = await Promise.all([
+            account(), account(), account(), account(), account(), account(), account(), account(), account(),
         ]);
         const env = {
             POLAR_ACCESS_TOKEN: 'polar_oat_native_referral_fixture',
@@ -82,6 +82,22 @@ describe('native customer referral offers', () => {
             metadata: { reference_id: appleReferrer.id }, product: { metadata: { happier_kind: 'plus' } },
         };
         let rejectDiscountRemoval = false;
+        let polarAttachments = 0;
+        const dayMs = 86_400_000;
+        const playInitialExpiry = Date.now() + 10 * dayMs;
+        let playExpiry = playInitialExpiry;
+        const playDeferrals: number[] = [];
+        const playSubscriber = () => {
+            const expiresDate = new Date(playExpiry).toISOString();
+            const purchaseDate = new Date(playInitialExpiry - 30 * dayMs).toISOString();
+            return { subscriber: {
+                entitlements: { plus: { product_identifier: playProductId, expires_date: expiresDate, purchase_date: purchaseDate } },
+                subscriptions: { [playProductId]: {
+                    store: 'play_store', expires_date: expiresDate, purchase_date: purchaseDate, is_sandbox: false,
+                } },
+                non_subscriptions: {},
+            } };
+        };
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env, fetchImpl: async (input, init) => {
             const url = new URL(String(input));
@@ -89,6 +105,7 @@ describe('native customer referral offers', () => {
             if (url.pathname === `/v1/subscriptions/${subscriptionId}` && init?.method === 'PATCH') {
                 const { discount_id } = JSON.parse(String(init.body));
                 if (rejectDiscountRemoval && discount_id === null) return new Response(null, { status: 503 });
+                if (discount_id !== null) polarAttachments += 1;
                 subscription = { ...subscription, discount_id };
                 return Response.json(subscription);
             }
@@ -96,6 +113,14 @@ describe('native customer referral offers', () => {
                 const items = url.pathname === '/v1/subscriptions/' && url.searchParams.get('metadata[reference_id]') === appleReferrer.id
                     ? [subscription] : [];
                 return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
+            }
+            if (url.pathname === `/v1/subscribers/${playReferrer.id}`) return Response.json(playSubscriber());
+            if (url.pathname === `/v1/subscribers/${playReferrer.id}/subscriptions/${encodeURIComponent(playProductId)}/defer`
+                && init?.method === 'POST') {
+                const { expiry_time_ms } = JSON.parse(String(init.body));
+                playDeferrals.push(expiry_time_ms);
+                playExpiry = expiry_time_ms;
+                return Response.json(playSubscriber());
             }
             if (url.pathname === `/v1/subscribers/${paidInStore.id}`) return Response.json({ subscriber: {
                 entitlements: {}, non_subscriptions: {},
@@ -145,6 +170,10 @@ describe('native customer referral offers', () => {
                 const claim = await post(id, '/v1/account/referral-code', { referralCode: link.json().code });
                 expect(claim.statusCode, claim.body).toBe(200);
             }
+            const refreshReferrer = await post(appleReferrer.id, '/v1/billing/refresh', {});
+            expect(refreshReferrer.statusCode).toBe(200);
+            await expect(db.account.findUniqueOrThrow({ where: { id: appleReferrer.id }, select: { planSource: true } }))
+                .resolves.toEqual({ planSource: 'polar' });
             const appleLink = await post(appleReferrer.id, '/v1/account/referral-link', {});
             expect(appleLink.statusCode, appleLink.body).toBe(200);
             const appleClaim = await post(appleFirst.id, '/v1/account/referral-code', { referralCode: appleLink.json().code });
@@ -184,9 +213,10 @@ describe('native customer referral offers', () => {
                 event_timestamp_ms: appleRenewal.purchased_at_ms + 2_000 };
             await notify(reversal);
             await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'qualified', friendAmountMinor: 599 })]);
-            const refreshReferrer = await post(appleReferrer.id, '/v1/billing/refresh', {});
-            expect(refreshReferrer.statusCode, refreshReferrer.body).toBe(200);
             expect(subscription.discount_id).toBe(rewardDiscountId);
+            await notify(reversal);
+            expect(subscription.discount_id).toBe(rewardDiscountId);
+            expect(polarAttachments).toBe(1);
 
             const laterRefund = { ...appleRefund, id: 'apple-refund-again', event_timestamp_ms: appleRenewal.purchased_at_ms + 3_000 };
             rejectDiscountRemoval = true;
@@ -220,6 +250,27 @@ describe('native customer referral offers', () => {
                 transaction_id: 'fixture-play-purchase-2', purchased_at_ms: firstPaidAt + 30 * 86_400_000,
                 price_in_purchased_currency: 5.99,
             };
+            const playRefresh = await post(playReferrer.id, '/v1/billing/refresh', {});
+            expect(playRefresh.statusCode).toBe(200);
+            await expect(db.account.findUniqueOrThrow({ where: { id: playReferrer.id }, select: { planSource: true } }))
+                .resolves.toEqual({ planSource: 'play' });
+            const playLink = await post(playReferrer.id, '/v1/account/referral-link', {});
+            expect(playLink.statusCode).toBe(200);
+            const playClaim = await post(playFriend.id, '/v1/account/referral-code', { referralCode: playLink.json().code });
+            expect(playClaim.statusCode).toBe(200);
+            const playFriendRenewal = {
+                ...renewal, app_user_id: playFriend.id, id: 'play-friend-renewal',
+                original_transaction_id: 'play-friend-first', transaction_id: 'play-friend-renewal',
+            };
+            await notify({ ...firstReceipt, app_user_id: playFriend.id, id: 'play-friend-first',
+                original_transaction_id: 'play-friend-first', transaction_id: 'play-friend-first' });
+            expect(playDeferrals).toEqual([]);
+            await notify(playFriendRenewal);
+            await notify(playFriendRenewal);
+            expect(playDeferrals).toEqual([playInitialExpiry + 30 * dayMs]);
+            await expect(db.customerReferralReward.findMany({ where: { referrerId: playReferrer.id } }))
+                .resolves.toEqual([expect.objectContaining({ state: 'applied', deliveredAt: expect.any(Date) })]);
+
             const rewards = () => db.customerReferralReward.findMany({ where: { referrerId: referrer.id } });
             await notify({ ...renewal, id: 'fixture-unrelated-2', original_transaction_id: 'fixture-other-chain' });
             await notify(firstReceipt);
