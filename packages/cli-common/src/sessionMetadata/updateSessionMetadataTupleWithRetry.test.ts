@@ -561,6 +561,21 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     await expect(edit(ownerSnapshot(), metadata => ({ ...metadata, sentSecrets }))).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
   });
 
+  it.each(['machine-1', 'machine-2'])('keeps the scoped start record only on its original machine (%s)', async machineId => {
+    const scopedInstallation = { machineId: 'machine-1', installationKeyFingerprint: 'A'.repeat(43) };
+    const current = ownerSnapshot({ metadata: { path: '/workspace', host: 'local', machineId: scopedInstallation.machineId } });
+    const ownerMetadata = { ...current.value.ownerMetadata, sessionId: 'session-1', scopedInstallation };
+    const commit = vi.fn(async (_patch: SessionMetadataTuplePatchV1) => ({ result: 'success' as const, metadataVersion: 3, agentStateVersion: 4 }));
+    await updateSessionMetadataTupleWithRetry({
+      initialSnapshot: { ...current, ownerMetadataEnvelope: { t: 'plain', v: ownerMetadata }, value: { ...current.value, ownerMetadata } },
+      mutation: { kind: 'metadata', update: metadata => ({ ...metadata, machineId, path: '/other-folder' }) },
+      crypto: cryptoAdapter(), commit,
+    });
+    const patch = commit.mock.calls[0]?.[0];
+    if (patch?.mode !== 'owner' || patch.ownerMetadata?.t !== 'plain') throw new Error('Expected owner metadata');
+    expect(patch.ownerMetadata.v.scopedInstallation).toEqual(machineId === scopedInstallation.machineId ? scopedInstallation : undefined);
+  });
+
   it.each(['legacy_writer', 'owner_migration'] as const)('cannot add attestation through %s on an older Session', async (path) => {
     const initialSnapshot = legacyOwnerSnapshot({ metadata: { path: '/repo', host: 'host' }, metadataVersion: 1,
       metadataCiphertext: 'legacy-before', agentStateVersion: 0 });

@@ -748,9 +748,11 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
       previousProjectedOwnerMetadata.ownerMetadata,
     );
     if (ownerMetadataChanged) {
-      // Neither is part of the metadata an edit sees.
-      const { sessionId, sentSecrets } = ownerMetadata;
-      ownerMetadata = { ...createdOwnerMetadata.ownerMetadata, ...(sessionId ? { sessionId } : {}), ...(sentSecrets ? { sentSecrets } : {}) };
+      // These facts are independent of the metadata an edit sees.
+      const { sessionId, sentSecrets, scopedInstallation } = ownerMetadata;
+      const next = createdOwnerMetadata.ownerMetadata;
+      ownerMetadata = { ...next, ...(sessionId ? { sessionId } : {}), ...(sentSecrets ? { sentSecrets } : {}),
+        ...(scopedInstallation && scopedInstallation.machineId === next.workspace?.machineId ? { scopedInstallation } : {}) };
     }
     const sentSecrets = typeof params.sentSecrets === 'function' ? params.sentSecrets(ownerMetadata.sentSecrets) : params.sentSecrets;
     if (sentSecrets === null && ownerMetadata.sentSecrets !== undefined) {

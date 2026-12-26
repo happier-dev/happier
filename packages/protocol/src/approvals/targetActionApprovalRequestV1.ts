@@ -1,3 +1,5 @@
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApprovalRequestV2StatusSchema } from './approvalRequestStatus.js';
@@ -75,6 +77,8 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   deciderRequirement: z.optional(z.literal('person')),
   /** The target's own setting asks for every such change (a database set to "asks first"), so no Session answer ends the question. */
   targetAsksEveryTime: z.optional(z.literal(true)),
+  /** Asked only because the call needs what the person saved, which their App sends with the yes. Their own settings may answer it. */
+  askedForSavedData: z.optional(z.literal(true)),
   requesterConfirmation: z.optional(ApprovalRequesterConfirmationV1Schema),
   summary: z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.summaryUtf16Units)),
   detail: z.optional(z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.detailUtf16Units))),
@@ -137,6 +141,17 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   }
 })));
 export type TargetActionApprovalRequestV1 = z.infer<typeof TargetActionApprovalRequestV1Schema>;
+export function readSavedDataAskSessionId(request: TargetActionApprovalRequestV1): string | undefined {
+  const origin = request.executionOriginV1;
+  const caller = readInitiatingActionCallerV1(origin?.caller);
+  if (request.status !== 'open' || !request.askedForSavedData || caller?.kind !== 'session') return undefined;
+  return !origin?.sessionId || origin.sessionId === caller.sessionId ? caller.sessionId : undefined;
+}
+
+export function savedDataAskDigestV1(artifactId: string, request: TargetActionApprovalRequestV1): string {
+  return computeActionInputApprovalDigestV1(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, ask: request });
+}
+
 export const StoredTargetActionApprovalRequestV1Schema: typeof TargetActionApprovalRequestV1Schema = createStoredReadSchema(TargetActionApprovalRequestV1Schema);
 
 /** One canonical public invocation retained by the target approval subject. */

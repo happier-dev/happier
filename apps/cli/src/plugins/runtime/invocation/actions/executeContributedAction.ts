@@ -1274,6 +1274,7 @@ export async function executeContributedAction(params: Readonly<{
       ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
       ?? params.context.operationRpcContext?.callerInputAuthorization;
     let asksForSavedData = false;
+    let asksOnlyForSavedData = false;
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
       ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
@@ -1385,10 +1386,12 @@ export async function executeContributedAction(params: Readonly<{
             const writes = !pluginActionDeclarationIsReadOnlyForInput(action.definition, parsedInput);
             const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, writes, environmentAdmission);
             approvalProfileSource = approval.routing.approvalProfileSource;
+            asksOnlyForSavedData = asksForSavedData && !approval.required;
             return asksForSavedData || approval.required || (approval.routing.answeredBySavedAllow ? 'answeredBySavedAllow' : false);
           },
         } : {}),
-      ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
+      ...(requestCurrentIntent ? { requestCurrentIntent: async (request: TargetActionCurrentIntentRequest) => await requestCurrentIntent(
+        asksOnlyForSavedData ? { ...request, action: { ...request.action, askedForSavedData: true as const } } : request) } : {}),
     } as const;
     type TargetResult = Awaited<ReturnType<typeof targetActionInvocations.invoke>>;
     /**

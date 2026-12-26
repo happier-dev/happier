@@ -179,7 +179,7 @@ it.each(['agent', 'mcp'] as const)('saves the Analytics View from the one approv
     }
 });
 
-it('keeps a check-only approval from standing in for a review when its durable replay saves a View', async () => {
+it.each(['checks', 'settings'] as const)("keeps an answer that no person gave from standing in for a review when its durable replay saves a View (%s)", async answeredBy => {
     const approvalId = 'analytics-view-check-only-approval';
     const artifactId = '801966f3-d5b5-48ed-ac17-4bdfb457dd53';
     const write = {
@@ -238,14 +238,15 @@ it('keeps a check-only approval from standing in for a review when its durable r
             serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: 'account-1',
             executionRunTargetMachineId: 'machine-local',
         })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: approvalId } });
-        // The automatic checks passed without asking the person: execution is admitted, review is not.
-        stored = TargetActionApprovalRequestV1Schema.parse({ ...stored, status: 'approved', automaticChecks: {
-            ...createApprovalAutomaticChecksV1({ status: 'ready', subjects: [], before: [], after: [] }, false), phase: 'passed' } });
-        const result = await executor.execute('approval.request.decide', { artifactId: approvalId, decision: 'approve' }, {
+        // The automatic checks passed, or the person's settings answered, without asking them: execution is admitted, review is not.
+        stored = TargetActionApprovalRequestV1Schema.parse({ ...stored, ...(answeredBy === 'settings' ? { askedForSavedData: true } : { status: 'approved', automaticChecks: {
+            ...createApprovalAutomaticChecksV1({ status: 'ready', subjects: [], before: [], after: [] }, false), phase: 'passed' } }) });
+        const result = await executor.execute('approval.request.decide', { artifactId: approvalId, decision: 'approve', ...(answeredBy === 'settings' ? { bySettings: true } : {}) }, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'account-1',
         });
         const evidence = JSON.stringify({ result, execution: (await read())?.execution, childAsks });
         expect(writes, evidence).toEqual([]);
+        if (answeredBy === 'settings') expect((await read())?.decision, evidence).toEqual({ kind: 'approve', decidedAtMs: expect.any(Number), decidedVia: 'settings' });
         // The person's Require preference still decides: the write asks or refuses, never runs silently.
         expect(childAsks.length > 0 || (await read())?.execution?.ok === false, evidence).toBe(true);
     } finally {

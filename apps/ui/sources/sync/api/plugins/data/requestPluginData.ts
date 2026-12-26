@@ -78,7 +78,7 @@ async function readAskedAction({ accountLifetime: { scope } }: Person, work: Req
 }
 
 /** What the App reads or answers for this caller follows the Action's own rules and the person's Off and Ask, as on the computer. */
-async function readChoiceForCaller(person: Person, work: RequestPluginWorkV1, caller: ActionExecutorContext) {
+export async function readChoiceForCaller(person: Person, work: RequestPluginWorkV1, caller: ActionExecutorContext) {
     if (work.kind !== 'actions') return 'allowed';
     const { contribution, input } = work;
     const surface = PluginActionSurfaceV2Schema.safeParse(caller.surface);

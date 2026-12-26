@@ -234,6 +234,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
           if (!await checkCurrentness({
             origin,
             request: approvalRequest,
+            replayArtifactId: artifactId,
             reportStale,
             onWorkflowRequesterAdmitted: requester => { admittedWorkflowRequester = requester; },
             onWorkflowStepAdmission: admission => { workflowAdmission = admission; },

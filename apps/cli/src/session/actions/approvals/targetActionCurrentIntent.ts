@@ -11,7 +11,7 @@ import type { createCliApprovalsArtifactStore } from './artifactStore';
 import { persistTargetActionReceipt } from './targetActionSettlement';
 import { buildTargetActionApprovalDecisionResult, createTargetActionAutomaticContinuationV1 } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
-import { readApprovingPersonV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
+import { isApprovalPersonReviewedV1, readApprovingPersonV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { traceExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
@@ -80,6 +80,7 @@ function createTargetActionApprovalRequestCandidate(
     ...(retainedOrigin === undefined ? {} : { executionOriginV1: retainedOrigin }),
     ...(action.deciderRequirement === undefined ? {} : { deciderRequirement: action.deciderRequirement }),
     ...(action.targetAsksEveryTime ? { targetAsksEveryTime: true } : {}),
+    ...(action.askedForSavedData ? { askedForSavedData: true } : {}),
     ...(requesterConfirmation === undefined ? {} : { requesterConfirmation }),
     ...(currentIntent.automaticChecks ? { automaticChecks: currentIntent.automaticChecks } : {}),
     // An Action that asks no question of its own is named by its declared title. One line: readers take a second one
@@ -232,6 +233,7 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
     if (!claimed.ok) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
     const approvedBy = readApprovingPersonV1(decidedRequest.data);
     return { status: 'approved', fingerprint, artifactId, ...(approvedBy ? { approvedBy } : {}),
+      ...(isApprovalPersonReviewedV1(decidedRequest.data) ? {} : { personReviewed: false }),
       ...(decidedRequest.data.automaticChecks?.notices ? { automationNotices: decidedRequest.data.automaticChecks.notices } : {}),
       settleExecution: async ({ artifactId: admittedArtifactId, execution }) => {
         if (admittedArtifactId !== artifactId) throw new Error('approval_stale');

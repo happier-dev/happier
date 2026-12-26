@@ -29,6 +29,7 @@ import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
@@ -54,7 +55,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
-    type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+    type InstallationKeyPinV1, type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2,
@@ -649,8 +650,7 @@ export function readCurrentOwnActionMachine(account: LazyActionAccountContext, m
     return row?.access?.custodian.accountId === account.accountId ? row : null;
 }
 
-type ApprovedAskForForeignMachine = NonNullable<
-    Parameters<typeof projectExternalActionRequesterInvocationV1>[0]['requesterPolicy']>['approvedAsk'];
+type ApprovedAskForForeignMachine = CarriedAskV1['approvedAsk'];
 
 /** An encrypted start that moves this person's own Session to that Machine. It keeps its id and its key. */
 export type MovedSessionStart = Readonly<{
@@ -701,6 +701,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     requestFailureCode?: string;
     /** Fresh captured-Home identity only; inventory hints never select private custody. */
     machineCustody?: MachineCustody;
+    executorKeyPin?: InstallationKeyPinV1;
     telemetryCollector?: Readonly<{ scope: DeploymentEnvironmentMachineReadAdmissionV1; accountMode: 'plain' | 'e2ee' }>;
     deploymentReadCarrier?: Readonly<{ scope: DeploymentReadAdmissionV1; accountMode: 'plain' | 'e2ee'; buildLogInstallationId?: string }>;
     invocation?: ExternalActionRequesterInvocationV1;
@@ -954,6 +955,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const retainedResource = params.resourceContinuation !== undefined || params.machineServiceLogsGeneration !== undefined
         || params.managedContinuation !== undefined;
     const foreignGuest = custody !== undefined && custody.custodian.accountId !== account.accountId;
+    if (params.executorKeyPin && (!foreignGuest || custody.accountMode !== 'e2ee')) return failure('present_user_required');
     // Another person's computer holds none of this person's sign-ins, and neither does their own Restricted one.
     const foreignSessionSpawn = custody?.sessionStart === 'scoped' && binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const encryptedRestrictedSpawn = foreignSessionSpawn && custody.accountMode === 'e2ee';
@@ -1189,7 +1191,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 requesterPolicy: { requestId: binding.requestId, input, settings, settingsVersion: snapshot.version,
                     settingsWithheld,
                     ...(projectRows ? { projectRows } : {}), ...(pluginData?.sent.length ? { pluginData: pluginData.sent } : {}),
-                    invocation: params.invocation, ...(params.approvedAsk ? { approvedAsk: params.approvedAsk } : {}) },
+                    invocation: params.invocation, ...(params.approvedAsk ? { approvedAsk: { ...params.approvedAsk,
+                        ...(params.approvedAsk.needsSessionAgentSpawnPolicy
+                            ? { sessionAgentSpawnPolicyV1: requesterSettings.sessionAgentSpawnPolicyV1 } : {}),
+                    } } : {}) },
             });
             if (!invocation) return failure('admission_unavailable');
             if ('ok' in invocation) return invocation;
@@ -1327,6 +1332,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const encryptedForeignRun = foreignGuest && custody.accountMode === 'e2ee' && startsEncryptedForeignRunV1(root);
         const encryptedForeignWorkflow = foreignGuest && custody.accountMode === 'e2ee' && root.fullRequesterStart === true && !encryptedForeignRun;
         if (encryptedForeignReview || encryptedForeignWorkflow || encryptedForeignRun) {
+            if (params.executorKeyPin) return failure('admission_unavailable');
             if (!sessionSpawnInstallation || (encryptedForeignReview || reviewRun) && signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
             const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
             if (!verified) return failure('admission_unavailable');
@@ -1490,10 +1496,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         spawnInput.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStartValues?.provider));
                     const sentSecrets = moved && !projectedSecrets?.resourceIds.length ? undefined : projectedSecrets;
                     if (sentSecrets) moved?.onSecretsSent?.(sentSecrets);
+                    const scopedInstallation = !moved
+                        ? { machineId: verified.expected.machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(restrictedInstallationPublicKey) }
+                        : undefined;
                     restrictedSessionBirth = {
                         sessionId, sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
                         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: ownerMaterial, writePolicy,
-                            ownerMetadata: { ...projection.ownerMetadata, sessionId, ...(sentSecrets ? { sentSecrets } : {}) }, randomBytes: getRandomBytes }),
+                            ownerMetadata: { ...projection.ownerMetadata, sessionId, ...(sentSecrets ? { sentSecrets } : {}),
+                                ...(scopedInstallation ? { scopedInstallation } : {}) }, randomBytes: getRandomBytes }),
                         // With Full access the Session acts at the Home as this person, so the sign-in made for that Machine lies in the same box as its key.
                         ...(root.sealsRequesterSignIn ? { credentials: await prepareRequesterAccountCredentials(account,
                             { machineId: root.machineId, ownMachine: false }, params.signal) } : {}),
@@ -1676,7 +1686,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ...(params.secretAnswer ? { secretAnswer: params.secretAnswer } : {}),
                         ...await prepareSyncRows(),
                         installationPublicKey: restrictedInstallationPublicKey ?? custody.installationPublicKey, randomBytes: getRandomBytes,
-                        executorKeyPin: await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),
+                        executorKeyPin: params.executorKeyPin ?? await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),
                         ...(foreignGuest ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,
                             custody.accountMode === 'plain' && isEncryptedSessionHere(account, spawnInput?.sourceContext?.sourceSessionId)
                                 ? 'historical' : 'active') }),
@@ -1961,6 +1971,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & Readonly<{
      */
     foreignCustodyInput?: (signal: AbortSignal | undefined, custodianAccountId: string) => Promise<Readonly<{ input: unknown;
         approvedAsk?: ApprovedAskForForeignMachine; approvedAction?: CarriedAskV1['approvedAction']; secretAnswer?: RequestedSecretAnswerV1 }> | ActionExecuteFailure | null>;
+    executorKeyPin?: InstallationKeyPinV1;
     /** The current mounted host retained this binding on the contributed dispatch. */
     pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
     signal?: AbortSignal;
@@ -2219,7 +2230,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const preparedSpawnInput = sessionInput
         ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : undefined;
     const transport: OriginalAccountActionTransportParams = {
-        account, accountMode, input: preparedSpawnInput ?? projectPortableActionHomeInput(foreignInput ? foreignInput.input : params.input, account), authority: params.authority,
+        account, accountMode, ...(params.executorKeyPin ? { executorKeyPin: params.executorKeyPin } : {}),
+        input: preparedSpawnInput ?? projectPortableActionHomeInput(foreignInput ? foreignInput.input : params.input, account), authority: params.authority,
         ...(workflowPlacement ? { workflowPlacement } : {}),
         ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
         ...(params.responseRecovery ? { responseRecovery: params.responseRecovery } : {}),

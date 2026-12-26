@@ -4,6 +4,7 @@ import { createConnection, createServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { createCanonicalJsonSigningInput, type PluginServiceLaunchEnvironmentInputV1 } from '@happier-dev/plugin-sdk';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { WorktreePortsUnavailableV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { DATABASE_EXECUTION_ID_ATTRIBUTE } from './analysis/executionIdentity.js';
@@ -32,6 +33,9 @@ describe('local capture SDK launch contribution', () => {
   const on = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], acquireLocalCapture: unexpected });
   expect(await on.prepare({ ...original, readAccountKv: async () => ({ version: 1, value: false }) })).toEqual({ kind: 'unchanged' });
   expect(await on.prepare({ ...original, readAccountKv: undefined })).toEqual({ kind: 'unchanged' });
+  // Whether an encrypted person turned it on can't be read here: nothing is recorded, and the service starts.
+  expect(await on.prepare({ ...original, readAccountKv: async () => { throw new PluginError({ code: 'requester_account_material_unavailable' }); } }))
+   .toEqual({ kind: 'unchanged' });
   // A launch with no admitted requester has no owner, so nothing is recorded for anyone.
   expect(await on.prepare({ ...original, requester: undefined })).toEqual({ kind: 'unchanged' });
   expect(await on.prepare({ ...original, executionPlacement: { mode: 'spawn', machineId: 'remote' } })).toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable', reason: 'unsupported_execution_placement' });

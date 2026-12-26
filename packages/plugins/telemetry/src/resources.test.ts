@@ -647,6 +647,10 @@ describe('capture demanded Resource through real public Actions', () => {
                     expect(await read()).toMatchObject({ worktreeSetup: { enabled: true } });
                     preferenceFailure = new PluginError({ code: 'plugin_account_storage_unavailable' });
                     await expect(read()).rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
+                    // Without their encryption key here, nobody can say whether they turned it on.
+                    preferenceFailure = new PluginError({ code: 'requester_account_material_unavailable' });
+                    expect((await read() as { worktreeSetup?: object }).worktreeSetup).not.toHaveProperty('enabled');
+                    preferenceFailure = undefined;
                     coverage.mockRestore();
                 }
                 await lease.runtime.store.write([selected, retained, other('other')]);

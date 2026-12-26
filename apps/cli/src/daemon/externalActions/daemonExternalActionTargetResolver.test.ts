@@ -360,6 +360,31 @@ describe('createDaemonExternalActionTargetResolver', () => {
     expect(staleReasons).toEqual(current ? [] : ['spawn_policy_unavailable']);
   });
 
+  it('uses the requester’s settings for this carried Ask and refuses to reuse them for another Ask', async () => {
+    const policy = accountSettingsParse({}).sessionAgentSpawnPolicyV1;
+    const actionId = 'action.invoke' as const;
+    const actionInput = { action: { pluginId: 'happier.telemetry', localId: 'capture/configure' }, input: { enabled: true } };
+    const origin = { v: 1 as const, authority: 'account_automation' as const, surface: 'agent' as const,
+      caller: { kind: 'session' as const, sessionId: 'local-caller', starterDepth: 0, turnDepth: 0 }, serverId: 'home-1',
+      accountId: 'guest-account', machineId: 'machine-local', target: { kind: 'machine' as const, machineId: 'machine-local' },
+      callerPermissionMode: 'default' as const, sessionAgentSpawnPolicyV1: policy, actionId, requestId: 'original-request' };
+    const isCurrent = createDaemonApprovalExecutionOriginCurrentness({
+      accountId: 'guest-account', machineId: 'machine-local', serverId: 'home-1',
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: TOKEN_ONLY_CREDENTIALS }),
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home-1', machineId: 'machine-local' }),
+      isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }),
+      isSessionCallerCurrent: async () => true,
+      resolveCurrentPermissionMode: async () => 'default',
+      resolveCurrentSessionAgentSpawnPolicyV1: async (_origin, _signal, replayArtifactId) => replayArtifactId === 'carried-ask' ? policy : null,
+    });
+    const request: ApprovalRequest = { v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'agent', sessionId: origin.caller.sessionId }, requestedSurface: 'agent', actionId, actionArgs: actionInput, executionOriginV1: origin,
+      summary: 'Configure Capture' };
+    await expect(isCurrent({ origin, request, replayArtifactId: 'carried-ask' })).resolves.toBe(true);
+    await expect(isCurrent({ origin, request, replayArtifactId: 'another-ask' })).resolves.toBe(false);
+  });
+
   it('keeps a signed host child Ask current under its own request ID and the retained root', async () => {
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
     const target = { kind: 'machine' as const, machineId: 'controller' };

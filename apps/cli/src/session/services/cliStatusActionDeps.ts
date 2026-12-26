@@ -76,19 +76,39 @@ export function createCliSessionStatusActionDeps(
         && params.token === credentials.token;
       const serverFeaturesSnapshot = await readServerFeaturesSnapshot();
       const { getSessionStatus } = await import("@/session/services/getSessionStatus");
-      const read = (exactSessionMaterial: Parameters<typeof getSessionStatus>[0]['exactSessionMaterial']) => getSessionStatus({
-        credentials, idOrPrefix: sessionId, live: live === true, exactSessionMaterial,
+      const { exactSessionMaterial } = provenSessionKey(context, sessionId);
+      const openRequesterSessionHere = (context as RpcActionExecutorContext | undefined)?.openRequesterSessionHere;
+      const readProjectFromSessionStart = includeAcceptedWorkspace === true && !live && !readiness;
+      const scopedSession = (readProjectFromSessionStart || !credentials.encryption)
+        && !readProvenLimitedApiToken(context?.externalActionExecutionAuthorization)
+        ? await openRequesterSessionHere?.(sessionId, operationSignal)
+        : undefined;
+      const read = () => getSessionStatus({
+        credentials, idOrPrefix: sessionId, live: live === true,
+        exactSessionMaterial: scopedSession ? { sessionId, material: scopedSession.material } : exactSessionMaterial,
+        ...(readProjectFromSessionStart && scopedSession ? { acceptedWorkspaceFromSessionStart: true as const } : {}),
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
         ...(context?.workflowAutomationCause ? { workflowAutomationCause: context.workflowAutomationCause } : {}),
         ...(includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true, readAcceptedWorkspaceContext: async (metadata: unknown, resolvedSessionId: string) => {
           const unavailable = { projectContextSource: { kind: 'unavailable' as const } };
-          if (await projectAccountAdmission(serverId ?? undefined, context)) return unavailable;
           try {
-            await assertProjectRequesterCurrent(context);
-            const [{ readProjectAccountRows }, { resolveSessionProjectKeyV1, projectSessionAcceptedWorkspaceV2 }] = await Promise.all([
-              import('@/workspaces/projectAccountRows'), import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1'),
+            const [{ resolveSessionProjectKeyV1, projectSessionAcceptedWorkspaceV2 }, { resolveSessionProjectContextSourceV1 }] = await Promise.all([
+              import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1'),
+              import('@happier-dev/protocol/projects/projectListProjectionV1'),
             ]);
-            const { resolveSessionProjectContextSourceV1 } = await import('@happier-dev/protocol/projects/projectListProjectionV1');
+            const projectWorkspace = (resolved: ReturnType<typeof resolveSessionProjectKeyV1>, workspaceRefs: NonNullable<Parameters<typeof resolveSessionProjectKeyV1>[2]>) => {
+              return { projectContextSource: resolveSessionProjectContextSourceV1({ resolution: resolved, workspaceRefs }),
+                ...(resolved.kind === 'resolved' && resolved.ref ? { acceptedWorkspace: projectSessionAcceptedWorkspaceV2(resolved.ref),
+                  acceptedProject: resolved.projectKey } : {}) };
+            };
+            // The kept start opens only the Project brought to this Session on this installation.
+            if (readProjectFromSessionStart && scopedSession) {
+              const { resolution, rows } = await scopedSession.readProjectWorkspace();
+              return projectWorkspace(resolution, rows.workspaceRefs);
+            }
+            if (await projectAccountAdmission(serverId ?? undefined, context)) return unavailable;
+            await assertProjectRequesterCurrent(context);
+            const { readProjectAccountRows } = await import('@/workspaces/projectAccountRows');
             const homeId = await resolveProjectHomeIdentity();
             const accountId = readAccountIdFromToken(credentials.token);
             if (!context?.externalActionExecutionAuthorization && !accountId) return unavailable;
@@ -111,10 +131,7 @@ export function createCliSessionStatusActionDeps(
             await assertProjectRequesterCurrent(context);
             if (await projectAccountAdmission(serverId ?? undefined, context)) return unavailable;
             operationSignal?.throwIfAborted();
-            const resolved = resolveSessionProjectKeyV1(metadata, homeId, rows.workspaceRefs);
-            return { projectContextSource: resolveSessionProjectContextSourceV1({ resolution: resolved, workspaceRefs: rows.workspaceRefs }),
-              ...(resolved.kind === 'resolved' && resolved.ref ? { acceptedWorkspace: projectSessionAcceptedWorkspaceV2(resolved.ref),
-                acceptedProject: resolved.projectKey } : {}) };
+            return projectWorkspace(resolveSessionProjectKeyV1(metadata, homeId, rows.workspaceRefs), rows.workspaceRefs);
           } catch (error) {
             operationSignal?.throwIfAborted();
             // Unavailable or inadmissible private rows do not turn into a guessed checkout.
@@ -223,15 +240,8 @@ export function createCliSessionStatusActionDeps(
           },
         } : {}),
       });
-      const { exactSessionMaterial } = provenSessionKey(context, sessionId);
-      const openRequesterSessionHere = (context as RpcActionExecutorContext | undefined)?.openRequesterSessionHere;
-      const scopedSession = !credentials.encryption && !readProvenLimitedApiToken(context?.externalActionExecutionAuthorization)
-        ? await openRequesterSessionHere?.(sessionId, operationSignal)
-        : undefined;
       try {
-        return await withProjectHome(() => read(scopedSession
-          ? { sessionId, material: scopedSession.material }
-          : exactSessionMaterial));
+        return await withProjectHome(read);
       } finally {
         scopedSession?.material.dataEncryptionKey.fill(0);
       }

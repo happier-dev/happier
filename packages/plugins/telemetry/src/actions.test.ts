@@ -444,9 +444,9 @@ describe('capture Action producer bindings', () => {
         } finally { await lease?.release(); lifetime.abort(); await running; fixture.close(); account.close(); }
     });
 
-    // An encrypted person on somebody else's computer: their key isn't there, so nothing is recorded.
+    // An encrypted person on somebody else's computer: without their key it can't be read whether they turned Capture on.
     it.each(['requester_account_material_unavailable', 'plugin_account_storage_unavailable'])(
-        'reports Capture off only without the key and names why it can not be turned on after %s', async code => {
+        'names why Capture can neither be read nor turned on after %s, and never calls it off', async code => {
         const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);
         const refused = async () => { throw new PluginError({ code }); };
@@ -461,8 +461,7 @@ describe('capture Action producer bindings', () => {
         try {
             const status = () => host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1),
                 { source: { kind: 'worktree', ...project, workspaceId: 'selected' } }, caller);
-            if (code === 'requester_account_material_unavailable') await expect(status()).resolves.toMatchObject({ ok: true, enabled: false });
-            else await expect(status()).rejects.toMatchObject({ code });
+            await expect(status()).rejects.toMatchObject({ code });
             await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1), { project, enabled: true }, caller))
                 .rejects.toMatchObject({ code });
         } finally { lifetime.abort(); await running; await host.dispose(); fixture.close(); }

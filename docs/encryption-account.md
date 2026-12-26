@@ -2461,6 +2461,9 @@ Telemetry uses it for the saved Capture choice.
 When the person's Agent there calls such an Action, the call becomes an approval
 request, because no App request is open to bring the data. The person's yes in the App
 sends it with the decision, for that one Action. The request itself holds no saved value.
+The open App can answer automatically when the person's settings from the Home allow
+the Action for the Agent. The running Session's owner record must name the same Machine
+and installation key that the App uses to send the answer.
 
 The list of declared services there is a plain read. It names the Session and the
 id of the person's own Project for its folder (`workspaceRef`); the Machine takes

@@ -332,6 +332,8 @@ export function buildTargetActionApprovalArtifactHeaderV1(
     qualifiedActionId: request.qualifiedActionId,
     ...(targetKind ? { approvalTargetKind: targetKind } : {}),
     subjectFingerprint: request.subjectFingerprint,
+    // The App finds these without opening every Ask; the computer decides by the body.
+    ...(request.askedForSavedData ? { askedForSavedData: true as const } : {}),
     ...(serverId ? { serverId } : {}),
     ...(origin?.serverIdentityId ? { serverIdentityId: origin.serverIdentityId } : {}),
     ...(machineId ? { machineId } : {}),

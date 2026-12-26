@@ -38,6 +38,7 @@ vi.mock('@/features/serverFeaturesClient', () => ({
 }));
 
 import { createCredentialedTargetActionCurrentIntent } from './credentialedTargetActionCurrentIntent';
+import { createCliApprovalsArtifactStore } from './artifactStore';
 
 describe('credentialed target-action current-intent wiring', () => {
   beforeEach(() => {
@@ -63,7 +64,7 @@ describe('credentialed target-action current-intent wiring', () => {
     });
   });
 
-  it('seals an encrypted approval for the admitted Home of a standalone CLI invocation', async () => {
+  it.each(['cli', 'agent'] as const)('seals an encrypted approval for the admitted Home (%s)', async surface => {
     const homeId = 'srv_approval_home';
     const accountId = 'approval-owner';
     const secret = new Uint8Array(32).fill(17);
@@ -72,9 +73,11 @@ describe('credentialed target-action current-intent wiring', () => {
       encryption: { type: 'legacy', secret },
     };
     const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: secret });
-    let storedApproval: Record<string, unknown> | undefined;
+    let storedApproval: ({ id: string } & Record<string, unknown>) | undefined;
     mockPost.mockImplementation(async (url: string, payload: { id: string }) => {
-      if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(payload, () => null);
+      if (new URL(url).pathname === '/v1/artifacts/read') {
+        return artifactReadResponse(payload, id => storedApproval?.id === id ? storedApproval : null);
+      }
       storedApproval = { ...payload, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
         encryptionMode: 'e2ee', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
       return { status: 200, data: { id: payload.id, headerVersion: 1, bodyVersion: 1 } };
@@ -93,6 +96,9 @@ describe('credentialed target-action current-intent wiring', () => {
         default: return { status: 404, data: null };
       }
     });
+    const serverId = 'selected-qa-profile';
+    const machineId = 'asked-computer';
+    const sessionId = 'their-session';
     const requester = createCredentialedTargetActionCurrentIntent(credentials);
     const result = await requester({
       action: {
@@ -103,17 +109,21 @@ describe('credentialed target-action current-intent wiring', () => {
         sourceCustody: { kind: 'development', registeredRootId: 'acme-publisher-root' },
         dangerLevel: 'writesRemote',
         scopes: ['global'],
-        surfaces: ['cli'],
+        surfaces: [surface],
         hostAccess: [],
+        ...(surface === 'agent' ? { askedForSavedData: true } : {}),
         input: { secret: 'must-not-leak' },
         policyFingerprint: 'a'.repeat(64),
         confirmation: { title: 'Publish release' },
       },
       fingerprint: 'b'.repeat(64),
-      surface: 'cli',
+      surface,
+      ...(surface === 'agent' ? { replayPlacement: { serverId, machineId } } : {}),
       executionOriginV1: {
-        v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
-        serverId: 'selected-qa-profile', serverIdentityId: homeId, accountId,
+        v: 1, surface, serverId, serverIdentityId: homeId, accountId,
+        ...(surface === 'agent' ? { authority: 'account_automation', machineId, target: { kind: 'machine', machineId },
+          caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }
+          : { authority: 'present_user', caller: { kind: 'host' } }),
         actionId: 'action.invoke', requestId: 'publish-request',
       },
     });
@@ -128,6 +138,12 @@ describe('credentialed target-action current-intent wiring', () => {
     });
     expect(JSON.stringify(payload)).not.toContain('acme.publisher/actions/releases/publish');
     expect(JSON.stringify(payload)).not.toContain('must-not-leak');
+    if (surface === 'agent') {
+      const store = createCliApprovalsArtifactStore({ credentials, serverId, serverIdentityId: homeId,
+        serverHttpBaseUrl: 'http://127.0.0.1:24599' });
+      const request = await store.targetActionApprovalsGet({ artifactId: payload.id });
+      expect(request).toMatchObject({ askedForSavedData: true });
+    }
   });
 
   it('defers an explicit plain public-input request with token-only credentials', async () => {

@@ -9,6 +9,7 @@ import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiToken
 import { getSharedBlockingApprovalCoordinator } from './blockingApprovalCoordinator';
 import { executeApprovalObservationAction } from './executor/approvalObservation';
 import { readActionOutputDiagnostic } from './executor/actionFailureDiagnostic';
+import { isApprovalPersonReviewedV1, readApprovingPersonV1 } from '../approvals/approvalAutomaticChecks';
 
 function accountApproval() {
   return TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open',
@@ -48,6 +49,40 @@ describe('target Action approval decision custody', () => {
     } });
     stored = ordinary;
     expect(await decide({ ...args, context: agent, callerGrant })).toMatchObject({ ok: true, result: { status: 'approved' } });
+  });
+
+  it("lets a person's settings answer only an Ask for their saved data, and names nobody", async () => {
+    const { approvalInputCustody: _liveOnly, ...replayable } = accountApproval();
+    const ordinary = TargetActionApprovalRequestV1Schema.parse({ ...replayable,
+      replayPlacement: { serverId: 'home', machineId: 'machine', defaultSessionId: 'session' } });
+    const forSavedData = TargetActionApprovalRequestV1Schema.parse({ ...ordinary, askedForSavedData: true });
+    let stored = forSavedData;
+    const decide = createTargetActionApprovalDecision({
+      read: async () => stored,
+      update: async ({ request }) => {
+        const transition = admitTargetActionApprovalTransition(stored, request);
+        if (transition.ok) stored = TargetActionApprovalRequestV1Schema.parse(request);
+        return transition;
+      },
+      executeApproved: async ({ request }) => buildTargetActionApprovalDecisionResult(request),
+    });
+    const args = { artifactId: 'saved-data', decision: 'approve' as const, bySettings: true as const,
+      context: { surface: 'ui', authority: 'present_user', runtimeAccountId: 'alice' } as const };
+    for (const refused of [ordinary, { ...forSavedData, deciderRequirement: 'person' as const }, { ...forSavedData, targetAsksEveryTime: true as const }]) {
+      stored = refused;
+      expect(await decide(args)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect(stored).toEqual(refused);
+    }
+    stored = forSavedData;
+    expect(await decide({ ...args, decision: 'reject' })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(await decide(args)).toMatchObject({ ok: true, result: { status: 'approved' } });
+    expect(stored.decision).toEqual({ kind: 'approve', decidedAtMs: expect.any(Number), decidedVia: 'settings' });
+    expect(isApprovalPersonReviewedV1(stored)).toBe(false);
+    expect(readApprovingPersonV1(stored)).toBeUndefined();
+    // A yes given through an API token keeps counting as before.
+    stored = ordinary;
+    expect(await decide({ artifactId: 'saved-data', decision: 'approve', context: { surface: 'agent', authority: 'account_automation' } })).toMatchObject({ ok: true });
+    expect(isApprovalPersonReviewedV1(stored)).toBe(true);
   });
 
   it('refuses detached native consent before writing an approval for live-only input', async () => {

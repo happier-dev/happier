@@ -115,7 +115,9 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
 }
 
 function createDecision(deps: Parameters<typeof createTargetActionApprovalDecision>[0]): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
-  return async ({ artifactId: rawArtifactId, decision, triggerConsent, initialRead, context, callerGrant, signal }) => {
+  return async ({ artifactId: rawArtifactId, decision, triggerConsent, bySettings, initialRead, context: decidingContext, callerGrant, signal }) => {
+    // Nobody looked at an answer from the settings, so it carries no person's authority.
+    const context = bySettings ? { ...decidingContext, authority: 'account_automation' as const } : decidingContext;
     const actionAutomations = deps.actionAutomations ?? context?.actionAutomationPort;
     const automatic = createTargetActionAutomaticContinuationV1({ ...deps, actionAutomations });
     const artifactId = rawArtifactId.trim();
@@ -128,6 +130,8 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
     catch (error) { return withActionFailureCauseDiagnostic(failure('approval_context_unavailable'), error, 'target_action.approval.read'); }
     // Ordinary approval Artifacts remain with the generic Action owner.
     if (!existing) return null;
+    if (bySettings && (decision !== 'approve' || !existing.askedForSavedData || existing.status !== 'open' || existing.targetAsksEveryTime
+      || existing.requesterConfirmation || existing.automaticChecks?.phase === 'override')) return failure('present_user_required');
     const originalInvocation = projectTargetActionApprovalInvocationV1(existing);
     if (!originalInvocation) return failure('approval_invalid');
     const requesterAdmission = await admitApprovalRequesterDecisionV1({
@@ -151,6 +155,7 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
         authority: 'present_user' as const, decidingAccountId: existing.requesterConfirmation.requesterAccountId,
         ...(context?.requesterApprovalDecision?.decisionSource === 'voice' ? { decidedVia: 'voice' as const } : {}),
       } : {}),
+      ...(bySettings ? { decidedVia: 'settings' as const } : {}),
     };
     const executor = resolveApprovalExecutor(existing);
     if (executor.kind !== 'daemon' && executor.kind !== 'live_invocation') return failure('approval_invalid');

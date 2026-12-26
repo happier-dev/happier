@@ -10070,6 +10070,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (actionId === 'approval.request.decide') {
         // The canonical Action input schema admitted this value before dispatch.
         const triggerConsent = data.triggerConsent as z.infer<typeof ApprovalRequestDecideInputSchema>['triggerConsent'];
+        const bySettings = data.bySettings === true;
+        // Only the person's own App answers from their settings, and only as they are.
+        if (bySettings && (resolveHostStampedAuthority(ctx) !== 'present_user' || ctx.externalActionCredential
+          || data.decision !== 'approve' || data.narrowedInput !== undefined || triggerConsent)) {
+          return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+        }
         const withdrawal = isApprovalWithdrawalDecisionV1(data.decision);
         const delegatedHostDecision = resolveHostStampedAuthority(ctx) !== 'present_user'
           && (ctx.surface === 'agent' || ctx.surface === 'mcp' || (ctx.surface === 'cli' && !withdrawal))
@@ -10115,7 +10121,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // closing the reviewing client cannot strand browser-recorded consent.
         let requesterPreviewRead: unknown = consentGuardRead;
         let requesterPreviewWasRead = consentGuardRead !== undefined;
-        if (!ctx.requesterApprovalDecision && resolveHostStampedAuthority(ctx) === 'present_user'
+        if (!bySettings && !ctx.requesterApprovalDecision && resolveHostStampedAuthority(ctx) === 'present_user'
           && deps.approvalRequestApprovedReplay && deps.approvalsGet) {
           try {
             requesterPreviewRead = requesterPreviewWasRead ? requesterPreviewRead : await deps.approvalsGet({ artifactId, serverId: null });
@@ -10161,6 +10167,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             artifactId,
             decision,
             ...(triggerConsent ? { triggerConsent } : {}),
+            ...(bySettings ? { bySettings } : {}),
             ...(requesterPreviewWasRead ? { initialRead: { request: requesterPreviewRead } } : {}),
             context: ctx, publishResult: publishTargetApprovalResult(ctx),
             ...(ctx.externalActionCredential?.grant ? { callerGrant: ctx.externalActionCredential.grant } : {}),
@@ -10168,6 +10175,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           });
           if (replay !== null) return replay;
         }
+        if (bySettings) return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
 
         if (!deps.approvalsGet || !deps.approvalsUpdate) {
           return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:approvals' };

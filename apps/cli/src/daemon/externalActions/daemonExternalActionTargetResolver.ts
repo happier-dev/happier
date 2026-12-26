@@ -24,7 +24,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { EXECUTION_RUN_SEND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalWorkflowCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
@@ -44,6 +44,7 @@ import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions
 
 import type { ResolveExternalActionTarget } from './executeExternalAction';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { timeApprovalPhase, withApprovalActionTrace } from './webLatencyTrace';
 import { createCredentialedWorkflowActionAdmissionReader, createCredentialedWorkflowRunEncryptionResolver,
@@ -166,6 +167,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   resolveCurrentSessionAgentSpawnPolicyV1?: (
     origin: ApprovalExecutionOriginV1,
     signal?: AbortSignal,
+    replayArtifactId?: string,
   ) => Promise<SessionAgentSpawnPolicyV1 | null>;
   now?: () => number;
 }>): DaemonApprovalExecutionOriginCurrentness {
@@ -487,7 +489,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       if (origin.sessionAgentSpawnPolicyV1 !== undefined && (mayStartAgentOrChangeWorkflowV1(origin.actionId, operands)
         || reviewedChildren.some(child => typeof child.action !== 'string' || mayStartAgentOrChangeWorkflowV1(child.action, child.input)))) {
         if (!input.resolveCurrentSessionAgentSpawnPolicyV1) return stale('spawn_policy_unavailable');
-        const currentPolicy = await input.resolveCurrentSessionAgentSpawnPolicyV1(origin, signal);
+        const currentPolicy = await input.resolveCurrentSessionAgentSpawnPolicyV1(origin, signal, request ? replayArtifactId : undefined);
         if (!currentPolicy) return stale('spawn_policy_unavailable');
         if (!doesCurrentSpawnPolicyAdmitApprovedPolicy({
           approved: origin.sessionAgentSpawnPolicyV1,
@@ -559,6 +561,7 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
   isSessionCallerCurrent?: Parameters<typeof createDaemonApprovalExecutionOriginCurrentness>[0]['isSessionCallerCurrent'];
   resolveCurrentPermissionMode?: Parameters<typeof createDaemonApprovalExecutionOriginCurrentness>[0]['resolveCurrentPermissionMode'];
   resolveCurrentSessionAgentSpawnPolicyV1?: Parameters<typeof createDaemonApprovalExecutionOriginCurrentness>[0]['resolveCurrentSessionAgentSpawnPolicyV1'];
+  decidingRequester?: RequesterAccountActionContext;
   resolveServerFeaturesSnapshot?: () =>
     | CliServerFeaturesSnapshot
     | undefined
@@ -667,7 +670,15 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
       });
       return resolvePermissionIntentFromSessionMetadata(metadata)?.intent ?? null;
     }),
-    resolveCurrentSessionAgentSpawnPolicyV1: input.resolveCurrentSessionAgentSpawnPolicyV1 ?? (async (_origin, signal) => {
+    resolveCurrentSessionAgentSpawnPolicyV1: input.resolveCurrentSessionAgentSpawnPolicyV1 ?? (async (origin, signal, replayArtifactId) => {
+      const deciding = input.decidingRequester;
+      const binding = deciding?.authorization.binding;
+      const approved = deciding?.invocation?.requesterPolicy?.approvedAsk;
+      if (approved?.sessionAgentSpawnPolicyV1 && approved.artifactId === replayArtifactId && approved.actionId === origin.actionId
+        && binding?.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && binding.accountId === origin.accountId
+        && binding.serverIdentityId === origin.serverIdentityId && binding.machineId === origin.machineId) {
+        return approved.sessionAgentSpawnPolicyV1;
+      }
       const settings = await resolveAvailableAccountSettings({
         credentials: input.credentials, publication: 'invocation', signal,
       });

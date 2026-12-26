@@ -99,6 +99,8 @@ export async function getSessionStatus(params: Readonly<{
   live: boolean;
   readiness?: boolean;
   includeAcceptedWorkspace?: boolean;
+  /** The signed start already supplied this exact Session’s Project context. */
+  acceptedWorkspaceFromSessionStart?: true;
   readAcceptedWorkspaceContext?: (metadata: unknown, sessionId: string) => Promise<Readonly<{
     acceptedWorkspace?: SessionAcceptedWorkspaceV2; acceptedProject?: SessionStatusResult['acceptedProject']; projectContextSource: NonNullable<SessionStatusResult['projectContextSource']>;
   }>>;
@@ -245,7 +247,9 @@ export async function getSessionStatus(params: Readonly<{
     nowMs: Date.now(),
     ...(agentStateEvidence ? { agentState: agentStateEvidence } : {}),
   }, presentation);
-  const workspaceContextPromise = params.includeAcceptedWorkspace === true && ownerMetadata && explicitAccess
+  const hasSessionStartWorkspace = params.acceptedWorkspaceFromSessionStart === true
+    && params.exactSessionMaterial?.sessionId === sessionTarget.sessionId;
+  const workspaceContextPromise = params.includeAcceptedWorkspace === true && (ownerMetadata || hasSessionStartWorkspace) && explicitAccess
     && accessRole === 'owner'
     && params.readAcceptedWorkspaceContext
     ? params.readAcceptedWorkspaceContext(ownerMetadata, sessionTarget.sessionId)

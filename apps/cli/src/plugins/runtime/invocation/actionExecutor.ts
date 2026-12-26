@@ -53,6 +53,7 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   deciderRequirement?: TargetActionApprovalRequestV1['deciderRequirement'];
   targetAsksEveryTime?: TargetActionApprovalRequestV1['targetAsksEveryTime'];
   answeredBySavedAllow?: ActionApprovalRoutingDecision['answeredBySavedAllow'];
+  askedForSavedData?: TargetActionApprovalRequestV1['askedForSavedData'];
   environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
   /** Durable source authority for replay; live admission remains occurrence-fenced. */
   sourceCustody: PluginSourceCustodyV1;

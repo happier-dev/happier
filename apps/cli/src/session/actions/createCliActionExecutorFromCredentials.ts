@@ -1139,7 +1139,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.targetActionApprovalReplay
         ? { targetActionApprovalReplay: params.targetActionApprovalReplay }
         : !machineAdmissionTransport && params.pluginActionExecutionOwner !== 'current_process'
-          ? { targetActionApprovalReplay: (async ({ artifactId, decision, initialRead, context, callerGrant, signal, publishResult }) => {
+          ? { targetActionApprovalReplay: (async ({ artifactId, decision, bySettings, initialRead, context, callerGrant, signal, publishResult }) => {
+            // Only the App reads the settings and sends the saved data along.
+            if (bySettings) return actionFailure('present_user_required');
             // Account live-only decisions use the same Artifact decision owner;
             // Machine custody still returns to its exact admitting daemon.
             const store = createCliApprovalsArtifactStore({ credentials, serverId: approvalServerId,

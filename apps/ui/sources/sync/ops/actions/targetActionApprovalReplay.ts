@@ -2,8 +2,11 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createTargetActionApprovalDecision, publishTargetActionApprovalResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { projectTargetActionApprovalInvocationV1, readSavedDataAskSessionId, savedDataAskDigestV1, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import { projectCarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { readRunningElsewhere } from '@/sync/ops/sessions/tellSessionsElsewhere';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { resolveApprovalReplayRoute } from './approvalReplayRoute';
@@ -23,13 +26,15 @@ function readErrorCode(error: unknown): string {
  * key, or null when there is nothing of this Account's to carry. Own Machines never call it.
  */
 export function carriedAskForeignCustodyInput(account: LazyActionAccountContext, artifactId: string,
-    input: Readonly<{ decision: string }>) {
+    input: Readonly<{ decision: string }>, expectedTargetAskDigest?: string) {
     return async (signal: AbortSignal | undefined) => {
         try {
             const opened = await account.openArtifactForCarriedAsk(artifactId, signal);
             const carried = opened && projectCarriedAskV1({ accountId: account.accountId, artifactId, decision: input.decision,
-                opened: { ...opened, header: opened.artifact.header ?? {}, body: opened.artifact.body } });
-            if (!carried) return null;
+                opened: { ...opened, header: opened.artifact.header ?? {}, body: opened.artifact.body },
+                ...(expectedTargetAskDigest ? { expectedTargetAskDigest } : {}) });
+            if (!carried) return expectedTargetAskDigest ? { ok: false as const, errorCode: 'present_user_required',
+                error: 'present_user_required', effectAttempted: false as const } : null;
             const { openedAsk, ...approved } = carried;
             return { input: { ...input, openedAsk }, ...approved };
         } catch (error) {
@@ -37,6 +42,34 @@ export function carriedAskForeignCustodyInput(account: LazyActionAccountContext,
             return { ok: false as const, errorCode: code, error: code };
         }
     };
+}
+
+/**
+ * Without a yes from the person, the App answers an Ask only when their settings, as the Home has them now, allow this
+ * Action for whoever asked. Off refuses; with Ask first, or when that can't be read, the question stays theirs.
+ */
+async function readSettingsRefusal(account: LazyActionAccountContext, request: TargetActionApprovalRequestV1,
+    artifactId: string, machineId: string, signal?: AbortSignal) {
+    const refused = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode, effectAttempted: false as const });
+    const origin = request.executionOriginV1;
+    const runs = projectTargetActionApprovalInvocationV1(request);
+    const work = runs && readRequestPluginWorkV1({ actionId: runs.actionId, input: runs.actionArgs });
+    const sessionId = readSavedDataAskSessionId(request);
+    const { scope } = account.accountOnlyLifetime;
+    const running = sessionId ? readRunningElsewhere(scope, sessionId) : null;
+    const installation = running?.scopedInstallation;
+    if (!work || !origin || origin.accountId !== account.accountId
+        || running?.machineId !== machineId || installation?.machineId !== machineId) return refused('present_user_required');
+    try {
+        const [{ readChoiceForCaller }, { resolveExecutorActionsSettingsV1 }, { settingsParse }, { raw }] = await Promise.all([
+            import('@/sync/api/plugins/data/requestPluginData'), import('@/sync/domains/settings/actionsSettings'),
+            import('@/sync/domains/settings/settings'), account.readRawSettingsSnapshot()]);
+        const choice = await readChoiceForCaller({ accountLifetime: account.accountOnlyLifetime }, work, {
+            surface: origin.surface, authority: origin.authority, actionCaller: origin.caller, serverId: account.serverId,
+            actionsSettings: resolveExecutorActionsSettingsV1(settingsParse(raw)), ...(signal ? { signal } : {}) });
+        if (choice !== 'allowed') return refused(choice === 'off' ? 'action_disabled' : 'present_user_required');
+        return { askDigest: savedDataAskDigestV1(artifactId, request), executorKeyPin: installation };
+    } catch (error) { return refused(signal?.aborted ? 'cancelled' : readErrorCode(error)); }
 }
 
 /** Deliver a target decision to its canonical executor; only a retained local invocation spends local input. */
@@ -60,7 +93,7 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
         }
         if (!request) return null;
         const executor = resolveApprovalExecutor(request);
-        if (executor.kind === 'live_invocation'
+        if (!args.bySettings && executor.kind === 'live_invocation'
             && (!executor.daemonMachineId || params.hasLocalInvocation(args.artifactId))) {
             if (!executor.daemonMachineId && (request.status === 'open' || request.status === 'approved')) {
                 const live = await replayLiveCliApproval({
@@ -87,14 +120,18 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
         if (!machineId || !route || route.serverIdentityId !== account.serverIdentityId) {
             return { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
         }
+        const settings = args.bySettings ? await readSettingsRefusal(account, request, args.artifactId, machineId, args.signal) : null;
+        if (settings && 'ok' in settings) return settings;
         account.assertCurrent();
         const input = { artifactId: args.artifactId, decision: args.decision,
             ...(args.triggerConsent ? { triggerConsent: args.triggerConsent } : {}),
+            ...(args.bySettings ? { bySettings: args.bySettings } : {}),
             serverIdentityId: route.serverIdentityId, originServerId: route.originServerId };
         const result = await executeOriginalAccountMachineAction({ account, machineId,
             actionId: 'approval.request.decide', requestId: context.actionRequestId ?? randomUUID(), input,
             // Another person's Machine cannot open this Account's Ask; own Machines read it as before.
-            foreignCustodyInput: carriedAskForeignCustodyInput(account, args.artifactId, input),
+            foreignCustodyInput: carriedAskForeignCustodyInput(account, args.artifactId, input, settings?.askDigest),
+            ...(settings ? { executorKeyPin: settings.executorKeyPin } : {}),
             ...(args.signal ? { signal: args.signal } : {}),
         });
         account.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);

@@ -2783,6 +2783,8 @@ export type ActionExecutorDeps = Readonly<{
     artifactId: string;
     decision: 'approve' | 'reject' | 'cancel';
     triggerConsent?: z.infer<typeof ApprovalRequestDecideInputSchema>['triggerConsent'];
+    /** Their App answers from this person's settings; it never counts as their own yes. */
+    bySettings?: true;
     /** Host-read body for initial family routing only, never Action input or later authority. */
     initialRead?: Readonly<{ request: unknown }>;
     callerGrant?: ApiTokenGrantV1;

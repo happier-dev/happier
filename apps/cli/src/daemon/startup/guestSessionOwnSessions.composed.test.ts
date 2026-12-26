@@ -7,6 +7,9 @@ import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol';
+import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { createSessionDataKeyCipher } from '@/api/encryption';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -16,6 +19,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema, DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -95,6 +99,7 @@ import { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/re
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { readOwnSessionMachineWorkspace } from '@/session/machineControlLocality';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { createRequesterWorkspaceReaderResolver } from '@/workspaces/projectSetup/projectSetupReadiness';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { cmdSessionReviewStart } from '@/cli/commands/session/review/start';
@@ -750,7 +755,7 @@ it.each<Begins>(['the Agent goes on by itself', 'somebody types in its terminal'
 
 /** A Session a person's own device started here: the Home signed its start, and the device sealed its key to this computer. */
 async function startSessionHere({ home, serverId, cleanups }: Home, guest: Awaited<ReturnType<typeof addGuest>>, active: boolean, pid = 12_372,
-  existing?: Readonly<{ sessionId: string; key: Uint8Array }>) {
+  existing?: Readonly<{ sessionId: string; key: Uint8Array; project?: StartProjectV1 }>) {
   if (!guest.keys || !guest.secret) throw new Error('Missing guest keys');
   const requestId = randomUUID();
   const target = { kind: 'machine' as const, machineId: home.machineId };
@@ -783,10 +788,24 @@ async function startSessionHere({ home, serverId, cleanups }: Home, guest: Await
     installation: { homeId: home.serverId, accountId: home.accountId, machineId: home.machineId, installationId: home.installationId,
       installationXWingPk: await readInstallationXWingPublicKey(installation) } });
   await db.accessKey.updateMany({ where: { sessionId }, data: { machineEnvelope: machineEnvelope! } });
+  if (existing?.project) {
+    const grant = await sealMachineSessionSecretGrantV1({
+      issuer: { homeId: home.serverId, accountId: guest.accountId }, sessionCipher: createSessionDataKeyCipher(key),
+      subject: { v: 1, kind: 'session', sessionId, machineId: home.machineId, installationId: home.installationId, credential: { kind: 'startProject' } },
+      installationXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url'),
+      content: { kind: 'startProject', project: existing.project }, randomBytes,
+    });
+    const published = await axios.post(`${home.baseUrl}/v1/sessions/${sessionId}/machine-secret-grants`, {
+      operation: 'set', sessionId, machineId: home.machineId, installationId: home.installationId, grants: [grant],
+    }, { headers: { Authorization: `Bearer ${guest.credentials.token}`, [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: token },
+      validateStatus: () => true });
+    expect(published.status).toBe(200);
+    expect(published.data).toMatchObject({ ok: true });
+  }
   const keepRunner = (pid: number) => writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, processStartTimeMs: 1, happySessionId: sessionId,
     respawn: { version: 1, directory: home.baseDir }, scopedSessionRequester: { homeServerIdentityId: home.serverId, start: { v, token, binding },
       attribution: { serverId: home.serverId, accountId: guest.accountId, machineId: home.machineId, installationId: home.installationId },
-      sessionKeyDigest: digestScopedSessionKey(sessionId, key) } });
+      sessionKeyDigest: digestScopedSessionKey(sessionId, key), ...(existing?.project ? { startValues: { project: true } } : {}) } });
   await keepRunner(pid);
   if (active && !existing) await runSession({ home, serverId, cleanups } as Home, { token: guest.credentials.token, sessionId, machineId: home.machineId, key });
   return { sessionId, key, keepRunner };
@@ -1391,6 +1410,53 @@ it('keeps a refused signature refused, and keeps asking for one in the owner\'s 
   expect(fixture.signatures).toHaveLength(2);
 }, 180_000);
 
+it("reads the Full guest's accepted Project on its computer", async () => {
+  const fixture = await openHome();
+  const { home } = fixture;
+  const guest = await addGuest(fixture, 'e2ee', 'admin');
+  const key = randomBytes(32);
+  const { sessionId, createExecutor, run } = await openSessionActions(fixture, guest, {
+    key, serve: calls => calls.registerHandler('abort', async () => null),
+  });
+  const workspace = { id: 'guest-checkout', serverId: home.serverId, machineId: home.machineId, rootPath: home.baseDir,
+    projectKey: 'guest-project', createdAtMs: 1 };
+  await startSessionHere(fixture, guest, true, undefined, { sessionId, key, project: { rows: { workspaceRefs: [workspace] } } });
+  await mkdir(join(home.baseDir, '.happier'), { recursive: true });
+  await writeFile(join(home.baseDir, '.happier/project.json'), JSON.stringify({ version: 1,
+    environmentVariables: [{ name: 'DATABASE_URL', kind: 'config', required: true }] }));
+  await writeFile(join(home.baseDir, '.env'), 'DATABASE_URL=postgresql://dev@127.0.0.1:5432/guest_project\n');
+  const readAgentIsolation = () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] });
+  const workspaceReader = createRequesterWorkspaceReaderResolver({
+    admission: createFilesystemEffectAdmission({
+      resolveHomeServerIdentityId: async () => home.serverId,
+      resolveHostIdentity: async () => ({ custodianAccountId: home.accountId, machineId: home.machineId,
+        installationId: home.installationId }),
+      readAgentIsolation,
+    }),
+    readAgentIsolation: () => ({ read: readAgentIsolation }),
+    nativeOperationRuntime: { prepareNativeOperation: async () => { throw new Error('Isolation is disabled on this Machine'); } },
+    readServer: () => ({ serverId: home.serverId, serverHttpBaseUrl: home.baseUrl }),
+  });
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: [DATABASE_PLUGIN_ID_V1], resolveCurrentMachineId: () => home.machineId,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }),
+      resolveRequesterWorkspaceReader: workspaceReader } });
+  fixture.cleanups.push(() => runtime.dispose());
+  const device = await openGuestDevice(fixture, guest, createExecutor);
+  await device.sendAnyRequest();
+  const status = await run('session.status.get', { sessionId, includeAcceptedWorkspace: true });
+  expect(status, JSON.stringify(status)).toMatchObject({ ok: true, result: { session: { id: sessionId },
+    acceptedWorkspace: { checkout: { workspaceId: workspace.id } }, acceptedProject: { projectKey: workspace.projectKey } } });
+  const listAcceptedProject = {
+    action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1) },
+    input: { scope: { kind: 'session' } },
+  };
+  const listed = await run(ACTION_INVOKE_ACTION_ID_V1, listAcceptedProject);
+  expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { targets: [
+    { target: { kind: 'worktree', projectKey: workspace.projectKey, source: { kind: 'env_file', variable: 'DATABASE_URL' } } },
+  ] } });
+}, 180_000);
+
 it("reads the encrypted guest's Session for database discovery on its computer", async () => {
   const fixture = await openHome();
   const guest = await addGuest(fixture, 'e2ee', 'admin');
@@ -1450,12 +1516,12 @@ it("asks an encrypted guest when their Agent's call needs what they saved in a p
   await device.saveActions({});
   await device.sendAnyRequest();
   const call = (localId: string) => run('action.invoke', { action: { pluginId, localId }, input: null });
-  const approve = async (sent: RequestPluginDataV1) => {
+  const approve = async (sent: RequestPluginDataV1, answer: object = {}) => {
     const asked = await call('turn-on');
     expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
     const [actionId, requestId, target] = ['approval.request.decide' as const, randomUUID(), { kind: 'machine' as const, machineId: home.machineId }];
-    const input = { artifactId, decision: 'approve', serverIdentityId: home.serverId, originServerId: serverId };
+    const input = { artifactId, decision: 'approve', serverIdentityId: home.serverId, originServerId: serverId, ...answer };
     const invocation = projectExternalActionRequesterInvocationV1({ actionId, account: { accountId: guest.accountId, serverId: home.serverId }, target,
       context: { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user' },
       requesterPolicy: { requestId, input, settings: { v: 1, actions: {} }, settingsVersion: 1, settingsWithheld: true, pluginData: [sent] } });
@@ -1474,6 +1540,11 @@ it("asks an encrypted guest when their Agent's call needs what they saved in a p
   const finished = await approve({ pluginId, kv: [], result: { before: true } });
   expect(finished, JSON.stringify(finished)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { before: true } } } });
   expect(ran).toEqual(['turn-on']);
+
+  // The App may answer this Ask by itself, when the person allowed the Action.
+  const bySettings = await approve({ pluginId, kv: [{ key: 'choice', entry: { version: 5, value: true } }] }, { bySettings: true });
+  expect(bySettings, JSON.stringify(bySettings)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { before: true } } } });
+  expect(ran).toEqual(['turn-on', 'turn-on']);
 
   // A plugin that doesn't say what this Action reads can't bring it along: the refusal stays.
   expect(await call('undeclared')).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });

@@ -87,6 +87,7 @@ function subject(request: TargetActionApprovalRequestV1): unknown {
     replayPlacement: request.replayPlacement,
     executionOriginV1: request.executionOriginV1,
     deciderRequirement: request.deciderRequirement,
+    askedForSavedData: request.askedForSavedData,
     requesterConfirmation: request.requesterConfirmation,
     summary: request.summary,
     detail: request.detail,

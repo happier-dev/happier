@@ -14,6 +14,8 @@ import { fetchRestrictedSessionAttachDetail, type RawSessionRecord } from '@/ses
 import { readKeptScopedSession, type StoppedScopedSession } from '../sessionRegistry';
 import { buildScopedMoveRecap, SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
+import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { resolveSessionProjectKeyV1, type SessionProjectKeyResolutionV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readScopedSessionHomeAuthority } from './scopedSessionHomeCalls';
 import type { ScopedSessionRequester } from './scopedSessionLaunch';
 
@@ -86,7 +88,14 @@ export async function openKeptScopedSession(kept: StoppedScopedSession, home: Pa
     sessionKeyDigest: requester.sessionKeyDigest, signal }) };
 }
 
-export type OwnSessionHere = Readonly<{ material: Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }>; stoppedByPerson: boolean }>;
+export type OwnSessionHere = Readonly<{
+  material: Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }>;
+  stoppedByPerson: boolean;
+  readProjectWorkspace: () => Promise<Readonly<{
+    resolution: SessionProjectKeyResolutionV1<StartProjectV1['rows']['workspaceRefs'][number]>;
+    rows: StartProjectV1['rows'];
+  }>>;
+}>;
 
 /**
  * The key of another encrypted Session that runs here for the same person, for a message their Agent sends to it.
@@ -105,8 +114,18 @@ export async function openOwnSessionHere(input: Readonly<{
   if (!kept || !runsFor || runsFor.homeServerIdentityId !== person.homeServerIdentityId
     || runsFor.attribution.accountId !== person.attribution.accountId || runsFor.attribution.machineId !== person.attribution.machineId
     || runsFor.attribution.installationId !== person.attribution.installationId) return undefined;
-  const material = (await openKeptScopedSession(kept, home, signal))?.opened?.material;
-  return material?.mode === 'e2ee' ? { material, stoppedByPerson: kept.personStoppedAt !== undefined } : undefined;
+  const opened = (await openKeptScopedSession(kept, home, signal))?.opened;
+  if (opened?.material.mode !== 'e2ee') return undefined;
+  return { material: opened.material, stoppedByPerson: kept.personStoppedAt !== undefined, readProjectWorkspace: async () => {
+    const { directory, directoryKind } = kept.respawn;
+    const project = runsFor.startValues?.project === true
+      ? (await (await import('./readScopedSessionStartProject')).readScopedSessionStartProject(home, sessionId, runsFor, signal)).project
+      : undefined;
+    const placement = { path: directory, machineId: runsFor.attribution.machineId,
+      ...(directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}) };
+    const rows = project?.rows ?? { workspaceRefs: [] };
+    return { rows, resolution: resolveSessionProjectKeyV1(placement, runsFor.homeServerIdentityId, rows.workspaceRefs) };
+  } };
 }
 
 /** With `waitingMessageId` an encrypted Session attaches only when that message, or the person's Resume without one, opens with its key. */

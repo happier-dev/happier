@@ -490,7 +490,9 @@ meanwhile, theirs stays and they are told. If an Action needs nothing of that co
 also gets the asked `computer`, and `agentCaller` and `authority` of whoever asked for the work, so
 you can decide differently for an Agent. It doesn't run when the person's settings say Off or Ask.
 When an Agent on that computer calls one of the listed Actions and it needs saved data, the person is
-asked, and their yes in the App sends the data along.
+asked, and their yes in the App sends the data along. If they already allow that Action for the
+Agent and their open App recognizes the running Session’s start on the computer that asked,
+the App sends the data automatically. An older or moved Session may still ask the person.
 
 ## Approval for a direct UI write (development)
 

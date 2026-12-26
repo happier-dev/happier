@@ -1,5 +1,5 @@
 import { readAcceptedProjectSetupV1, type ProjectSetupReadV1 } from '@happier-dev/protocol/projects/projectSetupV1';
-import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import type { ProjectAccountOrganizationV1, ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createCredentialedAccountArtifactStore, type AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 import { readRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -55,6 +55,19 @@ export async function readAcceptedProjectSetup(input: Readonly<{
     return readAcceptedProjectSetupV1({ ...input.organization, signal: input.signal, readArtifact: input.readArtifact });
 }
 
+function findCarriedProjectSetup(rows: ProjectRequestRowsV1 | undefined, project: Readonly<{ serverId: string; projectId: string }>) {
+    return rows?.setups?.find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectId)?.value;
+}
+
+/** The accepted Project sent at Session start is the only saved setup this computer can read for that Session. */
+export async function readSessionCarriedProjectSetup(rows: ProjectRequestRowsV1,
+    project: Readonly<{ serverId: string; projectId: string }>, signal?: AbortSignal): Promise<AcceptedProjectSetupResult> {
+    const sent = findCarriedProjectSetup(rows, project);
+    if (sent?.openedSetup) return { ...sent.openedSetup, kind: 'ready' };
+    if (sent?.setupContent) return { kind: 'unavailable', code: 'project_requester_credentials_unavailable' };
+    return readAcceptedProjectSetup({ organization: sent ?? null, signal, readArtifact: async () => null });
+}
+
 /** Captured requester authority owns both selected row and Artifact reads; no daemon-Account fallback. */
 export async function readAcceptedProjectSetupForProject(input: Readonly<{
     account: ProjectAccountRowsInput; project: Readonly<{ serverId: string; projectId: string }>;
@@ -62,9 +75,8 @@ export async function readAcceptedProjectSetupForProject(input: Readonly<{
     organization?: ProjectAccountOrganizationV1 | null;
 }>): Promise<AcceptedProjectSetupResult> {
     // An encrypted guest's own device opened it for this request: this computer can't.
-    const sent = input.account.authorization?.requesterAccountProjection?.projectRequestRows?.sent.setups?.find(({ key }) =>
-        key.serverId === input.project.serverId && key.projectKey === input.project.projectId);
-    if (sent?.value.openedSetup) return { ...sent.value.openedSetup, kind: 'ready' };
+    const sent = findCarriedProjectSetup(input.account.authorization?.requesterAccountProjection?.projectRequestRows?.sent, input.project);
+    if (sent?.openedSetup) return { ...sent.openedSetup, kind: 'ready' };
     const organization = input.organization === undefined ? (await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => readProjectAccountRows({ ...input.account,
         serverId: input.project.serverId, selection: { key: { kind: 'project-organization', serverId: input.project.serverId,
             projectKey: input.project.projectId } }, signal: input.signal }))).organizations[0]?.value ?? null : input.organization;

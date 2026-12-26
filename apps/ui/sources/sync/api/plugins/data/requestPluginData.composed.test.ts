@@ -21,17 +21,26 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-telemetry/manifest';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { activate } from '../../../../../../../packages/plugins/telemetry/src/exceptions/accountRuntime';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { executeOriginalAccountActionTransport } = await import('@/sync/api/externalActionAccountTransport');
+const { observeSavedDataAsks } = await import('@/sync/ops/actions/answerSavedDataAsks');
 const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
 
 const secret = new Uint8Array(32).fill(71);
@@ -51,9 +60,11 @@ describe("an encrypted person's saved Capture choice on another person's compute
     let onComputer: (sent: RequestPluginDataV1 | undefined) => ActionExecuteResult;
     /** On whose behalf that computer was asked. */
     let askedBy: unknown;
+    let receivingInstallation: typeof installation;
 
     beforeEach(async () => {
         await homes.reset();
+        receivingInstallation = installation;
         saved = { revision: 1, values: { other: { version: 4, value: 'stays at home' } } };
         const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
         serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://capture-choice.test', serverIdentityId, accountId,
@@ -92,7 +103,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
         homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the sealed request');
-            const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId, installationPrivateKey: installation.secretKey };
+            const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId, installationPrivateKey: receivingInstallation.secretKey };
             const context = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true, purpose: { kind: 'external_action' } });
             expect(context?.credentials.encryption).toBeUndefined();
             const material = openExternalActionInvocationTransportKeyV1(recipient)!;
@@ -385,6 +396,83 @@ describe("an encrypted person's saved Capture choice on another person's compute
             expect(seen).toEqual([{ pluginId: 'acme.tasks', kv: [], rows: [{ ...kept, entry: { revision: 3, value: task('kept', 'Saved') } }] },
                 { pluginId: 'acme.tasks', kv: [], result: { titles: ['Saved'] } }]);
         });
+
+        it.each(['allowed', 'Ask first', 'Off', 'without the mark', 'without a Session', 'moved Session', 'without a start record', 'previous computer', 'different computer key', 'updated Ask'] as const)("answers an Agent's Ask for saved data by itself when eligible (%s)", async saved => {
+            const rule = saved === 'Ask first' ? { approvalRequiredSurfaces: ['agent'] } : saved === 'Off' ? { disabledSurfaces: ['agent'] } : null;
+            const ask = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                createdBy: { surface: 'agent' }, requestedSurface: 'agent', qualifiedActionId: 'acme.tasks/actions/list', input: null, secretInputPaths: [],
+                sourceCustody: { kind: 'development', registeredRootId: '/plugins/tasks' }, policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+                replayPlacement: { serverId: serverIdentityId, machineId }, ...(saved === 'without the mark' ? {} : { askedForSavedData: true }),
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: serverIdentityId, serverIdentityId, accountId, machineId,
+                    caller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 },
+                    target: { kind: 'machine', machineId }, actionId: 'action.invoke', requestId: 'agent-call' }, summary: 'List' });
+            const { storage } = await import('@/sync/domains/state/storage');
+            const previous = storage.getState();
+            onTestFinished(() => storage.setState(previous));
+            const access = { role: 'manage', accessState: 'ready', resourceMode: 'e2ee', sessionStart: 'scoped',
+                custodian: { accountId: 'custodian', displayName: 'Owner' } } as const;
+            const sessionMachine = saved === 'moved Session' ? 'other-machine' : machineId;
+            const ownerMetadataView = { path: '/shop', host: 'computer', machineId: sessionMachine };
+            const ownerMetadata = { v: 1 as const, sessionId: 'their-session', workspace: { machineId: sessionMachine },
+                ...(saved === 'without a start record' ? {} : { scopedInstallation: {
+                    machineId: saved === 'previous computer' ? 'other-machine' : machineId,
+                    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey),
+                } }) };
+            const ownerMetadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata });
+            const sessions = saved === 'without a Session' ? {} : { 'their-session': createSessionFixture({
+                id: 'their-session', serverId, active: true, encryptionMode: 'e2ee', metadataLayoutVersion: 1, ownerMetadataView,
+                [SESSION_OWNER_METADATA_PROJECTION]: { kind: 'owner', ownerMetadata, ownerMetadataEnvelope, ownerMetadataView },
+            }) };
+            storage.setState({ sessions, machineListByServerId: { [serverId]: [...new Set([machineId, sessionMachine])]
+                .map(id => createMachineFixture({ id, isShared: true, access })) }, machineListStatusByServerId: { [serverId]: 'idle' } });
+            receivingInstallation = saved === 'different computer key' ? nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)) : installation;
+            homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }),
+                installationId, installationPublicKey: encodeBase64(receivingInstallation.publicKey), access } } });
+            const [artifactId, dataKey] = ['01a28ad6-9e6e-7a0b-8c0e-3a5f6f1f0a01', new Uint8Array(32).fill(47)];
+            const cipher = new ArtifactEncryption(dataKey);
+            const encryption = await createEncryptionFromAuthCredentials(account.credentials);
+            const row = { id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none', kind: null, kindHint: null,
+                seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1, bodyVersion: 1, header: await cipher.encryptHeader(buildTargetActionApprovalArtifactHeaderV1(ask)),
+                body: await cipher.encryptBody({ body: JSON.stringify(ask) }),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })) } as const;
+            homes.artifacts(serverId).replaceStoredRow(row);
+            const updatedRow = saved === 'updated Ask' ? { ...row, seq: 2, bodyVersion: 2,
+                body: await cipher.encryptBody({ body: JSON.stringify({ ...ask, updatedAtMs: 2 }) }) } : null;
+            // The Home can return newer settings or an Ask update while the App prepares its answer.
+            if (rule || updatedRow) homes.answer(serverId, '/v2/account/settings', { select: () => {
+                if (updatedRow) homes.artifacts(serverId).replaceStoredRow(updatedRow);
+                const actions = rule ? { 'acme.tasks/actions/list': rule } : {};
+                return { body: { version: 8, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    kind: 'account_settings', ...sealing, payload: { actionsSettingsV1: { v: 1, actions } } }) } } };
+            } });
+            names.mockClear();
+            names.mockReturnValue({ rows: [{ collectionId: 'tasks', rowId: 'kept' }] });
+            const seen: unknown[] = [];
+            onComputer = sent => { seen.push(sent); return { ok: true, result: { status: 'executed' } }; };
+            if (saved === 'without a Session' || saved === 'moved Session' || saved === 'without a start record' || saved === 'previous computer'
+                || saved === 'different computer key' || saved === 'updated Ask') {
+                const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
+                const result = await createLazyDefaultActionExecutor().execute('approval.request.decide',
+                    { artifactId, decision: 'approve', bySettings: true }, { surface: 'ui', serverId, expectedAccountId: accountId });
+                expect(seen).toEqual([]);
+                expect(homes.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(0);
+                expect(result).toMatchObject({ ok: false, errorCode: saved === 'different computer key' ? 'installation_key_mismatch' : 'present_user_required' });
+                expect(homes.artifacts(serverId).read(artifactId)).toMatchObject({ seq: saved === 'updated Ask' ? 2 : 1 });
+                if (saved !== 'different computer key') expect(names).not.toHaveBeenCalled();
+                return;
+            }
+            const stop = observeSavedDataAsks(account);
+            onTestFinished(stop);
+            const settingsReads = homes.requestsFor('/v2/account/settings').length;
+            storage.getState().applyArtifacts([{ id: artifactId, ownerAccountId: accountId, isDecrypted: true, title: 'List', seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1,
+                header: buildTargetActionApprovalArtifactHeaderV1(ask) }]);
+            if (saved === 'allowed') await vi.waitFor(() => expect(seen).toEqual([{ pluginId: 'acme.tasks', kv: [],
+                rows: [{ collectionId: 'tasks', rowId: 'kept', entry: { revision: 3, value: task('kept', 'Saved') } }] }]), { timeout: 20_000 });
+            else if (rule) await vi.waitFor(() => expect(homes.requestsFor('/v2/account/settings').length).toBeGreaterThan(settingsReads), { timeout: 20_000 });
+            await new Promise(resolve => setTimeout(resolve, 300));
+            expect(seen).toHaveLength(saved === 'allowed' ? 1 : 0);
+            expect(names.mock.calls).toHaveLength(saved === 'allowed' ? 1 : 0);
+        }, 60_000);
 
         it.each([{ surface: 'agent', agentCaller: true }, { surface: 'ui', agentCaller: false }] as const)(
             'tells the naming Action which computer is asked and who asks from $surface', async ({ surface, agentCaller }) => {

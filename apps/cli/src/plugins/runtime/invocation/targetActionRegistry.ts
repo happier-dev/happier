@@ -984,8 +984,12 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     const services = params.createServices(seed, effectiveServiceBinding);
                     const localCustody = admittedContext?.authenticatedLocalRootCustody;
                     const savedHealthCheck = admittedContext?.admittedSavedHealthCheck;
+                    const scopedContext = admittedContext as import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext | undefined;
+                    const scopedSessionMachine = scopedContext?.openRequesterSessionHere
+                        ? scopedContext.externalActionExecutionAuthorization?.binding
+                        : undefined;
                     const chosenMachine = savedHealthCheck?.observer ?? admittedContext?.machineAdmission
-                        ?? localCustody ?? invocation.approvalReplayMachine;
+                        ?? localCustody ?? invocation.approvalReplayMachine ?? scopedSessionMachine;
                     const context: PluginInvocationContext = Object.freeze({
                         plugin: seed.plugin,
                         contribution: seed.contribution,

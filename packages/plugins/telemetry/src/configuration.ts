@@ -7,12 +7,13 @@ export type CaptureProjectScope = Readonly<{ serverId: string; machineId: string
 export function capturePreferenceKey(scope: CaptureProjectScope): string { return `capture:${JSON.stringify([scope.serverId, scope.machineId, scope.projectId])}`; }
 /** Account-mode and Account admission remain at the SDK storage owner. */
 export async function readCapturePreference(readAccountKv: AccountKvService['get'], scope: CaptureProjectScope): Promise<boolean> {
- const entry = await readAccountKv(capturePreferenceKey(scope)).catch(error => {
-  // Their encryption key isn't on this computer, and only a computer holding it can save the choice: nothing is recorded.
-  if (isPluginError(error) && error.code === 'requester_account_material_unavailable') return null;
-  throw error;
- });
+ const entry = await readAccountKv(capturePreferenceKey(scope));
  return entry !== null && !('deleted' in entry) && entry.value === true;
+}
+/** Their encryption key isn't on this computer, and this request didn't bring the choice: whether it is on can't be known here. */
+export function capturePreferenceUnknown(error: unknown): undefined {
+ if (isPluginError(error) && error.code === 'requester_account_material_unavailable') return undefined;
+ throw error;
 }
 export async function readWorktreeCaptureSetup(
  storage: PluginAccountStorageScope | undefined,

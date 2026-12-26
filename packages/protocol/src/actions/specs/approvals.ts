@@ -55,6 +55,8 @@ export const ApprovalRequestDecideInputSchema = lazyZodSchema(() => z.strictObje
     ...z.pick(ActionAutomationConsentV1Schema, { automationId: true, triggerId: true }).shape,
     decision: z.enum(['allow', 'skip']),
   })),
+  /** The App answers from the person's own settings, without asking them. Only for an Ask made for their saved data. */
+  bySettings: z.optional(z.literal(true)),
   /** Immutable creator-local id from the persisted V2 origin; never a route selector. */
   originServerId: z.optional(z.string().check(z.minLength(1))),
   /** Stable Home identity selected by the current device before exact-daemon routing. */

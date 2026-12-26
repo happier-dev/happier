@@ -10,14 +10,14 @@ export type PendingProjectSharedSetupInput = NonNullable<Parameters<typeof resol
 
 /** Raw repository authoring and effective execution share one selected protected-detail read. */
 export async function readProjectEffectiveDefinition(input: Readonly<{
-    root: string; account: ProjectAccountRowsInput; serverHttpBaseUrl: string;
+    root: string; serverHttpBaseUrl: string;
     project: Readonly<{ serverId: string; projectId: string }>; signal?: AbortSignal;
-    acceptedSetup?: ProjectSetupReadV1;
     /** The Project's organization row when its caller already read it, null when there is none. */
     organization?: ProjectAccountOrganizationV1 | null;
     repositorySnapshot?: ProjectManifestInspectionSnapshot;
     pendingSharedSetup?: PendingProjectSharedSetupInput;
-}>) {
+}> & (Readonly<{ acceptedSetup: ProjectSetupReadV1; account?: ProjectAccountRowsInput }>
+    | Readonly<{ acceptedSetup?: undefined; account: ProjectAccountRowsInput }>)) {
     const [snapshotOutcome, acceptedSetupOutcome] = await Promise.allSettled([
         input.repositorySnapshot ? Promise.resolve(input.repositorySnapshot) : readProjectManifest({ root: input.root }),
         input.acceptedSetup ? Promise.resolve(input.acceptedSetup) : readAcceptedProjectSetupForProject(input),

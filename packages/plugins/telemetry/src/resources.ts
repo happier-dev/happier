@@ -8,7 +8,7 @@ import { PluginServiceListFieldResourceInputV1Schema, type PluginServiceListFiel
 import * as database from '@happier-dev/database-protocol';
 import { localCaptureBackground, type createCaptureBackgroundOwner } from './background.js';
 import { captureSourcePartition } from './partition.js';
-import { readWorktreeCaptureSetup } from './configuration.js';
+import { capturePreferenceUnknown, readWorktreeCaptureSetup } from './configuration.js';
 import { requireProductEvents } from './analytics/actions.js';
 import { createCaptureSelectedSourceReaders, type AdmittedCaptureSource } from './actions.js';
 import { telemetryPartition } from './telemetry/assignments.js';
@@ -302,8 +302,12 @@ export function createCaptureResourceRuntime(options: Readonly<{
                         if (follow.kind === 'all-retained-queries') {
                             const source = follow.input.input.source;
                             const readSetup = options.worktreeSetup && source.kind === 'worktree'
-                                ? () => readWorktreeCaptureSetup(context.accountStorage, source, admission.partition,
-                                    localCaptureBackground.readWorktreeLaunchStatus)
+                                ? () => {
+                                    const read = (storage: typeof context.accountStorage) => readWorktreeCaptureSetup(storage, source,
+                                        admission.partition, localCaptureBackground.readWorktreeLaunchStatus);
+                                    // The page then says nothing about on or off.
+                                    return read(context.accountStorage).catch(error => read(capturePreferenceUnknown(error)));
+                                }
                                 : undefined;
                             // Empty reads overlap preference, coverage and rows on the admitted selection.
                             // A preference failure only matters when the empty state needs the preference.

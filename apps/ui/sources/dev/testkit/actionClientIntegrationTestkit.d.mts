@@ -328,10 +328,12 @@ export function connectUiPersonActionClient(params: UiPersonSignIn & Readonly<{
     withAppShellActions?: boolean;
     withCurrentUiActionPort?: boolean;
     withClientActionReverseRuntime?: boolean;
+    withRequesterMachineNoticeRuntime?: boolean;
     withAccountLifecycle?: boolean;
     presentedMachineAction?: Readonly<{ action: PluginContributionIdentityV1; target: MachineAdministrationTargetV1 }>;
 }>): Promise<Awaited<ReturnType<typeof connectUiActionClient>> & Readonly<{
     isPresentedMachineActionReady(): boolean;
+    readStoredApproval(artifactId: string): ReturnType<NonNullable<import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps['approvalsGet']>>;
     pressInOwnPage(pageLocalId: string, input: unknown): Promise<unknown>;
     createReviewedDeploymentEnvironment(input: DeploymentEnvironmentCreateIntentInputV1, machineId: string): Promise<unknown>;
     hasRegisteredClientActionMethod(machineId: string, method: string): boolean;

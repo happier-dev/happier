@@ -1733,6 +1733,10 @@ function createSessionOwnerMetadataV1Schema() {
     sessionId: z.optional(asProtocolZod<string, string>(SessionIdSchema)),
     // The person's own device writes this at start, move or an inactive Provider pick.
     sentSecrets: z.optional(SessionSentSecretsV1Schema),
+    scopedInstallation: z.optional(z.strictObject({
+      machineId: BoundedIdentifierSchema,
+      installationKeyFingerprint: BoundedIdentifierSchema,
+    })),
     workspace: z.optional(SessionOwnerWorkspaceV1Schema),
     nativeSession: z.optional(SessionOwnerNativeSessionV1Schema),
     runtime: z.optional(SessionOwnerRuntimeV1Schema),

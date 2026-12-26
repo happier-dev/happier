@@ -3205,6 +3205,13 @@ data, the call becomes an approval request. Once the person approves it in their
 the App runs the naming Action for that Agent and sends the data with the decision;
 a `{ result }` then goes along as the answer. A decision given outside the App brings
 no data, so the approved call fails with `requester_account_material_unavailable`.
+The open App answers when the person's current settings from the Home allow that Action
+for the Agent and the running Session's owner record matches the computer and installation
+key used for the answer. With Off, Ask first, the App closed or no matching start record,
+the request waits for the person. An answer from the settings is saved with
+`decidedVia: 'settings'` and names no person. It never counts as a review
+(`isApprovalPersonReviewedV1`), so host Actions that the approved Action starts keep
+their own question.
 Nobody else can run the naming Action, it asks
 nothing, and its typed failure ends the request before anything is sent. Plain
 Accounts and the person's own Full computers never run it.
@@ -11163,6 +11170,9 @@ Project-row acquisition. An explicit UI status read uses the captured Home/Accou
 existing Project-row client, without changing the focused Home or Account. The daemon opens the invoking Account's private rows
 under its captured requester custody and applies the canonical Session checkout
 resolver; unavailable proof stays absent without changing the status envelope.
+For a Full guest Session, the daemon resolves the accepted workspace from the
+Project grant retained at Session start. The Database Action lists targets from
+that checkout using the guest’s workspace placement.
 In 0.3 development source, `SessionAcceptedWorkspaceV2Schema` owns both status
 projections. A managed checkout retains the guest identity, root and exact
 controller installation. The existing Machine checkout shape still applies to

@@ -4,7 +4,7 @@ import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-s
 import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { postgresqlCaptureUrl, type PostgresqlCaptureUrl } from '@happier-dev/databases/postgresql';
 import type { bindLocalCapture, CaptureUrlOffer } from './launch.js';
-import { readCapturePreference } from './configuration.js';
+import { capturePreferenceUnknown, readCapturePreference } from './configuration.js';
 import type { LocalCaptureInput } from './background.js';
 import { captureSourcePartition } from './partition.js';
 import { LOCAL_CAPTURE_OTLP_PROTOCOL_ENVIRONMENT_NAMES } from '@happier-dev/database-protocol';
@@ -63,8 +63,9 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
    diagnostic: captureUnavailableDiagnostic(reason),
   });
   const scope = { serverId: input.project.serverId, machineId: input.workspace.machineId, projectId: input.project.projectId };
-  // Captures belong to the admitted launch requester; an unattributed launch records nothing.
-  if (!input.requester || !input.readAccountKv || !await readCapturePreference(input.readAccountKv, scope)) return { kind: 'unchanged' };
+  // Captures belong to the admitted launch requester; an unattributed launch, or one whose choice can't be known here, records nothing.
+  if (!input.requester || !input.readAccountKv
+      || !await readCapturePreference(input.readAccountKv, scope).catch(capturePreferenceUnknown)) return { kind: 'unchanged' };
   const ownerAccountId = input.requester.accountId;
   const worktreeSource = { kind: 'worktree', ...scope, workspaceId: input.workspace.id } as const satisfies DatabaseCaptureSourceV1;
   // A listener records into one partition, so people sharing this folder each need their own saved ports.

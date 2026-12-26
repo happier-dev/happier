@@ -1099,10 +1099,11 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['caller', 'composer', 'composer, Full access', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const unfinishedUpgrade = caller === 'unfinished Account upgrade';
-        const fullAccess = caller === 'composer, Full access';
-        const composer = caller === 'composer' || fullAccess;
+        const withoutCustodianSignature = caller === 'caller, Full access without a custodian signature';
+        const fullAccess = caller === 'composer, Full access' || withoutCustodianSignature;
+        const composer = caller === 'composer' || caller === 'composer, Full access';
         const teamModel = caller === 'Team model' ? 'direct' as const : caller === 'brokered Team model' ? 'brokered' as const : null;
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply' || teamModel !== null;
         const refusedSignIn = caller === 'refused sign-in for the Machine';
@@ -1122,6 +1123,7 @@ describe('captured Account Action response decoding', () => {
         const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
         const { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
         const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+        const { computeMachineInstallationKeyFingerprintV1 } = await import('@happier-dev/protocol/machines/identity/installationKeySchemas');
         const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
         const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { openSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
@@ -1183,7 +1185,8 @@ describe('captured Account Action response decoding', () => {
                 ...(teamPick || refusedSignIn || fullAccess || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
                 ...(moves ? { movesSession: { sessionId: otherMoved ? 'another-session' : sessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 7 } } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
-                sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } } };
+                sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey,
+                    ...(withoutCustodianSignature ? { accessClass: 'full' } : { installationBinding, custodianRecipient }) } } };
         } });
         const sessionId = 'accepted-encrypted-birth';
         let rolesInBox: unknown;
@@ -1191,6 +1194,7 @@ describe('captured Account Action response decoding', () => {
         const ownGitName = { name: 'Guest Person', email: 'guest@example.test' };
         const movedKey = new Uint8Array(32).fill(77);
         let sessionDataKey: Uint8Array | undefined;
+        let recordedInstallation: unknown;
         // What the started Session's own key opens; the installation's key alone is not enough.
         const sessionCipher = () => {
             const key = sessionDataKey;
@@ -1229,10 +1233,11 @@ describe('captured Account Action response decoding', () => {
             expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(opened.restrictedSessionBirth.dataEncryptionKey),
                 contentRoot: deriveAccountContentRootV2(requesterSecret), purpose: 'session' })).toEqual(sessionDataKey);
             // The other person's Machine can't add to these later, and the person's app finds the Session by them.
-            expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: opened.restrictedSessionBirth.ownerMetadata,
+            const owner = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: opened.restrictedSessionBirth.ownerMetadata,
                 material: { type: 'legacy', secret: requesterSecret,
-                    ...(unfinishedUpgrade ? {} : { contentRoot: deriveAccountContentRootV2(requesterSecret) }) } }))
-                .toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId, path: '/tmp' },
+                    ...(unfinishedUpgrade ? {} : { contentRoot: deriveAccountContentRootV2(requesterSecret) }) } });
+            recordedInstallation = owner.ok ? owner.ownerMetadata.scopedInstallation : undefined;
+            expect(owner).toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId, path: '/tmp' },
                     runtime: { sessionConfigOptionOverridesV1: { overrides: { not_an_option_of_this_agent: { value: true } } } },
                     ...(composer ? { work: { memoryEnabled: fullAccess, ...(crewStart ? { sessionRolesV1: crewStart } : {}) } } : {}),
                     // The accounts this start lends, as single accounts, so the person's own devices can lend them again.
@@ -1420,6 +1425,9 @@ describe('captured Account Action response decoding', () => {
             }
             // The Home keeps a moved Session's own record, so the App writes there what this start sent.
             expect(onSecretsSent.mock.calls).toEqual(caller === 'moved Session' ? [[sentSecrets]] : []);
+            expect(recordedInstallation).toEqual(sessionDataKey && !moves
+                ? { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installedEd.publicKey) }
+                : undefined);
             // All Roles come with that sign-in; without it only the chosen one. What couldn't be read is named, and doesn't stop the start.
             expect(rolesInBox).toEqual(teamPick || fullAccess || caller === 'own connected account' || startRole ? { own: { status: 'ready', entries: [] }, leftOut: [],
                 changes: ownAccount ? { status: 'ready', overrides: startRole === 'planner' ? {} : { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);

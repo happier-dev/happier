@@ -732,11 +732,19 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
     withAppShellActions?: boolean;
     withCurrentUiActionPort?: boolean;
     withClientActionReverseRuntime?: boolean;
+    withRequesterMachineNoticeRuntime?: boolean;
     /** Triage fixtures keep the restored Account lifetime as their authority. */
     withAccountLifecycle?: boolean;
     /** The contributed control the fixture presents before a Person presses it. */
     presentedMachineAction?: Readonly<{ action: PluginContributionIdentityV1; target: MachineAdministrationTargetV1 }>;
-}>) {
+}>): Promise<Awaited<ReturnType<typeof connectUiActionClient>> & Readonly<{
+    isPresentedMachineActionReady(): boolean;
+    readStoredApproval(artifactId: string): ReturnType<NonNullable<import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps['approvalsGet']>>;
+    pressInOwnPage(pageLocalId: string, input: unknown): Promise<unknown>;
+    createReviewedDeploymentEnvironment(input: DeploymentEnvironmentCreateIntentInputV1, machineId: string): Promise<unknown>;
+    hasRegisteredClientActionMethod(machineId: string, method: string): boolean;
+    hasActivatedClientAction(identity: PluginContributionIdentityV1): Promise<boolean>;
+}>> {
     const accountCredentials = await signInUiPerson(params);
     const client = await connectUiActionClient({ serverUrl: params.serverUrl, addressAnchorUrl: params.addressAnchorUrl,
         withAccountLifecycle: false, credentials: accountCredentials });
@@ -769,6 +777,9 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
         const reverseRuntime = params.withClientActionReverseRuntime
             ? createElement((await import('@/components/appShell/runtime/ClientActionReverseRuntime')).ClientActionReverseRuntime)
             : null;
+        const requesterMachineNotices = params.withRequesterMachineNoticeRuntime
+            ? createElement((await import('@/components/machines/managed/RequesterMachineNoticeRuntime')).RequesterMachineNoticeRuntime)
+            : null;
         const scope = getActiveServerAccountScope();
         const shell = await renderHook((kind: RegistryKindV1 | undefined) => {
             const registrySourcesPending = useAppShellPluginUiProjection(value => value.registrySourcesPending === true);
@@ -782,7 +793,7 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
                 params.presentedMachineAction && createElement(PluginSurfaceProjectionDemand, {
                     accountScope: scope, pluginId: params.presentedMachineAction.action.pluginId,
                     contextualTarget: params.presentedMachineAction.target,
-                }), reverseRuntime, children)),
+                }), reverseRuntime, requesterMachineNotices, children)),
         });
         unmount = shell.unmount;
         if (params.withAccountLifecycle !== false) await joinMountedUiAccountLifecycle(accountCredentials);
@@ -825,6 +836,12 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
             return action?.kind === 'machine' && action.origin.machineId === presentation.target.machineId;
         };
         return { ...client, execute, executeConfirmed, executePresented, isPresentedMachineActionReady,
+            async readStoredApproval(artifactId: string) {
+                const { createApprovalArtifactAccess } = await import('@/sync/ops/actions/approvalReading');
+                return await createApprovalArtifactAccess({
+                    read: id => getSyncSingleton().fetchArtifactWithBody(id, { fresh: true, prepareRecipientKeys: false, expectedScope: scope ?? undefined }),
+                }).get({ artifactId, serverId: client.serverId });
+            },
             /** Presses the presented Action in its plugin's own open page and confirms what the App asks, as a form does. */
             async pressInOwnPage(pageLocalId: string, input: unknown): Promise<unknown> {
                 const presentation = params.presentedMachineAction;

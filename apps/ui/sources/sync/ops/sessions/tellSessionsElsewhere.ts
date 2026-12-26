@@ -7,7 +7,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -22,14 +22,16 @@ const broughtChoices = new Map<string, string>();
 const telling = new Map<string, (lifetime: ServerAccountScopeLifetime) => void>();
 
 /** An own running Session on a computer that can't read this person's record and Settings. A Plain one can. */
-function readRunningElsewhere(scope: ServerAccountScope, sessionId: string) {
+export function readRunningElsewhere(scope: ServerAccountScope, sessionId: string) {
     const state = getStorage().getState();
     const session = selectHomeQualifiedSession(state, sessionId, scope.serverId, getActiveServerId());
     if (!session?.active || session.encryptionMode !== 'e2ee' || !isSessionAccessOwner(session.access, session.accessLevel)) return null;
     const metadata = readSessionOwnerMetadataView(session);
     const machineId = metadata?.machineId;
     if (!machineId || !isMachineStartedByWaitingInput(resolveServerScopedMachine(state, scope.serverId, machineId))) return null;
-    return { machineId, mode: resolvePermissionIntentFromSessionMetadata(metadata) };
+    const ownerMetadata = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata;
+    return { machineId, mode: resolvePermissionIntentFromSessionMetadata(metadata),
+        scopedInstallation: ownerMetadata?.sessionId === sessionId ? ownerMetadata.scopedInstallation : undefined };
 }
 
 /** As the Home saved them: a change that isn't saved yet doesn't count. */

@@ -128,12 +128,16 @@ export type ApprovalAutomaticChecksV1 = z.infer<typeof ApprovalAutomaticChecksV1
 
 /**
  * Only a person's review admits the approved Action's own host effects. A
- * check-only pass admits execution alone, live and on durable replay.
+ * check-only pass, or an answer from the person's settings, admits execution
+ * alone, live and on durable replay.
  */
 export function isApprovalPersonReviewedV1(request: Readonly<{
-  automaticChecks?: Readonly<{ humanApprovalRequired: boolean }> | undefined;
+  decision?: Pick<z.infer<typeof ApprovalDecisionV2Schema>, 'decidedVia'>;
+  automaticChecks?: Readonly<{ humanApprovalRequired: boolean;
+    humanDecision?: Pick<z.infer<typeof ApprovalDecisionV2Schema>, 'decidedVia'> }> | undefined;
 }>): boolean {
-  return request.automaticChecks?.humanApprovalRequired !== false;
+  return request.automaticChecks?.humanApprovalRequired !== false
+    && request.decision?.decidedVia !== 'settings' && request.automaticChecks?.humanDecision?.decidedVia !== 'settings';
 }
 
 /** The person who said yes, when one did. An automatic check or an Agent that answers names nobody. */

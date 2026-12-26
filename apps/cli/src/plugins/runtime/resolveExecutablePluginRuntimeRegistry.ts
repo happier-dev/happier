@@ -7,6 +7,9 @@ import { isCanvasEditDecisionPerson } from '@happier-dev/protocol/actions';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
+import { readSessionCarriedProjectSetup } from '@/workspaces/projectSetup/projectAcceptedSetup';
+import { resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createProjectDotenvPreparation, databaseDiscoveryEnvironmentNames } from '@/workspaces/projectSetup/projectDotenv';
 import { readAcceptedWorkspaceRequesterRefusal, resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
@@ -5477,10 +5480,37 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 return undefined;
             }
         };
-        type AcceptedCheckout = NonNullable<Awaited<ReturnType<typeof readAcceptedWorkspace>>>;
+        type AcceptedCheckout = NonNullable<Awaited<ReturnType<typeof readAcceptedWorkspace>>>
+            | Readonly<{ accepted: NonNullable<Awaited<ReturnType<typeof readAcceptedWorkspace>>>['accepted'];
+                acceptedSetup: Awaited<ReturnType<typeof readSessionCarriedProjectSetup>>; serverHttpBaseUrl: string }>;
+        const projectContext = seed.approvalContext as RpcActionExecutorContext | undefined;
+        const openSessionHere = projectContext?.openRequesterSessionHere;
+        const sourceSessionId = seed.session?.id;
+        const readScopedProject = authorization?.requesterAccountProjection?.projectRequestRows === null && openSessionHere && sourceSessionId
+            ? async () => {
+                const session = await openSessionHere(sourceSessionId, seed.signal);
+                if (!session) return undefined;
+                session.material.dataEncryptionKey.fill(0);
+                return await session.readProjectWorkspace();
+            } : undefined;
+        let scopedProject: ReturnType<NonNullable<typeof readScopedProject>> | undefined;
+        const readScopedCheckout = readScopedProject
+            ? async ({ workspace, projectKey }: DotenvScope): Promise<AcceptedCheckout | undefined> => {
+                if (workspace.kind === 'managed' || workspace.machineId !== machineId) return undefined;
+                const loaded = await (scopedProject ??= readScopedProject());
+                if (!loaded) return undefined;
+                const { resolution, rows } = loaded;
+                if (resolution.kind !== 'resolved' || !resolution.ref || resolution.projectKey.projectKey !== projectKey) return undefined;
+                const match = resolveWorkspaceRefV1([resolution.ref], workspace);
+                if (match.kind !== 'resolved' || isManagedWorkspaceRefV2(match.ref)) return undefined;
+                const project = { serverId: resolution.projectKey.serverId, projectId: projectKey };
+                return { accepted: { workspace: match.ref, project },
+                    acceptedSetup: await readSessionCarriedProjectSetup(rows, project, seed.signal),
+                    serverHttpBaseUrl: authorization?.requesterHttpProjection?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl };
+            } : undefined;
         /** Read an accepted checkout as whoever this requester's files belong to on this Machine. */
         const readCheckout = async <T>(scope: DotenvScope, read: (selected: AcceptedCheckout) => Promise<T | undefined>): Promise<T | undefined> => {
-            const selected = await readAcceptedWorkspace(scope);
+            const selected = await (readScopedCheckout ?? readAcceptedWorkspace)(scope);
             if (!selected) return undefined;
             const reader = await readRequesterReader();
             seed.signal.throwIfAborted();
@@ -5495,10 +5525,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 throw error;
             }
         };
-        const readDeclaredDotenv = (scope: DotenvScope, variable?: string) => readCheckout(scope, async ({ accepted, account, serverHttpBaseUrl }) => {
+        const readDeclaredDotenv = (scope: DotenvScope, variable?: string) => readCheckout(scope, async selected => {
             try {
+                const { accepted, serverHttpBaseUrl } = selected;
                 const root = accepted.workspace.rootPath;
-                const { effectiveDefinition } = await readProjectEffectiveDefinition({ root, account,
+                const setupSource = 'acceptedSetup' in selected ? { acceptedSetup: selected.acceptedSetup } : { account: selected.account };
+                const { effectiveDefinition } = await readProjectEffectiveDefinition({ root, ...setupSource,
                     project: accepted.project, serverHttpBaseUrl, signal: seed.signal });
                 const declaredNames = databaseDiscoveryEnvironmentNames(effectiveDefinition.effectiveManifest?.environmentVariables ?? [])
                     .filter(name => variable === undefined || name === variable);

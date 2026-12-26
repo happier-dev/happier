@@ -1,3 +1,4 @@
+import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
@@ -207,7 +208,11 @@ type ExternalActionRequesterInvocationV1Shape = {
     projectRows: z.ZodMiniOptional<typeof ProjectRequestRowsV1Schema>;
     pluginData: z.ZodMiniOptional<z.ZodMiniArray<typeof RequestPluginDataV1Schema>>;
     sessionApproval: z.ZodMiniOptional<typeof RequesterSessionApprovalV1Schema>;
-    approvedAsk: z.ZodMiniOptional<z.ZodMiniObject<{ artifactId: z.ZodMiniString; actionId: typeof ActionIdSchema }, z.core.$strict>>;
+    approvedAsk: z.ZodMiniOptional<z.ZodMiniObject<{
+      artifactId: z.ZodMiniString;
+      actionId: typeof ActionIdSchema;
+      sessionAgentSpawnPolicyV1: z.ZodMiniOptional<typeof SessionAgentSpawnPolicyV1StrictSchema>;
+    }, z.core.$strict>>;
     providerDescribe: z.ZodMiniOptional<typeof ProviderDescribeProjectionV1Schema>;
   }, z.core.$strict>>;
   selectedProviderConnection: z.ZodMiniOptional<typeof SelectedProviderConnectionV1Schema>;
@@ -282,7 +287,9 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     /** Present only when a Session made the call and its host read every fact. */
     sessionApproval: z.optional(RequesterSessionApprovalV1Schema),
     /** The one Ask this decide call approves, whose Action these Settings still allow. */
-    approvedAsk: z.optional(z.strictObject({ artifactId: z.string().check(z.minLength(1)), actionId: ActionIdSchema })),
+    approvedAsk: z.optional(z.strictObject({ artifactId: z.string().check(z.minLength(1)), actionId: ActionIdSchema,
+      sessionAgentSpawnPolicyV1: z.optional(SessionAgentSpawnPolicyV1StrictSchema),
+    })),
   })),
   /** One requester-owned Provider connection, sealed to the addressed installation. */
   selectedProviderConnection: z.optional(SelectedProviderConnectionV1Schema),
@@ -366,7 +373,8 @@ type RequesterPolicyProjection = Readonly<{
   pluginData?: readonly RequestPluginDataV1[];
   invocation?: ExternalActionRequesterInvocationV1;
   /** The Ask a decide call approves, and the surface its Action was asked from. */
-  approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId; surface: NonNullable<ActionExecutorContext['surface']> }>;
+  approvedAsk?: NonNullable<NonNullable<ExternalActionRequesterInvocationV1['requesterPolicy']>['approvedAsk']>
+    & Readonly<{ surface: NonNullable<ActionExecutorContext['surface']> }>;
 }>;
 
 /** The saved connection a Describe names, or every one when it names none. Drafts, Account reads and probes have no saved operand here. */
@@ -439,7 +447,9 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
   const sessionApproval = projectRequesterSessionApprovalV1(context);
   return { ...invocation, requesterPolicy: { actionId: actionId.data, requestId,
     ...(sessionApproval ? { sessionApproval } : {}),
-    ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId } } : {}),
+    ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId,
+      ...(approvedAsk.sessionAgentSpawnPolicyV1 ? { sessionAgentSpawnPolicyV1: approvedAsk.sessionAgentSpawnPolicyV1 } : {}),
+    } } : {}),
     approvalRequired: approval.required || approval.uiConfirmationRequired === true,
     ...(settingsWithheld && settingsVersion !== undefined ? { actionChoices: projectRequesterActionChoicesV1(settings, settingsVersion) } : {}),
     ...(projectRows ? { projectRows } : {}), ...(pluginData?.length ? { pluginData: [...pluginData] } : {}) } };
