@@ -20,6 +20,7 @@ import { createDefaultWhen } from '@/components/workflows/triggers/sessionTrigge
 import { ScheduleRows, SendToSelect } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { Modal } from '@/modal';
@@ -233,14 +234,21 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
         try {
             const result = await callWorkflowAction({ actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: testInput,
                 parseResult: value => ReportsBoardDigestResultV1Schema.parse(value) });
-            setStatus(t(result.deliveredChannels === 0 ? 'boards.digest.testFailed'
-                : result.unavailableWidgets ? 'boards.digest.testSentIncomplete' : 'boards.digest.testSent'));
+            const message = t(result.deliveredChannels === 0 ? 'boards.digest.testFailed'
+                : result.unavailableWidgets ? 'boards.digest.testSentIncomplete' : 'boards.digest.testSent');
+            const options = channels.result?.kind === 'ready' ? channels.result.options : [];
+            const missed = [...new Set(result.notReached?.map(entry => entry.channelId))].map(channelId => {
+                const label = options.find(option => option.value === channelId)?.label ?? channelId;
+                const recipient = chosen.channels.find(entry => entry.channelId === channelId);
+                return formatNotificationSendTo(label, recipient?.destination);
+            });
+            setStatus(missed.length ? joinHappierFacts(message, t('workflows.run.notReached'), missed.join(', ')) : message);
         } catch (error) {
             setStatus(error instanceof Error ? error.message : t('boards.digest.testFailed'));
         } finally {
             setPending(null);
         }
-    }, [testInput]);
+    }, [testInput, channels.result, chosen.channels]);
 
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', title: props.title, subtitle: t('boards.digest.subtitle'),

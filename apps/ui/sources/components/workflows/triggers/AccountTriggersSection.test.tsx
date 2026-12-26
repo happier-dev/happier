@@ -3769,10 +3769,13 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.unmount();
     });
 
-    it('sends one test from the chosen Machine with the typed message, and saves nothing', async () => {
+    it('names missed recipients after a test from the chosen Machine and saves nothing', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         // The receiving Machine's executor is the boundary; routing, admission and the requester carrier stay real.
-        const execute = vi.fn((_input: unknown) => ({ artifactId: 'digest-test', attemptedChannels: 1, deliveredChannels: 1 }));
+        const execute = vi.fn((_input: unknown) => ({
+            artifactId: 'digest-test', attemptedChannels: 2, deliveredChannels: 1,
+            notReached: [{ channelId: 'mail-backup', reason: 'transport_failed' }],
+        }));
         await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId,
             actionId: 'reports.board.digest', tokenEpoch: 0, execute });
         const screen = await openSheet(widgets);
@@ -3782,6 +3785,8 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.pressByTestIdAsync('board-digest.test');
         // The sheet says what happened first, so a refusal names itself instead of a bare call count.
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.testSent')));
+        expect(screen.getTextContent()).toContain(t('workflows.run.notReached'));
+        expect(screen.getTextContent()).toContain('mail-backup');
         expect(execute).toHaveBeenCalledTimes(1);
         expect(execute.mock.calls[0]![0]).toMatchObject({ boardId: 'board-1', message: 'Monday numbers', widgets: [{ widgetId: 'mrr' }] });
         expect(rows).toHaveLength(0);
