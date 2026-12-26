@@ -31,14 +31,19 @@ it('tells a terminal on an unregistered computer to register it when the Account
   expect(normalizeActionExecuteResult(refusal)).not.toMatchObject({ errorMessage: expect.stringContaining('happier daemon start') });
 });
 
-it.each(['session.pending.retry', 'session.pending.edit', 'session.pending.sendNow', 'session.draft.delete'] as const)(
-  'tells the person which app to open when %s has no open app to answer it', actionId => {
+it.each([
+  ['session.pending.retry', /happier session pending send-now.*happier session pending requeue/],
+  ['session.pending.edit', /^Open .*Happier/],
+  ['session.pending.sendNow', /^Open .*Happier/],
+  ['session.draft.delete', /^Open .*Happier/],
+] as const)(
+  'gives a recovery path when %s has no open app to answer it', (actionId, recovery) => {
     const refusal = clientActionUnavailable(actionId);
     if (refusal.ok) throw new Error('expected a refusal');
     const failure = normalizeActionExecuteResult(refusal);
     if (failure.ok) throw new Error('expected a refusal');
     const text = formatCliActionFailureText(undefined, failure, { actionId });
-    expect(text).toMatch(/^Open .*Happier/);
+    expect(text).toMatch(recovery);
     expect(text).not.toMatch(/noClient|client_not_connected/);
     expect(projectCliActionFailure(failure)).toMatchObject({ code: failure.errorCode, details: { reason: 'client_unavailable' } });
   });

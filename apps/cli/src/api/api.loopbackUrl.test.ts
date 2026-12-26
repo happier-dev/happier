@@ -12,7 +12,8 @@ import { ApiClient } from './api';
 const mockGet = vi.fn();
 const mockPost = vi.fn();
 
-vi.mock('@/features/serverFeaturesClient', () => ({
+vi.mock(import('@/features/serverFeaturesClient'), async (importOriginal) => ({
+  ...await importOriginal(),
   fetchServerFeaturesSnapshot: async () => ({ status: 'unsupported', reason: 'endpoint_missing' }),
 }));
 
