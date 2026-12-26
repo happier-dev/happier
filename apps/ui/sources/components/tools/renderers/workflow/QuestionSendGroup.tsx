@@ -15,6 +15,7 @@ export type GroupedQuestionResult = 'sent' | 'replaced' | 'unconfirmed' | Readon
 
 type ReadyQuestion = Readonly<{
     id: string;
+    dismissAction?: React.ReactNode;
     label: string;
     send: () => Promise<GroupedQuestionResult>;
     /** Moves on from its Session as one answer would; the set calls it once, after its whole Send settled. */
@@ -28,6 +29,7 @@ type QuestionOutcome = Readonly<{ id: string; label: string; asker: string | nul
 
 type QuestionGroupState = Readonly<{
     ready: readonly GroupedQuestion[];
+    dismissAction?: React.ReactNode;
     total: number;
     /** How many answers the running Send holds; 0 when none runs. */
     sendingCount: number;
@@ -53,7 +55,11 @@ function createReadyQuestionGroup() {
     }
     function publishQuestions() {
         const entries = [...questions.values()];
-        publish({ ready: entries.filter(entry => entry.ready).map(entry => entry.question), total: entries.length });
+        publish({
+            ready: entries.filter(entry => entry.ready).map(entry => entry.question),
+            total: entries.length,
+            dismissAction: entries[0]?.question.dismissAction,
+        });
     }
     return {
         readState: () => state,
@@ -102,13 +108,13 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     const asker = React.useContext(QuestionGroupAsker);
     const ref = React.useRef(question);
     ref.current = question;
-    const { id, label } = question;
+    const { id, label, dismissAction } = question;
     React.useLayoutEffect(() => {
         if (!group) return;
-        return group.register(ref, { id, label, asker,
+        return group.register(ref, { id, label, asker, dismissAction,
             send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced'),
             moveOn: () => ref.current.moveOn?.() }, ready);
-    }, [asker, group, id, label, ready]);
+    }, [asker, group, id, label, ready, dismissAction]);
     return null;
 }
 
@@ -179,7 +185,7 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
 }>) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
-    const { ready, total: grouped, sendingCount } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
+    const { ready, total: grouped, sendingCount, dismissAction } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
     const answered = sendingCount || ready.length;
     const total = Math.max(grouped, answered, questionCount);
     const label = t('sessionWork.needsYou.answered', { answered, total });
@@ -193,7 +199,7 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
     return (
         <QuestionSendFrame chrome={chrome}>
             <View style={[styles.sendBar, chrome === 'inline' ? styles.sendBarInline : null]}>
-                {single ? <View style={styles.progress} /> : (
+                {single ? <View style={styles.singleAction}>{dismissAction}</View> : (
                     <>
                         <HappierProgress label={label} theme={presentationTheme} semantics="image" segments={segments}
                             segmentGap={theme.space.s2} trackColor="transparent" height={theme.space.s4} style={styles.meter} />
@@ -279,6 +285,11 @@ const styles = StyleSheet.create((theme) => ({
     sendBarInline: {
         paddingLeft: theme.space.s12,
         paddingRight: theme.space.s12,
+    },
+    singleAction: {
+        flex: 1,
+        minWidth: 0,
+        alignItems: 'flex-start',
     },
     meter: {
         width: theme.space.s40,

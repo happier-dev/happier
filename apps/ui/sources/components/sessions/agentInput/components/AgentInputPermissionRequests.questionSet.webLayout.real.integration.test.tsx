@@ -81,6 +81,10 @@ describe('one waiting question in the composer tray', () => {
         const foot = container.querySelector<HTMLElement>('[data-testid="agentInput.permissionRequests.questionSend"]');
         expect(container.querySelectorAll('[data-testid="ask-user-question.submit"]')).toHaveLength(1);
         expect(foot?.contains(submit)).toBe(true);
+        const dismiss = container.querySelector<HTMLElement>('[data-testid="ask-user-question.dismiss"]')!;
+        expect(container.querySelectorAll('[data-testid="ask-user-question.dismiss"]')).toHaveLength(1);
+        expect(foot?.contains(dismiss)).toBe(true);
+        expect(dismiss.getAttribute('aria-disabled')).not.toBe('true');
         expect(container.querySelector('[data-testid="question-group-progress"]')).toBeNull();
         expect(submit.getAttribute('aria-disabled')).toBe('true');
 
@@ -88,6 +92,8 @@ describe('one waiting question in the composer tray', () => {
         const layout = await measureWebLayout(container, { viewport: { width: 390, height: 844 }, settle: (replay) => act(replay) });
         expect(layout.rect('ask-user-question.submit').top).toBeGreaterThanOrEqual(layout.rect('agentInput.permissionRequests.scroll').bottom);
         expect(layout.rect('ask-user-question.submit').receivesPointer).toBe(true);
+        expect(layout.rect('ask-user-question.dismiss').top).toBeGreaterThanOrEqual(layout.rect('agentInput.permissionRequests.scroll').bottom);
+        expect(layout.rect('ask-user-question.dismiss').receivesPointer).toBe(true);
         await act(async () => { submit.click(); });
         expect(sendAnswer).toHaveBeenCalledOnce();
     });
@@ -117,6 +123,7 @@ describe('two waiting questions in the composer tray, as a browser lays them out
         const layout = await measureWebLayout(container, { viewport: { width: 390, height: 844 }, settle: (replay) => act(replay) });
         const questions = layout.rect('agentInput.permissionRequests.scroll');
         expect(layout.rect('question-group-progress').text).toBe('0 of 2 answered');
+        expect(container.querySelectorAll('[data-testid="agentInput.permissionRequests.scroll"] [data-testid="ask-user-question.dismiss"]')).toHaveLength(2);
         expect(layout.rect('question-group-send').top).toBeGreaterThanOrEqual(questions.bottom);
         expect(container.querySelector('[data-testid="question-group-send"]')!.getAttribute('aria-disabled')).toBe('true');
         // A grouped question goes out with the set's one Send, so its own send line would describe a button it lacks.

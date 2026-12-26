@@ -1178,6 +1178,25 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         }
     }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, isEditor, updateForm, grouped, groupedQuestionId, settleGroupedQuestion]);
 
+    const showActions = canInteract || isSubmitting || answerUnconfirmed;
+    const dismissInBar = grouped && sendFooter.single && groupedQuestionId !== null;
+    const dismissAction = React.useMemo(() => showActions ? (
+        <PermissionDecisionButton
+            testID="ask-user-question.dismiss"
+            hitReach={theme.space.s12 / 2}
+            accessibilityRole="button"
+            accessibilityLabel={t('tools.askUserQuestion.dismiss')}
+            accessibilityState={{ disabled: isSubmitting || answerUnconfirmed, busy: isSubmitting }}
+            // Dismissing is the rare way out: words, beside the one button that answers.
+            style={[styles.submitButton, styles.dismissButton, (isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled]}
+            onPress={handleDismiss}
+            disabled={isSubmitting || answerUnconfirmed}
+            activeOpacity={0.7}
+        >
+            <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.dismiss')}</Text>
+        </PermissionDecisionButton>
+    ) : null, [showActions, theme, isSubmitting, answerUnconfirmed, handleDismiss]);
+
     // The asker withdrew it: the reason replaces the form; nothing is left to answer.
     if (!submissionOutcome && (tool.permission?.status === 'canceled' || withdrawn)) {
         const reason = tool.permission?.status === 'canceled'
@@ -1401,6 +1420,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 ) : null}
                 {grouped && groupedQuestionId ? <ReadyQuestionEntry ready={canInteract && allQuestionsAnswered}
                     question={{ id: groupedQuestionId,
+                        dismissAction: dismissInBar ? dismissAction : null,
                         label: questions[0]?.question ?? '', send: handleSubmit, moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
                 {questions.map((question, qIndex) => {
                     const selectedOptions = selections.get(qIndex) ?? NO_SELECTION;
@@ -1505,27 +1525,14 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         testIDPrefix="ask-user-question"
                     />
                 ) : null}
-                {(canInteract || isSubmitting || answerUnconfirmed) && (
+                {showActions && (
                     <View style={[styles.footer, inTray && styles.footerInTray]}>
                         {/* A grouped question goes out with the set's one Send, so its own line would describe a button it lacks. */}
                         {!grouped || sendFooter?.single || footerHint.kind === 'progress' ? (
                             <Text testID="ask-user-question.hint" style={styles.footerHint}>{formatFooterHint(footerHint)}</Text>
                         ) : null}
-                        <View style={styles.footerActions}>
-                            <PermissionDecisionButton
-                                testID="ask-user-question.dismiss"
-                                hitReach={theme.space.s12 / 2}
-                                accessibilityRole="button"
-                                accessibilityLabel={t('tools.askUserQuestion.dismiss')}
-                                accessibilityState={{ disabled: isSubmitting || answerUnconfirmed, busy: isSubmitting }}
-                                // Dismissing is the rare way out: words, beside the one button that answers.
-                                style={[styles.submitButton, styles.dismissButton, (isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled]}
-                                onPress={handleDismiss}
-                                disabled={isSubmitting || answerUnconfirmed}
-                                activeOpacity={0.7}
-                            >
-                                <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.dismiss')}</Text>
-                            </PermissionDecisionButton>
+                        {!dismissInBar ? <View style={styles.footerActions}>
+                            {dismissAction}
                             {!grouped ? <PermissionDecisionButton
                                 testID="ask-user-question.submit"
                                 hitReach={theme.space.s12 / 2}
@@ -1551,7 +1558,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                     <Text style={[styles.submitButtonText, questionV1?.mode === 'continue' && styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.submit')}</Text>
                                 )}
                             </PermissionDecisionButton> : null}
-                        </View>
+                        </View> : null}
                     </View>
                 )}
             </View>
