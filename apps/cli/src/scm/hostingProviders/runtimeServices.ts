@@ -432,6 +432,9 @@ export function createHostScmHostingProviderRuntimeServices(
             if (requestSnapshot.profileId?.trim()) {
                 return { kind: 'missing', reason: 'credential_unavailable' };
             }
+            if (readScmRequesterCredentials()?.publicRepositoryRead) {
+                return { kind: 'missing', reason: 'account_unbound' };
+            }
             const appClone = githubAppCloneToken.getStore();
             if (appClone && requestSnapshot.provider.kind === 'github'
                 && requestSnapshot.providerId === appClone.providerId && requestSnapshot.host === appClone.host) {

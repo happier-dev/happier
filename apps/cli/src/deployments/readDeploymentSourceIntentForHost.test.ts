@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import type { DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import { admitProjectSourceSelectionV1, ProjectSourcesReadOutputV1Schema, ProjectSourceV1StoredSchema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -27,6 +28,8 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { GIT_PLUGIN } from '../../../../packages/plugins/scm-git/src/manifest';
 import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
+import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
+import { GITHUB_PLUGIN } from '../../../../packages/plugins/scm-github/src/manifest';
 import { createHostScmCommandRunner, runWithRequesterScmCommandRunner, type ScmCommandRunner } from '@/scm/runtime';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -224,6 +227,79 @@ it.each(['published', 'older published commit', 'published commit beside unpushe
         if (state === 'unpushed') await expect(source).rejects.toMatchObject({ code: 'deployment_source_unpushed' });
         else await expect(source).resolves.toMatchObject({ sourceIntent: { kind: 'repository', sha } });
     });
+});
+
+it.each(['public', 'private'] as const)('checks an older %s GitHub commit in a CI deploy with no requester executor', async visibility => {
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.scm.backend.git', GITHUB_PLUGIN.manifest.id] } });
+    onTestFinished(() => runtime.dispose());
+    const forge = await startGitSmartHttpFixture({ ...(visibility === 'private' ? { authorization: 'Basic private-fixture' } : {}) });
+    onTestFinished(() => forge.close());
+    const realFetch = globalThis.fetch;
+    const cloneUrl = 'https://github.com/example/app.git';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (resource, init) => {
+        const url = String(resource instanceof Request ? resource.url : resource);
+        if (url === 'https://api.github.com/repos/example/app') {
+            expect(new Headers(init?.headers).get('authorization')).toBeNull();
+            return visibility === 'private' ? new Response(null, { status: 404 }) : Response.json({
+                full_name: 'example/app', html_url: cloneUrl.slice(0, -4), clone_url: cloneUrl,
+                visibility, default_branch: forge.branch,
+            });
+        }
+        if (url.startsWith(`${cloneUrl}/`)) return realFetch(`${forge.url}${url.slice(cloneUrl.length)}`, init);
+        throw new Error('Unexpected fetch in GitHub transport fixture');
+    });
+    const checkout = join(forge.rootDirectory, 'checkout');
+    const git = (args: string[]) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
+    await mkdir(checkout);
+    git(['clone', '--quiet', '--single-branch', '--branch', 'main', pathToFileURL(forge.bareRepositoryPath).href, '.']);
+    git(['remote', 'set-url', 'origin', cloneUrl]);
+    const sha = git(['rev-parse', 'HEAD']);
+    const environment = createDeploymentEnvironmentDetailV1();
+    environment.content.definition = { kind: 'repository', ref: forge.branch };
+    const sourceId = environment.environment.projectSourceId;
+    mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'workspace', serverId: 'home',
+        machineId: 'controller', rootPath: checkout, createdAtMs: 1, source: { sourceId, revision: 1 } })]);
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: repositorySourceRead(sourceId, 1) });
+    const authorization = { ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-root-proof', binding: {
+        accountId: 'owner', principalId: 'ci', credentialId: 'ci-token', serverIdentityId: 'home',
+        grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['deployments.deploy'] }, approve: false,
+            targets: { sessions: [], machines: [], environments: [environment.environment.id] }, deployApproval: 'automatic' },
+        machineId: 'controller', installationId: 'installation', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
+        actionId: 'deployments.deploy', requestId: 'ci-deploy', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: 'controller' }, environmentId: environment.environment.id,
+    } }), requesterAccountProjection: { accountId: 'owner', serverId: 'home', accountEncryptionMode: 'plain',
+        projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes }),
+        isCurrent: async () => true, readArtifact: async () => null },
+    requesterHttpProjection: { accountId: 'owner', serverId: 'home', serverIdentityId: 'home',
+        serverHttpBaseUrl: 'https://home.test', accountEncryptionMode: 'plain', isCurrent: async () => true,
+        createRequestHeaders: async () => ({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'fixture-root-proof' }),
+    } } satisfies ExternalActionExecutionAuthorizationV1;
+    const gitRunner = createHostScmCommandRunner({ isCurrent: () => true });
+    const runGit: ScmCommandRunner = command => gitRunner({ ...command, env: { ...command.env, GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'http:file' } });
+    const read = (selection: { sha: string } | { sourceIntent: DeploymentSourceIntentV1 }) =>
+        runWithRequesterScmCommandRunner(runGit, () => readDeploymentSourceIntentForHost({ request: { environment, ...selection,
+        context: { externalActionExecutionAuthorization: authorization }, publishedGitProviders: ['github'] },
+        host: { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+            machineId: 'controller', async assertAuthority() {}, async resolveRepositoryRef(_repository, ref, context) {
+                const result = await executeScmSourceReadForRequester(undefined, { pluginId: GITHUB_PLUGIN.manifest.id, localId: 'resolve-ref' }, { ref }, context);
+                if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+                throw new Error('No requester executor in this fixture');
+            }, async resolveRequesterIdentity() {
+                return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'owner',
+                    machineId: 'controller', installationId: 'installation' } };
+            } } }));
+    if (visibility === 'private') {
+        await expect(read({ sha })).rejects.toMatchObject({ code: 'scm_ref_credential_unavailable' });
+        expect(forge.requests).toHaveLength(0);
+    } else {
+        const { sourceIntent } = await read({ sha });
+        expect(sourceIntent).toMatchObject({ kind: 'repository', sha });
+        // A deploy that waited for another one reads its admitted source again.
+        await expect(read({ sourceIntent })).resolves.toMatchObject({ sourceIntent });
+        expect(forge.requests.some(request => request.status === 200 && !request.hadAuthorizationHeader)).toBe(true);
+    }
 });
 
 it('retains the Home Source purpose refusal and recovery through the deployment and public CLI result', async () => {

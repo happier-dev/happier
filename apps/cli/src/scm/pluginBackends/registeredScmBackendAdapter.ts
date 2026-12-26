@@ -209,10 +209,20 @@ function createWorkspaceIntegrationAdapter(
             ),
         ) } : {}),
         ...(handlers.fetchCommitRef ? { fetchCommitRef: async (input) => await runWithScmBackendRuntimeServices(
-            services, async () => await handlers.fetchCommitRef!(input),
+            services,
+            async () => await runWithScmHostingProviderRuntimeServices(
+                hostingServices,
+                async () => await handlers.fetchCommitRef!(input),
+                { signal: input.signal },
+            ),
         ) } : {}),
         ...(handlers.resolveCommitRef ? { resolveCommitRef: async (input) => await runWithScmBackendRuntimeServices(
-            services, async () => await handlers.resolveCommitRef!(input),
+            services,
+            async () => await runWithScmHostingProviderRuntimeServices(
+                hostingServices,
+                async () => await handlers.resolveCommitRef!(input),
+                { signal: input.signal },
+            ),
         ) } : {}),
         ...(handlers.exportCommit ? { exportCommit: async (input) => await runWithScmBackendRuntimeServices(
             services, async () => await handlers.exportCommit!(input),

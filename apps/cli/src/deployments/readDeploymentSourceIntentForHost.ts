@@ -29,7 +29,7 @@ import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { fetchWorkspaceCommitRef, requireWorkspaceCommitRepository, resolveWorkspaceCommitRef } from '@/scm/workspace/workspaceCommitExport';
-import { readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials, selectActionRequesterCustody } from '@/scm/accountScope';
+import { readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials, runWithPublicScmRepositoryRead, selectActionRequesterCustody } from '@/scm/accountScope';
 import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runScmCommand, runWithRequesterScmCommandRunner } from '@/scm/runtime';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
@@ -369,36 +369,43 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             return refuse('deployment_source_unpushed');
         }
         const branch = definition.ref.startsWith('refs/heads/') ? definition.ref : `refs/heads/${definition.ref}`;
-        const publishedSha = await host.resolveRepositoryRef(sourceRepository, branch, request.context).catch(error => {
-            const code = error instanceof Error && 'code' in error ? error.code : undefined;
-            if (code === 'github_not_found') return refuse('deployment_source_unpushed');
-            // The person's own Git reads the pushed branch when no hosting account is connected.
-            if (code !== 'plugin_connected_account_native_unavailable' || withRepositoryCredentials) throw error;
-            const cloneUrl = sourceRepository!.protocol === 'ssh' ? sourceRepository!.repository.sshUrl : sourceRepository!.repository.cloneUrl;
-            if (!cloneUrl) throw error;
-            const sourcePath = workspace!.rootPath;
-            return runWithAdmittedDaemonScmRunner(signal, () => runRepositoryGit(async () => {
-                const head = await resolveWorkspaceCommitRef({ sourcePath, ref: branch, cloneUrl, published: true, signal });
-                await fetchWorkspaceCommitRef({ sourcePath, cloneUrl, ref: branch, expectedCommitSha: head, signal });
-                return head;
-            })).catch(failure => {
-                const reason = failure instanceof Error && 'code' in failure ? failure.code : undefined;
-                if (reason === 'approval_stale' || reason === SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND) return refuse('deployment_source_unpushed');
-                return rethrowDeploymentSourceAcquisitionFailure(failure);
+        const repository = sourceRepository;
+        const sourcePath = workspace.rootPath;
+        const cloneUrl = repository.protocol === 'ssh' ? repository.repository.sshUrl : repository.repository.cloneUrl;
+        const publication = await host.resolveRepositoryRef(repository, branch, request.context)
+            .then(sha => ({ sha, runGit: runRepositoryGit }))
+            .catch(async error => {
+                const code = error instanceof Error && 'code' in error ? error.code : undefined;
+                if (code === 'github_not_found') return refuse('deployment_source_unpushed');
+                // A signed deploy can prove publication over the existing public-only Git transport without a requester sign-in.
+                const anonymous = code === 'scm_ref_credential_unavailable'
+                    && repository.provider.kind === 'github' && repository.protocol === 'https';
+                if (!cloneUrl || (!anonymous && (code !== 'plugin_connected_account_native_unavailable' || withRepositoryCredentials))) throw error;
+                const runGit = anonymous ? runWithPublicScmRepositoryRead : runRepositoryGit;
+                const sha = await runWithAdmittedDaemonScmRunner(signal, () => runGit(async () => {
+                    const head = await resolveWorkspaceCommitRef({ sourcePath, ref: branch, cloneUrl, published: true, signal });
+                    await fetchWorkspaceCommitRef({ sourcePath, cloneUrl, ref: branch, expectedCommitSha: head, signal });
+                    return head;
+                })).catch(failure => {
+                    const reason = failure instanceof Error && 'code' in failure ? failure.code : undefined;
+                    if (anonymous && reason === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED) throw error;
+                    if (reason === 'approval_stale' || reason === SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND) return refuse('deployment_source_unpushed');
+                    return rethrowDeploymentSourceAcquisitionFailure(failure);
+                });
+                return { sha, runGit };
             });
-        });
+        const { sha: publishedSha, runGit } = publication;
         signal?.throwIfAborted();
         if (publishedSha !== reviewedSha) {
             await runWithAdmittedDaemonScmRunner(signal, async () => {
                 // A repository's commit endpoint can resolve objects outside the selected branch.
-                const compare = () => runRepositoryGit(() => runScmCommand({ bin: 'git', cwd: workspace!.rootPath, signal,
+                const compare = () => runGit(() => runScmCommand({ bin: 'git', cwd: sourcePath, signal,
                     args: ['--no-replace-objects', 'merge-base', '--is-ancestor', reviewedSha, publishedSha] }));
                 let ancestry = await compare();
                 signal?.throwIfAborted();
                 if (!ancestry.success && ancestry.exitCode !== 1) {
-                    const cloneUrl = sourceRepository!.protocol === 'ssh' ? sourceRepository!.repository.sshUrl : sourceRepository!.repository.cloneUrl;
                     if (!cloneUrl) return refuse('deployment_source_unavailable');
-                    await runRepositoryGit(() => fetchWorkspaceCommitRef({ sourcePath: workspace!.rootPath, cloneUrl,
+                    await runGit(() => fetchWorkspaceCommitRef({ sourcePath, cloneUrl,
                         ref: branch,
                         expectedCommitSha: publishedSha, signal })).catch(rethrowDeploymentSourceAcquisitionFailure);
                     ancestry = await compare();
