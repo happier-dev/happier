@@ -154,7 +154,7 @@ describe('homeGovernanceFailureNotice', () => {
             issued: true,
         });
         expect(verdict).toBe('outcome_unknown');
-        const notice = homeGovernanceFailureNotice({ kind: verdict, retryable: false, code: null });
+        const notice = homeGovernanceFailureNotice({ kind: 'outcome_unknown', retryable: false, code: null });
         expect(notice.body).toBe('homeGovernance.errorOutcomeUnknown');
         expect(homeGovernanceTranslationsEnglish.en.errorOutcomeUnknown).toBe(
             'The change may have been applied. Refresh this Home and check before trying again.',
