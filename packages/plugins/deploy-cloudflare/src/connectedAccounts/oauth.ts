@@ -7,7 +7,7 @@ import {
 import { isPluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import type { ConnectedAccountAuthCompletionResult, ConnectedAccountAuthenticationContext, ConnectedAccountAuthenticationModeRuntime, ConnectedAccountCredentialStore, ConnectedAccountHealthResult, ConnectedAccountMutationContext, ConnectedAccountReadContext, ConnectedAccountRuntime, PluginConnectedAccountConfigurationFieldV2 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
-import { cloudflareEnabledFeatures, cloudflarePermissionNames, cloudflarePermissionScope } from './permissions.js';
+import { cloudflareEnabledFeatures, cloudflareFeatureReadPaths, cloudflarePermissionNames, cloudflarePermissionScope } from './permissions.js';
 import { CLOUDFLARE_API_ORIGIN, cloudflareRefused, diagnostic, isCloudflareId, isObject, validToken } from './probe.js';
 
 export const CLOUDFLARE_OAUTH_ORIGIN = 'https://dash.cloudflare.com';
@@ -71,8 +71,7 @@ async function configuration(context: Context, store: Pick<ConnectedAccountCrede
   }
   const apiScopes = scopesOf(registeredScopes);
   if (!validToken(clientId) || !apiScopes) throw new OAuthFailure(rejected('cloudflare_invalid_configuration', 'Enter both your Cloudflare OAuth client ID and its exact registered API scope IDs, or leave both empty to use this Home’s client.'));
-  return { accountId: isCloudflareId(accountId) ? accountId : undefined, clientId, apiScopes, publicClient, scopes: [...new Set([...CLOUDFLARE_IDENTITY_SCOPES, ...apiScopes])],
-    permissionNames: ['Account Settings Read'] };
+  return { accountId: isCloudflareId(accountId) ? accountId : undefined, clientId, apiScopes, publicClient, scopes: [...new Set([...CLOUDFLARE_IDENTITY_SCOPES, ...apiScopes])] };
 }
 type OAuthConfiguration = Awaited<ReturnType<typeof configuration>>;
 function bodyOf(response: HttpResponse): unknown {
@@ -116,8 +115,8 @@ async function verify(token: string, grants: readonly string[], context: Context
   }
   const apiScopeSet = new Set(config.apiScopes);
   const grantSet = new Set(grants);
-  for (const name of config.permissionNames) {
-    const item = catalogByName.get(name);
+  if (!config.accountId) {
+    const item = catalogByName.get('Account Settings Read');
     if (!item || item === 'duplicate' || typeof item.id !== 'string' || !apiScopeSet.has(item.id) || !grantSet.has(item.id)
       || !Array.isArray(item.scopes) || !item.scopes.includes('com.cloudflare.api.account')) throw new OAuthFailure(missingPermissions());
   }
@@ -141,11 +140,21 @@ async function verify(token: string, grants: readonly string[], context: Context
     accountId = accounts[0]!.id;
   }
   if (!accountId) throw new OAuthFailure(rejected('cloudflare_invalid_configuration', 'Select an authorized Cloudflare account.'));
-  if (accountRead.status === 'rejected') throw accountRead.reason;
-  const account = config.accountId ? accountRead.value : await readAccount(accountId);
-  if (!isObject(account) || account.id !== accountId) throw new OAuthFailure(rejected('cloudflare_account_mismatch', 'Cloudflare returned a different account. Check the selected account and reconnect.'));
-  if (typeof account.name !== 'string' || !account.name.trim()) throw new OAuthFailure(unavailable());
-  return { status: 'connected', displayName: account.name, providerIdentity: { accountId: identity.sub, organizationId: accountId }, scopes: features };
+  let displayName = accountId;
+  if (accountRead.status === 'rejected') {
+    const error = accountRead.reason;
+    if (!(error instanceof OAuthFailure) || error.result.diagnostic.code !== 'cloudflare_missing_permissions') throw error;
+    // A granted feature can prove access to this account when Account Details is out of scope.
+    const path = Object.entries(cloudflareFeatureReadPaths).find(([feature, resource]) => resource && features.includes(feature))?.[1];
+    if (!path) throw error;
+    const resources = await read(context, `${CLOUDFLARE_API_ORIGIN}/client/v4/accounts/${accountId}${path}`, token, signal, true);
+    if (!Array.isArray(resources)) throw new OAuthFailure(unavailable());
+  } else {
+    const account = config.accountId ? accountRead.value : await readAccount(accountId);
+    if (!isObject(account) || account.id !== accountId) throw new OAuthFailure(rejected('cloudflare_account_mismatch', 'Cloudflare returned a different account. Check the selected account and reconnect.'));
+    if (typeof account.name === 'string' && account.name.trim()) displayName = account.name.trim();
+  }
+  return { status: 'connected', displayName, providerIdentity: { accountId: identity.sub, organizationId: accountId }, scopes: features };
 }
 
 function accountField(accounts: readonly AccountChoice[]): PluginConnectedAccountConfigurationFieldV2 {

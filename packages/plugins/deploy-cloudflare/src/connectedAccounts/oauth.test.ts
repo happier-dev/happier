@@ -360,6 +360,37 @@ describe('Cloudflare OAuth through real plugin activation', () => {
     expect(new URLSearchParams(new TextDecoder().decode(h.request.mock.calls[0]![0].body))).toEqual(new URLSearchParams({ grant_type: 'refresh_token', client_id: 'registered-client', refresh_token: 'refresh-private' }));
   });
 
+  it.each(['connect', 'reconnect', 'other account'] as const)('checks a selected Pages account without Account Details on %s', async flow => {
+    const h = await harness('pages');
+    h.configuration.values.registeredScopes = 'page.write';
+    h.token({ token_type: 'Bearer', access_token: 'fixture-access', refresh_token: 'fixture-refresh', expires_in: 3600,
+      scope: 'openid offline_access page.write' });
+    const detailsPath = `/client/v4/accounts/${accountId}`;
+    const pagesPath = `${detailsPath}/pages/projects`;
+    const send = h.request.getMockImplementation()!;
+    h.request.mockImplementation(async input => {
+      const path = new URL(input.url).pathname;
+      if (path !== detailsPath && path !== pagesPath) return send(input);
+      const permitted = path === pagesPath && flow !== 'other account';
+      return { status: permitted ? 200 : 403, finalUrl: input.url, headers: {},
+        body: new TextEncoder().encode(JSON.stringify(permitted ? { success: true, result: [] }
+          : { success: false, errors: [{ code: 10000 }], result: null })) };
+    });
+    const context: ConnectedAccountAuthenticationContext = flow === 'reconnect'
+      ? { ...h.context, attempt: { kind: 'reconnect', attemptId: h.context.attempt.attemptId, account: h.read.account } }
+      : h.context;
+    const result = await h.mode.complete(completion, context);
+    if (flow === 'other account') {
+      expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'cloudflare_missing_permissions' } });
+      expect(h.staged.values.size).toBe(0);
+    } else {
+      expect(result).toMatchObject({ status: 'connected', displayName: accountId, scopes: ['Pages'],
+        providerIdentity: { accountId: 'user-identity', organizationId: accountId } });
+      expect(h.staged.values.get('accountId')).toBe(accountId);
+    }
+    expect(h.request.mock.calls.map(([request]) => new URL(request.url).pathname)).toContain(pagesPath);
+  });
+
   it('settles revoked refresh and denied account access with typed reconnect/missing-permission, without retries or provider echoes', async () => {
     const h = await harness(); await h.retained.store.set('refreshToken', 'refresh-private');
     h.request.mockImplementationOnce(async input => ({ status: 400, finalUrl: input.url, headers: {}, body: new TextEncoder().encode(JSON.stringify({ error: 'invalid_grant', error_description: 'refresh-private' })) }));
