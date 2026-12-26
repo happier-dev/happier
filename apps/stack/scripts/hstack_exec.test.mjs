@@ -187,12 +187,12 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
   write('packages/a/src/index.js', 'module.exports = require("./new");\n');
   write('packages/a/src/new.js', 'module.exports = "edited";\n');
   // Left by a command with a mistake in it. No program may take such a name for an option.
-  write('--help', '');
+  for (const name of ['--help', '-.rej']) write(name, '');
   rmSync(join(repo, 'gone.txt'));
   const second = run(...show);
   assert.deepEqual(second.stdout.split('\n'), ['edited', 'linked', '3', ''], second.stderr);
-  assert.doesNotMatch(second.stderr, /installing dependencies/);
-  rmSync(join(repo, '--help'));
+  assert.doesNotMatch(second.stderr, /installing dependencies|unrecognized option/);
+  for (const name of ['--help', '-.rej']) rmSync(join(repo, name));
 
   // Tests leave folders behind that nobody may write to.
   const locked = run('--target=w', '--', 'sh', '-c', 'ls node_modules/.installed/node_modules >/dev/null || exit 9; mkdir -p left/locked; ln packages/a/src/index.js left/locked/; chmod 555 left/locked packages/a');

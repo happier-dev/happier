@@ -487,7 +487,7 @@ serve() { # checkout-id folder wait size places needs command...
   $link "$installed/files" "$run" || exit 1
   (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | tar -cf - -T -) | tar -C "$run" -xf -
   $link "$sources/src/." "$run/" || exit 1
-  grep -iE "$copied" "$sources/names" | tar -C "$sources/src" -cf - -T - | tar -C "$run" -xf -
+  grep -iE "$copied" "$sources/names" | sed 's,^,./,' | tar -C "$sources/src" -cf - -T - | tar -C "$run" -xf -
   # Deleted files leave their folders behind in both copies. The checkout has none that are empty: Git keeps only files.
   find "$run" -type d -empty -delete
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
