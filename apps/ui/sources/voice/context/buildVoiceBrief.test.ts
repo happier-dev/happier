@@ -275,8 +275,9 @@ describe('Voice brief from the mounted Inbox', () => {
             openApprovals: [], openUsageNotices: [], actionOperationEntries: [], friendRequests: [],
         };
         const accountCount = countInboxNeedsYou(inbox);
-        // Unknown Run ids are not admitted Needs you items in the Inbox projection.
-        expect(accountCount).toBe(11);
+        // The Account Inbox includes manually kept Sessions; the sidebar still has its own membership.
+        // An unloaded Run does not add a row to either projection.
+        expect(accountCount).toBe(11 + 8);
         const brief = buildVoiceBrief({ inbox, settings: {} });
         const context = JSON.parse(brief.context);
         expect(context.counts).toEqual({ needs_you: 11, failed: 31, ready: 45 });
