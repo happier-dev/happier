@@ -243,6 +243,15 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
         import('@/providers/settings/hydrate'), import('@/settings/accountSettings/accountSettingsScopeKey')]);
       return await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: resolveAccountSettingsScopeKey(params.credentials) });
     }),
+    readRequesterRoles: async (roleIds, signal) => {
+      const [{ readCliRequesterRoles }, { createRequesterAgentReads }] = await Promise.all([
+        import('@/session/roles/roleSources'), import('@/session/creation/requesterAgentReads'),
+      ]);
+      const serverHttpBaseUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
+      const isCurrent = async () => await params.requesterCustody?.isCredentialCurrent?.() ?? true;
+      const { readOperation } = createRequesterAgentReads({ credentials: params.credentials, serverHttpBaseUrl, signal, isCurrent });
+      return readCliRequesterRoles({ credentials: params.credentials, serverHttpBaseUrl, readOperation, roleIds, signal });
+    },
     automations: {
       list: (input) => onServer(() => listAutomationDefinitions({ token, ...input })),
       listDetails: (input) => onServer(() => listAutomationDefinitionDetails({ token, ...input, hostedWorkflowSite: true })),

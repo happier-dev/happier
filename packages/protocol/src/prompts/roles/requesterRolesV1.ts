@@ -108,3 +108,10 @@ export function readRequesterRoleSourcesV1(roles: RequesterRolesV1 | undefined):
     entries: roles?.own.status === 'ready'
       ? roles.own.entries.map(entry => ({ ...entry, shared: false, viewOnly: false, migratedFromV0_2: false })) : [] };
 }
+
+/** The Role layers a held Workflow or its save-time check may resolve. */
+export function readRequesterWorkflowRoleSelectionV1(roles: RequesterRolesV1 | undefined) {
+  const overrides = readRequesterRoleOverridesV1(roles);
+  if (overrides.status !== 'ready') return undefined;
+  return { roleSourceInventory: readRequesterRoleSourcesV1(roles), settingsOverrides: overrides.overrides };
+}

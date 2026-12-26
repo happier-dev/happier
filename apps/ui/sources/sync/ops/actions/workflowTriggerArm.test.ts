@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const harness = createHomeGovernanceHarness();
@@ -38,13 +37,6 @@ it('says while saving that a step continues a Session the new computer will not 
         await expect(arm({ kind: 'existing_session', sessionId: 'session-elsewhere', machineId: 'laptop' })).rejects.toMatchObject({
             code: 'workflow_conversation_unavailable', details: { reason: 'machine_mismatch', expected: { ids: ['session-elsewhere'] } } });
         await expect(arm({ kind: 'fresh' })).rejects.not.toMatchObject({ code: 'workflow_conversation_unavailable' });
-
-        // Nobody pressed Save, and a library Workflow inside comes without its version: nobody knows who saved it.
-        const renew = createUiWorkflowTriggerPrepareArm({ account, readArmedRunContentRoot, observedPreset: { renewal: true },
-            runStorage: { execute: async () => { throw new Error('read_after_the_check'); } }, prepareBrokerArm: async () => null });
-        await expect(renew({ automationId: 'auto_00000000000000000000000000', templateVersion: 1, armingCustody: 'device', resources: [],
-            presetTarget: { homeId, presetId: 'preset-1' }, context: {}, workflowCopy: { children: {
-                '11111111-1111-4111-8111-111111111111': { definition: createWorkflowDefinitionFixture() } } } })).resolves.toBeNull();
     } finally {
         account.dispose();
     }

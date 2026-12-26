@@ -399,7 +399,7 @@ export async function prepareHostedWorkflowAutomationArmV1(
     if (!wake) return null;
     const { readHeldSignInChoicesInContext, readKeysHomeCannotHoldInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
     const steps = await readHeldSignInChoicesInContext(account,
-        readArmedWorkflowSignInNeedsV1({ definition: material.definition.content, workflowCopy: material.workflowCopy }), signal);
+        readArmedWorkflowSignInNeedsV1({ definition: material.definition.content, workflowCopy: material.workflowCopy, roles: material.roles }), signal);
     if (!renewal && steps?.signIns.providers) {
         const workflow = material.workflowCopy?.target?.definition ?? material.definition.content.inlineDefinition;
         const refused = readRunProviderRefusalV1(steps.signIns.providers, [...(workflow ? [workflow] : []),

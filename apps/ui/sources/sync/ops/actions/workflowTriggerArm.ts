@@ -7,7 +7,6 @@ import {
     selectAdmittedMachinePresetReadProjectionV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
-import { mayRenewArmedWorkflowV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
@@ -119,7 +118,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     const renewal = params.observedPreset !== undefined && observedPreset === undefined;
     return async (input, signal) => {
         if (input.presetTarget) requireStepsStartTheirSessions(input);
-        if (renewal && (!input.presetTarget || !mayRenewArmedWorkflowV1(input.workflowCopy, input.replacedWorkflow, account.accountId))) return null;
+        if (renewal && !input.presetTarget) return null;
         if (input.presetTarget && input.armingIssuer === 'private_provision_broker') {
             if (!canArmWorkflowAwayFromOwnComputers()) refuse('automation_hosted_escrow_not_supported');
             // The Broker's keys are held by Happier too: the same Allow decides before anything is sealed to them.
@@ -180,6 +179,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
             definition: { automationId: input.automationId, templateVersion: input.templateVersion,
                 presetTarget: { homeId, presetId }, content: input.context },
             workflowCopy: input.workflowCopy,
+            roles: input.roles,
             settings,
             runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
         };
@@ -189,7 +189,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
             const { readSignInChoicesInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
             // The computer that starts it reads the Provider connections itself when the start is due, so the arm names none.
             const steps = await readSignInChoicesInContext(account,
-                readArmedWorkflowSignInNeedsV1({ definition: input.context, workflowCopy: input.workflowCopy }), '', signal);
+                readArmedWorkflowSignInNeedsV1({ definition: input.context, workflowCopy: input.workflowCopy, roles: input.roles }), '', signal);
             const projected = projectArmedWorkflowRunMaterialV1({ ...material, preset: found.preset, signIns: steps?.signIns });
             if (!projected) return null;
             const prepared = await account.prepareAutomationArmingGrant({

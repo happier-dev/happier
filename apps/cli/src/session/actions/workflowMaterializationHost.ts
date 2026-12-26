@@ -1,4 +1,4 @@
-import { readRequesterRoleOverridesV1, readRequesterRoleSourcesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import { readRequesterWorkflowRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { createWorkflowMaterializationHostV1 as createPortableWorkflowMaterializationHostV1, type WorkflowMaterializationHostDepsV1, type WorkflowMaterializationMachineTargetV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { projectWorkflowMaterializationLaunchFacts, type WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -172,11 +172,9 @@ export function readAdmittedWorkflowAcpCatalog(credentials: StoredCredentials): 
 }
 
 /** Host facts and the requester's selected launch data, as admitted in the scoped start. */
-
 function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterializationHostDepsV1,
   'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
-  & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>
-  & Readonly<{ readRoleSelection?: WorkflowMaterializationHostDepsV1['readRoleSelection'] }>) {
+  & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>) {
   const birth = input.credentials.heldWorkflowRun?.birth;
   return createPortableWorkflowMaterializationHostV1({ ...input,
     acpCatalogSnapshot: readAdmittedWorkflowAcpCatalog(input.credentials),
@@ -185,7 +183,11 @@ function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterialization
       const { isSessionNamedByHeldWorkflowStart } = await import('@/daemon/workflows/heldWorkflowStepSession');
       return isSessionNamedByHeldWorkflowStart(input.credentials, sessionId) ? await readWorkflowSession(input, sessionId, signal) : null;
     },
-    readRoleSelection: input.readRoleSelection ?? (async () => { throw workflowMaterializationSourceUnavailable(); }),
+    readRoleSelection: async () => {
+      const selection = readRequesterWorkflowRoleSelectionV1(birth?.roles);
+      if (!selection) throw Object.assign(new Error('account_role_overrides_unavailable'), { code: 'account_role_overrides_unavailable' });
+      return selection;
+    },
     readLaunchProfile: async profileId => readWorkflowRunLaunchProfileV1(birth, profileId),
     ...(birth ? { readSetupConnectedServiceFacts: async (choices, agentTarget, overrides, target) => {
       const { resolveSessionCreationAgentTarget } = await import('@/session/creation/resolveSessionCreationAgentTarget');
@@ -270,12 +272,7 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
   const artifactStore = createCredentialedAccountArtifactStore(params.credentials);
   const heldRun = params.credentials.heldWorkflowRun;
   const resolveHeldRun = heldRun && createLocalFactsMaterializationHost({ ...params,
-    callMachineAction: callThisMachine(params.heldRunMachineTransport),
-    readRoleSelection: async () => {
-      const overrides = readRequesterRoleOverridesV1(heldRun.birth.roles);
-      if (overrides.status !== 'ready') throw Object.assign(new Error('account_role_overrides_unavailable'), { code: 'account_role_overrides_unavailable' });
-      return { roleSourceInventory: readRequesterRoleSourcesV1(heldRun.birth.roles), settingsOverrides: overrides.overrides };
-    } });
+    callMachineAction: callThisMachine(params.heldRunMachineTransport) });
   return async (target: MachineTarget): Promise<Materialization & Readonly<{
     agentStartPolicySnapshot: WorkflowMaterializationLaunchFacts;
   }>> => {

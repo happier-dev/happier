@@ -1,4 +1,5 @@
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readBroughtPromptSources } from '@/daemon/agentRuntime/readAdmittedSessionPromptSources';
@@ -805,7 +806,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
-  it('starts a due schedule with the guest\'s own Agent, which this computer\'s owner doesn\'t have', async () => {
+  it('starts a due schedule with the Agent selected by the guest\'s saved Role', async () => {
     await withGuestRun('guest', async f => {
       const { installationId } = f.installation;
       const seed = await readOrCreateInstallationXWingSeed(f.installation);
@@ -813,9 +814,13 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const definition = AcpCatalogDefinitionV1Schema.parse({ id: 'mine', name: 'mine', title: 'Mine', launch: { kind: 'command', command: '/guest/mine', args: [] },
         capabilities: { supportsLoadSession: false }, env: {}, createdAt: 1, updatedAt: 1 });
       const agentTarget = { kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'mine' };
+      const roles = projectRequesterRolesV1({ roleIds: 'reviewer',
+        overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', runsAs: { kind: 'session' },
+          engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } } } },
+        inventory: { status: 'ready', diagnostics: [], entries: [] } });
       const { armedWorkflow, accountCurrentness, automationCause } = await createRetainedArmedWorkflowFixture(holder, seed,
         { defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [{ definition, secretEnvironment: { MINE_KEY: 'fixture-mine-key' } }] }, undefined,
-        { agentTarget, directory: process.cwd(), accountXWingPublicKey: f.held.accountXWingPublicKey });
+        { roleId: 'reviewer', roles, directory: process.cwd(), accountXWingPublicKey: f.held.accountXWingPublicKey });
       const received: string[] = [];
       const ended = new AbortController();
       const result = await runRetainedArmedWorkflow<unknown, WorkflowClaimForCoordination>({ homeId, happyHomeDir: configuration.happyHomeDir, installationXWingSeed: seed,

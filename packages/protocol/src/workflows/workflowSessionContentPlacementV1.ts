@@ -7,12 +7,14 @@ import { workflowStepPromptLabel } from './workflowStepLabel.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { isMachineSetupRecipeItemV1, type MachineSetupV1 } from '../machines/managed/machineSetupV1.js';
 import type { WorkflowSessionContentPlacementRefusalV1 } from './workflowProgressV1.js';
-import { collectWorkflowConditionValueReferences, type WorkflowValueReference } from './workflowReferenceV1.js';
-import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
+import { collectWorkflowConditionValueReferences, type WorkflowResolvedInputsV1, type WorkflowValueReference } from './workflowReferenceV1.js';
+import { resolveWorkflowEngineSelectionV1, resolveWorkflowStepSelectionV1, WorkflowStepSelectionErrorV1 } from './workflowStepSelectionV1.js';
+import { readRequesterWorkflowRoleSelectionV1, type RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
+import { resolveRoleSelectionV1 } from '../prompts/roles/resolveRoleSelectionV1.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from './workflowV1.js';
 
 export type WorkflowSessionContentPlacementV1 = 'unavailable' | 'restricted';
-type WorkflowPlacementDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd'>;
+type WorkflowPlacementDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd' | 'roles'>;
 
 /** The first block that reads the given context. */
 export function readWorkflowContextConsumerV1(definition: WorkflowPlacementDefinition, origin: 'session' | 'session_content' | 'discussion'): string | undefined {
@@ -58,15 +60,29 @@ export function readWorkflowSessionContentPlacementRefusalV1(
 
 /**
  * The steps that will fail on another person's computer, which never has this Account's keys: they use a Session that isn't
- * there, use the Account's private Project rows, or send to the channels in the Account's settings.
+ * there, use private Account settings or Project rows, or start with a Role the computer cannot read.
+ * Definitions are in save order, with the root first. Only the root's input values are known here.
  */
-export function listStepsFailingWithoutAccountKeysV1(definitions: Iterable<WorkflowPlacementDefinition>, inputs: unknown,
-  sessionsElsewhere: readonly string[]): ArmedWorkflowFailingStepV1[] {
-  return [...definitions].flatMap(definition => collectWorkflowLeavesV1(definition).flatMap((leaf): ArmedWorkflowFailingStepV1[] => {
+export function listStepsFailingWithoutAccountKeysV1(definitions: readonly WorkflowPlacementDefinition[], inputs: WorkflowResolvedInputsV1 | undefined,
+  roles: RequesterRolesV1 | undefined, sessionsElsewhere?: readonly string[]): ArmedWorkflowFailingStepV1[] {
+  const roleSelection = readRequesterWorkflowRoleSelectionV1(roles);
+  return definitions.flatMap((definition, index) => collectWorkflowLeavesV1(definition).flatMap((leaf): ArmedWorkflowFailingStepV1[] => {
     const uses = leaf.kind === 'step' && !leaf.execution?.conversation ? [leaf, definition.defaults?.conversation] : [leaf];
-    const usesPrivateAccountData = leaf.kind === 'action'
+    const usesPrivateAccountData = sessionsElsewhere !== undefined && leaf.kind === 'action'
       && (isAccountNotificationSendActionIdV1(leaf.actionId) || isProjectAccountRowActionIdV1(leaf.actionId));
-    if (!usesPrivateAccountData && !readNamedSessionIdsV1(inputs, uses).some(id => sessionsElsewhere.includes(id))) return [];
+    let engine: ReturnType<typeof resolveWorkflowEngineSelectionV1>;
+    if (leaf.kind === 'step') {
+      try {
+        engine = resolveWorkflowEngineSelectionV1({ defaults: definition.defaults, step: leaf.execution,
+          ...(index === 0 ? { inputs } : { purpose: 'authoring' }) });
+      } catch (error) {
+        if (!(error instanceof WorkflowStepSelectionErrorV1) || error.code !== 'invalid_input') throw error;
+      }
+    }
+    const missingRole = engine && 'role' in engine
+      && (!roleSelection || !resolveRoleSelectionV1({ ...roleSelection, roleId: engine.role, workflowRoles: definition.roles }).ok);
+    if (!missingRole && !usesPrivateAccountData && !(sessionsElsewhere?.length
+      && readNamedSessionIdsV1(inputs, uses).some(id => sessionsElsewhere.includes(id)))) return [];
     const name = leaf.name?.trim() || (leaf.kind === 'step' || leaf.kind === 'wait' ? workflowStepPromptLabel(leaf) : null);
     return [{ kind: leaf.kind, ...(leaf.kind === 'action' ? { actionId: leaf.actionId } : {}), ...(name ? { name } : {}) }];
   }));

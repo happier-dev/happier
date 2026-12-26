@@ -89,6 +89,9 @@ import { randomBytes } from '@noble/hashes/utils.js';
 import { signPrivateProvisionBrokerPressV1, type PrivateProvisionBrokerArmReferenceV1, type PrivateProvisionBrokerPressV1 } from '../../machines/managed/privateProvisionBrokerV1.js';
 import { deriveAccountMlDsa65PublicKey } from '../../crypto/accountMlDsa65.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
+import type { RequesterRolesV1 } from '../../prompts/roles/requesterRolesV1.js';
+import { listStepsFailingWithoutAccountKeysV1 } from '../../workflows/workflowSessionContentPlacementV1.js';
 import type { AutomationRunLifecycleSource } from '../../automations/automationRunLifecycle.js';
 import { ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema } from '../../machines/managed/actionsV1.js';
 import { hasPresentUserActionConsentV1 } from '../decisionAuthority.js';
@@ -115,7 +118,7 @@ import type { WorkflowDefinitionMetadataV1, WorkflowDefinitionSavedByV1 } from '
 import type { ProviderConnectionsCatalogSnapshotV1 } from '../../providers/connections/catalogSchemasV1.js';
 import { readRunProviderVersionsV1 } from '../../workflows/workflowRunProvidersV1.js';
 import { readWorkflowRunSignInNeedsV1 } from '../../workflows/workflowRunSignInsV1.js';
-import { createWorkflowTriggerRenewalRequestV1, listArmedSavedWorkflowsV1, readArmedWorkflowHolderV1, readHeldStartRenewalV1, selectWorkflowActionChoicesV1, type ArmedWorkflowCopyV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
+import { createWorkflowTriggerRenewalRequestV1, listArmedSavedWorkflowsV1, mayRenewArmedWorkflowV1, readArmedWorkflowHolderV1, readHeldStartRenewalV1, selectWorkflowActionChoicesV1, type ArmedWorkflowCopyV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { readDeploymentBackupOccurrenceV1 } from '../../workflows/builtins/backupExamples.js';
@@ -192,8 +195,7 @@ export type WorkflowTriggerArmInput = Readonly<{
   presetTarget: NonNullable<AutomationStoredWorkflowDefinitionRecipeV2['presetTarget']>;
   /** The Workflow and those inside it as this save opened them, for the sealed start. */
   workflowCopy: ArmedWorkflowCopyV1;
-  /** The versions the start this one replaces holds. */
-  replacedWorkflow?: ArmedWorkflowVersionsV1;
+  roles?: RequesterRolesV1;
   armingIssuer?: 'private_provision_broker';
   scheduled?: Readonly<{ triggerId: z.infer<typeof AutomationTriggerIdSchema>;
     trigger: AutomationScheduleTriggerInput; withdrawalPublicKey: string }>;
@@ -249,6 +251,7 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   readActionsSettings?: () => Promise<ActionsSettingsV1>;
   /** This Account's current Provider connections. Read only for a sealed start whose steps name one. */
   readProviderConnections?: () => Promise<ProviderConnectionsCatalogSnapshotV1>;
+  readRequesterRoles?: (roleIds: ReadonlySet<string>, signal?: AbortSignal) => Promise<RequesterRolesV1>;
   sealContext: (input: Readonly<{ automationId: string; templateVersion: number; context: WorkflowTriggerContextV1;
     caller?: Caller; deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
   }>) => Promise<AutomationStoredWorkflowDefinitionRecipeV2>;
@@ -448,8 +451,9 @@ function refuse(code: string, details?: unknown): never {
 type TriggerWorkflowSource = Awaited<ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>;
 
 /** A computer that opens no Library runs the Workflow, and those inside it, exactly as this save read them. */
-export async function readTriggerWorkflowCopy({ target, source, inputs, resolveWorkflow, readActionsSettings, readProviderConnections }: Readonly<{ target: TriggerTargetV1;
-  source: TriggerWorkflowSource; inputs?: unknown }> & Pick<WorkflowTriggerActionsDependencies, 'resolveWorkflow' | 'readActionsSettings' | 'readProviderConnections'>) {
+export async function readTriggerWorkflowCopy({ target, source, inputs, resolveWorkflow, readActionsSettings, readProviderConnections, readRequesterRoles, signal }: Readonly<{ target: TriggerTargetV1;
+  source: TriggerWorkflowSource; inputs?: unknown; signal?: AbortSignal }> & Pick<WorkflowTriggerActionsDependencies,
+  'resolveWorkflow' | 'readActionsSettings' | 'readProviderConnections' | 'readRequesterRoles'>) {
   const { definition, metadata, revision, savedBy, version } = source;
   const read = await readArmedWorkflowCopyV1({ definition,
     ...(target.kind === 'workflow' ? { target: { ref: target.ref,
@@ -459,14 +463,39 @@ export async function readTriggerWorkflowCopy({ target, source, inputs, resolveW
   if (!read.ok) refuse(read.error.code, read.error);
   const definitions = [definition, ...Object.values(read.copy.children).map(child => child.definition)];
   const actionChoices = readActionsSettings ? selectWorkflowActionChoicesV1(await readActionsSettings(), definitions) : undefined;
-  const { providerConnectionIds } = readWorkflowRunSignInNeedsV1({ request: { source: definitions, inputs }, savedSources: [] });
+  const { providerConnectionIds, roleIds } = readWorkflowRunSignInNeedsV1({ request: { source: definitions, inputs }, savedSources: [] });
+  const roles = await readScheduledWorkflowRoles(roleIds, readRequesterRoles, signal);
+  const rolesDigest = readScheduledWorkflowRolesDigest(roleIds, roles);
   const providerConnections = providerConnectionIds.size > 0 && readProviderConnections
     ? readRunProviderVersionsV1(providerConnectionIds, await readProviderConnections()) : undefined;
-  const versions: ArmedWorkflowVersionsV1 = { ...(actionChoices ? { actionChoices } : {}), ...(providerConnections ? { providerConnections } : {}), bodyVersions: Object.fromEntries(listArmedSavedWorkflowsV1(read.copy)
+  const versions: ArmedWorkflowVersionsV1 = { ...(actionChoices ? { actionChoices } : {}), ...(providerConnections ? { providerConnections } : {}),
+    ...(typeof rolesDigest === 'string' ? { rolesDigest } : {}), bodyVersions: Object.fromEntries(listArmedSavedWorkflowsV1(read.copy)
     .map(({ ref, bodyVersion }) => [ref, bodyVersion])) };
-  return { workflowCopy: read.copy, versions };
+  return { workflowCopy: read.copy, versions, definitions, roles, rolesDigest };
 }
 
+async function readScheduledWorkflowRoles(roleIds: ReadonlySet<string>, readRequesterRoles: WorkflowTriggerActionsDependencies['readRequesterRoles'],
+  signal?: AbortSignal): Promise<RequesterRolesV1 | undefined> {
+  const roles = roleIds.size ? await readRequesterRoles?.(roleIds, signal) : undefined;
+  if (!roles) return undefined;
+  // The manual reader also supplies built-ins for a Workflow resolved on the receiving computer. Here the saved copy is already known.
+  return {
+    changes: roles.changes.status === 'ready' ? { status: 'ready', overrides: Object.fromEntries(
+      Object.entries(roles.changes.overrides).filter(([roleId]) => roleIds.has(roleId))) } : roles.changes,
+    own: roles.own.status === 'ready' ? { status: 'ready', entries: roles.own.entries.filter(({ roleId }) => roleIds.has(roleId)) } : roles.own,
+    leftOut: roles.leftOut.filter(({ roleId }) => roleIds.has(roleId)),
+  };
+}
+
+function readScheduledWorkflowRolesDigest(roleIds: ReadonlySet<string>, roles: RequesterRolesV1 | undefined): string | null | undefined {
+  if (roleIds.size === 0) return undefined;
+  if (roles?.changes.status !== 'ready' || roles.own.status !== 'ready') return null;
+  const byId = <T extends { roleId: string }>(entries: readonly T[]) => [...entries].sort((a, b) => a.roleId < b.roleId ? -1 : a.roleId > b.roleId ? 1 : 0);
+  return computeSha256HexDigest(createCanonicalJsonSigningInput({ ...roles,
+    own: { ...roles.own, entries: byId(roles.own.entries) },
+    leftOut: byId(roles.leftOut),
+  }));
+}
 function refuseInput(code: NonNullable<NonNullable<Extract<WorkflowActionFailureV1, { errorCode: 'invalid_input' }>['details']>['code']>): never {
   return refuse('invalid_input', { code });
 }
@@ -1199,12 +1228,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const schedule = AutomationScheduleTriggerInputSchema.safeParse(reviewed?.trigger);
       if (armingIssuer && (!reviewed || !schedule.success)) refuse('automation_rearm_required');
       if (!workflow) refuse('automation_rearm_required');
-      const { workflowCopy, versions } = await readTriggerWorkflowCopy({ ...workflow, inputs: context.inputs,
-        readActionsSettings: deps.readActionsSettings, readProviderConnections: deps.readProviderConnections });
-      context.armedWorkflow = versions;
+      const { workflowCopy, versions, definitions, roles, rolesDigest } = await readTriggerWorkflowCopy({ ...workflow, inputs: context.inputs,
+        readActionsSettings: deps.readActionsSettings, readProviderConnections: deps.readProviderConnections,
+        readRequesterRoles: deps.readRequesterRoles, signal });
+      if (deps.automaticRenewal && !mayRenewArmedWorkflowV1(workflowCopy, workflow.replaced, deps.automaticRenewal.accountId, rolesDigest)) {
+        refuse('automation_rearm_required');
+      }
+      const failingSteps = armingCustody === 'hosted' ? listStepsFailingWithoutAccountKeysV1(definitions, context.inputs, roles) : [];
+      context.armedWorkflow = { ...versions, ...(failingSteps.length ? { failingSteps } : {}) };
       if (armingIssuer) withdrawalSigningSeed = randomBytes(32);
-      request = { ...scope, context, presetTarget: { homeId, presetId }, workflowCopy,
-        ...(workflow.replaced ? { replacedWorkflow: workflow.replaced } : {}),
+      request = { ...scope, context, presetTarget: { homeId, presetId }, workflowCopy, ...(roles ? { roles } : {}),
         ...(armingIssuer && reviewed && schedule.success && withdrawalSigningSeed
           ? { armingIssuer, scheduled: { ...reviewed, trigger: schedule.data,
             withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSigningSeed), 'base64url') } } : {}) };
@@ -1564,9 +1597,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const heldProviders = armed?.providerConnections;
       const providers = kept && heldProviders ? await deps.readProviderConnections?.().catch(() => undefined) : undefined;
       const providerVersions = providers && readRunProviderVersionsV1((heldProviders ?? []).map(({ connectionId }) => connectionId), providers);
+      const roleIds = kept && armed && prepared.definition && readWorkflowRunSignInNeedsV1({
+        request: { source: [prepared.definition, ...prepared.children?.values() ?? []], inputs: value.context.inputs }, savedSources: [],
+      }).roleIds;
+      const roles = roleIds ? await readScheduledWorkflowRoles(roleIds, deps.readRequesterRoles, options?.caller?.signal).catch(() => undefined) : undefined;
+      const rolesDigest = roleIds ? readScheduledWorkflowRolesDigest(roleIds, roles) : null;
+      const rolesChanged = rolesDigest !== null && armed?.rolesDigest !== rolesDigest;
       const chosenSince = armed?.actionChoices && prepared.definition && choices && !sameStrictJsonValue(armed.actionChoices,
         selectWorkflowActionChoicesV1(choices, [prepared.definition, ...prepared.children?.values() ?? []]));
-      const newer = chosenSince || kept && armed && (providerVersions && !sameStrictJsonValue(heldProviders, providerVersions)
+      const newer = chosenSince || rolesChanged || kept && armed && (providerVersions && !sameStrictJsonValue(heldProviders, providerVersions)
         || [...prepared.bodyVersions ?? []].some(([ref, version]) => version > (armed.bodyVersions[ref] ?? -1)));
       return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields, context, ...turnOffPending,
         ...(newer ? { armedWorkflowOutdated: true as const } : {}),

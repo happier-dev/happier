@@ -199,15 +199,17 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
 }
 
 /** The same for a saved start: read from the Workflow and the Workflows inside it, exactly as the start holds them. */
-export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy }: Readonly<{
+export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy, roles }: Readonly<{
   definition: Readonly<{ inlineDefinition?: WorkflowDefinitionV1; inputs?: unknown }>;
   workflowCopy?: ArmedWorkflowCopyV1;
+  roles?: RequesterRolesV1;
 }>): Omit<ReturnType<typeof readWorkflowRunSignInNeedsV1>, 'roleIds'> {
   const own = workflowCopy?.target?.definition ?? definition.inlineDefinition;
-  const needs = [...(own ? [own] : []), ...Object.values(workflowCopy?.children ?? {}).map(child => child.definition)].map(inner =>
-    readWorkflowRunSignInNeedsV1({ request: { source: inner, inputs: definition.inputs }, savedSources: [] }));
-  return { agentTargets: new Map(needs.flatMap(need => [...need.agentTargets])), connectedServices: needs.flatMap(need => need.connectedServices),
-    providerConnectionIds: new Set(needs.flatMap(need => [...need.providerConnectionIds])) };
+  const source = [...(own ? [own] : []), ...Object.values(workflowCopy?.children ?? {}).map(child => child.definition)];
+  const { agentTargets, connectedServices, providerConnectionIds } = readWorkflowRunSignInNeedsV1({
+    request: { source, inputs: definition.inputs }, savedSources: [], roles,
+  });
+  return { agentTargets, connectedServices, providerConnectionIds };
 }
 
 /** What one background Run needs: the accounts it names or, where it names none, the person's default for its Agent. In a Session the default only when it asks for it. */

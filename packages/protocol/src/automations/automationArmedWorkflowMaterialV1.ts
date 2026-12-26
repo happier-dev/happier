@@ -40,6 +40,7 @@ import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBr
 import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey,
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ArmedWorkflowCopyV1Schema, listWorkflowActionIdsV1, type ArmedWorkflowVersionsV1 } from '../workflows/armedWorkflowCopyV1.js';
+import { RequesterRolesV1Schema, type RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import type { HandedOverRunSignInsV1 } from './automationRunSignInsV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../workflows/workflowRunSignInsV1.js';
@@ -126,6 +127,7 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
   definition: AutomationStoredWorkflowDefinitionV2ReadSchema,
   /** The Workflow this start runs, for a computer that can't open the person's Library. */
   workflowCopy: z.optional(ArmedWorkflowCopyV1Schema),
+  roles: z.optional(RequesterRolesV1Schema),
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
   runKeyCensus: runKeyCensusProjectionSchema,
   runKeySeed: dataKeySchema,
@@ -213,6 +215,7 @@ export type KeptWorkflowStartV1 = Readonly<{
   automationId: string; triggerId: string; templateVersion: number;
   content: z.input<typeof RetainedArmedWorkflowV1Schema>['definition'];
   workflowCopy: z.input<typeof RetainedArmedWorkflowV1Schema>['workflowCopy'];
+  roles?: RequesterRolesV1;
   /** The accounts its steps sign in with and the own Agents they use, as they are now. */
   signIns?: WorkflowRunSignInsV1;
   /** Set when the schedule belongs to this Session. */
@@ -222,7 +225,7 @@ export type KeptWorkflowStartV1 = Readonly<{
 }>;
 
 /** Reads, as the person, the accounts and own Agents a start's steps use, and which version of each that is. */
-export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content']; workflowCopy: KeptWorkflowStartV1['workflowCopy'] }>) =>
+export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content'] } & Pick<KeptWorkflowStartV1, 'workflowCopy' | 'roles'>>) =>
   Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
     ownAgents?: ArmedWorkflowVersionsV1['ownAgents'] }>>;
 
@@ -237,7 +240,7 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
   armingGrantId: string;
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<string> {
-  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, signIns, session, namedSessions }, runKeyCensus } = input;
+  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, roles, signIns, session, namedSessions }, runKeyCensus } = input;
   const { installationXWingPublicKey, ...computer } = input.computer;
   const holder = { ...computer, automationId, triggerId };
   const seed = deriveArmedWorkflowRunKeySeedV1(input.contentRoot, holder);
@@ -247,7 +250,7 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
     installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url'), randomBytes: input.randomBytes,
     material: { v: 1, scope: { homeId: computer.homeId, accountId: computer.accountId, automationId, templateVersion,
       armingGrantId: input.armingGrantId }, definition: content, workflowCopy, ...(session ? { session } : {}), ...(namedSessions ? { namedSessions: [...namedSessions] } : {}),
-    ...(signIns ? { signIns } : {}), runKeySeed,
+    ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), runKeySeed,
     launchFacts: projectArmedWorkflowLaunchFactsV1(input.settings),
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId, ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness,
       ownerWriteRecipient: runKeyCensus.ownerWriteRecipient } } });
@@ -280,6 +283,7 @@ export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{
     content: ArmedWorkflowRunMaterialV1['definition'];
   }>;
   workflowCopy?: ArmedWorkflowRunMaterialV1['workflowCopy'];
+  roles?: RequesterRolesV1;
   /**
    * The Home's preset row. A Home from before the Setup counter omits `setupRevision`; a device arm doesn't
    * need it, but a scoped copy must match an exact pin, so such a row never projects one.
@@ -308,6 +312,7 @@ export function projectArmedWorkflowRunMaterialV1(input: ProjectArmedWorkflowRun
       automationId: definition.automationId, templateVersion: definition.templateVersion },
     definition: definition.content,
     ...(input.workflowCopy ? { workflowCopy: input.workflowCopy } : {}),
+    ...(input.roles ? { roles: input.roles } : {}),
     launchFacts: projectArmedWorkflowLaunchFactsV1(input.settings),
     runKeySeed,
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId,
@@ -612,6 +617,7 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
   definition: AutomationStoredWorkflowDefinitionV2ReadSchema,
   workflowCopy: z.optional(ArmedWorkflowCopyV1Schema),
+  roles: z.optional(RequesterRolesV1Schema),
   /** The accounts the steps' Agents sign in with, read by the person's own computer when the Run is due. No saved start holds one. */
   signIns: z.optional(WorkflowRunSignInsV1Schema),
   triggerEvidence: z.nullable(StrictJsonValueSchema),
@@ -688,6 +694,7 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
       v: 1, accountId, automationId, templateVersion, armingGrantId, runId, automationRunId: runId, accountCurrentness,
       definition: material.definition, launchFacts: material.launchFacts,
       ...(material.workflowCopy ? { workflowCopy: material.workflowCopy } : {}),
+      ...(material.roles ? { roles: material.roles } : {}),
       // An arm held by Happier names its accounts only: a step that needs one stops until it was handed over for this Run.
       ...(material.signIns ? { signIns: { accounts: [], ...material.signIns } } : {}),
       triggerEvidence: trigger?.evidence ?? null, triggerDefinition: trigger?.triggerApproval ?? null,

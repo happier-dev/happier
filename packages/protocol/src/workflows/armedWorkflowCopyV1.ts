@@ -81,6 +81,8 @@ export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject(
   }))),
   /** The same for the person's own Agents in it. */
   ownAgents: z.optional(z.array(KeptOwnAgentVersionV1Schema)),
+  /** Digest of the Roles the person's device selected and sealed for this start. */
+  rolesDigest: z.optional(z.string()),
   /** Steps that will fail on that computer, as the person's device saw it at the save. A step without a name shows its kind or Action. */
   failingSteps: z.optional(z.array(ArmedWorkflowFailingStepV1Schema)),
   /**
@@ -119,8 +121,11 @@ export function selectWorkflowActionChoicesV1(settings: ActionsSettingsV1, defin
     .flatMap(({ kind }) => kind === 'step' || kind === 'code' ? WORKFLOW_STEP_ACTION_IDS_V1[kind] : [])]);
 }
 
-/** Nobody pressed Save, so only versions the owner or their own Agent saved go along, and never an older one than the start holds. */
-export function mayRenewArmedWorkflowV1(copy: ArmedWorkflowCopyV1, held: ArmedWorkflowVersionsV1 | undefined, ownerAccountId: string): boolean {
+/** Automatic renewal keeps the approved Roles. An unreadable Role digest is null, and no Roles is undefined. */
+export function mayRenewArmedWorkflowV1(copy: ArmedWorkflowCopyV1, held: ArmedWorkflowVersionsV1 | undefined,
+  ownerAccountId: string, rolesDigest: string | null | undefined): boolean {
+  if (rolesDigest === null || rolesDigest !== held?.rolesDigest) return false;
+  // Only versions the owner or their own Agent saved go along, and never an older one than the start holds.
   const saved = listArmedSavedWorkflowsV1(copy);
   return isWorkflowVersionOfOwnerV1(saved.map(({ savedBy }) => savedBy), ownerAccountId)
     && saved.every(({ ref, bodyVersion }) => bodyVersion >= (held?.bodyVersions[ref] ?? 0));

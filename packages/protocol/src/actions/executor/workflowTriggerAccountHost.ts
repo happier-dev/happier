@@ -181,7 +181,7 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   /** Set on a computer that can't open this Account's rules: those its sealed start brought along. */
   carriedActionTriggers?: readonly OpenedActionTriggerV1[];
-}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'registerPrivateProvisionArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'readProviderConnections' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'registerPrivateProvisionArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'readProviderConnections' | 'readRequesterRoles' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type RequesterScopeTrigger = Readonly<{
   id: string;
@@ -1132,7 +1132,7 @@ if (trigger.kind === 'sessionLifecycle') {
   type KeptDefinition = Pick<AutomationDefinitionListItem, 'workflowDefinitionId' | 'scopeSessionId' | 'templateVersion'>
     & Readonly<{ recipe: AutomationDefinitionCreateRequest['executionRecipe'] | AutomationDefinitionDetail['executionRecipe']; triggers: readonly RequesterScopeTrigger[] }>;
   /** Another person's computer can't open this Account's Library, so a schedule there gets the Workflow as this save reads it. */
-  const keptWorkflowReader = (kept: KeptDefinition | undefined, scope: WorkflowRequesterScopeTarget, left: (versions: ArmedWorkflowVersionsV1) => void) => {
+  const keptWorkflowReader = (kept: KeptDefinition | undefined, scope: WorkflowRequesterScopeTarget, left: (versions: ArmedWorkflowVersionsV1) => void, signal?: AbortSignal) => {
     const recipe = kept?.recipe;
     if (!kept || recipe?.v !== 2 || recipe.visibleTeamId || recipe.placement || recipe.presetTarget || recipe.poolTarget
       || kept.triggers.find(({ id }) => id === scope.scopeId)?.definition.kind !== 'schedule') return undefined;
@@ -1146,16 +1146,15 @@ if (trigger.kind === 'sessionLifecycle') {
       const ref = content.workflowTarget?.workflowDefinitionId ?? kept.workflowDefinitionId;
       const read = inlineDefinition ? { target: { kind: 'inline' as const, definition: inlineDefinition }, source: { definition: inlineDefinition } }
         : ref ? { target: { kind: 'workflow' as const, ref }, source: await resolveWorkflow(ref) } : unavailable('source_unavailable');
-      const { workflowCopy, versions: saved } = await readTriggerWorkflowCopy({ ...read, inputs: content.inputs, resolveWorkflow,
-        readActionsSettings: params.readActionsSettings, readProviderConnections: params.readProviderConnections });
-      const definitions = [read.source.definition, ...Object.values(workflowCopy.children).map(child => child.definition)];
-      // That computer starts it without the Account's keys, so its start would refuse the same step every time.
+      const { workflowCopy, versions: saved, definitions, roles, rolesDigest } = await readTriggerWorkflowCopy({ ...read, inputs: content.inputs, resolveWorkflow,
+        readActionsSettings: params.readActionsSettings, readProviderConnections: params.readProviderConnections,
+        readRequesterRoles: params.readRequesterRoles, signal });
       const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions, 'restricted');
       if (refusal) unavailable(refusal.code, refusal);
       const holder = { kind: 'computer' as const, machineId: scope.machineId, ...computer };
       // Nobody pressed Save: only the very computer the person saved it for gets a newer copy, with a Workflow only they saved.
       if (params.automaticRenewal && !(sameStrictJsonValue(held?.holder ?? null, holder)
-        && mayRenewArmedWorkflowV1(workflowCopy, held, params.automaticRenewal.accountId))) unavailable('automation_rearm_required');
+        && mayRenewArmedWorkflowV1(workflowCopy, held, params.automaticRenewal.accountId, rolesDigest))) unavailable('automation_rearm_required');
       const readSession = async (id: string): Promise<KeptWorkflowSessionV1 | undefined> => {
         const key = await readSessionKey(id);
         try { return key ? { id, keyDigest: digestScopedSessionKey(id, key) } : undefined; } finally { key?.fill(0); }
@@ -1164,15 +1163,16 @@ if (trigger.kind === 'sessionLifecycle') {
       const namedIds = readNamedSessionIdsV1(content.inputs, [definitions, content.inputs]).filter(id => id !== session?.id);
       const namedSessions = (await Promise.all(namedIds.map(readSession))).filter(named => named !== undefined);
       const sessionsElsewhere = namedIds.filter(id => !namedSessions.some(named => named.id === id));
-      const failingSteps = listStepsFailingWithoutAccountKeysV1(definitions, content.inputs, sessionsElsewhere);
+      const failingSteps = listStepsFailingWithoutAccountKeysV1(definitions, content.inputs, roles, sessionsElsewhere);
       const versions = { ...saved, ...(failingSteps.length > 0 ? { failingSteps } : {}) };
-      const { signIns, accounts, ownAgents = [] } = await readSignIns({ definition: content, workflowCopy });
+      const { signIns, accounts, ownAgents = [] } = await readSignIns({ definition: content, workflowCopy, ...(roles ? { roles } : {}) });
       // A renewal saves it anyway, so the step stops and names a connection that is gone instead of using what was saved.
       const refusedProvider = params.automaticRenewal ? undefined : readRunProviderRefusalV1(signIns?.providers, definitions);
       if (refusedProvider) unavailable(refusedProvider.code, refusedProvider.blockId ? refusedProvider : undefined);
       left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
-        ...(signIns ? { signIns } : {}), ...(session ? { session } : {}), ...(namedSessions.length > 0 ? { namedSessions } : {}) };
+        ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(session ? { session } : {}),
+        ...(namedSessions.length > 0 ? { namedSessions } : {}) };
     };
   };
   const commitRequesterScopes = async (
@@ -1184,7 +1184,7 @@ if (trigger.kind === 'sessionLifecycle') {
     const rollback = new Map<string, () => Promise<void>>();
     try {
       for (const scope of next) {
-        const readKeptWorkflow = keptWorkflowReader(kept, scope, versions => { armedWorkflow = versions; });
+        const readKeptWorkflow = keptWorkflowReader(kept, scope, versions => { armedWorkflow = versions; }, signal);
         const undo = await params.workflowRequesterCustody?.retain(scope, { signal, ...(readKeptWorkflow ? { readKeptWorkflow } : {}) });
         if (undo) rollback.set(requesterScopeKey(scope), undo);
       }
@@ -1461,6 +1461,7 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.automaticRenewal ? { automaticRenewal: params.automaticRenewal } : {}),
     ...(params.readActionsSettings ? { readActionsSettings: params.readActionsSettings } : {}),
     ...(params.readProviderConnections ? { readProviderConnections: params.readProviderConnections } : {}),
+    ...(params.readRequesterRoles ? { readRequesterRoles: params.readRequesterRoles } : {}),
     ...(params.withdrawPrivateGscSchedule ? { withdrawPrivateGscSchedule: params.withdrawPrivateGscSchedule } : {}),
     ...(params.withdrawPrivateGscAccess ? { withdrawPrivateGscAccess: params.withdrawPrivateGscAccess } : {}),
     ...(params.nativeAccount ? { nativeAccount: params.nativeAccount } : {}),

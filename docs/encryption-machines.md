@@ -1320,6 +1320,13 @@ key could, together with the Home, still write trigger content that a renewal ta
 If anything doesn't qualify, the arm keeps its version and the trigger list
 reports `armedWorkflowOutdated` until the person saves it.
 
+A schedule held for another person's computer or for a Home-managed cloud computer
+includes the requester's scoped Roles for that Workflow. The due reader uses those
+same Role sources at materialization. Automatic renewal keeps the approved Roles.
+When the current Roles differ, or a schedule names a Role and has no saved digest,
+save again to replace that copy. If the Role library can't be read, the earlier copy
+stays and the read failure doesn't mark the schedule outdated. Save names steps
+
 The arm holds no connected account. A paired controller reads the accounts at the
 due time: `readDueStartSignIns` takes the wanted ones from the opened start, never
 from the Home, reads each through `lendConnectedAccount` as a start by hand does,

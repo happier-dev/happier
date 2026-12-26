@@ -1,5 +1,6 @@
 import { createRoleSourceReaderV1, type RoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { roleSourcesUnavailableV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
+import { projectRequesterRolesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { resolveRoleSelectionV1, type ResolveRoleSelectionV1Result } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { PluginRoleContributionV1 } from '@happier-dev/protocol';
 import { createCredentialedAccountArtifactStore, type createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -20,6 +21,35 @@ export type RoleSourceReaderParams = Readonly<{
   readRawAccountSettings?: () => Promise<Readonly<Record<string, unknown>>>;
 }>;
 export type RoleSourceReader = RoleSourceReaderV1;
+
+/** Collect the Roles a start can carry when its computer cannot open the person's library. */
+export async function readCliRequesterRoles(input: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  readOperation(): Promise<SavedSecretOperationContextV1>;
+  roleIds?: ReadonlySet<string> | string;
+  signal?: AbortSignal;
+}>): Promise<RequesterRolesV1> {
+  const { credentials, serverHttpBaseUrl, readOperation, roleIds, signal } = input;
+  const [overrides, inventory] = await Promise.allSettled([
+    runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => prepareActiveAccountRoleOverrides({ operationContext: await readOperation(), signal })),
+    runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+      const operation = await readOperation();
+      return createRoleSourceReader({
+        artifactStore: createCredentialedAccountArtifactStore(credentials),
+        accountId: readAccountIdFromToken(credentials.token) ?? undefined,
+        readRawAccountSettings: async () => {
+          const settings = operation.readSnapshot()?.rawSettings;
+          if (!settings) throw new Error('account_settings_content_unavailable');
+          return settings;
+        },
+      })(signal, roleIds === undefined ? undefined : { roleIds: typeof roleIds === 'string' ? [roleIds] : [...roleIds] });
+    }),
+  ]);
+  signal?.throwIfAborted();
+  return projectRequesterRolesV1({ roleIds, ...(overrides.status === 'fulfilled' ? { overrides: overrides.value } : {}),
+    ...(inventory.status === 'fulfilled' ? { inventory: inventory.value } : {}) });
+}
 
 /** Open the selected Role and its override under one start request's Account scope. */
 export async function readAccountStartRoleSources(input: Readonly<{

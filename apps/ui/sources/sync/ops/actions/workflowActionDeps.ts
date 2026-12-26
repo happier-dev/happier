@@ -130,7 +130,7 @@ import { readMachineWorkflowPluginSource } from '../machineWorkflowPluginSource'
 import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { listWorkflowRunTeamIdsV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
-import { createUiAccountRoleSourceReader, readUiAccountRoleOverrides } from '@/sync/ops/roles/roleSources';
+import { createUiAccountRoleSourceReader, readUiAccountRoleOverrides, readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -648,6 +648,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         readActionsSettings: async () => (await account.readSettings()).actionsSettingsV1,
         readProviderConnections: async () => (await import('@/sync/api/account/apiProviderCatalog'))
             .readProviderCatalogInContext(account, account.invocationSignal),
+        readRequesterRoles: (roleIds, signal) => readUiRequesterRoles(account, signal ?? account.invocationSignal, roleIds),
         listContributedActionDefinitions: async (selection, caller, placement) => {
             const machineId = placement?.machineId
                 ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined);
@@ -714,6 +715,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     definition: { automationId: input.automationId, templateVersion: input.templateVersion,
                         presetTarget: input.presetTarget, content: input.context },
                     workflowCopy: input.workflowCopy,
+                    roles: input.roles,
                     settings,
                     runKeyCensus: { ownerAccountId: account.accountId, ownerAccountCurrentness: current.witness,
                         ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(owner.recipient.publicKey),

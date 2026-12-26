@@ -331,13 +331,17 @@ export function useTriggerPresetCustody(props: Readonly<{
       onPress: () => { runGuardedNavigation(() => router.push(machinePresetCollectionHref({ serverId: scope.serverId, presetId }) as never)); } } };
   if (refusal === null) {
     // A schedule on another person's computer runs the copy it was saved with; the disclosure says what stays there.
-    const failingSteps = [...new Set((props.kept?.context?.armedWorkflow?.failingSteps ?? []).map(workflowFailingStepName))].map(name => `“${name}”`);
+    const failingSteps = props.off ? [] : props.kept?.context?.armedWorkflow?.failingSteps ?? [];
+    const names = (steps: typeof failingSteps) => [...new Set(steps.map(workflowFailingStepName))].map(name => `“${name}”`).join(', ');
+    const otherSteps = names(failingSteps.filter(step => step.kind !== 'step'));
+    const agentSteps = names(failingSteps.filter(step => step.kind === 'step'));
     const notes = [...(props.outdated && !props.off ? [t('workflows.triggers.custody.olderVersion')] : []),
       ...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : []),
-      ...(failingSteps.length > 0 && !props.off ? [t('workflows.triggers.custody.failingSteps', { steps: failingSteps.join(', ') })] : [])];
+      ...(otherSteps ? [t('workflows.triggers.custody.failingSteps', { steps: otherSteps })] : []),
+      ...(agentSteps ? [t('common.unavailable'), agentSteps] : [])];
     if (!custody) return requester && notes.length > 0
       ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: notes.join('\n'), action: null } : null;
-    const saved = savedArm && props.outdated ? { ...custody, description: `${custody.description}\n${t('workflows.triggers.custody.olderVersion')}` } : custody;
+    const saved = notes.length ? { ...custody, description: [custody.description, ...notes].join('\n') } : custody;
     // First whether this Home may hold the Workflow at all, then each account its steps use there.
     if (saved.action || props.off) return saved;
     if (signIns.ask) {

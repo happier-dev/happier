@@ -118,6 +118,9 @@ describe('trigger Runs on', () => {
             t('workflows.triggers.custody.failingSteps', { steps: `“Tell my laptop”, “${resolveActionTitle('notifications.notify_me', getActionSpec('notifications.notify_me'))}”` }));
         expect(await read('studio', { kept: elsewhere, off: true })).toBeNull();
         expect(await read('linux', { kept: elsewhere })).toBeNull();
+        const missingRole = { ...kept(null), context: { armedWorkflow: { ...kept(null).context.armedWorkflow,
+            failingSteps: [{ kind: 'step' as const, name: 'Review with my Role' }] } } };
+        expect(await read('studio', { kept: missingRole })).toBe(`${t('common.unavailable')}\n“Review with my Role”`);
         // And for the person's own Agent, or its saved key, that changed since.
         const scope = { serverId: home.home.id, accountId: 'artifact-account' };
         const mine = (updatedAt: number, revision: number) => ({ enabled: true, placements: [{ machineId: 'studio' }],

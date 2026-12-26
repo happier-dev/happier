@@ -2,7 +2,6 @@ import { getAgentCore } from '@happier-dev/agents';
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
-import { projectRequesterRolesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
@@ -37,30 +36,9 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   const { machineId, toolServersServerId } = input;
   const agentTarget = input.spawnInput.agentTarget;
   const agentId = agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;
-  /** The Roles this start takes along; with an id only that one. A part that can't be read says so and doesn't stop the start. */
-  const readRequesterRoles = async (roleId?: string): Promise<RequesterRolesV1> => {
-    const [overrides, inventory] = await Promise.allSettled([
-      (async () => {
-        const [operationContext, { prepareActiveAccountRoleOverrides }] = await Promise.all([
-          readOperation(), import('@/settings/prompts/hydratePromptLibraryCatalog')]);
-        return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareActiveAccountRoleOverrides({ operationContext, signal }));
-      })(),
-      (async () => {
-        const [operationContext, { createRoleSourceReader }, { createCredentialedAccountArtifactStore }, { readAccountIdFromToken }] = await Promise.all([
-          readOperation(), import('@/session/roles/roleSources'), import('@/api/artifacts/accountArtifactStore'), import('@/cloud/decodeJwtPayload')]);
-        return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createRoleSourceReader({
-          artifactStore: createCredentialedAccountArtifactStore(credentials), accountId: readAccountIdFromToken(credentials.token) ?? undefined,
-          readRawAccountSettings: async () => {
-            const settings = operationContext.readSnapshot()?.rawSettings;
-            if (!settings) throw new Error('account_settings_content_unavailable');
-            return settings;
-          },
-        })(signal, roleId ? { roleIds: [roleId] } : undefined));
-      })(),
-    ]);
-    signal?.throwIfAborted();
-    return projectRequesterRolesV1({ ...(roleId ? { roleIds: roleId } : {}), ...(overrides.status === 'fulfilled' ? { overrides: overrides.value } : {}),
-      ...(inventory.status === 'fulfilled' ? { inventory: inventory.value } : {}) });
+  const readRequesterRoles = async (roleId?: string) => {
+    const { readCliRequesterRoles } = await import('@/session/roles/roleSources');
+    return readCliRequesterRoles({ credentials, serverHttpBaseUrl, readOperation, roleIds: roleId, signal });
   };
   const prepared = await prepareRestrictedSessionStartV1({
     spawnInput: input.spawnInput,

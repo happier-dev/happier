@@ -14,6 +14,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/methodsV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { prepareAutomationArmingGrantV1, projectArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -528,6 +529,11 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const providers = ownProvider ? readRunProvidersV1(['my-provider'], { snapshot: { status: 'ready', revision: 1, catalog: connections }, definitions, computer: { kind: 'new-own' } }) : undefined;
   const census = await personStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null });
   const task = 'Water the balcony plants', answerText = 'The plants have water';
+  const reviewInstructions = course === 'answers' && order === 'connect first' ? 'Use my saved review instructions for the plants.' : undefined;
+  const savedRoles = reviewInstructions ? projectRequesterRolesV1({ roleIds: 'reviewer', overrides: { status: 'ready', overrides: {
+    reviewer: { roleId: 'reviewer', runsAs: { kind: 'session' }, instructionsOverride: [{ kind: 'inline', id: 'inline', scope: 'session', text: reviewInstructions }],
+      engine: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agent }) } },
+  } } }) : undefined;
   const storeWorkflow = async (id = randomUUID()) => (await db.artifact.create({ data: { id, accountId, kind: 'workflow-definition.v1', header: random(48), body: random(48), dataEncryptionKey: random(80) } })).id;
   if (libraryId) await storeWorkflow(libraryId);
   if (sharingTeams.length) {
@@ -540,7 +546,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: actionAsks ? [{
     kind: 'action', id: 'only', actionId: 'machines.command.run', input: { command: { kind: 'literal', value: ': > command-ran' } },
   }] : [{ kind: 'step', id: 'only',
-    document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' }, ...(ownProvider ? { modelSelection: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
+    document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' }, ...(savedRoles ? { roleId: 'reviewer' } : {}), ...(ownProvider ? { modelSelection: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
       ref: { source: 'account_provider_connection', agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agent }), providerConnectionId: 'my-provider', modelId: 'deepseek-chat' } }) } : {}) },
     result: { kind: 'text' }, ...(waitsForPerson ? { pauseForReview: true } : {}) },
     ...(pauses ? [{ kind: 'step', id: 'next', document: { text: 'And then', references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] : [])],
@@ -549,7 +555,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const material = projectArmedWorkflowRunMaterialV1({ accountId, armingGrantId, contentRoot, preset: { id: presetId, homeId, revision, setupRevision },
     settings: AccountSettingsSchema.parse(actionAsks ? {
       actionsSettingsV1: { v: 1, actions: { 'machines.command.run': { approvalRequiredSurfaces: ['cli', 'agent'] } } },
-    } : {}), runKeyCensus: census,
+    } : {}), runKeyCensus: census, roles: savedRoles,
     signIns: { ...(providers ? { providers } : {}), defaultsByAgentTargetKey: ownProvider ? {} : { [buildBackendTargetKeyV2({ kind: 'agent', identity: agent })]: { v: 2, bindingsByServiceId: {
       'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: account.accountId } } } } },
     scopedPreset: { homeId, id: presetId, revision, setupRevision, content, copyDataKey: encodeBase64(random(32)) },
@@ -669,6 +675,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // The daemon's own start of a step, up to the Agent's process.
   const startStep: WorkflowSessionStartup = async request => {
     const { creationKey, actionAdmission, isAcceptedStep } = request;
+    if (reviewInstructions) expect(request.request.initialSessionRolesV1).toMatchObject({
+      sessionRoles: { reviewer: { instructions: [{ kind: 'inline', text: reviewInstructions }] } },
+    });
     // After Continue the step takes over the start it had already asked for.
     if (!actionAdmission && !request.retainedOperation) throw new Error('Expected the admitted step');
     if (pausesAtStart) await pauseBeforeStart();

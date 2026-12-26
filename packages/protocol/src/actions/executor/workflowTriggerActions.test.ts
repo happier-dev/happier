@@ -631,8 +631,7 @@ it('seals the Workflows a trigger runs as this save opened them, and says when o
   expect(outdated).toMatchObject({ armedWorkflowOutdated: true });
   expect(outdated).not.toHaveProperty('armedActionChoicesOutdated');
   await actions.update({ automationId: set.automationId, expectedRevision: outdated.revision, patch: {}, armingCustody: 'hosted' }, caller);
-  expect(prepareArm.mock.calls[1]![0]).toMatchObject({ workflowCopy: { children: { [workflow]: { revision: { bodyVersion: 3 } } } },
-    replacedWorkflow: { bodyVersions: { [workflow]: 2 } } });
+  expect(prepareArm.mock.calls[1]![0]).toMatchObject({ workflowCopy: { children: { [workflow]: { revision: { bodyVersion: 3 } } } } });
   expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
   // An Agent step starts a Session, so the person's earlier choice for that is what the sealed start would still use.
   choices = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.spawn_new': { enabled: false } } });
@@ -640,7 +639,8 @@ it('seals the Workflows a trigger runs as this save opened them, and says when o
 });
 
 it('renews a sealed start by itself only for whoever held it when the person saved it', async () => {
-  const f = fixture();
+  const f = fixture(WorkflowDefinitionV1Schema.parse({ ...definition, blocks: definition.blocks.map(block =>
+    ({ ...block, execution: { roleId: 'reviewer' } })) }));
   const savedBy = { kind: 'person', accountId: 'owner' } as const;
   f.saveSourceAs(savedBy, 100);
   const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
@@ -651,8 +651,14 @@ it('renews a sealed start by itself only for whoever held it when the person sav
   // Signing is the boundary: the preset, as the Home shows it now, decides whom a start would be sealed for.
   const prepareArm: NonNullable<WorkflowTriggerActionsDependencies['prepareArm']> = async input => ({ automationId: input.automationId,
     templateVersion: input.templateVersion, homeId: preset.homeId, ...holder } as unknown as Awaited<ReturnType<typeof prepareArm>>);
-  const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm });
-  const renewal = createWorkflowTriggerActions({ ...f.deps, prepareArm, automaticRenewal: { accountId: 'owner' } });
+  let reviewText = 'Saved review instructions';
+  const readRequesterRoles: WorkflowTriggerActionsDependencies['readRequesterRoles'] = async () => ({
+    changes: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: [
+      { kind: 'inline', id: 'review', scope: 'session', text: reviewText },
+    ] } } }, own: { status: 'ready', entries: [] }, leftOut: [],
+  });
+  const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm, readRequesterRoles });
+  const renewal = createWorkflowTriggerActions({ ...f.deps, prepareArm, readRequesterRoles, automaticRenewal: { accountId: 'owner' } });
   const { set } = await actions.add({ target: { kind: 'workflow', ref: workflow }, trigger, armingCustody: 'device',
     project: { directory: '~', sessionPlacement: { kind: 'preset', ...preset } } }, caller);
   const read = () => f.rows.get(set.automationId)!;
@@ -661,6 +667,11 @@ it('renews a sealed start by itself only for whoever held it when the person sav
 
   f.saveSourceAs(savedBy, 200);
   await save(renewal, 'device');
+  const beforeRoleEdit = read();
+  reviewText = 'New review instructions';
+  await expect(save(renewal, 'device')).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  expect(read()).toBe(beforeRoleEdit);
+  reviewText = 'Saved review instructions';
   for (const [other, custody] of [[computer('second'), 'device'], [computer('first', 'reinstalled'), 'device'],
     [computer('first', undefined, 'stranger'), 'device'],
     [{ issuerMode: 'hosted_escrow' }, 'hosted']] as const) {
@@ -679,6 +690,14 @@ it('renews a sealed start by itself only for whoever held it when the person sav
   holder = computer('shared', undefined, 'teammate');
   await save(actions, 'device');
   await expect(save(renewal, 'device')).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  holder = computer('second');
+  await save(actions, 'device');
+  const beforeAnotherAuthor = read();
+  for (const author of [undefined, { kind: 'person', accountId: 'teammate' }] as const) {
+    f.saveSourceAs(author, 250);
+    await expect(save(renewal, 'device')).rejects.toMatchObject({ code: 'automation_rearm_required' });
+    expect(read()).toBe(beforeAnotherAuthor);
+  }
   await save(actions, 'device');
 });
 
@@ -690,7 +709,8 @@ describe('a Workflow a Broker may start while every device is off', () => {
   trigger, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const };
 
   /** Signing and the Broker are the boundary; the Broker answers only while `reachable`. */
-  async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target'> = { target: { kind: 'inline', definition: listed } }) {
+  async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target' | 'inputs'> = { target: { kind: 'inline', definition: listed } },
+    readRequesterRoles?: WorkflowTriggerActionsDependencies['readRequesterRoles']) {
     const f = fixture(listed);
     const broker = { reachable: true, refuses: false, armed: [] as string[], taken: [] as string[], off: [] as string[], asked: [] as string[] };
     const key = { held: true };
@@ -707,7 +727,7 @@ describe('a Workflow a Broker may start while every device is off', () => {
           triggerId, trigger: schedule, withdrawalPublicKey, armingDelegation: { delegate: { mlDsa65Pk: withdrawalPublicKey } } },
       } as unknown as Awaited<ReturnType<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>>;
     });
-    const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm, holdsEveryAccountKey: async () => key.held,
+    const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm, readRequesterRoles, holdsEveryAccountKey: async () => key.held,
       openContext: row => f.deps.openContext(row),
       sealContext: async ({ templateVersion, context }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion,
         workflow: { t: 'plain', v: context }, triggerEvidence: null, presetTarget: { homeId: draft.project.sessionPlacement.homeId, presetId: 'preset' },
@@ -732,6 +752,48 @@ describe('a Workflow a Broker may start while every device is off', () => {
       triggerId: saved.triggerId, expectedRevision: read()!.templateVersion, patch }, caller);
     return { f, actions, broker, key, prepareArm, read, reference, update, saved };
   }
+
+  it('refuses to save a Broker schedule that would need a private Session Preset', async () => {
+    const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: listed.defaults, blocks: [{ ...listed.blocks[0], id: 'private-preset', name: 'Review with my Preset',
+        execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } }],
+    }) };
+    const refusal = { code: 'placement_cannot_read_private_session_preset', details: { blockId: 'private-preset' } };
+    await expect(signed({ target })).rejects.toMatchObject(refusal);
+
+    const { update, read } = await signed();
+    const before = read();
+    await expect(update({ target, enabled: true })).rejects.toMatchObject(refusal);
+    expect(read()).toBe(before);
+  });
+
+  it('names missing Roles, including an engine chosen by a saved input, when a Broker schedule is saved', async () => {
+    const step = (id: string, name: string, execution: unknown) => ({ kind: 'step', id, name, execution,
+      document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } });
+    const { projectRequesterRolesV1 } = await import('../../prompts/roles/requesterRolesV1.js');
+    let instructions: string | undefined;
+    const inline = (text: string) => [{ kind: 'inline' as const, id: 'inline', scope: 'session' as const, text }];
+    const { saved, update, prepareArm } = await signed({ inputs: { chosen: { role: 'missing-role' } },
+      target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: listed.defaults, inputs: [{ name: 'chosen', valueType: 'json', required: true }], blocks: [
+        step('role', 'Review with the built-in Role', { roleId: 'reviewer' }),
+        step('bound', 'Review with the selected Role', { engine: { kind: 'input', name: 'chosen' } }),
+        step('ordinary', 'Ordinary step', { executionTarget: { kind: 'session' } }),
+      ],
+    }) } }, async roleIds => instructions ? projectRequesterRolesV1({ roleIds,
+      overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: inline(instructions) },
+        second_opinion: { roleId: 'second_opinion', instructionsOverride: inline('An unrelated Role') } } },
+    }) : { changes: { status: 'unavailable' }, own: { status: 'unavailable' }, leftOut: [] });
+    expect(saved.set.context?.armedWorkflow?.failingSteps).toEqual([
+      { kind: 'step', name: 'Review with the built-in Role' }, { kind: 'step', name: 'Review with the selected Role' },
+    ]);
+    instructions = 'Use the saved review instructions';
+    const savedAgain = await update({ trigger: { kind: 'schedule', schedule: { ...trigger.schedule, everyMs: 120_000 } } });
+    expect(savedAgain.set.context?.armedWorkflow?.failingSteps).toEqual([{ kind: 'step', name: 'Review with the selected Role' }]);
+    expect(prepareArm.mock.lastCall?.[0].roles?.changes).toEqual({ status: 'ready', overrides: {
+      reviewer: { roleId: 'reviewer', instructionsOverride: inline(instructions) },
+    } });
+  });
 
   it('keeps the only key that turns it off with the Workflow, and turns it off with a receipt', async () => {
     const { broker, prepareArm, read, reference, update } = await signed();
@@ -758,6 +820,7 @@ describe('a Workflow a Broker may start while every device is off', () => {
   it.each([['never arrived', false], ['arrived but its answer was lost', true]] as const)(
     'leaves a Workflow on and unchanged when it renews by itself and the withdrawal %s, and renews it at the next try', async (_case, arrived) => {
       const { f, actions: _actions, broker, prepareArm, read, reference, saved } = await signed({ workflow });
+      f.saveSourceAs({ kind: 'person', accountId: 'owner' }, 100);
       let answered = false;
       const renewal = createWorkflowTriggerActions({ ...f.deps, prepareArm, automaticRenewal: { accountId: 'owner' }, registerPrivateProvisionArm: async () => undefined, withdrawPrivateProvisionArm: async arm => {
         if (answered || arrived) broker.off.push(arm.armId);
@@ -1151,8 +1214,16 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
   let computer = { accountId: 'friend', installationId: 'friend-install', installationXWingPublicKey: 'friend-key' };
   const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' };
   let credentialRevision: string | null = 'first';
-  const createHost = (automaticRenewal?: { accountId: string }) => createAccountWorkflowTriggerActions({
+  let reviewText = 'My first review instructions';
+  let unread: 'changes' | 'own' | undefined;
+  const { projectRequesterRolesV1 } = await import('../../prompts/roles/requesterRolesV1.js');
+  const createHost = (automaticRenewal?: { accountId: string }, withRoles = false) => createAccountWorkflowTriggerActions({
     ...(automaticRenewal ? { automaticRenewal } : {}),
+    ...(withRoles ? { readRequesterRoles: async (roleIds: ReadonlySet<string>) => projectRequesterRolesV1({
+      roleIds, overrides: unread === 'changes' ? undefined : { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: [
+        { kind: 'inline', id: 'guest-review', scope: 'session', text: reviewText },
+      ] } } }, inventory: unread === 'own' ? undefined : { status: 'ready', diagnostics: [], entries: [] },
+    }) } : {}),
     automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
     resolveSession: async () => ({ project, nativeGoalOwner: false }),
     newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
@@ -1221,13 +1292,68 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
   expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
 
   // A step that computer refuses for this person is named at the save, not at every due start.
-  const written = f.rows.size;
-  const cannotRun = await host.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: definition.defaults, blocks: [
-    { kind: 'step', id: 'list', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' },
-    execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } }] }) }, project, trigger }, caller)
-    .catch(error => normalizeWorkflowActionThrownError(error, undefined, true, 'workflow.trigger.add'));
-  expect(cannotRun).toMatchObject({ ok: false, errorCode: 'placement_cannot_read_private_session_preset', details: { blockId: 'list' } });
-  expect(f.rows.size).toBe(written);
+  const step = (id: string, name: string, execution: unknown) => ({ kind: 'step', id, name,
+    document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' }, execution });
+  const roleWarning = await host.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: definition.defaults, blocks: [
+    step('built-in', 'Review with the built-in Role', { roleId: 'reviewer' }),
+    step('custom-role', 'Review with my Role', { roleId: 'my-reviewer' }),
+    step('ordinary', 'Ordinary step', { executionTarget: { kind: 'session' } }),
+  ] }) }, project, trigger }, caller);
+  expect(roleWarning.set.context?.armedWorkflow?.failingSteps).toEqual([
+    { kind: 'step', name: 'Review with the built-in Role' }, { kind: 'step', name: 'Review with my Role' },
+  ]);
+  const readingRoles = createHost(undefined, true);
+  const readRoleSchedule = async () => (await readingRoles.list({ automationId: roleWarning.set.automationId })).sets[0]!;
+  const saveRoles = async (by = readingRoles) => by.update({
+    automationId: roleWarning.set.automationId, expectedRevision: (await readRoleSchedule()).revision, patch: { enabled: true },
+  }, caller);
+  const automaticRoles = createHost({ accountId: 'owner' }, true);
+  const roleRow = () => f.rows.get(roleWarning.set.automationId)!;
+  const beforeFirstSave = roleRow();
+  expect(roleWarning.set.context?.armedWorkflow?.rolesDigest).toBeUndefined();
+  await expect(saveRoles(automaticRoles)).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  expect(roleRow()).toBe(beforeFirstSave);
+  await saveRoles();
+  expect(kept.at(-1)?.roles).toMatchObject({ changes: { overrides: { reviewer: { instructionsOverride: [{ text: reviewText }] } } } });
+  expect((await readRoleSchedule()).context?.armedWorkflow?.failingSteps).toEqual([{ kind: 'step', name: 'Review with my Role' }]);
+  expect(await readRoleSchedule()).not.toHaveProperty('armedWorkflowOutdated');
+  const beforeRoleEdit = roleRow();
+  const approvedStart = kept.at(-1);
+  reviewText = 'My revised review instructions';
+  expect(await readRoleSchedule()).toMatchObject({ armedWorkflowOutdated: true });
+  await expect(saveRoles(automaticRoles)).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  expect(roleRow()).toBe(beforeRoleEdit);
+  expect(kept.at(-1)).toBe(approvedStart);
+  await saveRoles();
+  expect(kept.at(-1)?.roles).toMatchObject({ changes: { overrides: { reviewer: { instructionsOverride: [{ text: reviewText }] } } } });
+  expect(await readRoleSchedule()).not.toHaveProperty('armedWorkflowOutdated');
+  credentialRevision = 'third';
+  for (const layer of ['changes', 'own'] as const) {
+    unread = layer;
+    const beforeUnread = roleRow();
+    const beforeUnreadStart = kept.at(-1);
+    expect(await readRoleSchedule()).not.toHaveProperty('armedWorkflowOutdated');
+    await expect(saveRoles(automaticRoles)).rejects.toMatchObject({ code: 'automation_rearm_required' });
+    expect(roleRow()).toBe(beforeUnread);
+    expect(kept.at(-1)).toBe(beforeUnreadStart);
+    unread = undefined;
+  }
+  const digest = (await readRoleSchedule()).context?.armedWorkflow?.rolesDigest;
+  credentialRevision = 'fourth';
+  await saveRoles(automaticRoles);
+  expect((await readRoleSchedule()).context?.armedWorkflow).toMatchObject({
+    rolesDigest: digest, accounts: [{ account, credentialRevision: 'fourth' }],
+  });
+  expect(await readRoleSchedule()).not.toHaveProperty('armedWorkflowOutdated');
+  const keptBeforePreset = kept.length;
+  await expect(host.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({
+    version: 1, defaults: definition.defaults, blocks: [
+      step('private-preset', 'Review with my Preset', { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' }),
+    ],
+  }) }, project, trigger }, caller)).rejects.toMatchObject({
+    code: 'placement_cannot_read_private_session_preset', details: { blockId: 'private-preset' },
+  });
+  expect(kept).toHaveLength(keptBeforePreset);
 
   // A schedule of the person's own Session names that Session, so their device can say which key it has.
   const ofSession = await host.add({ target: { kind: 'workflow', ref: workflow }, project, trigger, lifetimeSession: { sessionId: 'session-one' } }, caller);
