@@ -52,7 +52,7 @@ describe('clearUserAuthorizedClaudeComposerDraft', () => {
 
   it.each([
     ['generating', ['✶ Forging… (10s · esc to interrupt)', '╭─────╮', '│ > queued │', '╰─────╯'].join('\n'), 'generating'],
-    ['permission prompt', ['Do you want to proceed?', '1. Yes', '2. No'].join('\n'), 'permission_prompt'],
+    ['permission prompt', ['Do you want to proceed?', '❯ 1. Yes', '  2. No'].join('\n'), 'permission_prompt'],
     ['permission editor', ['Permissions  Recently denied  Allow  Ask  Deny  Workspace'].join('\n'), 'permission_editor'],
     ['trust prompt', ['Do you trust the files in this folder?', '1. Yes', '2. No'].join('\n'), 'trust_prompt'],
     ['switch model dialog', ['Switch model?', '❯ 1. Yes, switch', '2. No'].join('\n'), 'switch_model_dialog'],

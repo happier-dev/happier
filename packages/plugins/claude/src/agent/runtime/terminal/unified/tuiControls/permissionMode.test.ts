@@ -129,7 +129,8 @@ describe('applyPermissionModeControl — verified ShiftTab cycling (B11)', () =>
     const GENERATING_PERMISSION_PROMPT = [
       '✶ Forging… (10s · esc to interrupt)',
       'Do you want to proceed?',
-      '1. Yes',
+      '❯ 1. Yes',
+      '  2. No',
       '  ? for shortcuts',
     ].join('\n');
     const port = createFakeControlPort({ captures: [GENERATING_PERMISSION_PROMPT] });
