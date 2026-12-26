@@ -1305,7 +1305,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             router.push(href);
         };
         return { kind: editableSavedSource ? 'edit' : 'open',
-            onPress: () => navigate(createWorkflowDefinitionRoute(sourceRef) as never, editableSavedSource),
+            onPress: () => navigate(createWorkflowDefinitionRoute(sourceRef, lifetime.scope.serverId) as never, editableSavedSource),
             ...(editableSavedSource ? { onAddTrigger: () => navigate(resolveTriggerEditorHref({
                 workflowDefinitionId: sourceArtifactId, serverId: lifetime.scope.serverId,
             }) as never) } : {}),

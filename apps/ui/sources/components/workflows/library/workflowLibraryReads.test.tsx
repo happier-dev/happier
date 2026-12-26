@@ -785,7 +785,7 @@ describe('unified Workflow Library', () => {
         ]);
         expect(new Set(rows.map(row => row.key)).size).toBe(rows.length);
         expect(rows[0]).toMatchObject({ triggerSummary: expect.any(String), openTarget: { kind: 'accountTrigger', automationId: triggers.at(-1)!.id } });
-        expect(rows.at(-1)?.openTarget).toEqual({ kind: 'definition', definitionId: ids[0], href: `/workflows/${ids[0]}` });
+        expect(rows.at(-1)?.openTarget).toEqual({ kind: 'definition', definitionId: ids[0], href: `/workflows/${ids[0]}?serverId=${serverId}` });
         expect(hook.getCurrent().libraryCount).toBe(definitionCount + triggerCount);
         expect(hook.getCurrent().editor.popover).toBeNull();
         const inventories = () => home.requests.filter(request => request.path.startsWith('/v1/artifacts?') || request.path.startsWith('/v3/automations?') || request.path.startsWith('/v3/automations/query'));

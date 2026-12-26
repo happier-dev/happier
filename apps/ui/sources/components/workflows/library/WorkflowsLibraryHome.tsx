@@ -46,7 +46,7 @@ import {
     deleteWorkflowDefinition,
     exportSavedWorkflowDocument,
 } from '@/sync/domains/workflows/workflowDefinitionActions';
-import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
 
 import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumentExport';
@@ -134,7 +134,7 @@ type LibraryRowCommands = Readonly<{
     exportJson: (definitionId: string) => void;
     copyToRepository: (definitionId: string, remove: () => void) => void;
     /** Opens the one document share sheet (INT I2) for a workflow the caller owns (07 S7 Share). */
-    share: (definition: WorkflowLibraryDefinition, anchor?: ShareSheetAnchor) => void;
+    share: (definition: WorkflowLibraryDefinition, href: string, anchor?: ShareSheetAnchor) => void;
     remove: (definition: WorkflowLibraryDefinition) => void;
     workflowSections: ReturnType<typeof useWorkflowLibraryView>['workflowSections'];
 }>;
@@ -237,8 +237,10 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         // An Account Workflow opens its settings where its row stands; a saved one opens its editor.
         const openAccount = openers.current.get(key);
         if (openAccount) { openAccount(); return; }
-        router.push(`/workflows/${encodeURIComponent(key)}` as never);
-    }, [router]);
+        const row = rows.find(candidate => candidate.key === key);
+        if (row && 'definition' in row) router.push(row.openTarget.href as never);
+        else if (row?.group === 'fromPlugins') router.push(`/workflows/${encodeURIComponent(key)}` as never);
+    }, [router, rows]);
     // The saved library has not answered yet: not failed, no search answered empty, not loaded.
     const libraryFailed = library.status === 'failed' && library.definitions.length === 0;
     const libraryLoading = !libraryFailed
@@ -803,7 +805,7 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
             const definitionId = row.definition.definitionId;
             if (id === 'run' && !unavailable) commands.run(definitionId);
             else if (id === 'moveToSection') void commands.workflowSections.move(definitionId, rowTitle(row));
-            else if (id === 'share') commands.share(row.definition, resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
+            else if (id === 'share') commands.share(row.definition, row.openTarget.href, resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
             else if (id === 'export') commands.exportJson(definitionId);
             else if (id === 'copyToRepository') commands.copyToRepository(row.definition.definitionId, () => commands.remove(row.definition));
             else if (id === 'delete') commands.remove(row.definition);
@@ -869,14 +871,14 @@ function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSecti
                     if (lifetime.isCurrent() && areServerAccountScopesEqual(lifetime.scope, active?.scope)) remove();
                 } } : {}) });
         },
-        share: (definition, anchor) => {
+        share: (definition, href, anchor) => {
             void import('@/components/sharing/documents/showDocumentShareSheet').then(({ showDocumentShareSheet }) =>
                 showDocumentShareSheet({
                     ...(anchor ? { anchor } : {}),
                     kind: 'workflow-definition.v1', artifactId: definition.definitionId, name: formatWorkflowDefinitionLibraryTitle(definition),
                     subtitle: definition.contentStatus === 'available'
                         ? t('workflows.examples.stepCount', { count: definition.stepCount }) : t('common.unavailable'),
-                    linkPath: createWorkflowDefinitionRoute(definition.definitionId),
+                    linkPath: href,
                     // "Send a copy instead" is the existing JSON export (INT I2).
                     onSendCopy: () => { void exportDefinition(definition.definitionId); },
                 }),

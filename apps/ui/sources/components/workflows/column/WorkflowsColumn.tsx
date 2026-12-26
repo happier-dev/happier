@@ -623,7 +623,7 @@ const ColumnDefinitionRow = React.memo(function ColumnDefinitionRow(props: Reado
     return <WorkflowColumnRow row={row} title={formatWorkflowDefinitionLibraryTitle(definition)}
         fallbackLine={definition.contentStatus === 'unavailable'
             ? formatWorkflowDefinitionContentUnavailableReason(definition.contentUnavailableReason) : null}
-        href={`/workflows/${encodeURIComponent(definition.definitionId)}`}
+        href={href}
         testID={`${props.testIDPrefix ?? 'workflows-column:library'}:${definition.definitionId}`}
         multiSelection={multiSelection}
         selected={props.selected} onPress={onPress} />;

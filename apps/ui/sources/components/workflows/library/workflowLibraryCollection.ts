@@ -91,6 +91,7 @@ export function describeAccountWorkflowName(storedName: string | null | undefine
 
 /** One projection and ordering for saved definitions and standalone Account Workflows. No reads. */
 export function projectWorkflowLibraryRecords(input: Readonly<{
+    serverId?: string | null;
     definitions: Readonly<{ library: readonly WorkflowLibraryDefinition[]; sharedWithYou: readonly WorkflowLibraryDefinition[] }>;
     accountTriggers: readonly WorkflowTriggerSetV1[];
     summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null;
@@ -131,7 +132,7 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
         triggerSummary: summarizeDefinitionTriggers(definition),
         updatedAt: definition.updatedAt ?? 0,
         lastRunSummary: input.summaries?.get(definition.definitionId),
-        openTarget: { kind: 'definition', definitionId: definition.definitionId, href: createWorkflowDefinitionRoute(definition.definitionId) },
+        openTarget: { kind: 'definition', definitionId: definition.definitionId, href: createWorkflowDefinitionRoute(definition.definitionId, input.serverId) },
     });
     const definitions = [
         ...input.definitions.library.map(definition => projectDefinition(definition, 'library')),

@@ -2538,7 +2538,7 @@ describe('WorkflowRunScreen', () => {
             pathname: '/workflows/[id]', params: expect.objectContaining({ id: sourceArtifactId, intent: 'schedule' }),
         }));
         act(() => readContentProps()?.sourceAction?.onPress());
-        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${sourceArtifactId}`);
+        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${sourceArtifactId}?serverId=srv_workflow_run_screen`);
         expect(sourceAccessResponse).not.toHaveBeenCalled();
     });
 
@@ -2569,7 +2569,7 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.sourceAction?.kind).toBe('open');
         expect(readContentProps()?.onAddTrigger).toBeUndefined();
         act(() => readContentProps()?.sourceAction?.onPress());
-        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${sourceArtifactId}`);
+        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${sourceArtifactId}?serverId=srv_workflow_run_screen`);
     });
 
     // R12 M3 (FIN ruling): a Run queued on an offline Machine never started, so its exact read answers
@@ -2801,7 +2801,7 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.hasSource).toBe(true);
         await vi.waitFor(() => expect(readContentProps()?.sourceAction?.kind).toBe('open'));
         act(() => readContentProps()?.sourceAction?.onPress());
-        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${encodeURIComponent(ref)}`);
+        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${encodeURIComponent(ref)}?serverId=srv_workflow_run_screen`);
         expect(sourceAccessResponse).not.toHaveBeenCalled();
         expect(catalogResponse).not.toHaveBeenCalled();
     });
@@ -2854,7 +2854,7 @@ describe('WorkflowRunScreen', () => {
         await act(async () => readContentProps()?.onReload?.());
         expect(readContentProps()?.sourceAction?.kind).toBe('edit');
         act(() => readContentProps()?.sourceAction?.onPress());
-        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${sourceArtifactId}`);
+        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${sourceArtifactId}?serverId=srv_workflow_run_screen`);
         expect(sourceAccessResponse).not.toHaveBeenCalled();
     });
     it('keeps confirmed source access while the same source revision gains its opened body', async () => {
@@ -2867,7 +2867,7 @@ describe('WorkflowRunScreen', () => {
         await act(async () => getStorage().getState().updateArtifact({ ...artifact, body: 'Opened source body' }));
         expect(readContentProps()?.sourceAction?.kind).toBe('edit');
         act(() => edit?.onPress());
-        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${sourceArtifactId}`);
+        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${sourceArtifactId}?serverId=srv_workflow_run_screen`);
         expect(sourceAccessResponse).not.toHaveBeenCalled();
     });
     it('retains source access through Artifact revisions and follows the admitted access fact', async () => {
@@ -2878,7 +2878,7 @@ describe('WorkflowRunScreen', () => {
         await act(async () => getStorage().getState().updateArtifact({ ...artifact, updatedAt: 2, seq: 2 }));
         expect(readContentProps()?.sourceAction).toBe(edit);
         act(() => edit?.onPress());
-        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${sourceArtifactId}`);
+        expect(routerSpy.push).toHaveBeenCalledWith(`/workflows/${sourceArtifactId}?serverId=srv_workflow_run_screen`);
         routerSpy.push.mockClear();
         await act(async () => getStorage().getState().updateArtifact({ ...artifact, access: 'view' }));
         await vi.waitFor(() => expect(readContentProps()?.sourceAction?.kind).toBe('open'));

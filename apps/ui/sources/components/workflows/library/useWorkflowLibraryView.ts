@@ -156,7 +156,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
     const records = React.useMemo(() => {
         if (!enabled) return EMPTY_RECORD_ROWS;
         const previous = previousRecords.current?.lifetime === lifetime ? previousRecords.current.rows : undefined;
-        const rows = projectWorkflowLibraryRecords({ definitions: split, accountTriggers: accountWorkflows.sets,
+        const rows = projectWorkflowLibraryRecords({ serverId: lifetime?.scope.serverId, definitions: split, accountTriggers: accountWorkflows.sets,
             summaries, automationSummaries: automationSummaries.summaries, hostedViewTitles, savedLibraryIncomplete, inventoryPending, previous });
         previousRecords.current = { lifetime, rows };
         return rows;

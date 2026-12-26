@@ -440,7 +440,7 @@ describe('WorkflowsColumn', () => {
         expect(accountRowGlyphs).toHaveLength(0);
         // A saved workflow opens its editor; an Account Workflow opens its settings where it stands.
         await screen.pressByTestIdAsync(`workflows-column:library:${definitionId}`);
-        expect(routerPush).toHaveBeenCalledWith(createWorkflowDefinitionRoute(definitionId));
+        expect(routerPush).toHaveBeenCalledWith(createWorkflowDefinitionRoute(definitionId, boundary!.serverId));
         await screen.pressByTestIdAsync('workflows-column:library:account-trigger:digest');
         await vi.waitFor(() => expect(screen.findByTestId('workflows-column-trigger-popover')).not.toBeNull());
         // The Runs tab opened its table in main; the Account Workflow itself navigated nowhere.
