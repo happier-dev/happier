@@ -7,7 +7,7 @@ import { isLaunchProfileV2 } from '../../profiles/read.js';
 import type { LaunchProfileV2 } from '../../profiles/v2/schema.js';
 import { BUILT_IN_ROLES_V1 } from '../../prompts/roles/builtInRolesV1.js';
 import type { RoleEngineV1 } from '../../prompts/roles/roleArtifactV1.js';
-import { createRoleLeftOutFailureV1, type RoleLeftOutV1 } from '../../prompts/roles/roleLeftOutV1.js';
+import type { RoleLeftOutV1 } from '../../prompts/roles/roleLeftOutV1.js';
 import type { ResolvedRoleV1, ResolvedRolesSnapshotV1 } from '../../prompts/roles/rolesV1.js';
 import {
   inheritSessionCrewV1, readSessionCrewRowTitleV1, resolveSessionCrewRowStartKindV1, selectSessionCrewRowsV1,
@@ -17,8 +17,9 @@ import { mergeSessionCapabilitySelectionsV1, setSessionCapabilitySelectionItemV1
   type SessionCapabilitySelectionV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import type { SessionStartRowV1 } from '../creation/resolveSessionStartV1.js';
 import type { ManagedDefaultDecision } from '../../teams/managedDefaults.js';
-import type { CrewArtifactV1, CrewRowPresetUnavailableV1Schema, CrewRowV1 } from './crewArtifactV1.js';
-import type { z } from '../../zodRuntimePolicy.js';
+import type { CrewArtifactV1, CrewRowV1 } from './crewArtifactV1.js';
+import { acceptCrewStartRoleV1, readRetainedCrewRowStartV1, refuseCrewRowPresetV1 as presetUnavailable,
+  refuseCrewStartV1 as refuse } from './crewRowStartAvailabilityV1.js';
 
 type OpenedCrewV1 = Readonly<{ ok: true; crew: CrewArtifactV1; revision: ArtifactRevisionV1 }>;
 type OpenedPresetV1 = Readonly<{ ok: true; preset: AiLaunchProfile }>;
@@ -88,9 +89,6 @@ export async function openCrewStartDocumentsV1(
     openPreset: (presetId: string) => Promise<OpenedPresetV1 | ActionExecuteFailure>;
   }>,
 ): Promise<CrewStartDocumentsV1 | ActionExecuteFailure> {
-  const refuse = (errorCode: string, details?: unknown): ActionExecuteFailure => ({
-    ok: false, errorCode, error: errorCode, effectAttempted: false, ...(details === undefined ? {} : { details }),
-  });
   const { crewId: directCrewId, crewRowId, roleId, parent } = input;
   if (directCrewId && (crewRowId || input.kind !== 'session')) return refuse('invalid_parameters');
 
@@ -103,24 +101,14 @@ export async function openCrewStartDocumentsV1(
   if (assignment && resolveSessionCrewRowStartKindV1(assignment, crewRowId ? input.retainedSessionOnly : undefined) !== input.kind) {
     return refuse('crew_row_wrong_run_kind', { crewRowId: assignment.rowId });
   }
-  const presetUnavailable = ({ presetId, presetName }: Extract<NonNullable<CrewRowV1['setup']>, { kind: 'preset' }>) =>
-    refuse('target_unavailable', {
-      code: 'target_unavailable', reason: 'profile_unavailable', presetId, presetName,
-    } satisfies z.infer<typeof CrewRowPresetUnavailableV1Schema>);
-  if (input.retainedSessionOnly && assignment?.setup?.kind === 'preset') return presetUnavailable(assignment.setup);
-  if (input.retainedSessionOnly && assignment?.setup?.kind === 'crew') {
-    return refuse('crew_content_unavailable', { crewId: assignment.setup.crewId });
-  }
+  const retainedAssignment = input.retainedSessionOnly && assignment ? readRetainedCrewRowStartV1(assignment, ports) : undefined;
+  if (retainedAssignment && !retainedAssignment.ok) return retainedAssignment;
   const openRole = async (target: string | undefined) => {
     if (!target) return { ok: true as const, role: undefined };
     const opened = ports.openRole && !input.retainedSessionOnly
       ? await ports.openRole(target) : { ok: true as const, role: ports.roles[target] };
     if (!opened.ok) return { ...opened, effectAttempted: false };
-    if (!opened.role?.enabled) {
-      const leftOut = ports.rolesLeftOut?.find(entry => entry.roleId === target);
-      return leftOut ? createRoleLeftOutFailureV1(leftOut) : refuse('role_target_unavailable', { roleId: target });
-    }
-    return opened;
+    return acceptCrewStartRoleV1(target, opened.role, ports.rolesLeftOut);
   };
 
   let crew = parent ? inheritSessionCrewV1(parent, { fromSessionId: parent.sessionId,
@@ -130,7 +118,7 @@ export async function openCrewStartDocumentsV1(
   const crewId = launchCrewId ?? defaultList?.crewId;
   // Read together and settle in admission order so a missing assignment remains its own refusal.
   const [assignmentRole, crewRead] = await Promise.allSettled([
-    openRole(assignment?.roleId),
+    retainedAssignment ?? openRole(assignment?.roleId),
     crewId ? ports.openCrew(crewId) : undefined,
   ]);
   if (assignmentRole.status === 'rejected') throw assignmentRole.reason;

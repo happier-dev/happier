@@ -2,18 +2,20 @@ import { expect, it } from 'vitest';
 
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
+import { renderSessionRoleBlockV1 } from '../../prompts/roles/renderSessionRoleBlockV1.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import { CrewArtifactV1Schema } from './crewArtifactV1.js';
 import { openCrewStartDocumentsV1 } from './openCrewStartDocumentsV1.js';
 
-it('opens an assigned Session row as a Run using only the Crew lead’s retained facts', async () => {
+it('offers only the Crew rows the lead can open with its retained facts', async () => {
   const member = { rowId: 'check', label: 'Checker', as: 'session' as const,
     job: 'Read the release diff', instructions: 'Report the changed files' };
   const parent = { sessionId: 'lead', crew: { source: { kind: 'session_edit' as const, sessionId: 'lead' },
     rows: [
       member,
-      { ...member, rowId: 'with-preset', setup: { kind: 'preset' as const, presetId: 'saved', presetName: 'Saved' } },
-      { ...member, rowId: 'with-role', roleId: 'saved-role' },
+      { ...member, rowId: 'with-preset', label: 'Preset checker', setup: { kind: 'preset' as const, presetId: 'saved', presetName: 'Saved' } },
+      { ...member, rowId: 'with-role', label: 'Role checker', roleId: 'saved-role' },
+      { ...member, rowId: 'with-crew', label: 'Crew checker', setup: { kind: 'crew' as const, crewId: 'nested', crewName: 'Nested' } },
     ] } };
   const openAccountDocument = async (): Promise<never> => { throw new Error('Account document read'); };
   const open = (crewRowId: string) => openCrewStartDocumentsV1({
@@ -28,6 +30,17 @@ it('opens an assigned Session row as a Run using only the Crew lead’s retained
     details: { reason: 'profile_unavailable', presetId: 'saved' } });
   await expect(open('with-role')).resolves.toMatchObject({ ok: false, errorCode: 'role_target_unavailable',
     details: { roleId: 'saved-role' } });
+  await expect(open('with-crew')).resolves.toMatchObject({ ok: false, errorCode: 'crew_content_unavailable',
+    details: { crewId: 'nested' } });
+
+  const prompt = renderSessionRoleBlockV1({ crewRows: parent.crew.rows, retainedSessionCrewRowsAsRuns: true,
+    retainedCrewRowRoles: {} });
+  const startable = await Promise.all(parent.crew.rows.map(row => open(row.rowId)));
+  const offered = parent.crew.rows.filter(row => prompt.includes(`{"crewRowId":"${row.rowId}"}`));
+  expect(offered.map(row => row.rowId)).toEqual(parent.crew.rows.filter((_, index) => startable[index]?.ok).map(row => row.rowId));
+  expect(prompt).toContain("Preset checker can't be started here: ");
+  expect(prompt).toContain("Role checker can't be started here: ");
+  expect(prompt).toContain("Crew checker can't be started here: ");
 });
 
 it.each(['direct', 'nested'] as const)('opens independent requester documents together for a %s Crew start', async kind => {

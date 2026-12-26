@@ -1,4 +1,5 @@
-import type { ResolvedRoleV1 } from './rolesV1.js';
+import type { ResolvedRoleV1, ResolvedRolesSnapshotV1 } from './rolesV1.js';
+import { readRetainedCrewRowStartV1 } from '../../sessions/crews/crewRowStartAvailabilityV1.js';
 import { readSessionCrewRowTitleV1, resolveSessionCrewRowStartKindV1, type SessionCrewRowV1, type StartedCrewRowV1 } from './sessionRolesSnapshot.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { readRoleInlineInstructionsV1 } from './roleInstructionsV1.js';
@@ -13,6 +14,7 @@ export type SessionRolePromptContextV1 = Readonly<{
   notes?: string;
   crewRows?: readonly SessionCrewRowV1[];
   retainedSessionCrewRowsAsRuns?: true;
+  retainedCrewRowRoles?: ResolvedRolesSnapshotV1;
   startedCrewRow?: StartedCrewRowV1;
   worker?: Readonly<{ leadSessionId: string; taskBoundary: string }>;
 }>;
@@ -34,6 +36,12 @@ function describeRowSetup(row: SessionCrewRowV1): string {
   const model = setup.setup.preferredModelSelection?.ref.modelId;
   return [target, model].filter(Boolean).join(' · ') || 'Custom agent';
 }
+
+const retainedRowRefusalCopy: Readonly<Record<string, string>> = {
+  target_unavailable: 'Its Preset is unavailable on this computer.',
+  crew_content_unavailable: 'The referenced Crew is unavailable on this computer.',
+  role_target_unavailable: 'Its Role is unavailable on this computer.',
+};
 
 /** Descriptive host context, never admission or permission authority. FIN uses
  * this same renderer for its initial step input rather than dispatch injection. */
@@ -68,16 +76,29 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
     if (started.instructions) lines.push(escape(started.instructions));
   }
   if (!voice && context.crewRows?.length) {
-    lines.push('Available crew rows (discover the Action schema before calling):');
+    const availableRows: string[] = [];
+    const unavailableRows: string[] = [];
     let hasSessionRows = false;
     for (const row of context.crewRows) {
+      const title = escape(readSessionCrewRowTitleV1(row));
+      const availability = context.retainedCrewRowRoles && readRetainedCrewRowStartV1(row, { roles: context.retainedCrewRowRoles });
+      if (availability && !availability.ok) {
+        const reason = availability.error === availability.errorCode
+          ? retainedRowRefusalCopy[availability.errorCode] ?? availability.error : availability.error;
+        unavailableRows.push(`${title} can't be started here: ${escape(reason)}`);
+        continue;
+      }
       const startKind = resolveSessionCrewRowStartKindV1(row, context.retainedSessionCrewRowsAsRuns);
       if (startKind === 'session') hasSessionRows = true;
       const actionId = startKind === 'session' ? SESSION_SPAWN_NEW_ACTION_ID_V1 : SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
-      lines.push(`${escape(row.job)} → ${escape(readSessionCrewRowTitleV1(row))} on ${escape(describeRowSetup(row))} (${startKind}) → ${actionId} ${data({ crewRowId: row.rowId })}`);
+      availableRows.push(`${escape(row.job)} → ${title} on ${escape(describeRowSetup(row))} (${startKind}) → ${actionId} ${data({ crewRowId: row.rowId })}`);
     }
-    lines.push('Give work that fits a row to that row, not to a native subagent.');
-    if (hasSessionRows) lines.push('After starting a session row, end your turn. Its report or question wakes you; a message to you waits until your turn ends, so do not sleep or poll.');
+    if (availableRows.length) {
+      lines.push('Available crew rows (discover the Action schema before calling):', ...availableRows);
+      lines.push('Give work that fits a row to that row, not to a native subagent.');
+      if (hasSessionRows) lines.push('After starting a session row, end your turn. Its report or question wakes you; a message to you waits until your turn ends, so do not sleep or poll.');
+    }
+    lines.push(...unavailableRows);
   }
   if (context.notes) lines.push(`Orchestration notes: ${escape(context.notes)}`);
   if (context.source === 'execution_run') lines.push('Your final answer is your report: it goes to whoever started you. Put everything they asked for in it.');

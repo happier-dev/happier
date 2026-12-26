@@ -148,14 +148,18 @@ export function createSessionRoleContext(params: Readonly<{
     const leadSessionId = readSessionManagerSessionIdV1(organization);
     const crewRows = options?.modality === 'voice' ? [] : selectSessionCrewRowsV1(sessionRoles);
     if (!role && !leadSessionId && !sessionRoles?.notes && !crewRows.length && !sessionRoles?.startedCrewRow) return null;
-    const retainedSessionCrewRowsAsRuns = crewRows.some(row => row.as === 'session')
-      ? params.readRetainedSessionCrewRowsAsRuns?.() : undefined;
+    const retainedCrew = crewRows.length ? params.readRetainedSessionCrewRowsAsRuns?.() : undefined;
+    const retainedSessionCrewRowsAsRuns = retainedCrew && crewRows.some(row => row.as === 'session');
+    const retainedCrewRowRoles = retainedCrew
+      ? resolveRolesSnapshotV1({ sessionRoles: sessionRoles ?? undefined, defaultEngine: params.readDefaultEngine?.() })
+      : undefined;
     return {
       ...(role ? { role } : {}), availableRoles: Object.values(roles),
       ...(organization.origin ? { originKind: organization.origin.kind } : {}),
       ...(sessionRoles?.notes ? { notes: sessionRoles.notes } : {}),
       ...(crewRows.length ? { crewRows } : {}),
       ...(retainedSessionCrewRowsAsRuns ? { retainedSessionCrewRowsAsRuns } : {}),
+      ...(retainedCrewRowRoles ? { retainedCrewRowRoles } : {}),
       ...(sessionRoles?.startedCrewRow ? { startedCrewRow: sessionRoles.startedCrewRow } : {}),
       ...(leadSessionId ? { worker: { leadSessionId, taskBoundary: sessionRoles?.notes ?? '' } } : {}),
     };

@@ -556,4 +556,20 @@ describe('session role prompt-plan context', () => {
       readRoleSources: async () => ({ status: 'ready', entries: [], diagnostics: [] }), readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }), readDefaultEngine: () => defaultEngine });
     await expect(owner.resolvePromptContext()).rejects.toThrow('home unavailable');
   });
+
+  it.each([{ kind: 'crew', crewId: 'release', crewName: 'Release', revision: { headerVersion: 1, bodyVersion: 1 } },
+    { kind: 'account' }] as const)('offers a borrowed lead only the rows it can start from its $kind list', async source => {
+    const row = { as: 'subagent' as const, job: 'Read the release diff' };
+    const metadata: SessionMetadata = { work: { sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: '', crew: { source, rows: [
+      { ...row, rowId: 'plain', label: 'Checker' },
+      { ...row, rowId: 'preset', label: 'Preset checker', setup: { kind: 'preset', presetId: 'saved', presetName: 'Saved' } },
+    ] } } } };
+    const owner = createSessionRoleContext({ readMetadata: () => metadata, readOrganization: async () => ({}),
+      readRoleSources: createRoleSourceReaderV1({}), readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
+      readDefaultEngine: () => defaultEngine, readRetainedSessionCrewRowsAsRuns: () => true });
+    const prompt = renderSessionRoleBlockV1((await owner.resolvePromptContext())!);
+    expect(prompt).toContain('{"crewRowId":"plain"}');
+    expect(prompt).not.toContain('{"crewRowId":"preset"}');
+    expect(prompt).toContain("Preset checker can't be started here: ");
+  });
 });
