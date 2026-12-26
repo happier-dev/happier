@@ -204,7 +204,7 @@
   "plugins.channels.surface.bindingEditAutomationUnavailableTitle": "Les Automàtiques no estan disponibles",
   "plugins.channels.surface.bindingEditAutomationUnavailableDescription": "Mantén aquest esborrany i recarrega els fluxos de treball abans de seleccionar un objectiu.",
   "plugins.channels.surface.bindingEditNewSessionUnavailableTitle": "No s'ha pogut configurar una nova Sessió",
-  "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "La política de l objectiu actual no ha canviat.",
+  "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "La política de l’objectiu actual no ha canviat.",
   "plugins.channels.surface.bindingEditTargetNotVerifiedTitle": "La targeta seleccionada ja no està disponible",
   "plugins.channels.surface.bindingEditTargetNotVerifiedDescription": "Mantén aquest esborrany i selecciona un objectiu actual abans de desar.",
   "plugins.channels.surface.bindingEditUnavailableTitle": "No s’ha pogut desar aquesta conversa",
