@@ -66,8 +66,13 @@ function nativeFailure(error: unknown, url: string) {
     // Fetch rejects restricted ports before opening a socket.
     if (error instanceof TypeError && native !== error && native.message === 'bad port') return 'http_port_blocked';
     if (!('code' in native) || typeof native.code !== 'string') return;
-    if (isNativeTlsErrorCode(native.code, new URL(url).protocol === 'https:')) return 'tls';
-    switch (native.code) {
+    return readHealthEndpointFailureV1(native.code, new URL(url).protocol === 'https:');
+}
+
+/** What a transport's own error code says about the checked endpoint. */
+export function readHealthEndpointFailureV1(code: string, encrypted: boolean) {
+    if (isNativeTlsErrorCode(code, encrypted)) return 'tls';
+    switch (code) {
         case 'ENOTFOUND': return 'dns';
         case 'ECONNREFUSED':
         case 'EHOSTUNREACH':
@@ -87,7 +92,7 @@ const nativeFailureFacts = {
     tls: { requiredFact: 'validEndpointTlsConnection',
         remedy: 'Fix the endpoint’s TLS certificate, chain or hostname so the check can connect.' },
     dns: { requiredFact: 'resolvableHealthEndpoint',
-        remedy: 'Fix the endpoint’s DNS records so the Machine running the check can resolve it.' },
+        remedy: 'Fix the endpoint’s DNS records so the check can resolve it.' },
     connection: { requiredFact: 'reachableHealthEndpoint',
         remedy: 'Start the service or correct its port so the check can connect.' },
     connection_reset: { requiredFact: 'completedHealthEndpointResponse',
@@ -98,6 +103,11 @@ const nativeFailureFacts = {
         disclosure: 'The HTTP client blocks this port before making a connection',
         remedy: 'Choose a port that allows HTTP requests from the Machine running the check.' },
 } as const;
+
+/** The reason and remedy every check gives for an endpoint it could not reach. */
+export function healthEndpointFailureFactsV1<Failure extends keyof typeof nativeFailureFacts>(failure: Failure) {
+    return { reason: failure, ...nativeFailureFacts[failure] };
+}
 
 function result(check: HttpProbe, kind: 'http' | 'certificate',
     context: HealthCheckFiniteLeafContextV1, startedAt: number | undefined, status: HealthCheckResultV1['status'],
@@ -168,7 +178,7 @@ async function observe(check: HttpProbe, context: HealthCheckFiniteLeafContextV1
         const failure = nativeFailure(error, url);
         if (failure === 'http_port_blocked' || (failure && (failure === 'tls' || kind === 'http'))) {
             return result(check, kind, context, undefined, failure === 'http_port_blocked' ? 'unknown' : 'down',
-                { reason: failure, ...nativeFailureFacts[failure] });
+                healthEndpointFailureFactsV1(failure));
         }
         context.reportIncomplete?.(kind, error);
         return result(check, kind, context, undefined, 'unknown', { reason: 'transport_incomplete' });

@@ -128,10 +128,11 @@ export const HealthCheckProbeVantageV1Schema = lazyZodSchema(() => z.enum(['same
 
 /** Finite producer diagnostics share the health Action's recursively closed
  * publication contract; retained readers own additive-field projection. */
-const finiteCause = lazyZodSchema(() => z.strictObject({
+export const HealthCheckCauseV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.union([HealthCheckKindV1Schema, asProtocolZod(PluginContributionIdentityV1Schema)]),
     vantage: HealthCheckProbeVantageV1Schema,
-    observerMachineId: z.string(),
+    /** Absent when the Home looked, not one of the person's computers. */
+    observerMachineId: z.optional(z.string()),
     reason: z.optional(z.string()),
     httpStatus: z.optional(z.number().check(z.int())),
     expectStatus: z.optional(z.number().check(z.int())),
@@ -173,11 +174,12 @@ const measured = lazyZodSchema(() => z.strictObject({
  * owns the byte budget. Producers project facts, never bodies or credentials.
  * Request freshness is returned to the requester; equal ticks are not persisted.
  */
+export type HealthCheckCauseV1 = z.infer<typeof HealthCheckCauseV1Schema>;
 export const HealthCheckResultV1Schema = lazyZodSchema(() => z.strictObject({
     status: HealthCheckStatusV1Schema,
     observedAt: DeploymentTimestampV1Schema,
     latencyMs: z.optional(z.number().check(z.nonnegative())),
-    cause: z.optional(finiteCause),
+    cause: z.optional(HealthCheckCauseV1Schema),
     measurements: z.optional(measured),
     certificateRenewal: z.optional(DeploymentDomainCertificateRenewalObservationV1Schema),
     evidence: asProtocolZod(SessionInputForgeEvidenceV1Schema),

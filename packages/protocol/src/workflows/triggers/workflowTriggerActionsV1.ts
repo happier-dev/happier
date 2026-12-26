@@ -45,7 +45,7 @@ import { AutomationSessionLifecyclePolicySchema } from '../../automations/automa
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '../../automations/automationEventV1.js';
 import { ScmHostingProviderKindSchema } from '../../scm/pullRequests.js';
 import { HealthCheckSubjectV1Schema } from '../../deployments/healthCheckSubjectV1.js';
-import { HealthCheckStatusV1Schema } from '../../deployments/healthCheckV1.js';
+import { HealthCheckCauseV1Schema, HealthCheckStatusV1Schema } from '../../deployments/healthCheckV1.js';
 import { HealthCheckSourceConfigV1Schema } from '../../deployments/healthCheckSourceV1.js';
 import { AutomationEventSourceInstanceIdV1Schema } from '../../automations/automationEventJsonBoundsV1.js';
 import { AutomationActionTriggerSchema } from '../../automations/automationActionTriggerV1.js';
@@ -676,7 +676,8 @@ export const WorkflowTriggerHomeHealthCheckV1Schema = lazyZodSchema(() => z.stri
   triggerId: AutomationTriggerIdSchema,
   enabled: z.boolean(),
   source: HealthCheckSourceConfigV1Schema,
-  result: z.optional(z.strictObject({ status: HealthCheckStatusV1Schema, observedAt: z.number().check(z.int(), z.nonnegative()) })),
+  result: z.optional(z.strictObject({ status: HealthCheckStatusV1Schema, observedAt: z.number().check(z.int(), z.nonnegative()),
+    cause: z.optional(HealthCheckCauseV1Schema) })),
 }));
 export type WorkflowTriggerHomeHealthCheckV1 = z.infer<typeof WorkflowTriggerHomeHealthCheckV1Schema>;
 export function preferWorkflowTriggerHealthSourceV1(

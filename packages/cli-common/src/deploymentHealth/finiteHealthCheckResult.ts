@@ -14,7 +14,8 @@ export function finiteHealthCheckResult(check: HealthCheckObservationBasisV1
     const label = typeof kind === 'string' ? kind : buildQualifiedPluginContributionKey(kind);
     return { status, observedAt,
         ...(startedAt === undefined ? {} : { latencyMs: Math.max(0, observedAt - startedAt) }),
-        ...(check.observer === 'home' || check.vantage === undefined ? {} : { cause: { kind, vantage: check.vantage, observerMachineId: check.observer.machineId,
+        ...(check.vantage === undefined ? {} : { cause: { kind, vantage: check.vantage,
+            ...(check.observer === 'home' ? {} : { observerMachineId: check.observer.machineId }),
             ...(check.vantage === 'sameMachine' ? { disclosure: 'checked from the server itself, not from outside' } : {}), ...facts } }),
         evidence: { v: 1, items: [{ source: { kind: 'alert', label }, author: { kind: 'process' },
             text: `${label} health check: ${status}${facts.reason ? ` (${facts.reason})` : ''}.` }] } };

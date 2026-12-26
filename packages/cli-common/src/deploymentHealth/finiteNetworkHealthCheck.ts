@@ -2,6 +2,7 @@ import { Resolver } from 'node:dns/promises';
 import { isPluginError } from '../plugins/errors.js';
 import type { HealthCheckResultV1, HealthCheckTcpConfigV1, HealthCheckDnsConfigV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { finiteHealthCheckResult, type HealthCheckObservationBasisV1 } from './finiteHealthCheckResult.js';
+import { healthEndpointFailureFactsV1 } from './finiteHttpHealthCheck.js';
 
 type Context = Readonly<{
     signal: AbortSignal;
@@ -52,7 +53,8 @@ export async function readTcpHealthCheckV1(check: HealthCheckObservationBasisV1 
         if (status === 'unknown') context.reportIncomplete?.('tcp', error);
     }
     context.signal.throwIfAborted();
-    return finiteHealthCheckResult(check, 'tcp', context.now(), startedAt, status, { reason });
+    return finiteHealthCheckResult(check, 'tcp', context.now(), startedAt, status,
+        { reason, ...(status === 'down' ? { remedy: healthEndpointFailureFactsV1('connection').remedy } : {}) });
 }
 
 function answerStrings(value: unknown): readonly string[] {

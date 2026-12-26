@@ -1,11 +1,14 @@
 import {
+    healthEndpointFailureFactsV1,
     readCertificateHealthCheckV1,
     readDnsHealthCheckV1,
+    readHealthEndpointFailureV1,
     readHeartbeatHealthCheckV1,
     readHttpHealthCheckV1,
     readTcpHealthCheckV1,
     resolveHealthDnsRecords,
 } from '@happier-dev/cli-common/deploymentHealth';
+import type { HealthCheckCauseV1, HealthCheckResultV1, HealthCheckStatusV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { parseIpAddress } from '@/app/net/addressPolicy';
@@ -20,8 +23,8 @@ import {
 import { normalizeOutboundHostname, OutboundIdentityEndpointError } from '@/app/net/outboundIdentityNetworkPolicy';
 import { isMachinePresenceFresh } from '@/app/presence/timeout';
 
-type ProbeStatus = 'up' | 'down' | 'degraded' | 'unknown';
-type ProbeOutcome = { status: ProbeStatus } | { status: 'unavailable'; reason: string };
+/** `cause` says why a check fails; one that passes or has no result carries none. */
+type ProbeOutcome = { status: HealthCheckStatusV1; cause?: HealthCheckCauseV1 } | { status: 'unavailable'; reason: string };
 const vantage = { observer: 'home', vantage: 'outside' } as const;
 // Query the public DNS view even when Home itself uses a split-horizon resolver.
 const PUBLIC_DNS_RESOLVERS = ['1.1.1.1', '1.0.0.1'];
@@ -51,9 +54,13 @@ export async function probeHomeMonitor(definition: HomeMonitorDefinitionV1, inpu
         return await settleBeforeAbort(probeNetworkMonitor(definition, input, signal), signal);
     } catch (error) {
         input.signal.throwIfAborted();
-        if (timeout.aborted) return { status: 'down' };
+        if (timeout.aborted) return unreachable(definition.kind, 'timeout');
         throw error;
     }
+}
+
+function unreachable(kind: HealthCheckCauseV1['kind'], failure: Parameters<typeof healthEndpointFailureFactsV1>[0]): ProbeOutcome {
+    return { status: 'down', cause: { kind, vantage: vantage.vantage, ...healthEndpointFailureFactsV1(failure) } };
 }
 
 async function probeNetworkMonitor(
@@ -68,15 +75,15 @@ async function probeNetworkMonitor(
             if (error instanceof OutboundIdentityEndpointError) refusal = error;
         },
     };
-    let status: ProbeStatus;
+    let result: HealthCheckResultV1;
     switch (definition.kind) {
         case 'tcp':
-            ({ status } = await readTcpHealthCheckV1({ ...vantage, ...definition.target }, {
+            result = await readTcpHealthCheckV1({ ...vantage, ...definition.target }, {
                 ...context, connectTcp: (target, signal) => probeOutboundTcp({ ...target, signal }),
-            }));
+            });
             break;
         case 'dns':
-            ({ status } = await readDnsHealthCheckV1({ ...vantage, ...definition.target }, {
+            result = await readDnsHealthCheckV1({ ...vantage, ...definition.target }, {
                 ...context,
                 resolveDns: async (target, signal) => {
                     const hostname = normalizeOutboundHostname(target.hostname);
@@ -89,10 +96,10 @@ async function probeNetworkMonitor(
                     if (addresses.length) assertPublicMonitorAddresses(addresses, '<dns probe>');
                     return result;
                 },
-            }));
+            });
             break;
         case 'certificate':
-            ({ status } = await readCertificateHealthCheckV1({ ...vantage, target: definition.target,
+            result = await readCertificateHealthCheckV1({ ...vantage, target: definition.target,
                 minimumValidForMs: definition.target.minimumValidForMs }, {
                 ...context,
                 http: {
@@ -100,12 +107,12 @@ async function probeNetworkMonitor(
                         tlsPeer: await probeOutboundTls(new URL(url), signal) }),
                     requestStream: () => { throw new Error('Certificate checks use the TLS peer'); },
                 },
-            }));
+            });
             break;
         case 'http': {
             const transport = input.http ? null : createOutboundFetch({ policy: publicMonitorNetworkPolicy, statusOnly: true });
             try {
-                ({ status } = await readHttpHealthCheckV1({ ...vantage, target: definition.target }, {
+                result = await readHttpHealthCheckV1({ ...vantage, target: definition.target }, {
                     ...context,
                     http: {
                         requestStream: async ({ url, method, headers }) => {
@@ -116,7 +123,7 @@ async function probeNetworkMonitor(
                         },
                         request: () => { throw new Error('Home HTTP checks use status-only streaming'); },
                     },
-                }));
+                });
             } finally {
                 await transport?.close();
             }
@@ -124,8 +131,13 @@ async function probeNetworkMonitor(
         }
     }
     if (refusal) {
-        if (refusal.code === 'outbound_transport_failed' || refusal.code === 'outbound_dns_unresolved') return { status: 'down' };
+        if (refusal.code === 'outbound_dns_unresolved') return unreachable(definition.kind, 'dns');
+        if (refusal.code === 'outbound_transport_failed') {
+            const encrypted = 'endpoint' in definition.target && definition.target.endpoint.startsWith('https:');
+            return unreachable(definition.kind, readHealthEndpointFailureV1(refusal.reason ?? '', encrypted) ?? 'connection');
+        }
         return { status: 'unavailable', reason: refusal.code };
     }
-    return { status };
+    const { status, cause } = result;
+    return { status, ...(cause && (status === 'down' || status === 'degraded') && { cause }) };
 }

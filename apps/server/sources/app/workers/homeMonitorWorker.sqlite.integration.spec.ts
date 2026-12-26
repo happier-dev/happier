@@ -121,9 +121,17 @@ it('shows no result for an address it refuses, and still calls the first failure
         await look(async () => 500);
         expect(await stored()).toMatchObject({ previousStatus: 'down' });
         expect(await runs()).toBe(1);
+        expect((await stored()).cause).toMatchObject({ kind: 'http', httpStatus: 500, expectStatus: 200 });
         // A failure it already told stays one.
         await look();
         expect(await stored()).toMatchObject({ previousStatus: 'down' });
+        // The person reads why it fails now, and nothing about a failure that is over.
+        await look(async () => 404);
+        await look(async () => 404);
+        expect((await stored()).cause).toMatchObject({ httpStatus: 404, expectStatus: 200 });
+        await look(async () => 200);
+        expect(await stored()).toMatchObject({ previousStatus: 'up' });
+        expect(await stored()).not.toHaveProperty('cause');
     } finally {
         await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });
     }
@@ -487,7 +495,7 @@ it('adds a moved check beside its computer\'s sealed source, and starts nothing 
         const { consecutiveFailures, ...stored } = JSON.parse((await read(triggerId)).definitionEnvelope!);
         expect(consecutiveFailures).toBeGreaterThanOrEqual(2);
         // The Home learns what adding the check there tells it: the check, and nothing of where it came from.
-        expect(stored).toEqual({ v: 1, definition, previousStatus: 'down' });
+        expect(stored).toEqual({ v: 1, definition, previousStatus: 'down', cause: expect.objectContaining({ httpStatus: 503, expectStatus: 200 }) });
         expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
     } finally {
         await worker.stop();

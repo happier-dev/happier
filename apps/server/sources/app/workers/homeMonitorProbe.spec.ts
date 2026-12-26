@@ -5,6 +5,7 @@ import { createConnection, type Socket, type TcpNetConnectOpts } from 'node:net'
 import { connect as connectTls } from 'node:tls';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { OutboundIdentityEndpointError } from '@/app/net/outboundIdentityNetworkPolicy';
 import { probeHomeMonitor } from './homeMonitorProbe';
 
 vi.mock('node:dns/promises', async importOriginal => ({
@@ -68,7 +69,7 @@ describe('Home monitor probe lifetime', () => {
         await vi.advanceTimersByTimeAsync(29_999);
         expect(complete).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
-        expect(complete).toHaveBeenCalledWith({ status: 'down' });
+        expect(complete).toHaveBeenCalledWith({ status: 'down', cause: expect.objectContaining({ kind: check.kind, reason: 'timeout' }) });
         if (check.kind === 'http') expect(stopped).toHaveBeenCalledOnce();
         else if (check.kind === 'dns') expect(cancelDns).toHaveBeenCalledOnce();
         else expect(socket.destroy).toHaveBeenCalledOnce();
@@ -84,10 +85,45 @@ describe('Home monitor probe lifetime', () => {
             }) });
         const outcome = probe();
         await vi.advanceTimersByTimeAsync(1_000);
-        await expect(outcome).resolves.toEqual({ status: 'down' });
+        await expect(outcome).resolves.toMatchObject({ status: 'down', cause: { kind: 'http', vantage: 'outside', reason: 'timeout' } });
         const shutdown = expect(probe()).rejects.toThrow('worker shutdown');
         controller.abort(new Error('worker shutdown'));
         await shutdown;
+    });
+});
+
+describe('Home monitor failure reason', () => {
+    const http = { ...timing, kind: 'http', target: { endpoint: 'https://93.184.216.34/health', expectStatus: 404 } } as const;
+
+    it('says which answer it got when another one was expected, and nothing about a check that passes', async () => {
+        const look = (status: number) => probeHomeMonitor(http, { ...probeContext, signal: new AbortController().signal, http: async () => status });
+        expect(await look(200)).toEqual({ status: 'down', cause: { kind: 'http', vantage: 'outside',
+            reason: 'http_status_mismatch', httpStatus: 200, expectStatus: 404 } });
+        expect(await look(404)).toEqual({ status: 'up' });
+    });
+
+    it('says that a TCP port refused the connection', async () => {
+        const socket = Object.assign(new EventEmitter(), { destroy: vi.fn() });
+        const connect = vi.mocked(createConnection).mockImplementation(() => {
+            queueMicrotask(() => socket.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })));
+            return socket as unknown as ReturnType<typeof createConnection>;
+        });
+        try {
+            expect(await probeHomeMonitor({ ...timing, kind: 'tcp', target: { host: '93.184.216.34', port: 443 } },
+                { ...probeContext, signal: new AbortController().signal }))
+                .toMatchObject({ status: 'down', cause: { kind: 'tcp', reason: 'connection_failed', remedy: expect.any(String) } });
+        } finally {
+            connect.mockReset();
+        }
+    });
+
+    it('says that a name has no address, or that the certificate is not accepted', async () => {
+        const look = (error: Error) => probeHomeMonitor(http, { ...probeContext, signal: new AbortController().signal,
+            http: async () => { throw error; } });
+        expect(await look(new OutboundIdentityEndpointError('outbound_dns_unresolved', '<test>')))
+            .toMatchObject({ status: 'down', cause: { kind: 'http', reason: 'dns', remedy: expect.any(String) } });
+        expect(await look(new OutboundIdentityEndpointError('outbound_transport_failed', '<test>', 'CERT_HAS_EXPIRED')))
+            .toMatchObject({ status: 'down', cause: { kind: 'http', reason: 'tls', remedy: expect.any(String) } });
     });
 });
 

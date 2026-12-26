@@ -2,7 +2,7 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encr
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { HomeMonitorPlacementDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckStatusV1Schema } from '../deployments/healthCheckV1.js';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckCauseV1Schema, HealthCheckStatusV1Schema } from '../deployments/healthCheckV1.js';
 import { EnvironmentHealthCheckSubjectV1Schema } from '../deployments/healthCheckSubjectV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
@@ -1865,6 +1865,8 @@ export type AutomationDeleteResponse = z.infer<typeof AutomationDeleteResponseSc
 export const HomeMonitorStoredAutomationDefinitionV1Schema = lazyZodSchema(() => z.extend(HomeMonitorStoredDefinitionV1Schema, {
   /** The last settled result of the Home's own look; absent before the first one. */
   previousStatus: z.optional(HealthCheckStatusV1Schema),
+  /** Why it fails; absent while it doesn't. */
+  cause: z.optional(HealthCheckCauseV1Schema),
   /** A failure whose Run the Home could not start yet, and why. It tries again while the check still fails. */
   pending: z.optional(z.object({
     dueMs: z.int().check(z.nonnegative()),
@@ -1884,10 +1886,10 @@ export function readHomeMonitorStoredAutomationDefinitionV1(envelope: string) {
 
 /** What the Home's last look said; absent before the first one. The Home saves the check each time it looks. */
 export function readHomeMonitorResultV1(
-  { previousStatus, pending }: z.infer<typeof HomeMonitorStoredAutomationDefinitionV1Schema>, trigger: Readonly<{ updatedAt: number }>,
+  { previousStatus, pending, cause }: z.infer<typeof HomeMonitorStoredAutomationDefinitionV1Schema>, trigger: Readonly<{ updatedAt: number }>,
 ) {
   const status = pending?.status ?? previousStatus;
-  return status && { status, observedAt: trigger.updatedAt };
+  return status && { status, observedAt: trigger.updatedAt, ...(cause && { cause }) };
 }
 
 export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('placement', [

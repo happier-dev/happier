@@ -9,7 +9,7 @@ import { createAccountScopedStoredContentHistoryReader, type AccountScopedConten
 import { readHomeMonitorResultV1, readHomeMonitorStoredAutomationDefinitionV1, type AutomationRunCause, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { AutomationPluginEventDefinitionTriggerSchema, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { HEALTH_CHECK_EVENT_REFS_V1, type HealthCheckStatusV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HEALTH_CHECK_EVENT_REFS_V1, type HealthCheckCauseV1, type HealthCheckStatusV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import {
     HealthCheckSourceConfigV1Schema, isHomeMonitorEventSourceV1,
     type HealthCheckSourceConfigV1, type HomeMonitorDefinitionV1,
@@ -83,7 +83,7 @@ export function matchesPluginEventAutomationEditSeed(
 
 /** What the Home last found when it looked, and a failure whose Run it could not start yet. */
 export type HomeCheckState = Readonly<{
-    result?: Readonly<{ status: HealthCheckStatusV1; observedAt: number }>;
+    result?: Readonly<{ status: HealthCheckStatusV1; observedAt: number; cause?: HealthCheckCauseV1 }>;
     waitingAlert?: Readonly<{ failedAt: number; reason?: string }>;
 }>;
 

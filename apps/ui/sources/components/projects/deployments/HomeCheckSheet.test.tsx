@@ -555,6 +555,17 @@ describe('The page of a check the Home runs', () => {
     }
   });
 
+  it('says why the check fails: the answer the Home got and the one the check expects', async () => {
+    const page = await openCheck({ previousStatus: 'down',
+      cause: { kind: 'http', vantage: 'outside', reason: 'http_status_mismatch', httpStatus: 200, expectStatus: 404 } });
+    try {
+      await vi.waitFor(() => expect(page.screen.getTextContent())
+        .toContain(t('projects.deployments.services.causeAnswered', { status: '200', expected: '404' })));
+    } finally {
+      await page.screen.unmount();
+    }
+  });
+
   it('shows a new result as soon as the Home announces it, while the page stays open', async () => {
     const page = await openCheck({ previousStatus: 'up', pending: { dueMs: CHECKED_AT - 60_000, status: 'down', reason: 'noEnabledAssignment' } });
     try {

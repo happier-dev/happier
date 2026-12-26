@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { Prisma } from '@prisma/client';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { readHealthCheckTransitionV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -170,7 +172,7 @@ export function startHomeMonitorWorker(options: Readonly<{
             if (saved.count > 0) await markAutomationChangedTx(tx, { accountId, automationId: trigger.automationId,
                 savedCheckEnvironmentId: next.subject?.environmentId ?? null });
         };
-        const alert = async (status: NonNullable<StoredHomeMonitor['pending']>['status'], failures: number) => {
+        const alert = async (status: NonNullable<StoredHomeMonitor['pending']>['status'], failures: number, cause: StoredHomeMonitor['cause']) => {
             // A failure still waiting for its Run keeps the time it was first seen, so it starts one Run.
             const pending = { dueMs: due.getTime(), ...state.pending, status };
             // The person hears of a failure once, unless it started a Run that tells the rest.
@@ -180,7 +182,7 @@ export function startHomeMonitorWorker(options: Readonly<{
             const tellsPerson = await inTx(async tx => {
                 await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [trigger.automationId] }, { intent: 'exclusive' });
                 const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
-                const retained = { ...state, pending, consecutiveFailures: failures };
+                const retained = { ...state, cause, pending, consecutiveFailures: failures };
                 const updated = await tx.automationTrigger.updateMany({ where: claimed,
                     data: { definitionEnvelope: JSON.stringify(retained) } });
                 if (updated.count === 0) return false;
@@ -193,7 +195,7 @@ export function startHomeMonitorWorker(options: Readonly<{
                     if (!state.pending) warn({ module: 'home-monitor', triggerId: trigger.id,
                         reason: result?.reason }, 'Home monitor transition awaiting Automation admission');
                     const reason = result?.reason ?? pending.reason;
-                    if (reason !== state.pending?.reason || status !== state.pending?.status) {
+                    if (reason !== state.pending?.reason || status !== state.pending?.status || !isDeepStrictEqual(cause, state.cause)) {
                         await saveChanged(tx, { ...retained, pending: { ...pending, reason } });
                     }
                     return !state.pending;
@@ -233,13 +235,14 @@ export function startHomeMonitorWorker(options: Readonly<{
         // The Home refuses this address, so an earlier good result no longer holds. A failure stays until it answers.
         const lostResult = refused && !state.pending && (state.previousStatus === undefined || state.previousStatus === 'up');
         const previousStatus = change.settled || lostResult ? status : state.previousStatus;
+        const cause = change.settled && !refused ? outcome.cause : state.cause;
         if (change.transition === 'failed') {
-            await alert(status, failures);
+            await alert(status, failures, cause);
             return { parked: false };
         }
         // A recovery starts nothing: it is the check's new result, and ends an alert that could not start.
-        if (previousStatus !== state.previousStatus || (change.settled && state.pending)) {
-            await inTx(tx => saveChanged(tx, { ...state, previousStatus, consecutiveFailures: failures, pending: undefined }));
+        if (previousStatus !== state.previousStatus || (change.settled && state.pending) || !isDeepStrictEqual(cause, state.cause)) {
+            await inTx(tx => saveChanged(tx, { ...state, previousStatus, cause, consecutiveFailures: failures, pending: undefined }));
             return { parked: false };
         }
         if (failures === state.consecutiveFailures) return { parked: false };

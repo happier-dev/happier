@@ -5,6 +5,7 @@ import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
 import type { HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
 import { runSavedHealthCheck, type SavedHealthCheckRunInput } from '@happier-dev/plugins-machine-services/health-results';
 import { createFrontDoorUiActionExecutor, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { HomeCheckState } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 type RetainedHealthCheck = HealthResultProjection['checks'][number];
@@ -54,7 +55,7 @@ export function configuredHealthResultsForTrigger(page: ConfiguredHealthResultsP
 }
 
 /** The Home keeps the last result of a check it runs by itself, and no history. */
-export function homeCheckResults(result: Readonly<{ status: HealthSample['status']; observedAt: number }> | undefined,
+export function homeCheckResults(result: HomeCheckState['result'],
     checkId: string): ConfiguredHealthResultsState {
     return result ? { kind: 'available', checks: [{ checkId, result }] } : NEVER_OBSERVED;
 }
