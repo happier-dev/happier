@@ -112,3 +112,23 @@ it('Kimi, bounded Run: keeps its completed answer when the Agent finishes a back
     }
   });
 });
+
+it.each(['Session', 'background Run'] as const)('Kimi, %s: points to the plan when it lacks the model and takes the next message, though Kimi logs it as a sign-in error', async surface => {
+  await withKimiEngine(async engine => {
+    const { vendor } = engine;
+    const conversation = await (surface === 'Session' ? openSession : startRun)(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      await vendor.refusePlan!('Your current subscription does not have access to this model. Upgrade to a higher plan.');
+      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining('your provider plan') });
+      await conversation.send('Second message');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+      await vendor.say('Second answer');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+      expect(conversation.shown()).toContain('Second answer');
+    } finally {
+      await conversation.dispose();
+    }
+  });
+});

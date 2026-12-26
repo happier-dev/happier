@@ -49,6 +49,8 @@ export interface SimulatedVendor {
   replay?(frames: readonly unknown[]): Promise<void>;
   /** End the running turn because the account has reached its usage limit. */
   hitUsageLimit(): Promise<void>;
+  /** End the running turn because the plan lacks the model; only for an engine whose vendor reports that as a sign-in error. */
+  refusePlan?(message: string): Promise<void>;
   /** From now on the vendor starts nothing and says why. */
   refuseStart(reason: string, acpCode?: number): void;
   /** Take the next message, but break the connection instead of confirming it. */

@@ -39,7 +39,11 @@ const options: AgentAcpRuntimeOptions = {
       },
     },
     modelConfigOptionId: 'model', mcp: { policy: 'pass_through' },
-    stderrRules: { authenticationErrorDetail: 'Authentication error. Run `kimi login` to re-authenticate, then retry.' },
+    stderrRules: {
+      authenticationErrorDetail: 'Authentication error. Run `kimi login` to re-authenticate, then retry.',
+      // Kimi logs a failed turn just before it answers the request; the answer carries the reason (observed: 2.9.1).
+      suppress: [{ includes: ['"msg":"acp: turn failed"'] }],
+    },
     toolNameResolver: resolveKimiAgentToolName,
     sessionUpdates: {
       project: () => null,

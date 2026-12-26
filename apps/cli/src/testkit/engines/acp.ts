@@ -87,7 +87,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       return sessionId;
     };
     const update = (value: object) => { const { socket, sessionId } = readLive(); write(socket, { method: 'session/update', params: { sessionId, update: value } }); };
-    const endTurn = (reply: { result: { stopReason: string } } | { error: { code: number; message: string; data: { statusCode: number } } }) => {
+    const endTurn = (reply: { result: { stopReason: string } } | { error: { code: number; message: string; data?: { statusCode: number } } }) => {
       const { socket, promptId, sessionId, turnId } = readLive();
       if (wire.journal === 'kimi') {
         const reason = 'error' in reply ? 'failed' : reply.result.stopReason === 'cancelled' ? 'cancelled' : 'completed';
@@ -247,7 +247,9 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       if (${wire.journal === 'gemini'}) {
         socket.write(JSON.stringify({ jsonrpc: '2.0', method: 'fixture/gemini_home', params: { home: process.env.GEMINI_CLI_HOME } }) + '\\n');
       }
-      process.stdin.pipe(socket); socket.pipe(process.stdout);
+      process.stdin.pipe(socket);
+      require('node:readline').createInterface({ input: socket }).on('line', line => line.startsWith('log ')
+        ? process.stderr.write(line.slice(4) + '\\n') : process.stdout.write(line + '\\n'));
       socket.on('close', () => process.exit(0)); socket.on('error', () => process.exit(1));` });
     const signal = new AbortController().signal;
     const exec = createStableRunnerPluginExecService({
@@ -325,6 +327,13 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           refuseStart(message, code = -32603) { refusal = { code, message }; },
           loseNextAnswer() { answerLost = true; },
           refuseNextMessage(reason) { messageRefusal = reason; },
+          async refusePlan(message) {
+            const { socket, sessionId } = readLive();
+            // Kimi writes the failed turn to its log first, then answers the request.
+            socket.write(`log ${JSON.stringify({ level: 'warn', msg: 'acp: turn failed', sessionId, code: 'provider.auth_error', error: message })}\n`);
+            await new Promise(resolve => setTimeout(resolve, 200));
+            endTurn({ error: { code: -32000, message: `Authentication required: ${message}` } });
+          },
           async hitUsageLimit() { endTurn({ error: { code: -32000, message: 'You have reached your usage limit.', data: { statusCode: 429 } } }); },
         } }));
     } finally {
