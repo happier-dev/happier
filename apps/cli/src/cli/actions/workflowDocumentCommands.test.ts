@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
 
 import { parseWorkflowDocumentV1, validateWorkflowDefinition } from '@happier-dev/protocol';
-import { parseWorkflowDocumentJsonIngressV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
-import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { captureStdout, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 import { tryHandleWorkflowDocumentCliCommand } from './workflowDocumentCommands';
 
@@ -183,6 +183,53 @@ describe('workflow document CLI commands', () => {
         },
         expect.objectContaining({ surface: 'cli' }),
       );
+    } finally {
+      output.restore();
+      process.exitCode = undefined;
+    }
+  });
+
+  it.each([
+    ['workflow.yaml', 'kind: happier.workflow\nversion: 1\ndefinition: { version: 1, blocks: [{ kind: finish, id: done }] }\n'],
+    ['-', '{ kind: happier.workflow, version: 1, definition: { version: 1, blocks: [{ kind: finish, id: done }] } }'],
+  ])('imports YAML from %s through the document Action', async (path, yaml) => {
+    const result = await parseWorkflowDocumentYamlIngressV1(yaml);
+    const harness = actionHarness((_action, input) => 'yaml' in (input as object)
+      ? { ...result, classification: 'unsaved_definition' }
+      : parseWorkflowDocumentJsonIngressV1((input as { json: string }).json));
+    const output = captureStdoutJsonOutput();
+    try {
+      await tryHandleWorkflowDocumentCliCommand({
+        argv: ['workflow', 'definition', 'import', path, '--json'],
+        readFileFn: async () => yaml,
+        readStdinFn: async () => yaml,
+        actionExecutionDeps: harness.deps as never,
+      });
+      expect(output.json()).toMatchObject({ ok: true,
+        data: { document: { definition: { blocks: [{ kind: 'finish', id: 'done' }] } } } });
+    } finally {
+      output.restore();
+      process.exitCode = undefined;
+    }
+  });
+
+  it.each(['-', 'workflow.yaml'])('writes the requested YAML to %s', async (target) => {
+    const yaml = await serializeWorkflowDocumentYamlV1(DOCUMENT);
+    const harness = actionHarness(() => ({ document: DOCUMENT, json: JSON.stringify(DOCUMENT), yaml }));
+    const writeFileFn = vi.fn(async (_path: string, _document: string) => {});
+    const output = captureStdout();
+    try {
+      await tryHandleWorkflowDocumentCliCommand({
+        argv: ['workflow', 'definition', 'export', 'workflow-definition-1', target, '--format', 'yaml'],
+        writeFileFn,
+        actionExecutionDeps: harness.deps as never,
+      });
+      expect(harness.execute).toHaveBeenCalledWith(
+        'workflow.definition.export', { definitionId: 'workflow-definition-1', format: 'yaml' }, expect.anything(),
+      );
+      const content = target === '-' ? output.text() : writeFileFn.mock.calls[0]?.[1];
+      expect(await parseWorkflowDocumentYamlIngressV1(content ?? '')).toEqual({ ok: true, document: DOCUMENT });
+      expect(content).toBe(yaml);
     } finally {
       output.restore();
       process.exitCode = undefined;

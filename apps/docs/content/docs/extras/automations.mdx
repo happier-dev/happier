@@ -2038,6 +2038,11 @@ backups: machine placement, local file handles, credentials, checkpoints, and
 resume state are excluded. Choose the execution machine and workspace when you
 run the imported definition.
 
+At the CLI, run `happier workflow definition import workflow.yaml` to review a
+definition. To write YAML, run
+`happier workflow definition export <definition-id> workflow.yaml --format yaml`.
+Use `-` in place of the file to read from standard input or write to standard output.
+
 Both YAML and JSON use the same strict document wrapper with
 `kind: "happier.workflow"` and `version: 1`; the nested definition has its own
 `version: 1`. The wrapper carries the Workflow's title and description when

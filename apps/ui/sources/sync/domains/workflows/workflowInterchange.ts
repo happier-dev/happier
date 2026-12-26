@@ -4,7 +4,7 @@ import type {
   WorkflowValidationIssue,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { readWorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentYamlLocationV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { readWorkflowDocumentAuthoredDetailsV1, readWorkflowDocumentSourceV1, type WorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentYamlLocationV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 
 import type { TranslationKeyNoParams } from '@/text';
 
@@ -92,7 +92,7 @@ type WorkflowImportParams = Readonly<{
 /** The mounted file-import flow consumes the same Action as CLI and agents. Picking stays local. */
 export async function importWorkflowDocumentViaAction(params: WorkflowImportParams): Promise<WorkflowImportResult> {
   try {
-    const parsed = await callWorkflowAction({ actionId: 'workflow.definition.import', input: readWorkflowDocumentSource(params.source),
+    const parsed = await callWorkflowAction({ actionId: 'workflow.definition.import', input: await readWorkflowDocumentSourceV1(params.source),
       parseResult: (value) => WorkflowDefinitionImportResultV1Schema.parse(value) });
     return projectImportedWorkflowDocument(params, parsed);
   } catch (error) {
@@ -117,14 +117,6 @@ export async function exportWorkflowDocumentViaAction(params: Readonly<(
       ...(params.format === undefined ? {} : { format: params.format }) },
     ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
     parseResult: value => WorkflowDefinitionExportResultV1Schema.parse(value) });
-}
-
-/**
- * A pasted or picked document is JSON when it opens as a JSON object, and YAML otherwise; both reach the same
- * Protocol document codec, so neither format loses a field and a broken one is named in its own terms.
- */
-function readWorkflowDocumentSource(source: string): Readonly<{ json: string } | { yaml: string }> {
-  return source.trimStart().startsWith('{') ? { json: source } : { yaml: source };
 }
 
 function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: WorkflowDefinitionImportResultV1): WorkflowImportResult {

@@ -118,24 +118,42 @@ export function parseWorkflowDocumentJsonIngressV1(
   return parseWorkflowDocumentIngressV1(value, context);
 }
 
-/** Declarative YAML uses the same ingress as JSON, without aliases, custom tags or merges. */
-export async function parseWorkflowDocumentYamlIngressV1(yaml: string, context?: WorkflowIngressContextV1): Promise<WorkflowDocumentParseResultV1> {
+/** Select the typed import operand for a document picked or piped as text. */
+export async function readWorkflowDocumentSourceV1(source: string): Promise<Readonly<{ json: string } | { yaml: string }>> {
+  if (!/^\{\s*(?:"|$)/u.test(source.trimStart())) return { yaml: source };
+  try {
+    JSON.parse(source);
+    return { json: source };
+  } catch {
+    // Flow YAML can open with a quoted key. Keep JSON diagnostics when neither syntax parses.
+    return (await readYamlDocument(source)).ok ? { yaml: source } : { json: source };
+  }
+}
+
+async function readYamlDocument(yaml: string): Promise<
+  Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false; yamlLocation?: WorkflowDocumentYamlLocationV1 }>
+> {
   const { LineCounter, parseDocument } = await import('yaml');
-  let value: unknown;
   try {
     const lineCounter = new LineCounter();
     const parsed = parseDocument(yaml, { strict: true, uniqueKeys: true, merge: false, lineCounter, prettyErrors: false });
     const diagnostic = parsed.errors[0] ?? parsed.warnings[0];
     if (diagnostic) {
       const { line, col: column } = lineCounter.linePos(diagnostic.pos[0]);
-      return { ok: false, code: 'workflow_document_invalid_yaml', issues: [],
+      return { ok: false,
         ...(line > 0 ? { yamlLocation: { line, column } } : {}) };
     }
-    value = parsed.toJS({ maxAliasCount: 0 });
+    return { ok: true, value: parsed.toJS({ maxAliasCount: 0 }) };
   } catch {
-    return { ok: false, code: 'workflow_document_invalid_yaml', issues: [] };
+    return { ok: false };
   }
-  return parseWorkflowDocumentIngressV1(value, context);
+}
+
+/** Declarative YAML uses the same ingress as JSON, without aliases, custom tags or merges. */
+export async function parseWorkflowDocumentYamlIngressV1(yaml: string, context?: WorkflowIngressContextV1): Promise<WorkflowDocumentParseResultV1> {
+  const parsed = await readYamlDocument(yaml);
+  if (parsed.ok) return parseWorkflowDocumentIngressV1(parsed.value, context);
+  return { ...parsed, code: 'workflow_document_invalid_yaml', issues: [] };
 }
 
 function throwWorkflowDocumentParseFailure(

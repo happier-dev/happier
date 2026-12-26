@@ -101,6 +101,16 @@ describe('Workflow document Action draft projection', () => {
     expect(fromJson).toMatchObject({ ok: true, definition });
     expect(fromYaml.ok && fromJson.ok && fromYaml.definition).toEqual(fromJson.ok ? fromJson.definition : null);
 
+    const flow = await importWorkflowDocumentViaAction({
+      source: '{ "kind": happier.workflow, version: 1, definition: { version: 1, blocks: [{ kind: finish, id: done }] } }',
+      currentDraft, draftId: 'flow',
+    });
+    expect(flow).toMatchObject({ ok: true, draft: { blocks: [{ kind: 'finish', id: 'done' }] } });
+    const duplicateFlow = await importWorkflowDocumentViaAction({
+      source: '{ kind: happier.workflow, version: 1, version: 1 }', currentDraft, draftId: 'duplicate',
+    });
+    expect(duplicateFlow).toMatchObject({ ok: false, code: 'invalid_yaml', yamlLocation: { line: 1 } });
+
     const broken = await importWorkflowDocumentViaAction({ source: 'kind: happier.workflow\nversion: 1\nversion: 1\n', currentDraft, draftId: 'broken' });
     expect(broken).toMatchObject({ ok: false, code: 'invalid_yaml', messageKey: 'workflows.interchange.importFailedInvalidYaml',
       yamlLocation: { line: 3, column: 1 } });

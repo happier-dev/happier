@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { addAbortSignal } from 'node:stream';
 
-import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { printJsonEnvelope, wantsJson, writeJsonStdout, writeLineAndWaitForStdout } from '@/cli/output/jsonEnvelope';
 import { assertCommandArguments, argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 
 import type { ActionCliExecutionDeps } from './executeCommand';
@@ -117,12 +117,14 @@ export async function tryHandleWorkflowDocumentCliCommand(params: Readonly<{
         ? await deps.readStdinFn(params.signal)
         : await deps.readFileFn(resolveAbsolutePathFromWorkingDirectory(source) ?? source));
       params.signal?.throwIfAborted();
+      const { readWorkflowDocumentSourceV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+      const input = await readWorkflowDocumentSourceV1(raw);
       await runCompiledActionCliCommand({
         command,
         argv: [
           ...command.path,
           '--input-json',
-          JSON.stringify({ json: raw }),
+          JSON.stringify(input),
           ...options,
         ],
         ...(deps.actionExecutionDeps ? { deps: deps.actionExecutionDeps } : {}),
@@ -146,9 +148,10 @@ export async function tryHandleWorkflowDocumentCliCommand(params: Readonly<{
         const { WorkflowActionOutputSchemasV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
         const result = WorkflowActionOutputSchemasV1['workflow.definition.export'].parse(payload);
         if (!target || target === '-') {
-          await writeJsonStdout(result.document);
+          if (result.yaml === undefined || wantsJson(options)) await writeJsonStdout(result.document);
+          else await writeLineAndWaitForStdout(result.yaml.replace(/\n$/u, ''));
         } else {
-          await deps.writeFileFn(resolveAbsolutePathFromWorkingDirectory(target) ?? target, `${result.json}\n`);
+          await deps.writeFileFn(resolveAbsolutePathFromWorkingDirectory(target) ?? target, result.yaml ?? `${result.json}\n`);
         }
         return true;
       },
