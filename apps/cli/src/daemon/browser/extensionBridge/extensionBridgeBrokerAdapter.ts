@@ -267,8 +267,10 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     platform?: BrowserPlatformV1;
   }>): Readonly<{ browserSessionId: string; viewId: string }> {
     const named = { browserSessionId: tabInput.browserSessionId, viewId: tabInput.viewId?.trim() || `ext-view-${tabInput.targetId}` };
-    // The managed browser may have taken this view over while Chrome was away; the tab then returns beside it.
-    const viewId = !viewsByKey.has(browserViewKey(named)) && input.ownsView?.(named) ? `ext-view-${tabInput.targetId}` : named.viewId;
+    const namedBinding = viewsByKey.get(browserViewKey(named));
+    // Keep an existing view addressable when another tab requests the same name.
+    const nameInUse = namedBinding ? namedBinding.handle.targetId !== tabInput.targetId : input.ownsView?.(named);
+    const viewId = nameInUse ? `ext-view-${tabInput.targetId}` : named.viewId;
     const identity = { browserSessionId: tabInput.browserSessionId, viewId };
     const key = browserViewKey(identity);
     const existing = viewsByKey.get(key);

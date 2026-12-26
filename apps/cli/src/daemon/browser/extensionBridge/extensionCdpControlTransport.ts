@@ -428,7 +428,18 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
 
     if (kind === 'bridge_reply' && typeof message.requestId === 'string') {
-      if (!pending.has(message.requestId)) return;
+      if (!pending.has(message.requestId)) {
+        const result = message.result;
+        // An open reply can outlive its caller. Only open_tab returns an owned tab.
+        // This frame is admitted on the originating stream and the target has never entered inventory.
+        if (message.ok === true && isRecord(result) && result.mine === true && typeof result.targetId === 'string'
+          && activeConnection && !activeConnection.attachedTabs.has(qualifyTargetId(result.targetId))) {
+          void sendBridgeRequest({ kind: 'close_tab', targetId: result.targetId }).catch(() => {
+            console.warn('Happier could not close an abandoned browser tab.');
+          });
+        }
+        return;
+      }
       if (message.ok === true) {
         pending.resolve(message.requestId, message.result);
       } else {

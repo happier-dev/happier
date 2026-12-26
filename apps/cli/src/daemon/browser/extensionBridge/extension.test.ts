@@ -302,6 +302,101 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
   });
 
+  it.each(['cancel', 'abort'] as const)('settles an interrupted open during debugger setup (%s)', async (interruption) => {
+    const accountId = 'browser-owner';
+    const mock = createMockChrome();
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    let finishSetup!: () => void;
+    const setup = new Promise<void>(resolve => { finishSetup = resolve; });
+    const originalSend = mock.chrome.debugger.sendCommand.getMockImplementation()!;
+    mock.chrome.debugger.sendCommand.mockImplementation(async (target, method) => {
+      if (target.tabId === 11 && method === 'Runtime.enable') await setup;
+      return originalSend(target, method);
+    });
+    mock.nativePort.postMessage.mockImplementation(bridge.handleIncomingBridgeMessage);
+    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+    const abort = new AbortController();
+    const requester = { actorAccountId: accountId, custodianAccountId: accountId };
+    const open = (viewId: string, signal?: AbortSignal) => broker.dispatchCommand({
+      kind: 'openView', commandId: viewId, browserSessionId: 'browser-session',
+      viewId, platform: 'web', focus: true, engineOverride: 'userBrowser',
+      target: { kind: 'externalUrl', targetId: viewId, url: 'https://example.test/' },
+    }, { requester, signal });
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      await expect(open('unaffected')).resolves.toMatchObject({ status: 'dispatched' });
+      const opening = open('interrupted', abort.signal);
+      await vi.waitFor(() => expect(mock.chrome.debugger.sendCommand).toHaveBeenCalledWith(
+        { tabId: 11 }, 'Runtime.enable', {},
+      ));
+      if (interruption === 'abort') {
+        abort.abort();
+        await expect(opening).resolves.toMatchObject({ status: 'failed' });
+      } else {
+        mock.emitDebuggerDetach(11, 'canceled_by_user');
+      }
+      finishSetup();
+      await expect(opening).resolves.toMatchObject(interruption === 'cancel'
+        ? { status: 'failed', error: { code: 'user_revoked' } }
+        : { status: 'failed', error: { code: 'adapter_unavailable' } });
+      await vi.waitFor(() => {
+        expect([...controller.getAttachedTabs().keys()]).toEqual([10]);
+        expect(mock.tabs.has(11)).toBe(interruption === 'cancel');
+      });
+      expect(bridge.readAttachedTabCount()).toBe(1);
+      expect(broker.listViews('browser-session', { requester })).toMatchObject([{ viewId: 'unaffected' }]);
+    } finally {
+      finishSetup();
+      controller.disconnect(); disconnect(); unregister(); adapter.dispose(); bridge.dispose();
+    }
+  });
+
+  it('keeps both attached tabs reachable when they request the same view and closes each logically', async () => {
+    const accountId = 'browser-owner';
+    const mock = createMockChrome();
+    for (const id of [77, 78]) mock.tabs.set(id, { id, url: 'https://example.test/', title: 'Page', groupId: -1, windowId: 1 });
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const browserSessionId = 'browser-session';
+    const viewId = 'shared-view';
+    const requester = { actorAccountId: accountId, custodianAccountId: accountId };
+    const context = { authenticatedLocalRootCustody: {
+      accountId, machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+    } };
+    mock.nativePort.postMessage.mockImplementation(bridge.handleIncomingBridgeMessage);
+    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      for (const tabId of [77, 78]) {
+        await expect(actions.execute('browser.bridge.attachTab', { browserSessionId, tabId, viewId }, context))
+          .resolves.toMatchObject({ status: 'attached' });
+      }
+      const views = broker.listViews(browserSessionId, { requester });
+      expect(views).toHaveLength(2);
+      for (const view of views) {
+        await expect(broker.dispatchCommand({ kind: 'closeView', commandId: view.viewId,
+          browserSessionId, viewId: view.viewId }, { requester })).resolves.toMatchObject({ status: 'dispatched' });
+      }
+      expect([...mock.tabs.keys()]).toEqual([77, 78]);
+      expect(controller.getAttachedTabs().size).toBe(0);
+      expect(bridge.readAttachedTabCount()).toBe(0);
+    } finally {
+      controller.disconnect(); disconnect(); actions.dispose(); unregister(); adapter.dispose(); bridge.dispose();
+    }
+  });
+
   it('reports the live tab group to Browser status and restores it on native reconnect', async () => {
     const accountId = 'browser-owner';
     const sessionId = 'design-session';

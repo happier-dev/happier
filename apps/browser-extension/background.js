@@ -578,6 +578,13 @@ export function createExtensionController(chromeApi) {
   }
 
 
+  class EndedTabAttachment extends Error {
+    constructor(code) {
+      super(code === 'user_revoked' ? 'Browser debugger access was cancelled.' : 'Browser debugger is no longer attached.');
+      this.code = code;
+    }
+  }
+
   async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, captureSessionId, sessionLabel, groupId, mine }) {
     await chromeApi.debugger.attach({ tabId }, '1.3');
     if (typeof groupId === 'number' && groupId >= 0 && typeof chromeApi.tabs?.get === 'function') {
@@ -640,11 +647,15 @@ export function createExtensionController(chromeApi) {
         });
       throw error;
     }
-    if (attachedTabs.get(tabId) === record) {
-      pausedTabs.delete(tabId);
-      unskipTab(tabId);
-      publishTabGroups();
+    if (attachedTabs.get(tabId) !== record) {
+      if (pausedTabs.get(tabId) === record) {
+        throw new EndedTabAttachment('user_revoked');
+      }
+      throw new EndedTabAttachment('debugger_detached');
     }
+    pausedTabs.delete(tabId);
+    unskipTab(tabId);
+    publishTabGroups();
     return record;
   }
 
@@ -848,6 +859,7 @@ export function createExtensionController(chromeApi) {
           replyOk(describeAttachedTab(record));
         } catch (error) {
           pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
+          if (error instanceof EndedTabAttachment) throw error;
           await Promise.resolve()
             .then(() => chromeApi.tabs.remove(tab.id))
             .catch(() => {
@@ -894,7 +906,7 @@ export function createExtensionController(chromeApi) {
           replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: false });
         } catch (error) {
           pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
-          if (typeof assignedGroupId === 'number' && assignedGroupId !== previousGroupId) {
+          if (!(error instanceof EndedTabAttachment) && typeof assignedGroupId === 'number' && assignedGroupId !== previousGroupId) {
             await Promise.resolve()
               .then(() =>
                 previousGroupId >= 0
@@ -1010,7 +1022,7 @@ export function createExtensionController(chromeApi) {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (cdpTarget && isPendingDebuggerDetach(cdpTarget, message)) return;
-      replyError('bridge_command_failed', message);
+      replyError(error instanceof EndedTabAttachment ? error.code : 'bridge_command_failed', message);
     }
   }
 
@@ -1172,12 +1184,12 @@ export function createExtensionController(chromeApi) {
 
     try {
       const record = await attachDebuggerToTab(paused);
-      if (attachedTabs.get(record.tabId) !== record) {
-        return { ok: false, errorCode: 'user_revoked', error: 'Browser debugger access was cancelled.' };
-      }
       publishAttachedTab(record, tab.url);
       return { ok: true };
-    } catch {
+    } catch (error) {
+      if (error instanceof EndedTabAttachment) {
+        return { ok: false, errorCode: error.code, error: error.message };
+      }
       return { ok: false, errorCode: 'bridge_command_failed', error: 'The browser could not return control of this tab to Happier.' };
     }
   }
@@ -1327,7 +1339,8 @@ export function createExtensionController(chromeApi) {
                   mine: false,
                 });
                 publishAttachedTab(record, currentTab.url ?? tab?.url);
-              })().catch(async () => {
+              })().catch(async (error) => {
+                if (error instanceof EndedTabAttachment) return;
                 // Chrome refuses some ordinary-looking pages too (its Web Store), or the tab closed meanwhile.
                 const current = await chromeApi.tabs.get(tabId).catch(() => null);
                 if (current?.groupId !== groupInfo.groupId) return;
