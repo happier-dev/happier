@@ -3229,14 +3229,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         bufferedMessages?.dispose();
         bufferedMessages = null;
         bufferedMessageFailure = null;
+        const refusal = diagnostic('acp_input_rejected_before_effect', settledResult.error.message, settledResult.error);
+        const details = refusal.details;
+        const usageLimit = isRecord(details) && isRecord(details.usageLimit) ? details.usageLimit : null;
         publishAgentSessionInputCustody(sendRequest, {
           kind: 'rejected',
-          diagnostic: diagnostic(
-            'acp_input_rejected_before_effect',
-            settledResult.error.message,
-            settledResult.error,
-          ),
-          retryable: true,
+          diagnostic: refusal,
+          retryable: usageLimit?.limitCategory !== 'usage_limit' || usageLimit.quotaScope !== 'account',
         }, publish);
         if (pendingTransportTermination) {
           const termination = pendingTransportTermination;

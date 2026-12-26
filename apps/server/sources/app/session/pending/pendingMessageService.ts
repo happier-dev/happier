@@ -23,7 +23,7 @@ import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
 import { storeHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
 import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isRefusedPendingInput, isUnavailablePendingProviderPredecessor, RETURNED_CONDITIONAL_STEER_REASON, wasRefusedInputSentAgain } from './selectPendingProviderInvocation';
 import { resolveSessionAccountChangePublications, type SessionAccountChangePublication } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
@@ -3627,6 +3627,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
     /** Verified installed Machine socket identity; never accepted from an HTTP body. */
     automaticResetReleaseTarget?: Readonly<{ machineId: string; installationId: string }>;
     resumeWhenAvailable?: boolean;
+    expectedQuotaRefusalAtMs?: number;
     authentication: SessionAccessAuthentication;
 }>): Promise<UpdatePendingRequestedActionResult> {
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
@@ -3651,6 +3652,11 @@ export async function updatePendingRequestedAction(params: Readonly<{
     }
     if (params.automaticResetReleaseTarget && (targetExecutionRunId !== null || requestedActionResult.data.kind !== "enqueue"
         || !expectedActionResult?.success || expectedActionResult.data.kind !== "reset_start")) {
+        return { ok: false, error: "invalid-params" };
+    }
+    if (params.expectedQuotaRefusalAtMs !== undefined
+        && (targetExecutionRunId !== null || requestedActionResult.data.kind !== "enqueue"
+            || params.resumeWhenAvailable !== undefined || params.automaticResetReleaseTarget)) {
         return { ok: false, error: "invalid-params" };
     }
     const accessDecision = params.automaticResetReleaseTarget ? undefined : await resolveSessionAccessForOperation(db, {
@@ -3722,6 +3728,18 @@ export async function updatePendingRequestedAction(params: Readonly<{
             }));
         if (!canReplaceQueued && !canReplaceBlocked) {
             return { ok: false, error: "action-conflict" } as const;
+        }
+        if (params.expectedQuotaRefusalAtMs !== undefined) {
+            const issue = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
+            if (existing.authorAccountId !== actorUserId
+                && (accessDecision?.access.level !== "owner" || asksWithLimitedAccess(params.authentication))) {
+                return { ok: false, error: "forbidden" } as const;
+            }
+            if (!canReplaceBlocked || currentAction.kind !== "enqueue"
+                || existing.deliveryBlockedReason !== "provider_rejected_before_acceptance"
+                || issue?.source !== "usage_limit" || issue.occurredAt !== params.expectedQuotaRefusalAtMs) {
+                return { ok: false, error: "action-conflict" } as const;
+            }
         }
         const frozenWhere = {
             sessionId,
@@ -3837,7 +3855,9 @@ export async function updatePendingRequestedAction(params: Readonly<{
                         requestedActionResult.data,
                         nextUpdatedAt,
                         preserveRequestEqualityEvidence,
-                        isRefusedInputSentAgainByPerson(existing, params.authentication),
+                        params.expectedQuotaRefusalAtMs === undefined
+                            ? isRefusedInputSentAgainByPerson(existing, params.authentication)
+                            : wasRefusedInputSentAgain(existing.requestedAction),
                     ),
                 },
             })).count;

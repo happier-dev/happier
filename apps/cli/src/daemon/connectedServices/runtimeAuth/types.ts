@@ -38,6 +38,8 @@ export type ConnectedServiceRuntimeFailureClassification =
     replayedFailureObservedAtMs?: number;
     /** Declared provider output needs the selected member's quota confirmation. */
     pendingQuotaScope?: 'account';
+    /** Exact durable Pending refusal supplied by the Session host. */
+    rejectedInput?: Readonly<{ localId: string; occurredAt: number }>;
   }>;
 export type ConnectedServiceRuntimeAuthTargetInput = Readonly<{
   target: Readonly<{ agentId: string; targetId?: string | null }>;

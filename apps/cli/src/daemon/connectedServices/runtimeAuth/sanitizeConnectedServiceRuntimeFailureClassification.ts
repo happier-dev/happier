@@ -2,6 +2,7 @@ import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protoco
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
 import { SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 
 import type { ConnectedServiceChildSelection } from '../connectedServiceChildEnvironment';
@@ -183,8 +184,16 @@ export function sanitizeConnectedServiceRuntimeFailureClassification(
   const recoveryAction = readRecoveryAction(value.recoveryAction);
   const connectedServiceRecovery = readConnectedServiceRecovery(value.connectedServiceRecovery);
 
+  const rejectedInput = isRecord(value.rejectedInput) ? value.rejectedInput : null;
+  const rejectedLocalId = readPendingLocalId(rejectedInput?.localId);
+  const refusalTime = rejectedInput?.occurredAt;
+  if (value.rejectedInput !== undefined && (kind !== 'usage_limit' || !rejectedLocalId
+    || typeof refusalTime !== 'number' || !Number.isSafeInteger(refusalTime) || refusalTime < 0)) return null;
+
   return {
     kind,
+    ...(rejectedLocalId && typeof refusalTime === 'number'
+      ? { rejectedInput: { localId: rejectedLocalId, occurredAt: refusalTime } } : {}),
     ...(kind === 'auth_expired' && source === 'structured_provider_error' && value.providerAccessWithdrawn === true
       ? { providerAccessWithdrawn: true as const } : {}),
     ...(readBoundedString(value.runtimeIssueFingerprint) ? { runtimeIssueFingerprint: readBoundedString(value.runtimeIssueFingerprint) } : {}),
@@ -224,15 +233,20 @@ export function readConnectedServiceRuntimeFailureFromDiagnostic(
 ): ConnectedServiceRuntimeFailureClassification | null {
   if (!isRecord(diagnostic)) return null;
   const details = isRecord(diagnostic.details) ? diagnostic.details : null;
-  return sanitizeConnectedServiceRuntimeFailureClassification(
-    diagnostic.runtimeAuthClassification ?? details?.runtimeAuthClassification,
-  );
+  const classification = diagnostic.runtimeAuthClassification ?? details?.runtimeAuthClassification;
+  if (!isRecord(classification)) return null;
+  const { rejectedInput: _hostOnly, ...providerFailure } = classification;
+  return sanitizeConnectedServiceRuntimeFailureClassification(providerFailure);
 }
 
 /** Bind terminal usage evidence to the exact account this runtime admitted. */
 export function classifySelectedConnectedServiceRuntimeFailure(
   diagnostic: unknown,
-  selections: Iterable<ConnectedServiceChildSelection>,
+  selections: Iterable<
+    Pick<Extract<ConnectedServiceChildSelection, { kind: 'profile' }>, 'kind' | 'serviceId' | 'profileId' | 'credentialRevision'>
+    | Pick<Extract<ConnectedServiceChildSelection, { kind: 'group' }>, 'kind' | 'serviceId' | 'groupId' | 'activeProfileId' | 'credentialRevision'>
+      & Readonly<{ generation: number | null }>
+  >,
   agentServiceIds: readonly ConnectedAccountServiceKey[],
 ): ConnectedServiceRuntimeFailureClassification | null {
   const declared = readConnectedServiceRuntimeFailureFromDiagnostic(diagnostic);

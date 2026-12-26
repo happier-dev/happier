@@ -129,6 +129,7 @@ function buildStableRuntimeAuthFailureReportDedupeKey(input: Readonly<{
     providerLimitId: classification.providerLimitId ?? null,
     failingAccessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
     recoveryActionKind: classification.recoveryAction?.kind ?? null,
+    rejectedInput: classification.rejectedInput ?? null,
     resumePromptMode: input.resumePromptMode ?? null,
     requestedSwitch: input.requestedSwitch ?? false,
   });

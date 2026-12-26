@@ -5475,6 +5475,37 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
     });
 
+    it("keeps a person's verified resend when automatic quota recovery releases it", async () => {
+        const owner = await createAccount("pending-quota-release-resend");
+        const session = await createSession(owner.id);
+        const input = { actorUserId: owner.id, sessionId: session.id, localId: randomUUID() };
+        const requestedAction = { v: 1, kind: "enqueue" } as const;
+        const claim = async () => {
+            const result = await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id });
+            if (!result.ok || !result.didMaterialize) throw new Error("Expected the message to be claimed");
+            return serializePendingMaterializedMessage(result.message);
+        };
+        const refuse = (occurredAt: number) => blockPendingDelivery({
+            ...input,
+            reason: "provider_rejected_before_acceptance",
+            runtimeIssueV1: {
+                v: 1, scope: "primary_session", status: "failed", source: "usage_limit", code: "insufficient_quota", occurredAt,
+            },
+        });
+        await enqueuePendingMessage({ ...input, ciphertext: "unchanged", requestedAction });
+        expect((await claim()).sentAgainAfterRefusal).toBeUndefined();
+        await expect(refuse(100)).resolves.toMatchObject({ ok: true, didUpdate: true });
+        await expect(updatePendingRequestedActionWithAuthentication({ ...input, requestedAction,
+            authentication: { ...authentication, verifiedPresentAccountCredential: true },
+        })).resolves.toMatchObject({ ok: true, didUpdate: true });
+        expect((await claim()).sentAgainAfterRefusal).toBe(true);
+        await expect(refuse(200)).resolves.toMatchObject({ ok: true, didUpdate: true });
+        await expect(updatePendingRequestedActionWithAuthentication({ ...input, requestedAction, authentication,
+            expectedQuotaRefusalAtMs: 200,
+        })).resolves.toMatchObject({ ok: true, didUpdate: true });
+        expect(await claim()).toMatchObject({ localId: input.localId, sentAgainAfterRefusal: true });
+    });
+
     it.each([
         { name: "a start its settings didn't allow", reason: "resume_failed", code: "agent_tool_list_unsupported", marked: true },
         { name: "a mode its writer may not use", reason: "permission_mode_not_granted", marked: true },

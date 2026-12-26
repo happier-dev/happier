@@ -640,6 +640,7 @@ import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentn
 import {
   persistUsageLimitRecoveryFieldDurably,
 } from '@/session/usageLimitRecoveryControls/persistUsageLimitRecoveryFieldDurably';
+import { updatePendingQueueV2RequestedAction } from '@/api/session/pendingQueueV2Transport';
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
 import type { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
@@ -6249,17 +6250,28 @@ export async function startDaemonSessionControlRuntime(
     readStartupFailure,
     // Only the current intended respawn cycle may finish during shutdown drain.
     // An existing version handoff must also retain this exact predecessor.
-    spawnSession: (options, predecessor) => spawnSessionWithAdmission(options, {
-      freshExplicitResume: false,
-      preparedProviderRestart: predecessor.intended ? versionRuntimeRefreshAttemptHandoff.readPreparedProviderRestart(
-        predecessor.sessionId, predecessor.previousPid, predecessor.trackedSession,
-      ) : undefined,
-      completingPlannedRestart: predecessor.intended && (
-        versionRuntimeRefreshAttemptHandoff.has(
-          predecessor.sessionId, predecessor.previousPid, predecessor.trackedSession,
-        ) || !versionRuntimeRefreshAttemptHandoff.has(predecessor.sessionId, predecessor.previousPid)
-      ),
-    }),
+    spawnSession: (options, predecessor) => {
+      const { sessionId, previousPid, trackedSession, intended } = predecessor;
+      const beforeReplacementLaunch = intended
+        ? versionRuntimeRefreshAttemptHandoff.readBeforeReplacementLaunch(sessionId, previousPid, trackedSession)
+        : undefined;
+      return spawnSessionWithAdmission(beforeReplacementLaunch ? {
+        ...options,
+        beforeSessionRunnerLaunch: async () => {
+          const admission = await options.beforeSessionRunnerLaunch?.() ?? true;
+          return admission === true ? await beforeReplacementLaunch() : admission;
+        },
+      } : options, {
+        freshExplicitResume: false,
+        preparedProviderRestart: intended ? versionRuntimeRefreshAttemptHandoff.readPreparedProviderRestart(
+          sessionId, previousPid, trackedSession,
+        ) : undefined,
+        completingPlannedRestart: intended && (
+          versionRuntimeRefreshAttemptHandoff.has(sessionId, previousPid, trackedSession)
+          || !versionRuntimeRefreshAttemptHandoff.has(sessionId, previousPid)
+        ),
+      });
+    },
     resolveRespawnOptions: async (input) =>
       await resolveRespawnSessionOptionsWithRuntimeSnapshot({
         ...input,
@@ -6547,6 +6559,7 @@ export async function startDaemonSessionControlRuntime(
       target: ConnectedServiceSwitchTarget;
       signal?: AbortSignal;
       restartSignalDelayMs: number;
+      beforeReplacementLaunch?: () => Promise<boolean>;
       restartDiagnostic: ConnectedServiceDaemonRestartDiagnosticInput;
       onSignalFailureLogMessage: string;
     }>,
@@ -6572,7 +6585,10 @@ export async function startDaemonSessionControlRuntime(
           hasPending: () => versionRuntimeRefreshAttemptHandoff.has(input.sessionId, input.tracked.pid),
           join: () => versionRuntimeRefreshAttemptHandoff.join(completionTarget),
           create: () => {
-            const attempt = versionRuntimeRefreshAttemptHandoff.create(completionTarget);
+            const attempt = versionRuntimeRefreshAttemptHandoff.create({
+              ...completionTarget,
+              beforeReplacementLaunch: input.beforeReplacementLaunch,
+            });
             return { ...attempt, retire: () => attempt.settle({ ok: false, status: 'partial_failure',
               diagnostics: { respawnTerminalReason: 'runner_retirement_unobserved' } }) };
           },
@@ -6852,6 +6868,7 @@ export async function startDaemonSessionControlRuntime(
         sessionId: string;
         restartReason: string | null;
         commitAccountSwitchEvents: boolean;
+        beforeReplacementLaunch?: (target: Readonly<{ activeProfileId: string | null }>) => Promise<boolean>;
         allowRestart?: boolean;
         executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
         dryRun?: boolean;
@@ -6934,6 +6951,7 @@ export async function startDaemonSessionControlRuntime(
             );
             // The FSM's restart-resume fallback when hot-apply is ineligible is
             // gated through deferral and spawn-time reachability.
+            const beforeReplacementLaunch = builderInput.beforeReplacementLaunch;
             return await requestConnectedServiceRestartWithDeferral({
               sessionId: builderInput.sessionId,
               tracked,
@@ -6946,6 +6964,7 @@ export async function startDaemonSessionControlRuntime(
                 generation: restartInput.generation,
               }),
               restartSignalDelayMs,
+              beforeReplacementLaunch: beforeReplacementLaunch && (() => beforeReplacementLaunch(restartInput)),
               restartDiagnostic: {
                 trigger: 'automatic_group_switch',
                 sessionId: builderInput.sessionId,
@@ -9530,8 +9549,13 @@ export async function startDaemonSessionControlRuntime(
       classification: ConnectedServiceRuntimeFailureClassification;
       sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
       requestedSwitch?: true;
+      isCurrent?: () => boolean;
     }>,
   ): Promise<unknown> => {
+    const rejectedInput = input.classification.rejectedInput;
+    const mayReleaseRefusedInput = rejectedInput
+      ? input.isCurrent ?? sessionRunnerRespawnManager.prepareAutomaticResumeAdmission(input.sessionId)
+      : () => false;
     const admittedSource = input.sourceAuthorization?.status === 'authorized' ? input.sourceAuthorization : null;
     const modelSourceRefusal = readModelSourceRefusal(input.sessionId, input.classification.serviceId);
     // A pool that doesn't move by itself also ends here; its owner's own request still looks for a usable account.
@@ -9586,6 +9610,27 @@ export async function startDaemonSessionControlRuntime(
               runtimeAuthServiceKey,
             )
           : null;
+        const releaseRefusedInput = async (target: Readonly<{ activeProfileId?: string | null }>, signal?: AbortSignal): Promise<boolean> => {
+          if (!rejectedInput || !target.activeProfileId || target.activeProfileId === input.classification.profileId) return false;
+          await assertSessionAccountCurrent(input.sessionId, accountContext);
+          const isCurrent = () => mayReleaseRefusedInput() && !signal?.aborted && !input.signal?.aborted;
+          if (!isCurrent()) return false;
+          try {
+            await withSessionAccountHome(accountContext, async () => await updatePendingQueueV2RequestedAction({
+              token: sessionCredentials.token,
+              sessionId: input.sessionId,
+              localId: rejectedInput.localId,
+              requestedAction: { v: 1, kind: 'enqueue' },
+              expectedQuotaRefusalAtMs: rejectedInput.occurredAt,
+              signal: signal ?? input.signal ?? shutdownCancellationDomains.daemonWorkSignal,
+              resolveAuthorizationHeaders: () => ({ authorization: `Bearer ${sessionCredentials.token}` }),
+            }));
+          } catch (error) {
+            logger.debug('[connected-services] Could not release the refused Pending input',
+              serializeAxiosErrorForLog(error));
+          }
+          return isCurrent();
+        };
         const buildRuntimeAuthApplication = (
           options: Readonly<{
             commitAccountSwitchEvents: boolean;
@@ -9596,6 +9641,7 @@ export async function startDaemonSessionControlRuntime(
             sessionId: input.sessionId,
             restartReason: input.classification.kind,
             commitAccountSwitchEvents: options.commitAccountSwitchEvents,
+            ...(rejectedInput && !options.dryRun ? { beforeReplacementLaunch: releaseRefusedInput } : {}),
             ...(options.dryRun ? { dryRun: true } : {}),
           });
         const qualifiedCoordinator =
@@ -9795,7 +9841,7 @@ export async function startDaemonSessionControlRuntime(
             ? { sourceAuthorization: input.sourceAuthorization }
             : {}),
           recoverAfterPoolExhaustion: async (exhaustion) => {
-            if (!interruptedOriginId || !accountContext) return null;
+            if (rejectedInput || !interruptedOriginId || !accountContext) return null;
             const credentials = accountContext.bootstrap.credentials;
             const shutdownSignal = shutdownCancellationDomains.daemonWorkSignal;
             const signal = input.signal ? AbortSignal.any([input.signal, shutdownSignal]) : shutdownSignal;
@@ -9912,7 +9958,12 @@ export async function startDaemonSessionControlRuntime(
             }
             return refresh;
           },
-          continueAfterRuntimeAuthSwitch,
+          continueAfterRuntimeAuthSwitch: rejectedInput
+            ? async continuation => {
+              if (continuation.sessionId !== input.sessionId || continuation.action === 'restart_requested') return;
+              await releaseRefusedInput(continuation, input.signal);
+            }
+            : continueAfterRuntimeAuthSwitch,
           settleSupersedingRuntimeGroupGeneration: async (settlementInput) => {
             const adopted = await settleSupersedingRuntimeAuthGenerationForSource({
               recovery: {
@@ -11652,8 +11703,11 @@ export async function startDaemonSessionControlRuntime(
           scopedAdmission.desired.groupId === adopted.groupId &&
           scopedAdmission.desired.profileId === adopted.profileId &&
           scopedAdmission.desired.generation === adopted.generation &&
-          scopedAdmission.desired.credentialRevision ===
-            adopted.credentialRevision
+          // A restart can commit the pool move before it can prove which
+          // revision the replacement materialized. Exact adoption still
+          // retires that generation's hold, including its original epoch.
+          (scopedAdmission.desired.credentialRevision === null ||
+            scopedAdmission.desired.credentialRevision === adopted.credentialRevision)
             ? scopedAdmission
             : unavailableAdmission);
         if (

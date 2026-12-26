@@ -2890,6 +2890,37 @@ describe('createPiRuntimeOperations', () => {
     await runtime.dispose();
   });
 
+  it.each([
+    { code: 'rate_limit_error', category: 'rate_limit', source: 'agent_status_error', accountQuota: false },
+    { code: 'insufficient_quota', category: 'usage_limit', source: 'usage_limit', accountQuota: true },
+  ])('keeps the typed $code refusal without a native service', async ({ code, category, source, accountQuota }) => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createPiRuntimeOperations({
+      ...createRuntimeContext(capture), cwd: '/tmp/pi-workspace', env: {},
+      sessionId: 'happier-session-1', initialSessionId: 'pi-provider-session-1',
+      nativeModelServices: new Map([['anthropic', 'happier.agent.claude/anthropic']]),
+    });
+    try {
+      let settled = false;
+      const prompt = sendPrompt(runtime, 'refused prompt').finally(() => { settled = true; });
+      await waitForWrittenCount(capture, 1);
+      await failLastCommand(capture, `429 {"error":{"code":"${code}","message":"Provider limit reached"}}`);
+      await vi.waitFor(() => expect(settled || capture.written.length > 1).toBe(true));
+      const modelProbe = capture.written[1];
+      if (modelProbe) await failLastCommand(capture, 'Pi could not read the native model');
+      const result = await prompt;
+      expect(modelProbe).toEqual(accountQuota ? expect.objectContaining({ type: 'get_state' }) : undefined);
+      expect(result).toMatchObject({
+        status: 'rejected', retryable: !accountQuota, diagnostic: { code, details: { source, usageLimit: {
+          v: 1, limitCategory: category, quotaScope: accountQuota ? 'account' : 'unknown', recoverability: 'wait',
+        } } },
+      });
+      expect(result).not.toHaveProperty('diagnostic.details.usageLimit.connectedService');
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('keeps an exact negative prompt ACK rejected when pre-admission record buffering fails', async () => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);

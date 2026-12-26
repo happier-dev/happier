@@ -2,7 +2,7 @@ import { STATUS_CODES } from 'node:http';
 import { isRecord, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
-import { buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import {
@@ -12,6 +12,18 @@ import {
 } from './transport.js';
 import { COPILOT_ACP_MODEL_CONTROLS } from './modelControls.js';
 import { COPILOT_ACP_MANAGED_HOOK_FILES } from './managedHookFiles.js';
+
+export function projectCopilotTerminalEvidence(evidence: AgentAcpTerminalEvidence, connectedServiceId?: string): PluginDiagnosticData | null {
+  if (evidence.kind !== 'request_error') return null;
+  const limit = classifyProviderLimitEvidence(evidence.data);
+  if (limit.confidence !== 'high' || limit.category !== 'usage_limit' || limit.quotaScope !== 'account') return null;
+  return buildAgentProviderLimitDiagnostic({
+    message: redactBugReportSensitiveText(evidence.message).slice(0, 1_000),
+    limitCategory: 'usage_limit',
+    quotaScope: limit.quotaScope,
+    ...(connectedServiceId ? { connectedServiceId } : {}),
+  });
+}
 
 export function projectCopilotOutputDiagnostic(text: string, connectedServiceId?: string): PluginDiagnosticData | null {
   const nativeText = text.trim();

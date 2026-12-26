@@ -47,6 +47,7 @@ type RuntimeAuthSwitchContinuation = (input: Readonly<{
   tracked: TrackedSession | null;
   sessionId: string;
   attemptId: string;
+  activeProfileId: string;
   normalizedBindings: ConnectedServiceBindingsV2;
   serviceIds: ReadonlySet<ConnectedAccountServiceKey>;
   action: 'hot_applied' | 'restart_requested';
@@ -771,6 +772,7 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   await input.continueAfterRuntimeAuthSwitch({
     tracked: input.tracked,
     sessionId: input.sessionId,
+    activeProfileId,
     attemptId: buildConnectedServiceSwitchContinuationAttemptId({
       action: 'hot_applied',
       serviceIds,
@@ -820,6 +822,7 @@ async function continueAfterRuntimeAuthTargetAdoption(input: Readonly<{
   await input.continueAfterRuntimeAuthSwitch({
     tracked: input.tracked,
     sessionId: input.sessionId,
+    activeProfileId: input.profileId,
     attemptId: buildConnectedServiceSwitchContinuationAttemptId({
       action: 'hot_applied',
       serviceIds,

@@ -42,6 +42,7 @@ export type RuntimeExactProviderInputOutcome =
         type: 'input-rejected';
         diagnostic: NativeInputRejectedEvent['diagnostic'];
         retryable: NativeInputRejectedEvent['retryable'];
+        rejectedTurnId?: string;
     }>)
     | (RuntimeExactProviderInputOutcomeBase & Readonly<{
         type: 'input-custody-unknown';
@@ -126,6 +127,8 @@ export type SessionProviderInputOutcome =
         diagnostic: RuntimeRejectedOutcome['diagnostic'];
         retryable: RuntimeRejectedOutcome['retryable'];
         retireLocalCustodyAfterDurableBlock?: true;
+        occurredAt?: number;
+        rejectedTurnId?: string;
     }>)
     | (SessionProviderInputOutcomeIdentity & Readonly<{
         kind: 'effect_may_have_occurred';
@@ -194,9 +197,10 @@ export function projectSessionProviderInputRuntimeIssue(
         });
     }
     const issue = SessionRuntimeIssueV1Schema.safeParse({
-        v: 1, scope: 'primary_session', status: 'failed', occurredAt,
+        v: 1, scope: 'primary_session', status: 'failed', occurredAt: outcome.occurredAt ?? occurredAt,
         code: diagnostic.code, source: details?.source ?? 'agent_session_error',
         ...(failureCause ? { failureCause } : {}),
+        ...(details?.usageLimit ? { usageLimit: details.usageLimit } : {}),
     });
     return issue.success ? projectSessionRuntimeIssueMetadataV1(issue.data) : undefined;
 }
@@ -359,6 +363,7 @@ export function normalizeHostProviderInputOutcome(
                     : 'provider_rejected_before_acceptance',
                 diagnostic: outcome.diagnostic,
                 retryable: outcome.retryable,
+                ...(outcome.rejectedTurnId ? { rejectedTurnId: outcome.rejectedTurnId } : {}),
             };
         case 'input-rejected-before-provider':
             return {
@@ -425,6 +430,9 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
     readRepresentedPendingInputs?(localId: string): readonly RepresentedProviderInput[];
     observeAcceptedEffect?(localId: string, pendingSettlement?: Promise<void>): void;
     discardAcceptedEffect?(localId: string): void;
+    prepareRejectedInputSettlement?(sessionId: string, outcome: Extract<
+        SessionProviderInputOutcome, { kind: 'rejected_before_effect' }
+    > & Readonly<{ occurredAt: number }>): ((retired: boolean) => void) | undefined;
 }>): (outcome: HostProviderInputOutcomeEvidence) => void {
     const decisiveOutcomeBySessionAndLocalId = new Map<
         string,
@@ -436,6 +444,7 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
         outcome: SessionProviderInputOutcome,
         target: SessionProviderInputOutcomeTarget,
         precedingSettlement?: Promise<void>,
+        primary = false,
     ): Promise<void> | undefined => {
         if (!target.hasPendingProviderInput(outcome.localId)) {
             if (outcome.kind === 'accepted') {
@@ -489,13 +498,25 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
             else params.observeAcceptedEffect?.(outcome.localId);
             return pendingSettlement;
         }
-        const settlement = target.observeProviderInputSettlement(outcome);
+        const refusedInput = primary && outcome.kind === 'rejected_before_effect'
+            && outcome.reason === 'provider_rejected_before_acceptance' && !outcome.retryable
+            ? { ...outcome, occurredAt: Date.now() } : undefined;
+        const finishRefusal = refusedInput ? params.prepareRejectedInputSettlement?.(target.sessionId, refusedInput) : undefined;
+        let settlement;
+        try {
+            settlement = target.observeProviderInputSettlement(refusedInput ?? outcome);
+        } catch (error) {
+            finishRefusal?.(false);
+            throw error;
+        }
+        if (!settlement) finishRefusal?.(false);
         if (outcome.kind === 'rejected_before_effect' && settlement) {
             void settlement.then((retired) => {
                 // Pending alone decides whether the durable block retired local custody.
                 // Release the remembered outcome so an explicit Send now can return it and settle again.
                 if (retired === true) decisiveOutcomeBySessionAndLocalId.delete(key);
-            }, () => undefined);
+                finishRefusal?.(retired === true);
+            }, () => finishRefusal?.(false));
         }
         return undefined;
     };
@@ -524,7 +545,7 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
         }
         // Another Follow wake is FIFO work, even when the same native input
         // represented it. Its primary must retire before the companion settles.
-        precedingSettlement = observeNormalized(outcome, target, precedingSettlement) ?? precedingSettlement;
+        precedingSettlement = observeNormalized(outcome, target, precedingSettlement, true) ?? precedingSettlement;
         for (const input of represented) {
             if (input.settleAfterPrimary) settleRepresented(input);
         }

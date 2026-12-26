@@ -242,6 +242,25 @@ function projectDecodedProviderFailureCause(
   return cause && fields.reason && cause.phase !== 'authentication' ? { ...cause, providerErrorMessage: fields.reason } : cause;
 }
 
+function projectPiUsageLimit(
+  fields: ReturnType<typeof readProviderFailureFields>,
+  { category, quotaScope, provenance }: ReturnType<typeof classifyProviderLimitEvidence>,
+  serviceId?: ConnectedAccountServiceKey,
+): Pick<PiProviderFailureDiagnostic, 'usageLimit' | 'usageLimitEvidence'> {
+  if (category !== 'usage_limit' && category !== 'rate_limit') return {};
+  return {
+    usageLimit: {
+      v: 1,
+      ...parseProviderResetAt({ body: fields.parsed, headers: fields.parsed?.headers, nowMs: Date.now() }),
+      limitCategory: category,
+      quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+      recoverability: 'wait',
+      ...(serviceId ? { connectedService: { serviceId, profileId: null, groupId: null } } : {}),
+    },
+    ...(provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' as const } : {}),
+  };
+}
+
 export function readPiProviderFailureDiagnostic(
   record: Readonly<Record<string, unknown>>,
   nativeModelServices?: ReadonlyMap<string, ConnectedAccountServiceKey>,
@@ -266,23 +285,13 @@ export function readPiProviderFailureDiagnostic(
   const piRetryable = isRetryablePiProviderFailure({ code, message: fields.message, limitEvidence });
   const provider = normalizeProviderIdentifier(message?.provider ?? record.provider);
   const serviceId = provider ? nativeModelServices?.get(provider) : undefined;
-  const { category, quotaScope, provenance } = limitEvidence;
   // Request-auth providers report at the request leaf and are absent from this native login map.
-  const usageLimit: SessionRuntimeIssueV1['usageLimit'] =
-    serviceId && (category === 'usage_limit' || category === 'rate_limit') ? {
-      v: 1,
-      ...parseProviderResetAt({ body: fields.parsed, headers: fields.parsed?.headers, nowMs: Date.now() }),
-      limitCategory: category,
-      quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
-      recoverability: 'wait',
-      connectedService: { serviceId, profileId: null, groupId: null },
-    } : undefined;
   return Object.freeze({
     classification: 'pi_provider_failure',
     code,
     sanitizedPreview,
     failureCause: projectDecodedProviderFailureCause(record, fields, 'turn', piRetryable),
-    ...(usageLimit ? { usageLimit, ...(provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' as const } : {}) } : {}),
+    ...(serviceId ? projectPiUsageLimit(fields, limitEvidence, serviceId) : {}),
     piRetryable,
   });
 }
@@ -311,11 +320,13 @@ export function readPiPromptRejectionDiagnostic(
   const retryEvidence = parsed
     ? { ...parsed, ...(httpStatus === null ? {} : { status: httpStatus }) }
     : { ...(httpStatus === null ? {} : { status: httpStatus }), message: raw };
-  const piRetryable = isRetryablePiProviderFailure({ code, message, limitEvidence: classifyProviderLimitEvidence(retryEvidence) });
+  const limitEvidence = classifyProviderLimitEvidence(retryEvidence);
+  const piRetryable = isRetryablePiProviderFailure({ code, message, limitEvidence });
   return Object.freeze({
     classification: 'pi_provider_failure',
     code,
     failureCause: projectDecodedProviderFailureCause(isRecord(value) ? value : {}, fields, 'turn_start', piRetryable),
+    ...projectPiUsageLimit(fields, limitEvidence),
     sanitizedPreview: message
       ? `Pi provider rejected the prompt before acceptance: ${message}`
       : 'Pi provider rejected the prompt before acceptance without details',

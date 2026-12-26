@@ -2537,6 +2537,12 @@ holds for an account that has no usage reading, such as a Claude setup token.
 A running Session follows its pool when its Agent declares `connected_to_connected` or `same_connected_group`
 in `switchContinuity`: it goes on with the new account in the same conversation. An Agent that needs
 shared conversation storage for a change of account needs it here too.
+When the Agent explicitly refuses a queued message before accepting it because
+the account ran out of allowance, the Home releases that same message after the
+pool moves to a usable account. It keeps its place in the queue, its sender, and
+its model. If the pool has no usable account, the message stays pending with
+the limit visible. Work the Agent already accepted follows the continuation
+policy. The Home keeps a message with unknown delivery for the person to resolve.
 Each Agent plugin names how its program says that an account is used up. Kiro sends a typed error.
 Kilo and fx pass on the sentence of the service, which `classifyProviderLimitEvidence` reads. Cursor ends
 as an ordinary answer whose last paragraph is its notice; Cursor shows that notice for other limits too, so

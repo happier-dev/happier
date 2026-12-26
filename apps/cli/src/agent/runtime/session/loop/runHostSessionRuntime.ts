@@ -243,7 +243,7 @@ import {
 import { createSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { clearSessionGuardStateOnRunnerStart, type SessionGuardNoticeOwner } from '@/agent/runtime/session/input/sessionGuardNoticeRpc';
 import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
-import { notifyDaemonSessionActivityChanged } from '@/daemon/controlClient';
+import { notifyDaemonConnectedServiceTurnLifecycle, notifyDaemonSessionActivityChanged } from '@/daemon/controlClient';
 import { publishSessionLiveWorkToDaemon } from '@/agent/runtime/session/input/sessionLiveWorkPublisher';
 import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
@@ -291,6 +291,11 @@ import {
 } from '@/plugins/runtime/providerBindings/handoff';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { logger } from '@/ui/logger';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
+import { readDeclaredCatalogConnectedAccountServiceIds } from '@/agent/catalog/registry';
+import { readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
+import { classifySelectedConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { bindHostedSessionActiveRuns, bindHostedSessionId, bindHostedSessionLiveWork, bindHostedSessionProjectFilesSource, bindHostedSessionWorkingDirectory, readHostedSessionScope, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { bindPlacedSessionWorkspaceSource } from '@/workspaces/source/placedSessionWorkspaceSource';
 import { bindHostedSessionStop } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
@@ -2566,6 +2571,53 @@ async function runHostedSessionRuntime(
   });
   const { registerProviderAcceptedEffect, observeProviderInputOutcome, clearAcceptedEffects } = createSessionProviderInputOutcomeBinding({
     getTarget: () => session,
+    prepareRejectedInputSettlement: (sessionId, outcome) => {
+      const turnId = outcome.rejectedTurnId;
+      if (!turnId || runtimeOpts.startedBy !== 'daemon') return;
+      const activeTarget = modelTransitionCoordinator?.readActiveTarget();
+      const purposeTarget = activeTarget?.connectedAccountBinding?.target;
+      const providerSource = activeTarget?.providerBinding?.source;
+      const selections = new Map(readConnectedServiceChildSelectionsFromEnv(sessionEnvironment));
+      const admitted = purposeTarget?.kind === 'group' && providerSource?.kind === 'connected_account'
+        ? {
+            kind: 'group' as const,
+            serviceId: buildQualifiedPluginContributionKey(purposeTarget.service),
+            groupId: purposeTarget.groupId,
+            activeProfileId: providerSource.account.accountId,
+            generation: null,
+          }
+        : null;
+      const classification = classifySelectedConnectedServiceRuntimeFailure(
+        outcome.diagnostic,
+        admitted ? [admitted, ...Array.from(selections.values()).filter(selection => selection.serviceId !== admitted.serviceId)]
+          : selections.values(),
+        readDeclaredCatalogConnectedAccountServiceIds(agentToolCapabilities),
+      );
+      if (classification?.kind !== 'usage_limit' || classification.quotaScope !== 'account' || !classification.groupId
+        || classification.connectedServiceRecovery === 'unavailable') return;
+      const admission = { serviceId: classification.serviceId, groupId: classification.groupId,
+        epochId: `${outcome.localId}:${outcome.occurredAt}` };
+      const consumer = inputConsumer;
+      // Arm the existing admission gate before Home may expose the next queued input.
+      void consumer?.enforceProviderInputAdmission({ kind: 'action_required', reason: 'generation_pending', ...admission });
+      const clear = () => { void consumer?.clearProviderInputAdmission(admission); };
+      return retired => {
+        if (!retired) {
+          clear();
+          return;
+        }
+        // The daemon may await this runner's retirement.
+        void (async () => {
+          // This send cannot produce a native terminal event. Retire only the exact admitted turn.
+          await notifyDaemonConnectedServiceTurnLifecycle({ sessionId, turnId, event: 'turn_cancelled' });
+          await reportConnectedServiceRuntimeAuthFailureToDaemon({
+            sessionId,
+            resumePromptMode: 'off',
+            classification: { ...classification, rejectedInput: { localId: outcome.localId, occurredAt: outcome.occurredAt } },
+          });
+        })().catch(() => logger.warn('[connected-services] Refused-input recovery reporting could not complete')).finally(clear);
+      };
+    },
   });
   let inputConsumer: SessionProviderInputConsumer<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt> | null = null;
   const inFlightSteerController: InFlightSteerController = {

@@ -852,6 +852,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     : z.strictObject({
                         requestedAction: PendingRequestedActionV1Schema,
                         resumeWhenAvailable: z.optional(z.boolean()),
+                        expectedQuotaRefusalAtMs: z.optional(z.number().check(z.int(), z.minimum(0))),
                     }),
             },
             config: {
@@ -869,6 +870,8 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                 localId,
                 requestedAction: request.body.requestedAction,
+                ...('expectedQuotaRefusalAtMs' in request.body && typeof request.body.expectedQuotaRefusalAtMs === 'number'
+                    ? { expectedQuotaRefusalAtMs: request.body.expectedQuotaRefusalAtMs } : {}),
                 ...(!executionRunTarget
                     && "resumeWhenAvailable" in request.body
                     && typeof request.body.resumeWhenAvailable === "boolean"

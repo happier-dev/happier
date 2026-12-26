@@ -14,7 +14,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildCopilotAcpArgv } from '../acp/callbacks.js';
-import { COPILOT_ACP_RUNTIME_DEFINITION, projectCopilotOutputDiagnostic } from '../acp/definition.js';
+import { COPILOT_ACP_RUNTIME_DEFINITION, projectCopilotOutputDiagnostic, projectCopilotTerminalEvidence } from '../acp/definition.js';
 import { COPILOT_ACP_COMMAND } from '../acp/preflight.js';
 import { prepareCopilotConnectedAccount } from './connectedAccount.js';
 import { createCopilotSessionQuotaReader } from './sessionQuota.js';
@@ -43,6 +43,7 @@ function createCopilotAcpOptions(
       ...(prepared.models ? { models: prepared.models } : {}),
       sessionUpdates: {
         ...COPILOT_ACP_RUNTIME_DEFINITION.sessionUpdates,
+        projectTerminalEvidence: evidence => projectCopilotTerminalEvidence(evidence, prepared.connectedServiceId),
         projectOutputDiagnostic: text => projectCopilotOutputDiagnostic(text, prepared.connectedServiceId),
       },
     },

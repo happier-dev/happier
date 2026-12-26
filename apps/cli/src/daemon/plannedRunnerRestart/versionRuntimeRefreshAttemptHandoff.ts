@@ -18,6 +18,7 @@ type Attempt<TCompletion, TPreparedProviderRestart> = Readonly<{
   timeoutMs: number | null | undefined;
   transientSpawnOptions: SpawnSessionOptions | undefined;
   preparedProviderRestart?: TPreparedProviderRestart;
+  beforeReplacementLaunch?: () => Promise<boolean>;
   settle: (completion: TCompletion) => void;
   takeTransientSpawnOptions: () => SpawnSessionOptions | undefined;
   transferToPid: (pid: number) => void;
@@ -55,6 +56,7 @@ export function createVersionRuntimeRefreshAttemptHandoff<TCompletion, TPrepared
     tracked: TrackedSession;
     transientSpawnOptions?: SpawnSessionOptions;
     preparedProviderRestart?: TPreparedProviderRestart;
+    beforeReplacementLaunch?: () => Promise<boolean>;
     /**
      * `null` delegates completion exclusively to the canonical respawn owner.
      * Omit this field to inherit the containing owner's completion policy.
@@ -107,6 +109,7 @@ export function createVersionRuntimeRefreshAttemptHandoff<TCompletion, TPrepared
       timeoutMs: input.timeoutMs,
       transientSpawnOptions: input.transientSpawnOptions,
       preparedProviderRestart: input.preparedProviderRestart,
+      beforeReplacementLaunch: input.beforeReplacementLaunch,
       settle: settleAttempt,
       takeTransientSpawnOptions: () => {
         const value = pendingTransientSpawnOptions;
@@ -158,10 +161,15 @@ export function createVersionRuntimeRefreshAttemptHandoff<TCompletion, TPrepared
       // Source cutovers carry callback-owned currentness beyond a spawn target. Their existing
       // pending-cutover owner decides equivalence; a public refresh cannot acknowledge that work.
       if (timeoutMs === null || !attempt || attempt.timeoutMs !== timeoutMs
-        || input.preparedProviderRestart !== undefined || attempt.preparedProviderRestart !== undefined) return null;
+        || input.preparedProviderRestart !== undefined || attempt.preparedProviderRestart !== undefined
+        || attempt.beforeReplacementLaunch !== undefined) return null;
       if (attempt.tracked !== input.tracked) return null;
       if (!isDeepStrictEqual(attempt.transientSpawnOptions, input.transientSpawnOptions)) return null;
       return attempt.promise;
+    },
+    readBeforeReplacementLaunch: (sessionId: string, pid: number, tracked: TrackedSession): (() => Promise<boolean>) | undefined => {
+      const attempt = attemptsBySessionAndPid.get(key(sessionId, pid));
+      return attempt?.tracked === tracked ? attempt.beforeReplacementLaunch : undefined;
     },
     readPreparedProviderRestart: (sessionId: string, pid: number, tracked: TrackedSession): TPreparedProviderRestart | undefined => {
       const attempt = attemptsBySessionAndPid.get(key(sessionId, pid));

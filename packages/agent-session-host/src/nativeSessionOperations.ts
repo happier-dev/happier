@@ -836,6 +836,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 ...identity,
                 diagnostic: event.diagnostic,
                 retryable: event.retryable,
+                ...(correlation.deliveryKind === 'newTurn' ? { rejectedTurnId: correlation.turnId } : {}),
             });
             return;
         }
@@ -2337,6 +2338,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
                             diagnostic: result.diagnostic,
                             retryable: result.retryable,
+                            rejectedTurnId: correlation.turnId,
                         });
                         settleUnstartedTurn(correlation.inputId);
                         if (result.status === 'rejected') {

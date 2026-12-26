@@ -113,6 +113,7 @@ export function createPendingResetStartsBatchReader(
 export async function updatePendingQueueV2RequestedAction(params: Readonly<{
     token: string; sessionId: string; localId: string; requestedAction: PendingRequestedActionV1; signal?: AbortSignal;
     resumeWhenAvailable?: boolean;
+    expectedQuotaRefusalAtMs?: number;
     initialInput?: PendingResetStartSetInputV1['initialInput'];
     /** Who sends the new input. */
     executionAuthority?: ActionRequiredAuthority;
@@ -138,6 +139,7 @@ export async function updatePendingQueueV2RequestedAction(params: Readonly<{
     }
     const path = `/v2/sessions/${encodeURIComponent(params.sessionId)}/pending/${encodeURIComponent(params.localId)}/action`;
     const body = { requestedAction,
+        ...(params.expectedQuotaRefusalAtMs !== undefined ? { expectedQuotaRefusalAtMs: params.expectedQuotaRefusalAtMs } : {}),
         ...(params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}) };
     const authorization = params.resolveAuthorizationHeaders({ method: 'PATCH', path, body });
     if (!authorization) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });

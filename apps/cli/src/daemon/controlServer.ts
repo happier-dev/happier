@@ -929,6 +929,7 @@ export function createDaemonControlApp({
     classification: ConnectedServiceRuntimeFailureClassification;
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
     requestedSwitch?: true;
+    isCurrent?: () => boolean;
   }>) => Promise<unknown>;
   completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string }>) =>
     ConnectedServiceRuntimeFailureClassification | null;
@@ -2520,7 +2521,8 @@ export function createDaemonControlApp({
         },
       };
     }
-    const isCurrent = !body.requestedSwitch && classification.kind === 'auth_expired' && classification.groupId === null
+    const isCurrent = !body.requestedSwitch && (classification.rejectedInput
+      || classification.kind === 'auth_expired' && classification.groupId === null)
       ? prepareAutomaticResumeAdmission?.(sessionId) : undefined;
     let sourceAuthorization: Awaited<ReturnType<NonNullable<
       typeof authorizeConnectedServiceRuntimeAuthFailure
@@ -2577,6 +2579,7 @@ export function createDaemonControlApp({
         resumePromptMode,
         classification,
         sourceAuthorization,
+        ...(classification.rejectedInput && isCurrent ? { isCurrent } : {}),
       });
       return {
         ok: true as const,
@@ -2654,6 +2657,7 @@ export function createDaemonControlApp({
         resumePromptMode,
         classification,
         ...(sourceAuthorization ? { sourceAuthorization } : {}),
+        ...(classification.rejectedInput && isCurrent ? { isCurrent } : {}),
         ...(body.requestedSwitch ? { requestedSwitch: true as const } : {}),
       });
       if (isConnectedServiceRuntimeAuthApplyFailure(result) && runtimeAuthRecoveryScheduler) {
@@ -5034,6 +5038,7 @@ export function startDaemonControlServer({
     classification: ConnectedServiceRuntimeFailureClassification;
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
     requestedSwitch?: true;
+    isCurrent?: () => boolean;
   }>) => Promise<unknown>;
   completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string }>) =>
     ConnectedServiceRuntimeFailureClassification | null;

@@ -1,0 +1,289 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, it, onTestFinished } from 'vitest';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+
+import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
+import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
+import { createQualifiedConnectedAccountGroup, fetchQualifiedConnectedAccountGroup } from '../../src/testkit/connectedServicesRecovery';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { fetchJson } from '../../src/testkit/http';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { createRunDirs } from '../../src/testkit/runDir';
+import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
+import { waitFor } from '../../src/testkit/timing';
+
+const run = createRunDirs({ runLabel: 'pool-refused' });
+const service = OPENAI_CONNECTED_ACCOUNT_SERVICE;
+
+// Replace only Pi's native child process. An unsuccessful command response with
+// zero events is Pi's definite refusal to accept the prompt.
+async function installPiBoundary(dir: string, logPath: string, refusalGate: string): Promise<string> {
+  const script = join(dir, 'pi.cjs');
+  await writeFile(script, `#!${process.execPath}
+const { appendFileSync, existsSync, readFileSync, watch } = require('node:fs');
+const { join } = require('node:path');
+const { createInterface } = require('node:readline');
+if (process.argv.includes('--version')) { console.log('0.82.1'); process.exit(0); }
+if (process.argv.includes('--help')) { console.log('Pi --mode rpc'); process.exit(0); }
+const arg = flag => { const i = process.argv.indexOf(flag); return i < 0 ? undefined : process.argv[i + 1]; };
+const model = { provider: arg('--provider') ?? 'openai', id: arg('--model') ?? 'default', name: 'Test model' };
+const available = { provider: 'openai', id: 'fake-model', name: 'Test model' };
+const send = event => process.stdout.write(JSON.stringify(event) + '\\n');
+const sessionArg = process.argv.indexOf('--session');
+const sessionId = sessionArg < 0 ? 'pool-fixture-native-session' : process.argv[sessionArg + 1];
+function account() {
+  try {
+    return JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, 'auth.json'), 'utf8')).openai?.key;
+  } catch { return undefined; }
+}
+createInterface({ input: process.stdin }).on('line', line => {
+  const request = JSON.parse(line);
+  const respond = (success, data, error) => send({ type: 'response', id: request.id, command: request.type,
+    success, data, error });
+  if (request.type === 'get_state') return respond(true, { sessionId, model, isStreaming: false, isCompacting: false });
+  if (request.type === 'get_available_models') return respond(true, { models: [available] });
+  if (request.type === 'get_commands') return respond(true, { commands: [] });
+  if (request.type === 'set_model') {
+    Object.assign(model, { provider: request.provider, id: request.modelId });
+    return respond(true, model);
+  }
+  if (request.type !== 'prompt') return respond(true, {});
+  const key = account();
+  const text = request.message.replace(/^<happier_input_context[^>]*>[\\s\\S]*?<\\/happier_input_context>\\s*/, '');
+  appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ account: key, text,
+    model: model.provider + '/' + model.id, pid: process.pid }) + '\\n');
+  if (key?.endsWith('-a') && text === 'move this input') {
+    const refuse = () => respond(false, undefined, '429 {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"You exceeded your current quota, please check your plan and billing details."}}');
+    if (existsSync(${JSON.stringify(refusalGate)})) return refuse();
+    const waiting = watch(${JSON.stringify(dir)}, () => {
+      if (!existsSync(${JSON.stringify(refusalGate)})) return;
+      waiting.close();
+      refuse();
+    });
+    if (existsSync(${JSON.stringify(refusalGate)})) { waiting.close(); refuse(); }
+    return;
+  }
+  respond(true, {});
+  const message = { role: 'assistant', content: [{ type: 'text', text: 'Pi answered' }],
+    api: 'openai-responses', provider: model.provider, model: model.id, stopReason: 'stop', timestamp: Date.now() };
+  send({ type: 'agent_start' });
+  send({ type: 'message_update', message,
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Pi answered' } });
+  send({ type: 'message_end', message });
+  send({ type: 'agent_end', messages: [message], willRetry: false });
+});
+`, { mode: 0o755 });
+  return platformExecutable(dir, 'pi', script);
+}
+
+async function installCopilotBoundary(dir: string, logPath: string): Promise<string> {
+  const script = join(dir, 'copilot.cjs');
+  await writeFile(script, `#!${process.execPath}
+const { appendFileSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+if (process.argv.includes('--version')) { console.log('1.0.129'); process.exit(0); }
+if (process.argv.includes('--help')) { console.log('Copilot --acp --stdio'); process.exit(0); }
+const modelId = process.env.COPILOT_MODEL ?? 'default-model';
+const sessionId = 'pool-fixture-native-session';
+const configOptions = [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: modelId,
+  options: [{ value: modelId, name: 'Test model' }] }];
+const send = item => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...item }) + '\\n');
+createInterface({ input: process.stdin }).on('line', line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  const respond = result => send({ id: request.id, result });
+  if (request.method === 'initialize') return respond({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
+  if (request.method === 'session/new') return respond({ sessionId, configOptions });
+  if (request.method === 'session/load' || request.method === 'session/set_config_option') return respond({ configOptions });
+  if (request.method !== 'session/prompt') return respond({});
+  const account = process.env.COPILOT_PROVIDER_BEARER_TOKEN;
+  const text = request.params.prompt.filter(part => part.type === 'text').map(part => part.text).join('\\n')
+    .replace(/^<happier_input_context[^>]*>[\\s\\S]*?<\\/happier_input_context>\\s*/, '');
+  appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ account, text: text.replace(/<happier_coding_prompt[^>]*>[\\s\\S]*?<\\/happier_coding_prompt>\\s*/, ''), model: modelId, pid: process.pid }) + '\\n');
+  // ACP request rejection with structured provider quota evidence and no updates.
+  if (account?.endsWith('-a')) return send({ id: request.id, error: {
+    code: -32602, message: 'The provider account cannot accept this prompt',
+    data: { status: 429, error: { code: 'insufficient_quota' } },
+  } });
+  send({ method: 'session/update', params: { sessionId,
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Copilot answered' } } } });
+  respond({ stopReason: 'end_turn' });
+});
+`, { mode: 0o755 });
+  return platformExecutable(dir, 'copilot', script);
+}
+
+async function platformExecutable(dir: string, name: string, script: string): Promise<string> {
+  if (process.platform !== 'win32') return script;
+  const executable = join(dir, `${name}.cmd`);
+  await writeFile(executable, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  return executable;
+}
+
+it.each([
+  { backend: 'pi', role: 'owner', pool: 'replacement', queueFollower: true },
+  { backend: 'pi', role: 'guest', pool: 'replacement', queueFollower: false },
+  { backend: 'pi', role: 'owner', pool: 'exhausted', queueFollower: false },
+  { backend: 'copilot', role: 'owner', pool: 'replacement', queueFollower: false },
+] as const)('handles a refused $backend input for the $role with pool outcome $pool', async ({ backend, role, pool, queueFollower }) => {
+  const sharedSession = role === 'guest';
+  const agent = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend];
+  const modelId = backend === 'pi' ? 'openai/fake-model' : 'fake-model';
+  const dir = run.testDir(backend + '-' + role + '-' + pool);
+  const log = join(dir, 'native-prompts.jsonl');
+  const refusalGate = join(dir, 'release-refusal');
+  const env = backend === 'pi'
+    ? { HAPPIER_PI_PATH: await installPiBoundary(dir, log, refusalGate) }
+    : { HAPPIER_COPILOT_PATH: await installCopilotBoundary(dir, log) };
+  if (!queueFollower) await writeFile(refusalGate, '');
+  const fixture = await startProjectDaemonFixture({
+    testDir: dir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+    ...(sharedSession ? { daemonAuthentication: 'existing-terminal' } : {}),
+    serverEnv: { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1', HAPPIER_API_RATE_LIMITS_ENABLED: '0',
+      ...(sharedSession ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
+    },
+  });
+  onTestFinished(() => fixture.stop());
+  const plain = sharedSession ? { encryptionMode: 'plain' as const } : undefined;
+  const owner = await fixture.createAccount('owner', plain);
+  const guest = sharedSession ? await fixture.createAccount('guest', plain) : null;
+  const requester = guest ?? owner;
+  const accountId = (person: typeof requester) => fetchAccountId(fixture.server.baseUrl, person.auth.token);
+  const settle = async (result: ReturnType<typeof requester.executeAsPerson>) => {
+    const value = await result;
+    if (!value.ok) throw new Error(JSON.stringify(value));
+    return value.result;
+  };
+  const saveKey = async (profile: string, key: string) => {
+    const token = owner.credentials.token;
+    const payload = { v: 1 as const, values: { token: key } };
+    const content = sharedSession
+      ? sealQualifiedConnectedAccountContentEnvelope({ accountMode: 'plain', kind: 'credential', payload, randomBytes })
+      : await (async () => {
+          const material = resolveCliAccountScopedCryptoMaterial(owner.credentials);
+          if (!material) throw new Error('Missing fixture Account material');
+          const writePolicy = await readEncryptedAccountWritePolicy({ baseUrl: fixture.server.baseUrl, token });
+          return sealQualifiedConnectedAccountContentEnvelope({
+            writePolicy, kind: 'credential', accountMode: 'e2ee', material, randomBytes, payload,
+          });
+        })();
+    const response = await fetchJson(`${fixture.server.baseUrl}/v4/connect/qualified/credential`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ref: { service, accountId: profile }, authenticationModeId: 'api-key', expectedCredentialRevision: null, metadata: {},
+        content,
+      }),
+    });
+    expect(response.status, JSON.stringify(response.data)).toBe(200);
+  };
+  await saveKey('a', 'owner-a');
+  await saveKey('b', 'owner-b');
+  const group = {
+    serverBaseUrl: fixture.server.baseUrl, authToken: owner.auth.token, legacyServiceId: 'openai', groupId: 'refused-input-pool',
+  } as const;
+  await createQualifiedConnectedAccountGroup({
+    ...group, activeConnectedAccountId: 'a', memberConnectedAccountIds: pool === 'exhausted' ? ['a'] : ['a', 'b'], preTurnProbeMode: 'never',
+  });
+  const machine = await fixture.enrollDaemon(owner, { env });
+  const started = await owner.withPersonActionClient(async execute => SessionSpawnNewActionResultV1Schema.parse(await settle(joinSessionStart(
+      { executeAsPerson: execute }, machine.target.serverId, await execute('session.spawn_new', {
+        creationKey: randomUUID(), executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget: { kind: 'agent', identity: agent }, terminal: { mode: 'plain' }, permissionMode: 'read-only',
+        approvalProfileId: null, connectedServices: { v: 2, bindingsByServiceId: {
+          [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'group', groupId: group.groupId },
+        } }, modelSelection: { v: 1, updatedAt: Date.now(), ref: { agentTargetKey: `agent:${buildQualifiedPluginContributionKey(agent)}`,
+          providerConnectionId: null, modelId } },
+      }),
+  ))));
+  if (started.type !== 'success') throw new Error(`Session start returned ${JSON.stringify(started)}`);
+  if (guest) {
+    const baseUrl = fixture.server.baseUrl;
+    await setUsername(baseUrl, owner.auth.token, 'pool_owner');
+    await setUsername(baseUrl, guest.auth.token, 'pool_guest');
+    await addFriend(baseUrl, owner.auth.token, await accountId(guest));
+    await addFriend(baseUrl, guest.auth.token, await accountId(owner));
+    const grant = await fetchJson(`${fixture.server.baseUrl}/v2/sessions/access-grants/set`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${owner.auth.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: started.sessionId, subject: { kind: 'account', accountId: await accountId(guest) },
+        accessLevel: 'edit', canApprovePermissions: false }),
+    });
+    expect(grant.status, JSON.stringify(grant.data)).toBe(200);
+  }
+  await requester.withPersonActionClient(async execute => {
+    const query = { baseUrl: fixture.server.baseUrl, token: requester.auth.token, sessionId: started.sessionId };
+    const prompts = async (): Promise<Array<{ account: string; text: string; model: string; pid: number }>> => {
+      const raw = await readFile(log, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+      });
+      return raw.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    };
+    const localId = randomUUID();
+    const text = 'move this input';
+    expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message: text, localId,
+      requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' }))).toMatchObject({ status: 'accepted' });
+    await waitFor(async () => (await prompts()).some(row => row.account === 'owner-a'),
+      { timeoutMs: 40_000, context: 'the original queued input reaches the native Agent on A' });
+    const follower = { localId: randomUUID(), text: 'queued after it' };
+    if (queueFollower) {
+      expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message: follower.text,
+        localId: follower.localId, requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' }))).toMatchObject({ status: 'accepted' });
+      await writeFile(refusalGate, '');
+    }
+    const requesterId = await accountId(requester);
+    if (pool === 'exhausted') {
+      const pending = async () => (await fetchJson<{ pending: Array<{
+        localId: string; accountActor: { accountId: string } | null; deliveryStatus: PendingDeliveryStatusV1;
+      }> }>(`${query.baseUrl}/v2/sessions/${query.sessionId}/pending`, {
+        headers: { authorization: `Bearer ${query.token}` },
+      })).data.pending;
+      await waitFor(async () => (await pending()).some(row => row.localId === localId && row.deliveryStatus.status === 'blocked'),
+        { timeoutMs: 40_000, context: 'Home keeps the refused input and shows the quota failure' });
+      expect(await pending()).toContainEqual(expect.objectContaining({
+        localId, accountActor: expect.objectContaining({ accountId: requesterId }), deliveryStatus: expect.objectContaining({
+          status: 'blocked', reason: 'provider_rejected_before_acceptance',
+          runtimeIssueV1: expect.objectContaining({ source: 'usage_limit' }),
+        }),
+      }));
+      expect((await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId).toBe('a');
+      expect(await prompts()).toMatchObject([{ account: 'owner-a', text, model: modelId }]);
+      return;
+    }
+    await waitFor(async () => (await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId === 'b',
+      { timeoutMs: 40_000, context: 'the real daemon moves the pool after the Agent refuses the prompt' });
+    await waitFor(async () => (await prompts()).filter(row => row.account === 'owner-b').length >= (queueFollower ? 2 : 1)
+      && (await fetchSessionV2(query.baseUrl, query.token, query.sessionId)).latestTurnStatus === 'completed',
+    { timeoutMs: 50_000, context: 'the replacement completes the original durable input' });
+    const attempts = await prompts();
+    expect(attempts.map(({ account, text, model }) => ({ account, text, model }))).toEqual([
+      { account: 'owner-a', text, model: modelId },
+      { account: 'owner-b', text, model: modelId },
+      ...(queueFollower ? [{ account: 'owner-b', text: follower.text, model: modelId }] : []),
+    ]);
+    expect(attempts[1]?.pid).not.toBe(attempts[0]?.pid);
+    const response = await fetchJson<{ messages: Array<{
+      seq: number; localId: string | null; accountActor?: { accountId: string } | null;
+    }> }>(`${query.baseUrl}/v1/sessions/${query.sessionId}/messages?afterSeq=0&limit=100`, {
+      headers: { authorization: `Bearer ${query.token}` },
+    });
+    expect(response.status).toBe(200);
+    const transcript = response.data.messages;
+    const original = transcript.filter(row => row.localId === localId);
+    expect(original).toMatchObject([{ accountActor: { accountId: requesterId } }]);
+    if (queueFollower) {
+      const queued = transcript.find(row => row.localId === follower.localId);
+      expect(queued?.seq).toBeGreaterThan(original[0]!.seq);
+    }
+    expect(transcript.filter(row => row.localId?.startsWith('connected-service-continuation:'))).toHaveLength(0);
+  });
+}, 420_000);

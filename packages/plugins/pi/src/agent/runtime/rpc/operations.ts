@@ -362,6 +362,18 @@ function diagnostic(code: string, message: string, error?: unknown, reason?: str
     failureCause: { ...safeCause, ...(reason ? { providerErrorMessage: reason } : {}) } } } : {}) };
 }
 
+function projectPiRuntimeFailureDiagnostic(failure: PiProviderFailureDiagnostic) {
+  const base = diagnostic(failure.code, failure.sanitizedPreview, failure, failure.failureCause?.providerErrorMessage);
+  const limit = failure.usageLimit;
+  return limit ? { ...base, details: {
+    ...base.details,
+    v: 1,
+    source: limit.limitCategory === 'usage_limit' ? 'usage_limit' : 'agent_status_error',
+    usageLimit: limit,
+    ...(failure.usageLimitEvidence ? { usageLimitEvidence: failure.usageLimitEvidence } : {}),
+  } } : base;
+}
+
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -769,24 +781,12 @@ function createRuntimeOperations(params: Readonly<{
     settledTurnFailure = new Error(providerFailure?.diagnostic.sanitizedPreview
       ?? 'Pi completed the turn without returning an assistant message. Check provider credentials, model availability, and Pi logs.');
     if (providerFailure?.failureCause) Object.assign(settledTurnFailure, { failureCause: providerFailure.failureCause });
-    const failureDiagnostic = diagnostic(
-      providerFailure?.diagnostic.code ?? 'pi_empty_provider_response',
-      settledTurnFailure.message,
-      providerFailure ?? undefined,
-      providerFailure?.diagnostic.failureCause?.providerErrorMessage,
-    );
-    const limit = providerFailure?.diagnostic.usageLimit;
     admissionOutput.emit({
       kind: 'turn-failed',
       turnId: turn.turnId,
       ...(agentTurnId ? { agentTurnId } : {}),
-      diagnostic: limit ? { ...failureDiagnostic, details: {
-        ...failureDiagnostic.details,
-        v: 1,
-        source: limit.limitCategory === 'usage_limit' ? 'usage_limit' : 'agent_status_error',
-        usageLimit: limit,
-        ...(providerFailure?.diagnostic.usageLimitEvidence ? { usageLimitEvidence: providerFailure.diagnostic.usageLimitEvidence } : {}),
-      } } : failureDiagnostic,
+      diagnostic: providerFailure ? projectPiRuntimeFailureDiagnostic(providerFailure.diagnostic)
+        : diagnostic('pi_empty_provider_response', settledTurnFailure.message),
     }, emittedAtMs);
     if (providerFailure) {
       params.logger.warn('[PiRuntime] Provider turn failed', {
@@ -1491,6 +1491,7 @@ function createPiConversationRuntime(params: Readonly<{
   resumeProviderSessionId: string | null;
   clearSubscribers: () => void;
   reportStartupExit(error: unknown): Promise<void>;
+  readNativeModelService(): Promise<ConnectedAccountServiceKey | undefined>;
 }>): PiConversationRuntime {
   const launchPermissionPolicy = resolvePiEffectiveLaunchPermissionPolicy(params.permissionMode);
   const readPermissionChangeRefusal = (configuration: NonNullable<Parameters<typeof resolvePiConfiguredPermissionMode>[0]>) => {
@@ -1599,10 +1600,15 @@ function createPiConversationRuntime(params: Readonly<{
             retryable: providerFailure.piRetryable,
           });
         }
+        const usageLimit = providerFailure?.usageLimit;
+        const serviceId = !accepted && usageLimit?.limitCategory === 'usage_limit' && usageLimit.quotaScope === 'account'
+          ? await params.readNativeModelService()
+          : undefined;
         const reason = providerFailure
-          ? diagnostic(providerFailure.code, providerFailure.sanitizedPreview,
-            providerFailure.failureCause ? { failureCause: providerFailure.failureCause } : error,
-            providerFailure.failureCause?.providerErrorMessage)
+          ? projectPiRuntimeFailureDiagnostic(serviceId && usageLimit ? {
+            ...providerFailure,
+            usageLimit: { ...usageLimit, connectedService: { serviceId, profileId: null, groupId: null } },
+          } : providerFailure)
           : diagnostic(
             outcomeUnknown ? 'pi_input_outcome_unknown' : 'pi_input_rejected',
             error instanceof Error ? error.message : String(error),
@@ -2217,6 +2223,12 @@ async function createPiConversationRuntimeOperations(
     workspaceWrites: params.workspaceWrites,
     logger: params.logger,
     reportStartupExit,
+    async readNativeModelService() {
+      if (!params.nativeModelServices?.size) return undefined;
+      const state = await rpc.send({ type: 'get_state' }, 30_000).then(response => response.data, () => undefined);
+      const provider = isRecord(state) && isRecord(state.model) ? readString(state.model.provider) : null;
+      return provider ? params.nativeModelServices.get(provider) : undefined;
+    },
     resumeSessionSelector: readString(params.resumeSessionSelector),
     resumeProviderSessionId: readString(params.resumeProviderSessionId),
     clearSubscribers: () => {
