@@ -308,12 +308,14 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
       const { correlated, stream } = findCorrelatedStream(params);
       if (correlated) {
         if (stream) {
+          watchEventList(true);
           await stream.onEvent(event);
         }
         return;
       }
       const listeners = eventListenersByName.get(event.name);
       if (!listeners || listeners.size === 0) return;
+      watchEventList(true);
       const candidates = [...listeners];
       const sourceIdentity = candidates[0]?.sourceIdentity;
       if (candidates.some(listener => listener.sourceIdentity !== sourceIdentity)) {
@@ -340,6 +342,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     client.setNotificationHandler(McpEventsHeartbeatNotificationSchema.shape.method.value, { params: McpEventsHeartbeatNotificationSchema.shape.params }, async (params) => {
       const { stream } = findCorrelatedStream(params);
       if (stream) {
+        watchEventList(true);
         await stream.onHeartbeat?.({ cursor: projectCursor(params?.cursor) });
       }
     });

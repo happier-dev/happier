@@ -521,7 +521,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it.each(['ends', 'fails'] as const)('catches up and listens for catalog changes at the next event stream demand when listen %s', async (outcome) => {
+  it.each(['ends', 'fails'] as const)('catches up and listens for catalog changes while the event stream continues when listen %s', async (outcome) => {
     const attempts: Array<Parameters<OutboundMcpListen>[1]> = [];
     const firstListen = Promise.withResolvers<Record<string, never>>();
     let advertisedEvents: McpEventDefinitionV1[] = [{ name: 'task.updated', delivery: ['push'] }];
@@ -554,7 +554,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       else firstListen.reject(new Error('peer closed watch'));
       await firstListen.promise.catch(() => undefined);
       advertisedEvents = [...advertisedEvents, { name: 'task.created', delivery: ['push'] }];
-      await manager.reconcileSubscriptions([spec, { ...spec, subscriptionId: 'second-trigger' }]);
+      await pair.emitEventNotification({
+        eventId: 'while-catalog-watch-is-down', name: spec.eventName, timestamp: '2026-12-09T12:00:00.000Z',
+        data: {}, cursor: 'cur-after-catalog-watch-ended',
+      });
       await vi.waitFor(() => expect(attempts).toHaveLength(2));
       await attempts[1]!.onNotification({
         method: 'notifications/subscriptions/acknowledged', params: { notifications: { eventsListChanged: true } },
