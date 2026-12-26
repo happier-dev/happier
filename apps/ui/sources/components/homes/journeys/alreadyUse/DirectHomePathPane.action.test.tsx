@@ -24,6 +24,7 @@ const nativePicker = vi.hoisted(() => {
         // The device's file picker and its password sheet (iOS PKCS#12), scripted per test.
         choices: [] as unknown[],
         passwords: [] as unknown[],
+        cancelled: [] as string[],
     };
 });
 
@@ -44,7 +45,7 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', async () => {
         async choose() {
             return nativePicker.choices.shift() ?? nativePicker.selected;
         },
-        async cancel() {},
+        async cancel(_origin: string, attempt: string) { nativePicker.cancelled.push(attempt); },
         async prepareBinding(origin: string, attempt: string | null) {
             if (attempt) return { status: 'ready', bindingId: 'staged' };
             return origin === nativePicker.savedOrigin ? { status: 'ready', bindingId: 'saved' } : { status: 'unbound' };
@@ -72,6 +73,7 @@ afterEach(async () => {
     nativePicker.savedOrigin = '';
     nativePicker.choices.length = 0;
     nativePicker.passwords.length = 0;
+    nativePicker.cancelled.length = 0;
     await standardCleanup();
     await account.reset();
 });
@@ -249,6 +251,37 @@ it('keeps a saved verification visible on the collection row and shows the resul
         finishGateway();
         await outcome;
     }
+});
+
+it('reports a refused saved Home repair and releases the detached choice', async () => {
+    await account.restore({ machines: [], currentAccount: false });
+    const address = 'https://repair-home.test';
+    const profile = await upsertServerProfile({ serverUrl: address, source: 'manual' });
+    nativePicker.savedOrigin = address;
+    setRuntimeFetch(async (input, init) => new URL(String(input)).origin === 'http://127.0.0.1:49152'
+        ? new Response(null, { status: 400 }) : account.home.request(input, init));
+    const { useHomeCertificateProblem } = await import('@/components/navigation/connectionStatus/useHomeCertificateProblem');
+    const { HomeCertificateNotice } = await import('../../add/HomeAddressCertificate');
+    const onRepaired = vi.fn();
+    const choose = vi.fn();
+    nativePicker.choices.push(nativePicker.selected);
+    function RepairNotice() {
+        const problem = useHomeCertificateProblem(profile, 'client_certificate_expired', onRepaired);
+        return problem ? <HomeCertificateNotice {...problem} testID="repair-notice"
+            action={problem.action && { ...problem.action, onPress: () => { choose(problem.action?.onPress()); } }} /> : null;
+    }
+    const screen = await renderScreen(<ModalProvider><RepairNotice /></ModalProvider>);
+    await screen.pressByTestIdAsync('home-unreachable-certificate');
+    await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+    await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.use-certificate')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-address-decision.use-certificate');
+    await act(async () => { await choose.mock.calls[0]?.[0]; });
+
+    expect(screen.getTextContent()).toContain(t('homesJourneys.homeUnreachable'));
+    expect(screen.findHostByTestId('home-unreachable-certificate')).not.toBeNull();
+    expect(nativePicker.cancelled).toHaveLength(1);
+    expect(onRepaired).not.toHaveBeenCalled();
 });
 
 it('offers a client certificate on the address line and shows the chosen one under the address', async () => {
