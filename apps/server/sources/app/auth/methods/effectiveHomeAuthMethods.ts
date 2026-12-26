@@ -48,6 +48,19 @@ export type HomeAuthenticationAvailabilityCapture = Readonly<{
     providerDescriptors: readonly ProviderDescriptorResolution[];
 }>;
 
+export type HomeLoginDecisions = Readonly<{
+    running: readonly EffectiveAuthMethodDecision[];
+    afterRestart: readonly EffectiveAuthMethodDecision[] | null;
+}>;
+
+function resolveHomeLoginDecisions(
+    running: EffectiveHomeAuthMethodsResult,
+    afterRestart: EffectiveHomeAuthMethodsResult | null,
+): HomeLoginDecisions | null {
+    if (running.status !== "ready" || afterRestart?.status === "unavailable") return null;
+    return { running: running.decisions, afterRestart: afterRestart?.decisions ?? null };
+}
+
 function normalizeId(value: string): string {
     return value.trim().toLowerCase();
 }
@@ -132,25 +145,35 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
         emailDeliveryReady?: boolean;
         admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
     }>,
-    readCapture?: TeamAuthenticationReadCapture,
-): Promise<HomeAuthenticationAvailabilityCapture> {
+    readCapture: TeamAuthenticationReadCapture | undefined,
+    includePendingGateway: boolean,
+): Promise<HomeAuthenticationAvailabilityCapture & { loginDecisions: HomeLoginDecisions | null }> {
     if (input.homeAuthenticationPolicy.status === "unreadable") {
-        return { effectiveHome: { status: "unavailable" }, providerDescriptors: [] };
+        return { effectiveHome: { status: "unavailable" }, providerDescriptors: [], loginDecisions: null };
     }
 
     // The Home policy decides in both directions where the deployment left a key unset (§3.4).
     const env = applyHomeAuthenticationPolicyToEnv(input.env, input.homeAuthenticationPolicy);
     const providerDescriptors = await listProviderDescriptorsInTx(tx, env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy, readCapture);
-    return buildEffectiveHomeAuthMethodsFromDescriptors({
+    const project = (env: NodeJS.ProcessEnv) => buildEffectiveHomeAuthMethodsFromDescriptors({
         env,
         homeAuthenticationPolicy: input.homeAuthenticationPolicy,
         providerDescriptors,
         ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
     });
+    const running = project(env);
+    if (!includePendingGateway) return { ...running, loginDecisions: null };
+
+    const { projectHomeEnvAfterCertificateGatewayRestart } = await import("@/app/home/settings/homeSettings");
+    const afterRestartEnv = projectHomeEnvAfterCertificateGatewayRestart(input.env);
+    const afterRestart = afterRestartEnv
+        ? project(applyHomeAuthenticationPolicyToEnv(afterRestartEnv, input.homeAuthenticationPolicy)).effectiveHome
+        : null;
+    return { ...running, loginDecisions: resolveHomeLoginDecisions(running.effectiveHome, afterRestart) };
 }
 
-/** Project both authentication configurations from the same Home provider inventory. */
+/** Project authentication configurations from the same Home provider inventory. */
 export async function compareHomeAuthenticationPolicyMethodsInTx(
     tx: Tx,
     input: Readonly<{
@@ -159,9 +182,25 @@ export async function compareHomeAuthenticationPolicyMethodsInTx(
         prospective: HomeAuthenticationPolicyReadV1;
         /** A prospective certificate configuration leaves the Home provider inventory intact. */
         prospectiveEnv?: NodeJS.ProcessEnv;
+        afterRestartEnv: NodeJS.ProcessEnv | undefined;
+        refreshProviderInventory?: boolean;
         emailDeliveryReady?: boolean;
     }>,
-): Promise<Readonly<{ current: EffectiveHomeAuthMethodsResult; prospective: EffectiveHomeAuthMethodsResult }>> {
+): Promise<Readonly<{
+    current: EffectiveHomeAuthMethodsResult;
+    prospective: EffectiveHomeAuthMethodsResult;
+    prospectiveLoginDecisions: HomeLoginDecisions | null;
+}>> {
+    // Other live settings in the same save can change the provider inventory.
+    if (input.refreshProviderInventory) {
+        const home = { homeGovernancePolicy: input.homeGovernancePolicy };
+        const current = await resolveEffectiveHomeAuthMethodsInTx(tx, { ...home, env: input.env });
+        const prospective = await resolveEffectiveHomeAuthMethodsInTx(tx, { ...home, env: input.prospectiveEnv ?? input.env });
+        const afterRestart = input.afterRestartEnv
+            ? await resolveEffectiveHomeAuthMethodsInTx(tx, { ...home, env: input.afterRestartEnv })
+            : null;
+        return { current, prospective, prospectiveLoginDecisions: resolveHomeLoginDecisions(prospective, afterRestart) };
+    }
     // Authentication policy changes method decisions. Provider descriptors are
     // resolved against the same deployment, stored provider policy, and inventory.
     const providerDescriptors = await listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy);
@@ -174,10 +213,20 @@ export async function compareHomeAuthenticationPolicyMethodsInTx(
                 providerDescriptors,
                 ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
             }).effectiveHome;
+    const prospective = project(input.prospectiveEnv ?? input.env, input.prospective);
+    const afterRestart = input.afterRestartEnv ? project(input.afterRestartEnv, input.prospective) : null;
     return {
         current: project(input.env, input.homeGovernancePolicy.authentication),
-        prospective: project(input.prospectiveEnv ?? input.env, input.prospective),
+        prospective,
+        prospectiveLoginDecisions: resolveHomeLoginDecisions(prospective, afterRestart),
     };
+}
+
+export async function captureHomeAuthenticationAvailabilityForWithdrawalInTx(
+    tx: Tx,
+    input: Parameters<typeof resolveEffectiveHomeAuthMethodsInTx>[1],
+): Promise<HomeAuthenticationAvailabilityCapture & { loginDecisions: HomeLoginDecisions | null }> {
+    return await captureHomeAuthenticationStateInTx(tx, input, undefined, true);
 }
 
 export async function captureHomeAuthenticationAvailabilityInTx(
@@ -185,6 +234,15 @@ export async function captureHomeAuthenticationAvailabilityInTx(
     input: Parameters<typeof resolveEffectiveHomeAuthMethodsInTx>[1],
     readCapture?: TeamAuthenticationReadCapture,
 ): Promise<HomeAuthenticationAvailabilityCapture> {
+    return await captureHomeAuthenticationStateInTx(tx, input, readCapture, false);
+}
+
+async function captureHomeAuthenticationStateInTx(
+    tx: Tx,
+    input: Parameters<typeof resolveEffectiveHomeAuthMethodsInTx>[1],
+    readCapture: TeamAuthenticationReadCapture | undefined,
+    includePendingGateway: boolean,
+) {
     const home = input.homeGovernancePolicy
         ?? (input.homeAuthenticationPolicyOverride === undefined ? await readHomeGovernancePolicyInTx(tx, readCapture) : undefined);
     const authentication = input.homeAuthenticationPolicyOverride ?? home!.authentication;
@@ -194,7 +252,7 @@ export async function captureHomeAuthenticationAvailabilityInTx(
         ...(input.admission === undefined ? {} : { admission: input.admission }),
         homeAuthenticationPolicy: authentication,
         ...(home === undefined ? {} : { homeGovernancePolicy: home }),
-    }, readCapture);
+    }, readCapture, includePendingGateway);
 }
 
 /** Resolves the persisted Home policy through the same effective owner. */

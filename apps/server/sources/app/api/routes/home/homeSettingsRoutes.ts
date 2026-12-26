@@ -76,6 +76,8 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
             switch (outcome.status) {
                 case "forbidden":
                     return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });
+                case "refused":
+                    return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
                 case "mtls_mapping_review":
                     return await reply.code(409).send(outcome.review);
                 case "revision_conflict":

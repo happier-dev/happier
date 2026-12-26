@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
     buildAccountLoginViabilityFactsAfterProviderRemoval,
-    checkAccountRetainsLoginRouteForDecisions,
+    checkAccountRetainsLoginRouteForDecisions as checkRunningLoginRoutes,
     resolveAvailableAccountAuthenticationMethodIdsForDecisions,
 } from "./effectiveAccountLoginMethods";
+
+function checkAccountRetainsLoginRouteForDecisions(
+    running: Parameters<typeof checkRunningLoginRoutes>[0]["running"],
+    facts: Parameters<typeof checkRunningLoginRoutes>[1],
+) {
+    return checkRunningLoginRoutes({ running, afterRestart: null }, facts);
+}
 
 describe("effective Account recovery viability", () => {
     it("does not retain a login or authentication choice that only accepts the opposite Account mode", () => {

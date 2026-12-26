@@ -35,7 +35,7 @@ import { readSignInPolicyGeneration, tagEnvSignInPolicyGeneration } from "@/app/
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 
-import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings, readHomeConfigFlag, type HomeConfigEnvOrigin } from "./homeConfigOverlay";
+import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings, readHomeConfigEnvOrigin, readHomeConfigFlag, type HomeConfigEnvOrigin } from "./homeConfigOverlay";
 import { buildStartupHomeEnv, readHomeDeploymentEnv, readRuntimeHomeBaseEnv, readStartupHomeEnv } from "./startupHomeEnv";
 import {
     HOME_SETTINGS_ID,
@@ -106,6 +106,27 @@ export function buildHomeConfigEnvFromRecord(
     return composeLiveHomeConfigEnv({
         base: withCloudAdministrationRetentionPolicy(base), settingsValues: record.values, policyValues, openedSecrets: opened,
     }, registry);
+}
+
+/** Project a pending gateway change using the startup overlay, without changing the running view. */
+export function projectHomeEnvAfterCertificateGatewayRestart(
+    env: ServerConfigEnv,
+    registry: ServerConfigRegistry = SERVER_CONFIG_REGISTRY,
+): ServerConfigEnv | undefined {
+    const origin = readHomeConfigEnvOrigin(env);
+    const proxyKey = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key;
+    const proxy = registry[proxyKey];
+    if (!origin || !proxy) return undefined;
+    const gateway = buildStartupHomeEnv({
+        env: readHomeDeploymentEnv(),
+        stored: { values: origin.settingsValues, secrets: {} },
+        registry: { [proxyKey]: proxy },
+        now: new Date(),
+    }).env[proxyKey];
+    if (gateway === origin.base[proxyKey]) return undefined;
+    return composeHomeConfigEnv({
+        ...origin, base: { ...origin.base, [proxyKey]: gateway },
+    }, { registry, snapshot: true });
 }
 
 function composeLiveHomeConfigEnv(origin: HomeConfigEnvOrigin, registry: ServerConfigRegistry): ServerConfigEnv {
@@ -340,6 +361,7 @@ function isPlansConfigSettingKey(key: string): boolean {
 
 export type HomeSettingsSetResult =
     | Readonly<{ status: "mtls_mapping_review"; review: HomeMtlsMappingReviewV1 }>
+    | Readonly<{ status: "refused"; code: "account_would_lose_all_login_routes" }>
     | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1 }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "revision_conflict" }>
@@ -546,14 +568,8 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         const base = readRuntimeHomeBaseEnv() ?? process.env;
         const policyValues = homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication);
         let currentEnv = buildHomeConfigEnvFromRecord(base, current, registry, policyValues);
-        const proxy = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY;
-        const prospectiveBase = changes.some(change => change.key === proxy.key)
-            ? { ...base, [proxy.key]: buildStartupHomeEnv({
-                env: readHomeDeploymentEnv(), stored: { values, secrets: {} },
-                registry: { [proxy.key]: proxy }, now: new Date(),
-            }).env[proxy.key] }
-            : base;
-        const proposedEnv = buildHomeConfigEnvFromRecord(prospectiveBase, {
+        const currentAfterRestartEnv = projectHomeEnvAfterCertificateGatewayRestart(currentEnv, registry);
+        const proposedEnv = buildHomeConfigEnvFromRecord(base, {
             revision: current.revision, values, sealedSecrets: sealed,
         }, registry, policyValues);
         const { identitySource, forwardedFormat } = HOME_CERTIFICATE_SETTING_KEYS;
@@ -587,11 +603,14 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
         const impact = await planMtlsMappingChangeInTx(tx, {
             currentEnv, proposedEnv, homeGovernancePolicy, revision: current.revision,
+            currentAfterRestartEnv,
+            afterRestartEnv: projectHomeEnvAfterCertificateGatewayRestart(proposedEnv, registry),
             hasOtherLiveSettingsChanges: changes.some(change => !isMtlsMappingSetting(change.key) && registry[change.key]?.apply === "live"),
             ...(admission === undefined ? {} : { accountIds: admission.accountIds }),
             ...(write.mtlsMappingConfirmation === undefined ? {} : { confirmation: write.mtlsMappingConfirmation }),
             ...(write.mtlsMappingCursor === undefined ? {} : { cursor: write.mtlsMappingCursor }),
         });
+        if (impact.status === "refused") return impact;
         if (impact.status === "review") return { status: "mtls_mapping_review", review: impact.review };
         if (impact.status === "conflict" || (impact.status === "unaffected"
             && (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined))) {

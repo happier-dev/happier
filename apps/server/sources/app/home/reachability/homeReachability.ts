@@ -165,6 +165,7 @@ export async function setHomeIrohMode(params: Readonly<{
                 // The mode is a registry enum validated by the input schema; an invalid write here
                 // means the registry entry changed underneath this owner.
                 throw new Error(`Home Iroh mode write refused: ${result.reason}`);
+            case "refused":
             case "mtls_mapping_review":
                 throw new Error("Home Iroh mode write included a certificate identity rule");
             case "invalid_input":

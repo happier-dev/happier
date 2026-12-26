@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { withPendingCertificateGatewayWithdrawal } from "@/testkit/pendingCertificateGatewayWithdrawal";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { buildLinkedIdentityManagementProjectionInTx } from "./accountLinkedIdentityManagement";
@@ -74,7 +75,8 @@ describe("Account linked-identity management", () => {
         }))).resolves.toEqual([]);
     });
 
-    it("blocks only the identity that is the Account's last effective login method", async () => {
+    it.each(["without a fallback", "with certificate gateway withdrawal pending"])(
+        "blocks disconnecting the last effective login %s", async (scenario) => {
         harness.resetEnv({
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
             HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
@@ -98,18 +100,24 @@ describe("Account linked-identity management", () => {
                 profile: {},
             },
         });
-        const projection = await inTx((tx) => buildLinkedIdentityManagementProjectionInTx(tx, {
-            accountId: account.id,
-            env: process.env,
-        }));
-        expect(projection[0]).toMatchObject({
-            providerId: "github",
-            canDisconnect: false,
-            disconnectReason: "last_login_method",
-            canPublishProfile: true,
-        });
-        await expect(unlinkIdentity({ accountId: account.id, provider: "github" }))
-            .rejects.toMatchObject({ reason: "last_login_method" });
+        const assertDisconnectBlocked = async () => {
+            const projection = await inTx((tx) => buildLinkedIdentityManagementProjectionInTx(tx, {
+                accountId: account.id,
+                env: process.env,
+            }));
+            expect(projection.find(({ providerId }) => providerId === "github")).toMatchObject({
+                canDisconnect: false,
+                disconnectReason: "last_login_method",
+                canPublishProfile: true,
+            });
+            await expect(unlinkIdentity({ accountId: account.id, provider: "github" }))
+                .rejects.toMatchObject({ reason: "last_login_method" });
+        };
+        if (scenario === "with certificate gateway withdrawal pending") {
+            await withPendingCertificateGatewayWithdrawal(account.id, assertDisconnectBlocked);
+        } else {
+            await assertDisconnectBlocked();
+        }
     });
 
     it("keeps the company sign-in on a suspended member's Account where the Team admits people as they sign in", async () => {

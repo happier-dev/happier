@@ -7,8 +7,9 @@ import { readHomeTrustedProxies } from "@happier-dev/protocol/serverConfig/serve
 import {
     ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1,
 } from "@/app/account/profile/accountDisplayProfile";
-import { compareHomeAuthenticationPolicyMethodsInTx, resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { compareHomeAuthenticationPolicyMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import {
+    checkAccountRetainsLoginRouteForDecisions,
     readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx,
     resolveAvailableAccountAuthenticationMethodIdsForDecisions,
     resolveEffectiveAccountLoginMethodsForDecisions,
@@ -62,7 +63,9 @@ type Proposed = Omit<ImpactItem, "displayName"> & { next: MtlsIdentityChange["ne
 
 export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
     currentEnv: NodeJS.ProcessEnv;
+    currentAfterRestartEnv: NodeJS.ProcessEnv | undefined;
     proposedEnv: NodeJS.ProcessEnv;
+    afterRestartEnv?: NodeJS.ProcessEnv;
     homeGovernancePolicy: HomeGovernancePolicyRecord;
     hasOtherLiveSettingsChanges: boolean;
     accountIds?: readonly string[];
@@ -73,11 +76,15 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
     | { status: "unaffected" }
     | { status: "review"; review: HomeMtlsMappingReviewV1 }
     | { status: "conflict" }
+    | { status: "refused"; code: "account_would_lose_all_login_routes" }
     | { status: "apply"; apply: () => Promise<void> }
 > {
     const currentMapping = normalizedMapping(input.currentEnv);
-    const proposedMapping = normalizedMapping(input.proposedEnv);
-    if (JSON.stringify(currentMapping) === JSON.stringify(proposedMapping)) return { status: "unaffected" };
+    const runningMapping = normalizedMapping(input.proposedEnv);
+    const proposedMapping = input.afterRestartEnv === undefined ? runningMapping : normalizedMapping(input.afterRestartEnv);
+    const savedMapping = input.currentAfterRestartEnv === undefined ? currentMapping : normalizedMapping(input.currentAfterRestartEnv);
+    if (JSON.stringify(currentMapping) === JSON.stringify(runningMapping)
+        && JSON.stringify(savedMapping) === JSON.stringify(proposedMapping)) return { status: "unaffected" };
 
     const mapping = await readMtlsMappingIdentitiesInTx(tx, input.accountIds ?? []);
     const { rows } = mapping;
@@ -86,27 +93,26 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
     const proposed = readAuthMtlsFeatureEnv(input.proposedEnv);
     if (input.homeGovernancePolicy.authentication.status === "unreadable") return { status: "conflict" };
     const policy = { homeGovernancePolicy: input.homeGovernancePolicy };
-    // A settings batch can also change the provider catalog, for example by clearing the public address.
-    const { current: before, prospective: after } = input.hasOtherLiveSettingsChanges
-        ? {
-            current: await resolveEffectiveHomeAuthMethodsInTx(tx, { ...policy, env: input.currentEnv }),
-            prospective: await resolveEffectiveHomeAuthMethodsInTx(tx, { ...policy, env: input.proposedEnv }),
-        }
-        : await compareHomeAuthenticationPolicyMethodsInTx(tx, {
-            ...policy,
-            env: input.currentEnv,
-            prospectiveEnv: input.proposedEnv,
-            prospective: input.homeGovernancePolicy.authentication,
-        });
-    if (before.status !== "ready" || after.status !== "ready") return { status: "conflict" };
+    const { current: before, prospectiveLoginDecisions } = await compareHomeAuthenticationPolicyMethodsInTx(tx, {
+        ...policy,
+        env: input.currentEnv,
+        prospectiveEnv: input.proposedEnv,
+        afterRestartEnv: input.afterRestartEnv,
+        refreshProviderInventory: input.hasOtherLiveSettingsChanges,
+        prospective: input.homeGovernancePolicy.authentication,
+    });
+    if (before.status !== "ready" || prospectiveLoginDecisions === null) return { status: "conflict" };
     const currentDecisions = before.decisions;
-    const proposedDecisions = after.decisions;
+    const { running: proposedDecisions, afterRestart: afterRestartDecisions } = prospectiveLoginDecisions;
     const impactByAccount = new Map<string, Proposed>();
     const sourceChanged = currentMapping.source !== proposedMapping.source;
     const evidenceChanged = sourceChanged || currentMapping.format !== proposedMapping.format
         || JSON.stringify(currentMapping.issuers) !== JSON.stringify(proposedMapping.issuers)
         || JSON.stringify(currentMapping.domains) !== JSON.stringify(proposedMapping.domains);
     const inputChanged = JSON.stringify(currentMapping.legacyInput) !== JSON.stringify(proposedMapping.legacyInput);
+    const gatewayChanged = JSON.stringify(currentMapping.gateway) !== JSON.stringify(proposedMapping.gateway);
+    const gatewayOnly = !evidenceChanged && !inputChanged
+        && currentMapping.mode === proposedMapping.mode && currentMapping.trust === proposedMapping.trust;
     for (const row of rows) {
         const profile = MtlsIdentityProfileSchema.safeParse(row.profile);
         const oldIdentity = profile.success ? projectMtlsIdentity(profile.data, current) : null;
@@ -151,18 +157,25 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
         const proposedFacts = entry.next ? facts : {
             ...facts, providerIdentities: facts.providerIdentities.filter(identity => identity.providerId !== "mtls"),
         };
-        const after = resolveEffectiveAccountLoginMethodsForDecisions(proposedDecisions, proposedFacts);
+        const verdict = checkAccountRetainsLoginRouteForDecisions(prospectiveLoginDecisions, proposedFacts);
         if (resolveAvailableAccountAuthenticationMethodIdsForDecisions(currentDecisions, facts).includes("mtls")
-            && !resolveAvailableAccountAuthenticationMethodIdsForDecisions(proposedDecisions, proposedFacts).includes("mtls")) {
+            && (!resolveAvailableAccountAuthenticationMethodIdsForDecisions(proposedDecisions, proposedFacts).includes("mtls")
+                || (afterRestartDecisions !== null
+                    && !resolveAvailableAccountAuthenticationMethodIdsForDecisions(afterRestartDecisions, proposedFacts).includes("mtls")))) {
             accountsLosingTeamProof.push(accountId);
         }
-        if (entry.status !== "blocked" && before.viable && !after.viable) {
+        if (entry.status !== "blocked" && before.viable && !verdict.ok) {
+            if (gatewayChanged && !evidenceChanged && !inputChanged
+                && verdict.reason === "account_would_lose_all_login_routes") {
+                return { status: "refused", code: verdict.reason };
+            }
             impactByAccount.set(accountId, { ...entry, status: "blocked", reason: "last_login", next: null });
         }
     }
 
     const withdrawsMethod = resolveMtlsHomeAdmissionForDecisions(currentDecisions).teamProof.available
-        && !resolveMtlsHomeAdmissionForDecisions(proposedDecisions).teamProof.available;
+        && (!resolveMtlsHomeAdmissionForDecisions(proposedDecisions).teamProof.available
+            || (afterRestartDecisions !== null && !resolveMtlsHomeAdmissionForDecisions(afterRestartDecisions).teamProof.available));
     let blocksTeam = false;
     if (withdrawsMethod || accountsLosingTeamProof.length > 0) {
         const uses = (await readTeamsUsingHomeIdentityMethodsInTx(tx, ["mtls"])).get("mtls") ?? [];
@@ -192,6 +205,7 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
         else if (entry.status === "needs_attention") counts.needsAttention += 1;
         else counts.blocked += 1;
     }
+    if (gatewayOnly && !blocksTeam && counts.blocked === 0) return { status: "unaffected" };
     const confirmation = counts.blocked || counts.needsAttention || blocksTeam
         ? null
         : createHash("sha256").update(JSON.stringify([

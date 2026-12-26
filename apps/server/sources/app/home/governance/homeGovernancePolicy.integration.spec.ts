@@ -9,7 +9,10 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { resolveManagedIdentityNetworkPolicy } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
-import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
+import { readHomeConfigEnv, readStoredHomeSettingsForStartup, setHomeSettings } from "@/app/home/settings/homeSettings";
+import { clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from "@/app/home/settings/startupHomeEnv";
+import { resolveEffectiveHomeAuthMethods } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { publishHomeGovernanceChangedInTx } from "./governanceChanges";
 
 import {
@@ -692,7 +695,7 @@ describe("Home governance policy singleton", () => {
             },
         })).finally(stopObserving);
 
-        expect(result).toEqual({ status: "invalid_policy" });
+        expect(result).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
         expect(accountCredentialRows).toBe(1);
         await expect(db.account.findUnique({ where: { id: member.id } })).resolves.not.toBeNull();
         await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
@@ -752,6 +755,105 @@ describe("Home governance policy singleton", () => {
         }
         expect(await setHomeGovernancePolicy(policy)).toMatchObject({ status: "applied" });
     });
+
+    it.each(["proxy first", "password first", "proxy awaiting activation"] as const)(
+        "preserves a member login with %s across a gateway restart", async (order) => {
+            const owner = await createAccount("owner");
+            const deployment = harness.resetEnv({
+                ...POLICY_ENV,
+                HAPPIER_SERVER_TRUST_PROXY: undefined,
+                HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1",
+                HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+                HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+                HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            });
+            const proxyKey = "HAPPIER_SERVER_TRUST_PROXY";
+            const restart = async () => {
+                const startup = await loadStartupHomeEnv({
+                    env: { ...deployment }, readStored: readStoredHomeSettingsForStartup, log: () => {},
+                });
+                freezeRuntimeHomeBaseEnv(startup.env);
+            };
+            const saveProxy = (expectedRevision: number, value: string) => setHomeSettings({
+                actorAccountId: owner,
+                write: {
+                    expectedRevision, values: {
+                        [proxyKey]: value,
+                        ...(expectedRevision === 0 && order === "proxy first"
+                            ? { HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: "Example CA,Backup CA" }
+                            : {}),
+                    },
+                },
+            });
+            const savePolicy = async (keepPassword: boolean) => setHomeGovernancePolicy({
+                actorAccountId: owner,
+                env: await readHomeConfigEnv(),
+                patch: {
+                    expectedRevision: 0,
+                    authenticationPolicy: {
+                        v: 1,
+                        enabledMethodIds: keepPassword ? ["key_challenge", "email_password", "mtls"] : ["key_challenge", "mtls"],
+                    },
+                },
+            });
+            const certificateAvailable = async () => {
+                const methods = await resolveEffectiveHomeAuthMethods({ env: await readHomeConfigEnv() });
+                if (methods.status !== "ready") throw new Error(methods.status);
+                return resolveMtlsHomeAdmissionForDecisions(methods.decisions).keylessLogin;
+            };
+            const refused = { status: "refused", code: "account_would_lose_all_login_routes" };
+
+            try {
+                const pendingAddition = order === "proxy awaiting activation";
+                if (!pendingAddition) {
+                    expect(await saveProxy(0, "127.0.0.1")).toMatchObject({ status: "applied" });
+                }
+                await restart();
+                await db.account.create({ data: {
+                    homeRole: "member", encryptionMode: "plain",
+                    AccountIdentity: { create: [
+                        { provider: "mtls", providerUserId: "member@example.test", eligibilityStatus: "eligible" },
+                        { provider: "email", providerUserId: "member@example.test", eligibilityStatus: "eligible" },
+                    ] },
+                    AccountPasswordCredential: { create: { credential: {
+                        v: 1, kind: "plain_password_hash", hash: "test-only",
+                    } } },
+                } });
+                expect(await certificateAvailable()).toBe(!pendingAddition);
+                if (order === "password first") {
+                    expect(await savePolicy(false)).toMatchObject({ status: "applied" });
+                    expect(await saveProxy(1, "false")).toEqual(refused);
+                    await expect(db.homeSettings.findUniqueOrThrow({ where: { id: "home" } })).resolves.toMatchObject({ revision: 1 });
+                } else {
+                    const value = pendingAddition ? "127.0.0.1" : "false";
+                    const revision = pendingAddition ? 0 : 1;
+                    expect(await saveProxy(revision, value)).toMatchObject({ status: "applied" });
+                    expect(await certificateAvailable()).toBe(!pendingAddition);
+                    expect(await savePolicy(false)).toEqual(refused);
+                    await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
+                    expect(await savePolicy(true)).toMatchObject({ status: "applied" });
+                    if (order === "proxy first") {
+                        expect(await setHomeSettings({
+                            actorAccountId: owner,
+                            write: { expectedRevision: 2, values: { HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: true } },
+                        })).toMatchObject({ status: "applied" });
+                        expect(await setHomeSettings({
+                            actorAccountId: owner,
+                            write: { expectedRevision: 3, values: { HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: "Backup CA,Example CA" } },
+                        })).toMatchObject({ status: "applied" });
+                    }
+                }
+                await restart();
+                expect(await certificateAvailable()).toBe(order !== "proxy first");
+            } finally {
+                clearRuntimeHomeBaseEnv();
+                await loadStartupHomeEnv({ env: {}, readStored: async () => ({ values: {}, secrets: {} }), log: () => {} });
+                harness.restoreEnv();
+                await db.homeSettings.deleteMany({});
+            }
+        },
+    );
 
     it("assesses a certificate disable against trust saved after the request was captured", async () => {
         const owner = await createAccount("owner");
@@ -832,7 +934,7 @@ describe("Home governance policy singleton", () => {
             },
         }));
 
-        expect(result).toEqual({ status: "invalid_policy" });
+        expect(result).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
         await expect(db.account.findUnique({ where: { id: owner.id } })).resolves.not.toBeNull();
         await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
     });

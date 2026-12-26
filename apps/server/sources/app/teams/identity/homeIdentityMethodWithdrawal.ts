@@ -5,7 +5,7 @@ import {
   readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx,
   resolveEffectiveAccountLoginMethodsForDecisions,
 } from '@/app/auth/methods/effectiveAccountLoginMethods';
-import { resolveEffectiveHomeAuthMethodsInTx } from '@/app/auth/methods/effectiveHomeAuthMethods';
+import { captureHomeAuthenticationAvailabilityForWithdrawalInTx } from '@/app/auth/methods/effectiveHomeAuthMethods';
 import { findIdentityProviderBlockers } from '@/app/auth/providers/accountIdentityLifecycle';
 import type { Tx } from '@/storage/inTx';
 
@@ -39,10 +39,10 @@ export async function readIdentityProviderLoginImpactInTx(
       homeAuthenticationUnavailable: false,
     };
   }
-  const effectiveHome = await resolveEffectiveHomeAuthMethodsInTx(tx, {
+  const { loginDecisions } = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, {
     env: input.env,
   });
-  if (effectiveHome.status !== 'ready') {
+  if (loginDecisions === null) {
     return {
       linkedAccounts: accountIds.length,
       accountsRequiringAlternateLogin: 0,
@@ -70,11 +70,11 @@ export async function readIdentityProviderLoginImpactInTx(
     if (!currentFacts || !remainingFacts) continue;
     if (
       resolveEffectiveAccountLoginMethodsForDecisions(
-        effectiveHome.decisions,
+        loginDecisions.running,
         currentFacts,
       ).viable &&
       !checkAccountRetainsLoginRouteForDecisions(
-        effectiveHome.decisions,
+        loginDecisions,
         remainingFacts,
       ).ok
     ) {

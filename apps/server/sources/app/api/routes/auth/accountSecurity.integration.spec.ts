@@ -10,6 +10,7 @@ import { parseAccountPasswordCredentialV1, type E2eeAccountPasswordCredentialV1 
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { inTx } from "@/storage/inTx";
+import { withPendingCertificateGatewayWithdrawal } from "@/testkit/pendingCertificateGatewayWithdrawal";
 import { issueNativeAuthOneTimeOperationInTx, readNativeAuthOneTimeOperation } from "@/app/auth/email/nativeAuthOneTimeOperations";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
@@ -41,6 +42,40 @@ describe("Account Security native password lifecycle", () => {
                 HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1", HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_SERVER_IDENTITY_ID: "srv_security_home" } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it("keeps the password while certificate gateway withdrawal is pending", async () => {
+        const password = "keep this password through restart";
+        const account = await db.account.create({ data: {
+            homeRole: "member", encryptionMode: "plain",
+            AccountIdentity: { create: { provider: "email", providerUserId: "keep-password@example.test", profile: {} } },
+            AccountPasswordCredential: { create: { credential: {
+                v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode(password)),
+            } } },
+        } });
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
+        });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerAccountSecurityRoutes(app);
+        try {
+            await withPendingCertificateGatewayWithdrawal(account.id, async () => {
+                const response = await app.inject({
+                    method: "POST", url: "/v1/account/password/remove",
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: password },
+                });
+                expect(response.statusCode, response.body).toBe(409);
+                expect(response.json()).toEqual({ error: "last_login_method" });
+                await expect(db.accountPasswordCredential.findUnique({ where: { accountId: account.id } }))
+                    .resolves.toMatchObject({ revision: 1 });
+            });
+        } finally {
+            await app.close();
+        }
+    });
 
     it("shares the enrolled password mutation proof suite through authenticated preparation", async () => {
         const signing = tweetnacl.sign.keyPair();

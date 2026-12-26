@@ -20,7 +20,7 @@ import { createHomeAuthEmailDelivery } from "@/app/auth/email/homeAuthEmailDeliv
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { consumePasswordMutationKeyChallengeInTx, issuePasswordMutationKeyChallengeV1 } from "@/app/auth/keyChallengeV2";
 import { checkAccountRetainsLoginRouteForDecisions, readAccountLoginViabilityFactsAfterProviderRemovalInTx } from "@/app/auth/methods/effectiveAccountLoginMethods";
-import { isEffectiveHomeAuthMethodActionEnabledInTx, resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { captureHomeAuthenticationAvailabilityForWithdrawalInTx, isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { prepareE2eeAccountPasswordCredentialV1, preparePlainAccountPasswordCredentialV1, verifyPlainAccountPasswordCredentialV1 } from "@/app/auth/password/accountPasswordCredentialPreparation";
 import { isCurrentE2eePasswordEnvelopeBindingInTx, isE2eePasswordCredentialBoundToAccount } from "@/app/auth/password/e2eePasswordCredentialAccountBinding";
 import { replaceAccountPasswordCredentialAtRevisionInTx } from "@/app/auth/password/recoveryRotationPasswordCredential";
@@ -462,11 +462,11 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
                 && !await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
                     accountId: request.userId, publicKey: account.publicKey, envelope: parsedCurrent.credential.envelope,
                 }))) return "inconsistent" as const;
-            const methods = await resolveEffectiveHomeAuthMethodsInTx(tx, { env: requestHomeEnv });
+            const { loginDecisions } = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, { env: requestHomeEnv });
             const facts = await readAccountLoginViabilityFactsAfterProviderRemovalInTx(tx, { accountId: request.userId, env: requestHomeEnv, excludedProviderId: "email", identityEligibility: "current" });
-            if (methods.status !== "ready" || !facts) return "last_login_method" as const;
+            if (loginDecisions === null || !facts) return "last_login_method" as const;
             const otherActiveOwners = account.homeRole === "owner" ? await countActiveHomeOwnersInTx(tx, { excludeAccountId: request.userId }) : 0;
-            const viability = checkAccountRetainsLoginRouteForDecisions(methods.decisions, { ...facts, hasPasswordCredential: false, isLastHomeAdministrator: account.homeRole === "owner" && otherActiveOwners === 0 }, { requireLastAdministratorProof: true });
+            const viability = checkAccountRetainsLoginRouteForDecisions(loginDecisions, { ...facts, hasPasswordCredential: false, isLastHomeAdministrator: account.homeRole === "owner" && otherActiveOwners === 0 }, { requireLastAdministratorProof: true });
             if (!viability.ok) return "last_login_method" as const;
             if (body.kind === "e2ee" && !await consumePasswordMutationKeyChallengeInTx(tx, { mutation: passwordMutation, proof: body.proof, env: requestHomeEnv })) return "authentication" as const;
             const deleted = await tx.accountPasswordCredential.deleteMany({ where: { accountId: request.userId, revision: body.expectedCredentialRevision } });

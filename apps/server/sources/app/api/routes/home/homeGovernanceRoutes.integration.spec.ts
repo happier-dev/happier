@@ -916,8 +916,9 @@ describe("Home governance routes", () => {
                     expectedRevision: 0,
                     authenticationPolicy,
                 });
-                expect(response.statusCode, JSON.stringify(authenticationPolicy)).toBe(400);
-                expect(response.json()).toEqual({ error: "home_policy_invalid" });
+                const strandsOwner = authenticationPolicy.enabledMethodIds?.includes("mtls") === true;
+                expect(response.statusCode, JSON.stringify(authenticationPolicy)).toBe(strandsOwner ? 409 : 400);
+                expect(response.json()).toEqual({ error: strandsOwner ? "account_would_lose_all_login_routes" : "home_policy_invalid" });
                 await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
             }
             await expect(db.account.findUniqueOrThrow({
@@ -971,8 +972,8 @@ describe("Home governance routes", () => {
                 expectedRevision: 0,
                 authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge"] },
             });
-            expect(response.statusCode, response.body).toBe(400);
-            expect(response.json()).toEqual({ error: "home_policy_invalid" });
+            expect(response.statusCode, response.body).toBe(409);
+            expect(response.json()).toEqual({ error: "account_would_lose_all_login_routes" });
             await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
         } finally {
             if (previous.keyChallenge === undefined) delete process.env.HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED;
@@ -1008,8 +1009,8 @@ describe("Home governance routes", () => {
                 authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge"] },
             });
 
-            expect(response.statusCode, response.body).toBe(400);
-            expect(response.json()).toEqual({ error: "home_policy_invalid" });
+            expect(response.statusCode, response.body).toBe(409);
+            expect(response.json()).toEqual({ error: "account_would_lose_all_login_routes" });
             await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
         } finally {
             if (previous.keyChallenge === undefined) delete process.env.HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED;
@@ -1049,8 +1050,8 @@ describe("Home governance routes", () => {
                 expectedRevision: 0,
                 authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge"] },
             });
-            expect(stranding.statusCode, stranding.body).toBe(400);
-            expect(stranding.json()).toEqual({ error: "home_policy_invalid" });
+            expect(stranding.statusCode, stranding.body).toBe(409);
+            expect(stranding.json()).toEqual({ error: "account_would_lose_all_login_routes" });
             await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
 
             const retained = await post(app, "/v1/home/policy/set", owner.token, {

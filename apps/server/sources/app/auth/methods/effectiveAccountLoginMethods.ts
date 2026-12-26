@@ -7,6 +7,7 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portab
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
+import type { HomeLoginDecisions } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import type { EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
 
 /**
@@ -358,7 +359,7 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
     input: Readonly<{
         env: NodeJS.ProcessEnv;
         currentDecisions: readonly EffectiveAuthMethodDecision[];
-        prospectiveDecisions: readonly EffectiveAuthMethodDecision[];
+        prospectiveDecisions: HomeLoginDecisions;
     }>,
 ): Promise<LoginStrandingVerdict> {
     const candidates = (["plain", "e2ee"] as const).flatMap(mode => {
@@ -366,7 +367,7 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
             .filter(decision => decision.actions.some(action => action.id === "login"
                 && action.enabled && matchesAccountLoginActionMode(action, decision.id, mode)))
             .map(decision => decision.id);
-        const prospective = new Set(loginMethods(input.prospectiveDecisions));
+        const prospective = new Set(loginMethods(input.prospectiveDecisions.running));
         const removed = loginMethods(input.currentDecisions).filter(methodId => !prospective.has(methodId));
         if (removed.length === 0) return [];
 
@@ -412,10 +413,9 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
                 hasPasswordCredential: account.AccountPasswordCredential !== null,
                 identities: account.AccountIdentity,
             }, { env: input.env, excludedProviderId: null, identityEligibility: "current" });
-            if (resolveEffectiveAccountLoginMethodsForDecisions(input.currentDecisions, facts).viable
-                && !resolveEffectiveAccountLoginMethodsForDecisions(input.prospectiveDecisions, facts).viable) {
-                return Object.freeze({ ok: false, reason: "account_would_lose_all_login_routes" });
-            }
+            if (!resolveEffectiveAccountLoginMethodsForDecisions(input.currentDecisions, facts).viable) continue;
+            const verdict = checkAccountRetainsLoginRouteForDecisions(input.prospectiveDecisions, facts);
+            if (!verdict.ok) return verdict;
         }
         if (accounts.length < batchSize) return Object.freeze({ ok: true });
         afterId = accounts[accounts.length - 1]!.id;
@@ -430,12 +430,13 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
  * fact, this fails closed rather than assuming the Account is an ordinary member.
  */
 export function checkAccountRetainsLoginRouteForDecisions(
-    decisions: readonly EffectiveAuthMethodDecision[],
+    decisions: HomeLoginDecisions,
     factsAfterMutation: AccountLoginViabilityFacts,
     options: Readonly<{ requireLastAdministratorProof?: boolean }> = {},
 ): LoginStrandingVerdict {
-    const viability = resolveEffectiveAccountLoginMethodsForDecisions(decisions, factsAfterMutation);
-    if (!viability.viable) {
+    const viability = resolveEffectiveAccountLoginMethodsForDecisions(decisions.running, factsAfterMutation);
+    if (!viability.viable || (decisions.afterRestart !== null
+        && !resolveEffectiveAccountLoginMethodsForDecisions(decisions.afterRestart, factsAfterMutation).viable)) {
         return Object.freeze({ ok: false, reason: "account_would_lose_all_login_routes" as const });
     }
     if (options.requireLastAdministratorProof === true && viability.lastHomeAdministratorUnknown) {

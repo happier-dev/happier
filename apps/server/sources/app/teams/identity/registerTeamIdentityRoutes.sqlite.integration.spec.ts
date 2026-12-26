@@ -10,6 +10,7 @@ import { resolveWorkosPlatformRuntimeMetadata } from "@/app/integrations/workos/
 import { encryptString } from "@/modules/encrypt";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { withPendingCertificateGatewayWithdrawal } from "@/testkit/pendingCertificateGatewayWithdrawal";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { registerScopedIdentityRoutes, registerTeamIdentityRoutes } from "./registerTeamIdentityRoutes";
@@ -454,7 +455,8 @@ describe("Team identity WorkOS routes", () => {
         });
     });
 
-    it("blocks removal in the mutation transaction when a linked Account would lose its only login route", async () => {
+    it.each(["without a fallback", "with certificate gateway withdrawal pending"])(
+        "blocks withdrawing sign-in for a linked Account %s", async (scenario) => {
         const owner = await db.account.create({ data: {} });
         const linkedAccount = await db.account.create({ data: { encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Sole login Team" } });
@@ -524,35 +526,42 @@ describe("Team identity WorkOS routes", () => {
                 ]),
             });
 
-        const payload = {
-            v: 1,
-            teamId: team.id,
-            connectionId: connection.id,
-            expectedRevision: 1,
-        } as const;
-        const preflight = await app.inject({
-            method: "POST",
-            url: "/v1/teams/identity/connections/remove/preflight",
-            headers: { "x-test-user-id": owner.id },
-            payload,
-        });
-        expect(preflight.statusCode).toBe(200);
-        expect(preflight.json()).toMatchObject({
-            canRemove: false,
-            impact: { linkedAccounts: 1, accountsRequiringAlternateLogin: 1 },
-            blockers: ["account_would_lose_login"],
-        });
+        const assertRemovalBlocked = async () => {
+            const payload = {
+                v: 1,
+                teamId: team.id,
+                connectionId: connection.id,
+                expectedRevision: 1,
+            } as const;
+            const preflight = await app.inject({
+                method: "POST",
+                url: "/v1/teams/identity/connections/remove/preflight",
+                headers: { "x-test-user-id": owner.id },
+                payload,
+            });
+            expect(preflight.statusCode).toBe(200);
+            expect(preflight.json()).toMatchObject({
+                canRemove: false,
+                impact: { linkedAccounts: 1, accountsRequiringAlternateLogin: 1 },
+                blockers: ["account_would_lose_login"],
+            });
 
-        const removed = await app.inject({
-            method: "POST",
-            url: "/v1/teams/identity/connections/remove",
-            headers: { "x-test-user-id": owner.id },
-            payload,
-        });
-        expect(removed.statusCode).toBe(409);
-        expect(removed.json()).toEqual({ error: "identity_provider_in_use" });
-        await expect(db.teamIdentityConnection.findUnique({ where: { id: connection.id } }))
-            .resolves.not.toBeNull();
+            const removed = await app.inject({
+                method: "POST",
+                url: "/v1/teams/identity/connections/remove",
+                headers: { "x-test-user-id": owner.id },
+                payload,
+            });
+            expect(removed.statusCode).toBe(409);
+            expect(removed.json()).toEqual({ error: "identity_provider_in_use" });
+            await expect(db.teamIdentityConnection.findUnique({ where: { id: connection.id } }))
+                .resolves.not.toBeNull();
+        };
+        if (scenario === "with certificate gateway withdrawal pending") {
+            await withPendingCertificateGatewayWithdrawal(linkedAccount.id, assertRemovalBlocked);
+        } else {
+            await assertRemovalBlocked();
+        }
         await db.accountIdentity.deleteMany({ where: { provider: provider.id } });
         await db.teamIdentityConnection.delete({ where: { id: connection.id } });
         await db.identityProviderInstance.delete({ where: { id: provider.id } });

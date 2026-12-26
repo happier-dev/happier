@@ -297,16 +297,18 @@ async function assessAuthenticationPolicyChangeInTx(
 ): Promise<AuthenticationPolicyAssessment> {
     // A Home Settings save can change eligibility without moving the policy revision.
     const origin = readHomeConfigEnvOrigin(requestEnv);
-    const env = origin
-        ? (await (await import("@/app/home/settings/homeSettings")).readHomeConfigEnvAndPolicyInTx(tx, origin.base, storedPolicy)).env
+    const settings = origin ? await import("@/app/home/settings/homeSettings") : undefined;
+    const env = origin && settings
+        ? (await settings.readHomeConfigEnvAndPolicyInTx(tx, origin.base, storedPolicy)).env
         : requestEnv;
-    const { current, prospective: effective } = await compareHomeAuthenticationPolicyMethodsInTx(tx, {
+    const { current, prospective: effective, prospectiveLoginDecisions } = await compareHomeAuthenticationPolicyMethodsInTx(tx, {
         env,
+        afterRestartEnv: settings?.projectHomeEnvAfterCertificateGatewayRestart(env),
         homeGovernancePolicy: storedPolicy,
         prospective: policy === null ? { status: "inherited" } : { status: "narrowed", policy },
         emailDeliveryReady,
     });
-    if (effective.status !== "ready") return { valid: false };
+    if (effective.status !== "ready" || prospectiveLoginDecisions === null) return { valid: false };
 
     if (policy?.enabledMethodIds) {
         const knownIds = new Set(effective.decisions.map((decision) => decision.id));
@@ -327,14 +329,15 @@ async function assessAuthenticationPolicyChangeInTx(
         const teams = await readTeamsUsingHomeIdentityMethodsInTx(tx, ["mtls"]);
         if (teams.get("mtls")?.length) return { valid: false, code: "home_policy_certificate_required_by_team" };
     }
-    if (!retainsEntry && !withdrawsCertificateLogin) return { valid: false };
     const loginStranding = await checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(tx, {
         env,
         currentDecisions,
-        prospectiveDecisions: effective.decisions,
+        prospectiveDecisions: prospectiveLoginDecisions,
     });
-    if (!loginStranding.ok || !retainsEntry) return withdrawsCertificateLogin
-        && (loginStranding.ok || loginStranding.reason === "account_would_lose_all_login_routes")
+    if (!loginStranding.ok && loginStranding.reason === "account_would_lose_all_login_routes") {
+        return { valid: false, code: loginStranding.reason };
+    }
+    if (!loginStranding.ok || !retainsEntry) return withdrawsCertificateLogin && loginStranding.ok
         ? { valid: false, code: "account_would_lose_all_login_routes" }
         : { valid: false };
 

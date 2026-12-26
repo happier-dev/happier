@@ -9,7 +9,7 @@ import {
     isAccountIdentityEligibleForGenericPresentation,
     resolveAuthMethodIdForAccountIdentityProvider,
 } from "@/app/auth/methods/registry";
-import { captureHomeAuthenticationAvailabilityInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { captureHomeAuthenticationAvailabilityForWithdrawalInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import {
     captureTeamAuthenticationPolicyFactsBatchInTx,
     evaluateCapturedTeamAuthenticationPolicy,
@@ -103,7 +103,7 @@ export async function buildLinkedIdentityManagementProjectionInTx(
     const managed = await readIdentityProviderInstancePresentationsByIdsInTx(tx, {
         ids: identities.map(({ provider }) => provider),
     });
-    const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, {
+    const homeAvailability = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, {
         env: input.env,
         ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
     });
@@ -219,12 +219,12 @@ export async function buildLinkedIdentityManagementProjectionInTx(
             && decision.actions.some((action) => action.id === "login" && action.enabled)) === true
             && identity.eligibilityStatus !== "ineligible";
         let disconnectReason: LinkedIdentityManagementV1["disconnectReason"] = null;
-        if (managementUnreadable || teamPolicyUnreadable || effectiveDecisions === null) {
+        if (managementUnreadable || teamPolicyUnreadable || homeAvailability.loginDecisions === null) {
             disconnectReason = "management_unavailable";
         } else if (uniqueRequiredTeams.length > 0) {
             disconnectReason = "required_by_team";
         } else if (currentProvidesLogin) {
-            const verdict = checkAccountRetainsLoginRouteForDecisions(effectiveDecisions, {
+            const verdict = checkAccountRetainsLoginRouteForDecisions(homeAvailability.loginDecisions, {
                 encryptionMode: account.encryptionMode === "plain" ? "plain" : "e2ee",
                 accountActive: account.status === "active",
                 hasPasswordCredential,
