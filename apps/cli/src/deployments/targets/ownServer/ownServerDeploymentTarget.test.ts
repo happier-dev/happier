@@ -1,6 +1,6 @@
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as secretGrantCrypto from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi, type TestContext } from 'vitest';
 import { executeOwnServerDatabaseOperationForHost } from './databaseConnection';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { randomBytes } from 'node:crypto';
@@ -175,7 +175,24 @@ import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaul
 import { runningDeploymentDigestForEnvironment } from '@/deployments/secrets/environmentSecretAnchor';
 import { environmentSecretMarkFixture, machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
-afterEach(() => {
+let nativeScenarioSettlement: Promise<void> | undefined;
+
+function trackNativeScenario(scenario: string, run: (context: TestContext) => Promise<void>) {
+    // Both journeys await their native effects directly, including recovery.
+    if (scenario !== 'runtime_failed_logs' && scenario !== 'public_restore') return run;
+    return (context: TestContext) => {
+        const result = run(context);
+        nativeScenarioSettlement = result.then(() => {}, () => {});
+        return result;
+    };
+}
+
+afterEach(async () => {
+    // Vitest can report a timeout while the body is still using this fixture's
+    // process-wide settings, PATH and HTTP mocks. Let its own teardown finish first.
+    const settlement = nativeScenarioSettlement;
+    nativeScenarioSettlement = undefined;
+    await settlement;
     // Each fixture owns a different checkout, not a mutation of the preceding
     // fixture's same-revision Account row. End that projection's lifetime too.
     withdrawActiveProjectAccountRowsSnapshot();
@@ -369,7 +386,7 @@ describe('own-server target at the Action host boundary', () => {
         { scenario: 'standalone_public_restore_volume_upload_activation_failure' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure_superseded' as const, sourceKind: 'repository' as const },
     ]) it.skipIf(scenario === 'public_restore_drill' && !nativePostgresqlAvailable)(
-        `native deployment admission, finite execution and retained C1 observation: ${scenario}`, async () => {
+        `native deployment admission, finite execution and retained C1 observation: ${scenario}`, trackNativeScenario(scenario, async ({ task }) => {
         const startedAt = Date.now();
         const telemetry = scenario.startsWith('telemetry_');
         const remoteCollector = scenario === 'telemetry_delivery';
@@ -379,7 +396,7 @@ describe('own-server target at the Action host boundary', () => {
         // Native pushes and their HTTP work share the composed scenario's
         // integration budget, including setup; no shorter per-wait deadline.
         const waitForNativeRead = (assertion: () => unknown) => vi.waitFor(assertion,
-            { timeout: 60_000 - (Date.now() - startedAt) });
+            { timeout: Math.max(0, (task.timeout ?? 0) - (Date.now() - startedAt)) });
         const previewCopyReview = scenario.startsWith('public_preview_copy_review');
         const linkReview = scenario === 'public_preview_copy_review_link';
         const changedPermission = scenario === 'public_preview_copy_review_changed_permission';
@@ -6012,7 +6029,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
     // Give each native effect the existing 60s integration harness budget;
     // this is not a native process, Action or product freshness deadline.
     // The repeated real-archive drill follows its native cleanup lifetime.
-    }, scenario === 'public_restore_drill' ? 0 : scenario === 'private_network_cross_host' ? 4 * 60_000
+    }), scenario === 'public_restore_drill' ? 0 : scenario === 'private_network_cross_host' ? 4 * 60_000
         : scenario === 'public_backup_restore' || scenario === 'public_backup_restore_unverified' ? 6 * 60_000
         : scenario === 'runtime_stage' || scenario === 'private_publication_forward_withdrawal' || scenario === 'public_restore' || scenario.startsWith('standalone_public_restore') || scenario === 'public_copy' || scenario === 'public_preview_copy' || scenario === 'public_preview_copy_failure' || scenario === 'public_preview_configure_failure' || scenario.startsWith('public_preview_companion_') || scenario.startsWith('public_backup') || scenario.startsWith('candidate_start_first_restore') ? 3 * 60_000
         : scenario.startsWith('candidate_start_first') || scenario.startsWith('stop_first') || scenario === 'member_health' || scenario.startsWith('candidate_backup_configured') ? 2 * 60_000 : scenario === 'runtime_reads' || scenario === 'runtime_health'
