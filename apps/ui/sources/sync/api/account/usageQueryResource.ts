@@ -2049,24 +2049,26 @@ export async function readUiUsageQueryBatch(
     requireCurrent(context, signal);
     const { queries } = normalizeUsageQueryBatchInput(input);
     const readsAccounting = queries.some(query => query.includeAccounting);
-    if (readsAccounting) {
-        // The initial Changes cursor covers all earlier writes. Anchor the
-        // accounting range after that cut so those writes are in the first read.
-        const { sync } = await import('@/sync/sync');
-        await sync?.awaitInitialAccountRead(context.accountLifetime.scope, signal);
-        requireCurrent(context, signal);
-    }
+    const sync = readsAccounting && !readOptions?.retainedProjection ? (await import('@/sync/sync')).sync : undefined;
+    requireCurrent(context, signal);
+    // The initial Changes cursor covers all earlier writes. Accounting anchors
+    // its range after that cut; allowance and Coach reads don't wait for it.
+    let accountingAnchored = !sync?.isInitialAccountReadPending(context.accountLifetime.scope);
     const calendarQueryKeys = new Set(queries.filter(query => query.includeAccounting && hasUsageAccountingCalendarDemand(query))
         .map(query => getUsageQueryKey(query)));
     getUsageQueryResourceStore(context);
     const accountOwner = accountStores.get(resolveUsageOwnerLifetime(context))!;
-    const accountingInstants = new Map(queries.map(query => [getUsageQueryKey(query), accountOwner.readAccountingInstant(query)]));
-    const accountingNowMs = Math.max(...accountingInstants.values());
-    const reads = [...new Map(queries.flatMap(query => resolveUsagePageAccountingReads([query], accountingInstants.get(getUsageQueryKey(query))!)
-        .map(read => [getUsageQueryKey(read.query), read] as const))).values()];
-    const requests = reads.map(read => read.query);
-    const periods = new Map([...queries.map(query => [getUsageQueryKey(query), resolveUsageQueryPeriod(query, accountingInstants.get(getUsageQueryKey(query))!)] as const),
-        ...reads.map(read => [getUsageQueryKey(read.query), read.period] as const)]);
+    const readAccountingWindow = () => {
+        const provisionalNowMs = Date.now();
+        const accountingInstants = new Map(queries.map(query => [getUsageQueryKey(query),
+            accountingAnchored ? accountOwner.readAccountingInstant(query) : provisionalNowMs]));
+        const reads = [...new Map(queries.flatMap(query => resolveUsagePageAccountingReads([query], accountingInstants.get(getUsageQueryKey(query))!)
+            .map(read => [getUsageQueryKey(read.query), read] as const))).values()];
+        return { accountingInstants, accountingNowMs: Math.max(...accountingInstants.values()), requests: reads.map(read => read.query),
+            periods: new Map([...queries.map(query => [getUsageQueryKey(query), resolveUsageQueryPeriod(query, accountingInstants.get(getUsageQueryKey(query))!)] as const),
+                ...reads.map(read => [getUsageQueryKey(read.query), read.period] as const)]) };
+    };
+    let { accountingInstants, accountingNowMs, requests, periods } = readAccountingWindow();
     const quotaQueries = queries.filter(query => query.includeQuota !== false);
     const quotaDemands = quotaQueries.map(query => ({ query, period: periods.get(getUsageQueryKey(query))! }));
     const sharedQuotaAllowed = isMountedUsageQuotaCaller(context.callerContext);
@@ -2172,7 +2174,7 @@ export async function readUiUsageQueryBatch(
         return { query, period: periods.get(getUsageQueryKey(query)), value: answer.value, status: 'available',
             readAtMs: answer.readAtMs, ...(asOfMs === undefined ? {} : { asOfMs }) };
     };
-    const accounting = new Map<string, UsageAccountingSourceSnapshot>(requests.map(query => {
+    const openAccounting = () => new Map<string, UsageAccountingSourceSnapshot>(requests.map(query => {
         const key = getUsageQueryKey(query);
         const disposition = retryStates.get(key);
         if (disposition?.status === 'error' && !canRetryUsageCoverageFailure(disposition)) {
@@ -2185,14 +2187,16 @@ export async function readUiUsageQueryBatch(
             ...(retained?.value ? { value: retained.value, readAtMs: retained.readAtMs } : {}),
             ...(retained?.asOfMs === undefined ? {} : { asOfMs: retained.asOfMs }) } satisfies UsageAccountingSourceSnapshot] as const;
     }));
+    let accounting = openAccounting();
     const evidenceQueries = queries.filter(query => query.includeAccounting && query.includeSessionEvidence);
     const discoveryKey = (query: UsageQuery, nowMs: number) =>
         getUsageQuerySessionInputDemand(query, nowMs).key;
     // A mixed window admits Work once. Coach reads only its additional facts
     // for the selected Sessions while Work consumers settle independently.
-    const workDiscoveries = new Set(evidenceQueries
+    const readWorkDiscoveries = () => new Set(evidenceQueries
         .filter(query => query.includeCoach === false && usageQueryNeedsSessionCandidates(query))
         .map(query => discoveryKey(query, accountingInstants.get(getUsageQueryKey(query))!)));
+    let workDiscoveries = readWorkDiscoveries();
     let work: readonly UsageWorkSourceSnapshot[] = queries.map(query => ({ query, status: query.includeAccounting && query.includeWorkEvidence ? 'pending' : 'not_loaded' }));
     const sessionWorkReads = new Map<string, Promise<SessionWorkSourceResult>>();
     const readWorkTargets = readOptions
@@ -2367,6 +2371,18 @@ export async function readUiUsageQueryBatch(
                 || !sameStrictJsonValue(priorSuppressions, accountOwner.coachSuppressions)) publish();
         };
         const readAccountingAndEvidence = async () => {
+        if (!accountingAnchored) {
+            await sync?.awaitInitialAccountRead(context.accountLifetime.scope, signal);
+            requireCurrent(context, signal);
+            // Nothing is published before accounting is issued, so no reader
+            // has seen the provisional window.
+            accountingAnchored = true;
+            ({ accountingInstants, accountingNowMs, requests, periods } = readAccountingWindow());
+            projectionNowMs = accountingNowMs;
+            skippedAccounting.clear();
+            accounting = openAccounting();
+            workDiscoveries = readWorkDiscoveries();
+        }
         const accountingAdmissions: Promise<void>[] = [];
         const pending = requests.filter(query => !skippedAccounting.has(getUsageQueryKey(query)));
         const projectScopeKeys = usageProjectScopeKeys(context.accountLifetime.scope.serverId, pending.flatMap(query => query.projects));

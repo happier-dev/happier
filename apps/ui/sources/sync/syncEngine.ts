@@ -9824,10 +9824,13 @@ class Sync {
           return this.serverScopeGeneration === generation && this.credentials === credentials;
       };
 
+      public isInitialAccountReadPending = (scope: ServerAccountScope): boolean =>
+          !this.embedSessionScope && this.changesCursor === null && this.isAppliedTransportAccountScopeCurrent(scope);
+
       /** Active Account reads share the initial feed cut before admitting retained snapshots. */
       public awaitInitialAccountRead = async (scope: ServerAccountScope, signal?: AbortSignal): Promise<void> => {
           throwIfAborted(signal);
-          if (this.embedSessionScope || this.changesCursor !== null || !this.isAppliedTransportAccountScopeCurrent(scope)) return;
+          if (!this.isInitialAccountReadPending(scope)) return;
           const isCurrent = this.createServerScopeGuard();
           // Bootstrap enters this pause gate before the applied Account becomes available.
           const ready = this.pauseController.waitUntilResumed().then(() => {
