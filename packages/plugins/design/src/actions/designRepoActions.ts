@@ -46,6 +46,7 @@ const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: Desi
     repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional(),
     assetChunk: DesignRepoAssetChunkRequestSchema.optional(), assetTransferClose: z.string().min(1).optional() });
 const repoSaveFields = { ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
+    linkedTokens: z.literal(true).optional(),
     confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
 const saveInput = z.union([
     z.strictObject(repoSaveFields),

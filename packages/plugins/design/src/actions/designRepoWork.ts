@@ -33,6 +33,7 @@ type RepoMedia = Readonly<{ assets: readonly DesignPackageAssetV1[]; fontFaces?:
 type CopyInput = Readonly<{ ref: DesignRepoRef; title: string; work: DesignWorkV1; media?: RepoMedia }>;
 type SaveInput = Omit<CopyInput, 'title'> & Readonly<{
     repoSaveBasis: DesignRepoSaveBasis; before: DesignWorkV1; title?: string; confirmUnsupportedMarkup?: DesignRepoMarkupConfirmation;
+    linkedTokens?: true;
 }>;
 
 function fail(code: string, message: string, details?: JsonValue): never {
@@ -103,6 +104,10 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
     return (await openDesignRepoManifest(checkout, ref, manifest, options)).opened;
 }
 
+function linkedSystemPaths(system: DesignRepoManifest['designSystemRef']): string[] {
+    return system ? [system.designMdPath, ...(system.tokensCssPath ? [system.tokensCssPath] : [])] : [];
+}
+
 async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignRepoRef,
     { value: manifest, manifestHash }: ObservedManifest, options: RepoReadOptions) {
     const { includeAssets = true, includeAssetMimes, repoSaveBasis: expected, verifyAllObserved = true, requireSceneBasis = false,
@@ -119,7 +124,7 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
     ).map(([, { file }]) => file);
     const operandPaths = [...framePaths, ...assetPaths];
     const system = linkedTokens ? manifest.designSystemRef : undefined;
-    const systemPaths = system ? [system.designMdPath, ...(system.tokensCssPath ? [system.tokensCssPath] : [])] : [];
+    const systemPaths = linkedSystemPaths(system);
     const folder = folderPath(ref);
     const operands = [...operandPaths.map(path => folder + path), ...systemPaths];
     const bytes = operands.length ? await checkout.readFiles(operands) : [];
@@ -140,7 +145,7 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
     const systemFiles = system ? Object.fromEntries(systemPaths.map((file, index) => {
         const value = bytes[operandPaths.length + index];
         const hash = value ? computeSha256HexDigest(value) : null;
-        if (verifyAllObserved && expected && expected.systemFiles?.[file] !== hash) conflict(file);
+        if (expected && expected.systemFiles?.[file] !== hash) conflict(file);
         return [file, hash];
     })) : undefined;
     const decoder = system ? new TextDecoder() : undefined;
@@ -465,6 +470,7 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
         fail('design_invalid_edit', 'The updated work has invalid scene references.');
     }
     const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work: updated.data, confirmUnsupportedMarkup,
+        ...(opened.repoTokenModes ? { linkedTokens: true } : {}),
         ...(asset ? { media: { assets: [asset] } } : {}),
     }, manifest, operands);
     const frameRevision = saved.frameRevisions[frameId]!;
@@ -486,7 +492,14 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
     const { value: previous, eol, manifestHash } = observed ?? await readManifest(checkout, ref, repoSaveBasis.manifestHash);
     const { assets, fontFaces, pending: addedAssets } = planAssets(work, media, previous);
     const files = { ...repoSaveBasis.files };
-    const pathsToGuard: Record<string, string> = {};
+    const pathsToGuard: Record<string, string | null> = {};
+    if (input.linkedTokens) {
+        for (const file of linkedSystemPaths(previous.designSystemRef)) {
+            const hash = repoSaveBasis.systemFiles?.[file];
+            if (hash === undefined) conflict(file);
+            pathsToGuard[file] = hash;
+        }
+    }
     const guard = (file: string, selectedBytes?: Uint8Array) => {
         const hash = files[file] ?? (selectedBytes && computeSha256HexDigest(selectedBytes));
         if (hash === undefined) return conflict(file);

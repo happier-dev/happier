@@ -1159,6 +1159,68 @@ it('copies a large Artifact into the admitted checkout without carrying asset by
     }
 });
 
+it.each(['before a layer edit', 'at a layer edit publication', 'at a token save publication'] as const)(
+    'refuses a linked system change %s while leaving the checkout Work unchanged',
+    async timing => {
+        const io = await checkout();
+        await writeFile(join(root, 'DESIGN.md'), '# System');
+        const css = join(root, 'tokens.css');
+        const tokenCss = (color: string) => projectDesignTokensCss([
+            { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': color } },
+        ]);
+        await writeFile(css, tokenCss('blue'));
+        await copyDesignWorkToRepo(io.port, { ref, title: 'Linked modes', work: { ...work, themeModes: [] }, media: { assets: [image] } });
+        const manifest = { ...decodeDesignRepoManifest(await readFile(join(root, ref.path))).value,
+            designSystemRef: { kind: 'repo', designMdPath: 'DESIGN.md', tokensCssPath: 'tokens.css' } as const };
+        await writeFile(join(root, ref.path), encodeDesignRepoManifest(manifest));
+        const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+                ...io.transfers, admitCheckout: async () => io.admit() },
+        } });
+        const storage = { account: { kv: { async get() { return null; } } } } as import('@happier-dev/plugin-sdk/storage').StorageService;
+        const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { storage, actions: {
+            async execute(target, input) {
+                if (typeof target === 'object' && (target.localId === DESIGN_ACTION_IDS.repoRead || target.localId === DESIGN_ACTION_IDS.repoSave)) {
+                    return daemon.invokeAction(target.localId, input, { surface: 'plugin' });
+                }
+                throw new Error('Unexpected Action');
+            },
+        } } });
+        try {
+            const invoke = (id: string, input: JsonValue) => account.invokeAction(id, input, {
+                surface: 'cli', accountScope: { serverId: 'home', accountId: 'designer' },
+            });
+            const opened = DesignRepoWorkReadResultSchema.parse(await invoke(DESIGN_ACTION_IDS.read, { ref }));
+            const manifestPath = join(root, ref.path);
+            const framePath = join(root, folder + manifest.frames.Frame!.file);
+            const oldManifest = await readFile(manifestPath);
+            const oldFrame = await readFile(framePath);
+            const outsideEdit = () => timing === 'at a token save publication'
+                ? writeFile(join(root, 'DESIGN.md'), '# Updated by the other person')
+                : writeFile(css, tokenCss('green'));
+            if (timing === 'before a layer edit') await outsideEdit();
+            else io.beforeWrite(async path => { if (path === ref.path) await outsideEdit(); });
+
+            const basis = { ref, repoSaveBasis: opened.repoSaveBasis };
+            const save = timing === 'at a token save publication'
+                ? invoke(DESIGN_ACTION_IDS.setTokens, { ...basis, modeId: 'light', tokens: { '--sc-new': '48px' } })
+                : invoke(DESIGN_ACTION_IDS.edit, { ...basis, mutationId: 'new-token', frameId: 'Frame',
+                    expectedFrameRevision: opened.work.frames.Frame!.frameRevision, operations: [
+                        { op: 'set_styles', nodeId: 'image', styles: { width: '48px' } },
+                        { op: 'make_token', nodeId: 'image', modeId: 'light', token: '--sc-new', value: '48px' },
+                    ] });
+            await expect(save).rejects.toMatchObject({ code: 'version_mismatch' });
+            expect(await readFile(manifestPath)).toEqual(oldManifest);
+            expect(await readFile(framePath)).toEqual(oldFrame);
+            const reopened = DesignRepoWorkReadResultSchema.parse(await invoke(DESIGN_ACTION_IDS.read, { ref }));
+            expect(reopened.work).toEqual(opened.work);
+        } finally {
+            await account.dispose();
+            await daemon.dispose();
+        }
+    },
+);
+
 it('unifies linked repo CSS Light/Dark theme modes across tokens/read, resolveDesignRenderScene, and tokens/set when local themeModes are empty', async () => {
     const io = await checkout();
     await writeFile(join(root, 'DESIGN.md'), '# Tokens\n');
