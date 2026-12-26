@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { createCodeMirrorDecorations } from '../bridge/codeMirrorDecorations';
 import { createCodeMirrorInlineSuggestions } from '../bridge/codeMirrorInlineSuggestions';
+import { codeMirrorDocumentOffset } from '../bridge/codeMirrorDocumentOffsets';
+import { minimalCodeEditorEdit } from '../codeEditorDocumentEdit';
 import { createCodeMirrorLanguageIntelligence } from '../bridge/codeMirrorLanguageIntelligence';
 import { CodeEditorAccessoryBar } from '../chrome/CodeEditorAccessoryBar';
 import type {
@@ -86,6 +88,7 @@ describe('native language-intelligence chrome over the real bridge', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     document.body.innerHTML = '<div id="root"></div>';
+    vi.stubGlobal('HAPPIER_CODEMIRROR_DOCUMENT_HELPERS', { minimalCodeEditorEdit, codeMirrorDocumentOffset });
     vi.stubGlobal('__CM6__', {
       ...state,
       ...view,
