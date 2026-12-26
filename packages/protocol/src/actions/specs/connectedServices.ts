@@ -26,8 +26,15 @@ const authentication = { ...common, sideEffectClass: 'external',
 } satisfies Partial<PreNormalizedActionSpec>;
 const authenticationMachineField = { path: 'machineId', title: 'Native authentication machine', widget: 'text' } as const;
 const authenticationAttemptFields = [{ path: 'attemptId', title: 'Exact authentication attempt', widget: 'text', required: true }] satisfies readonly ActionInputFieldHint[];
+const poolServiceIdentityPaths = ['service.pluginId', 'service.localId'] as const;
+const poolCreatePresentation = {
+  technicalInputPaths: [...poolServiceIdentityPaths, 'group.groupId'],
+} satisfies NonNullable<PreNormalizedActionSpec['approvalPresentation']>;
 const poolRevisionPresentation = {
   technicalInputPaths: ['expectedGeneration', 'expectedIncarnation', 'expectedRuntimeStateRevision'],
+} satisfies NonNullable<PreNormalizedActionSpec['approvalPresentation']>;
+const poolPatchPresentation = {
+  technicalInputPaths: [...poolRevisionPresentation.technicalInputPaths, ...poolServiceIdentityPaths, 'groupId'],
 } satisfies NonNullable<PreNormalizedActionSpec['approvalPresentation']>;
 const poolRevisionFields = [
   { path: 'group', title: 'Pool', widget: 'json', required: true },
@@ -255,11 +262,11 @@ function createConnectedServiceConfigurationActionSpecs() {
     title: 'Read connected-service pool', description: 'Read one qualified pool, its policy and ordered members without refreshing providers or requiring a Machine.',
     bindings: { mcpToolName: 'connected_services_pools_get' }, inputSchema: inputs['connectedServices.pools.get'], outputSchema: outputs['connectedServices.pools.get'],
     inputHints: { description: 'See a saved pool’s options and ordered accounts without asking the providers for an update.', fields: [{ path: 'group', title: 'Pool', widget: 'json', required: true }] } },
-  { ...common, id: 'connectedServices.pools.create', changesAccount: true, approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Create connected-service pool', description: 'Create a pool through the qualified Connected Account owner.', bindings: { mcpToolName: 'connected_services_pools_create' }, inputSchema: inputs['connectedServices.pools.create'], outputSchema: outputs['connectedServices.pools.create'], inputHints: { description: 'Create a pool of accounts for the selected service.', fields: [
+  { ...common, id: 'connectedServices.pools.create', approvalPresentation: poolCreatePresentation, changesAccount: true, approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Create connected-service pool', description: 'Create a pool through the qualified Connected Account owner.', bindings: { mcpToolName: 'connected_services_pools_create' }, inputSchema: inputs['connectedServices.pools.create'], outputSchema: outputs['connectedServices.pools.create'], inputHints: { description: 'Create a pool of accounts for the selected service.', fields: [
     { path: 'service', title: 'Service', widget: 'json', required: true },
-    { path: 'group', title: 'New pool identity, name and policy', widget: 'json', required: true },
+    { path: 'group', title: 'New pool', widget: 'json', required: true },
   ] } },
-  { ...common, id: 'connectedServices.pools.patch', approvalPresentation: poolRevisionPresentation, changesAccount: true, approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Edit connected-service pool', description: 'Update the pool name or policy under its current revision.', bindings: { mcpToolName: 'connected_services_pools_patch' }, inputSchema: inputs['connectedServices.pools.patch'], outputSchema: outputs['connectedServices.pools.patch'], inputHints: { description: 'Change the selected pool’s name or policy.', fields: [
+  { ...common, id: 'connectedServices.pools.patch', approvalPresentation: poolPatchPresentation, changesAccount: true, approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Edit connected-service pool', description: 'Update the pool name or policy under its current revision.', bindings: { mcpToolName: 'connected_services_pools_patch' }, inputSchema: inputs['connectedServices.pools.patch'], outputSchema: outputs['connectedServices.pools.patch'], inputHints: { description: 'Change the selected pool’s name or policy.', fields: [
     { path: 'service', title: 'Service', widget: 'json', required: true },
     { path: 'groupId', title: 'Pool id', widget: 'text', required: true },
     { path: 'expectedGeneration', title: 'Expected pool generation', widget: 'text', required: true },

@@ -9,11 +9,11 @@ import { describeApprovalRequestFields } from './approvalFieldValues';
 import fixtures from './approvalFieldLocalization.fixtures.json';
 
 // These words match English only when the field owner supplies German copy explicitly.
-const authoredGermanCognates = new Set(['Definition', 'Domain', 'Hostname', 'Start', 'Tool', 'Workflow']);
+const authoredGermanCognates = new Set(['Browser', 'Definition', 'Domain', 'Hostname', 'MCP server', 'Push', 'Start', 'Tool', 'Workflow']);
 
 const sameInGerman = new Set([
     'Agent', 'App', 'Board', 'Branch', 'Commit', 'Controller', 'Home', 'ID', 'Name', 'Phase', 'Plugin', 'Port', 'Prompt',
-    'Provider', 'Repository', 'Revision', 'Session', 'Skills', 'Status', 'Team', 'Terminal', 'Token', 'URL', 'Version', 'Website',
+    'Provider', 'Repository', 'Revision', 'Session', 'Skills', 'Standard', 'Status', 'Team', 'Terminal', 'Token', 'URL', 'Version', 'Website',
 ]);
 
 // The optional third entry records the exact English fallbacks left by the catalog audit.

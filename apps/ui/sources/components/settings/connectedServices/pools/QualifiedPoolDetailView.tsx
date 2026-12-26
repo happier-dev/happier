@@ -39,7 +39,7 @@ import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedA
 import type { UseQualifiedConnectedAccountGroupsResult } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountGroups';
 import { formatResetCountdown } from '@/sync/domains/connectedServices/formatResetCountdown';
 import { resolveQuotaMeterTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
-import { getPoolStrategyPresentation, isPoolUsageLimitSwitchEnabled } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
+import { getPoolStrategyPresentation, isPoolUsageLimitSwitchEnabled, resolveRecoveryModeLabel } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import {
     poolMemberSelector,
     poolMemberTarget,
@@ -295,13 +295,6 @@ export function buildPoolQuotaLimitCandidates(input: Readonly<{
         });
     }
     return candidates.sort((left, right) => left.title.localeCompare(right.title));
-}
-
-function resolveRecoveryModeLabel(mode: GroupRecoveryMode): string {
-    if (mode === 'off') return t('connectedServices.detail.groupDetail.recoveryModeOffSubtitle');
-    if (mode === 'wait_until_reset') return t('connectedServices.detail.groupDetail.recoveryModeWaitUntilResetSubtitle');
-    if (mode === 'switch_then_resume') return t('connectedServices.detail.groupDetail.recoveryModeSwitchThenResumeSubtitle');
-    return t('connectedServices.detail.groupDetail.recoveryModeSwitchOrWaitSubtitle');
 }
 
 function resolveSwitchOnLabel(key: SwitchOnKey): string {

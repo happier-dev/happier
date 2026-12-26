@@ -32,6 +32,9 @@ import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/
 import { EnvironmentBackupDestinationBindingInputV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { ConnectedServiceAuthGroupPolicyV2Schema, ConnectedServiceAuthGroupStrategyV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation';
+import { getPoolStrategyPresentation, resolveRecoveryModeLabel } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import { readActionPolicyAudienceTarget } from '@/components/settings/actions/actionSettingsTargetDefinitions';
 import { getActionTargetApprovalPolicy } from '@/components/settings/actions/actionSettingsTargetApproval';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
@@ -66,6 +69,27 @@ export function formatFieldChoice(key: string, value: unknown, actionId?: string
         && (value === 'automatic' || value === 'ask')) {
         return { label: t(`settingsApiTokens.grant.deployApproval.${value}`) };
     }
+    if (key === 'manualModelPolicy') {
+        if (value === 'allowed') return { label: t('settingsActions.modes.allowed') };
+        if (value === 'catalog-only') return { label: t('actionPresentation.fieldLabels.Catalog only') };
+    }
+    if (key === 'runsAs' && readRecord(value)?.kind === 'session') {
+        return { label: describeRoleRunsAs('session') };
+    }
+    if (key === 'workspaceWrites' && (value === 'allow' || value === 'deny')) {
+        return { label: t(`notifications.actions.${value}`) };
+    }
+    if (key === 'secondOpinion') {
+        if (value === 'off') return { label: t('roles.settings.secondOpinionOff') };
+        if (value === 'encouraged') return { label: t('roles.settings.secondOpinionEncouraged') };
+    }
+    if (key === 'expectedRevision' && value === 'absent' && actionId?.startsWith('launch_profiles.')) {
+        return { label: t('homeSettings.row.notSet') };
+    }
+    if (actionId?.startsWith('connectedServices.pools.')) {
+        const label = formatPoolPolicyChoice(key, value);
+        if (label !== null) return { label };
+    }
     if (typeof value === 'boolean') return { label: t(value ? 'common.yes' : 'common.no') };
     if (isPermissionModeFieldPath(key)) return describePermissionChoice(value);
     if (key === 'transcriptStorage' || key === 'sessionStorageMode' || key === 'targetSessionStorageMode') {
@@ -77,6 +101,32 @@ export function formatFieldChoice(key: string, value: unknown, actionId?: string
     if (key === 'preferredLocalCheckout') {
         if (value === 'own_worktree') return { label: t('newSession.checkout.ownWorktreeWhileShared') };
         if (value === 'same_folder') return { label: t('newSession.checkout.noWorktree') };
+    }
+    return null;
+}
+
+function formatPoolPolicyChoice(key: string, value: unknown): string | null {
+    if (key === 'strategy') {
+        const strategy = ConnectedServiceAuthGroupStrategyV1Schema.safeParse(value);
+        return strategy.success ? getPoolStrategyPresentation(strategy.data).label : null;
+    }
+    if (key === 'recoveryMode' && typeof value === 'string') {
+        const mode = ConnectedServiceAuthGroupPolicyV2Schema.shape.recoveryMode.safeParse(value);
+        return mode.success ? resolveRecoveryModeLabel(mode.data) : null;
+    }
+    if (key === 'resumePromptMode') {
+        if (value === 'standard') return t('settingsSession.usageLimitRecovery.resumePromptStandardTitle');
+        if (value === 'custom') return t('settingsSessionPages.providerLimits.resumePromptCustom');
+        if (value === 'off') return t('settingsSession.usageLimitRecovery.resumePromptOffTitle');
+    }
+    if (key === 'preTurnProbeMode') {
+        if (value === 'when_stale') return t('actionPresentation.fieldLabels.Check when stale');
+        if (value === 'always_for_group') return t('actionPresentation.fieldLabels.Always check the pool');
+        if (value === 'never') return t('actionPresentation.fieldLabels.Never check');
+    }
+    if (key === 'preTurnProbeOrder') {
+        if (value === 'current_first_then_candidates') return t('actionPresentation.fieldLabels.Current account first, then candidates');
+        if (value === 'candidates_first_then_current') return t('actionPresentation.fieldLabels.Candidates first, then current account');
     }
     return null;
 }

@@ -31,6 +31,13 @@ export function getPoolStrategyPresentation(strategy: ConnectedServiceAuthGroupP
     }
 }
 
+export function resolveRecoveryModeLabel(mode: ConnectedServiceAuthGroupPolicyV2['recoveryMode']): string {
+    if (mode === 'off') return t('connectedServices.detail.groupDetail.recoveryModeOffSubtitle');
+    if (mode === 'wait_until_reset') return t('connectedServices.detail.groupDetail.recoveryModeWaitUntilResetSubtitle');
+    if (mode === 'switch_then_resume') return t('connectedServices.detail.groupDetail.recoveryModeSwitchThenResumeSubtitle');
+    return t('connectedServices.detail.groupDetail.recoveryModeSwitchOrWaitSubtitle');
+}
+
 /** Whether a pool's policy permits automatic movement when an account runs out. */
 export function isPoolUsageLimitSwitchEnabled(policy: ConnectedServiceAuthGroupPolicyV2): boolean {
     return policy.strategy !== 'manual' && policy.autoSwitch && policy.switchOn.usageLimit;
