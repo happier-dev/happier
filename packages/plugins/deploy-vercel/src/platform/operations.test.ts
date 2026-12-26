@@ -78,7 +78,7 @@ describe('Vercel internal platform producer', () => {
     const h = boundary([{ body: { id: 'dpl_exact', readyState: 'READY', target: null, url: 'app-exact.vercel.app',
       aliasAssigned: false, aliasError: { code: 'assignment_failed' }, alias: ['app-branch.vercel.app'] } }]);
     const result = await provider.observeVercelDeployment({ providerDeploymentId: 'dpl_exact',
-      providerIdentity: { ...identity, providerEnvironment: 'preview' }, providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/qa' } } }, h.context);
+      providerIdentity: { ...identity, providerEnvironment: 'preview' } }, h.context);
     expect(result).toMatchObject({ state: 'succeeded', urls: ['https://app-exact.vercel.app'] });
   });
 
