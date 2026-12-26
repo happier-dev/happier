@@ -14,7 +14,8 @@ pub(super) fn client_config() -> Result<ClientConfig, Error> {
     for error in &installed.errors {
         log::warn!("Could not read a certificate authority of this computer: {error}");
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // The key exchange a Home connection with a certificate uses; the certificate checks below stay as they are.
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .dangerous() // How rustls names any verifier of one's own; this one adds only the issuer's name.
@@ -170,6 +171,20 @@ LXmL7Wio4ASV7olALMljRUCvRWZGyh4H5w==
         assert!(verify(root(), "home.example.test").is_ok());
         let other = verify(root(), "other.example.test").unwrap_err();
         assert_eq!(untrusted_server_code(&other), None);
+    }
+
+    #[test]
+    fn offers_the_same_key_exchange_as_a_home_connection_with_a_certificate() {
+        let config = Arc::new(client_config().unwrap());
+        let mut client = rustls::ClientConnection::new(config, "home.example.test".try_into().unwrap()).unwrap();
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).unwrap();
+        let mut acceptor = rustls::server::Acceptor::default();
+        acceptor.read_tls(&mut hello.as_slice()).unwrap();
+        let accepted = acceptor.accept().unwrap().unwrap();
+        let offered = accepted.client_hello().named_groups().unwrap().to_vec();
+        assert_eq!(offered.first(), Some(&rustls::NamedGroup::X25519MLKEM768));
+        assert!(offered.contains(&rustls::NamedGroup::X25519));
     }
 
     #[test]
