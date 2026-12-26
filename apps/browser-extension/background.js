@@ -194,7 +194,10 @@ export function createExtensionController(chromeApi) {
 
   async function persistAttachedTabs() {
     if (!chromeApi.storage?.session) return;
-    const entries = [...attachedTabs.values()];
+    const paused = [...pausedTabs.values()]
+      .filter(({ tabId }) => !attachedTabs.has(tabId))
+      .map(({ sessionId, targetId, ...groupMember }) => groupMember);
+    const entries = [...attachedTabs.values(), ...paused];
     await chromeApi.storage.session.set({ [STORAGE_SESSION_KEY]: entries });
   }
 
@@ -212,7 +215,9 @@ export function createExtensionController(chromeApi) {
     const entries = Array.isArray(data?.[STORAGE_SESSION_KEY]) ? data[STORAGE_SESSION_KEY] : [];
     for (const entry of entries) {
       if (entry && typeof entry.tabId === 'number') {
-        attachedTabs.set(entry.tabId, entry);
+        // A paused member has its group and view, but no live debugger session.
+        const inventory = entry.sessionId ? attachedTabs : pausedTabs;
+        inventory.set(entry.tabId, entry);
         const ownerKey =
           (typeof entry.ownerSessionId === 'string' && entry.ownerSessionId.trim()) ||
           (typeof entry.sessionId === 'string' && entry.sessionId.trim());
@@ -231,15 +236,22 @@ export function createExtensionController(chromeApi) {
         }
       }
     }
+    const pausedCount = pausedTabs.size;
     await readGroupColors();
     await Promise.all([...sessionGroups.values()].map(async (group) => {
-      const members = await chromeApi.tabs.query({ groupId: group.groupId }).catch(() => []);
+      const members = await chromeApi.tabs.query({ groupId: group.groupId }).catch(() => null);
+      if (!members) return;
+      const groupedTabIds = new Set(members.filter((tab) => tab.groupId === group.groupId).map((tab) => tab.id));
+      for (const [tabId, paused] of pausedTabs) {
+        if (paused.groupId === group.groupId && !groupedTabIds.has(tabId)) pausedTabs.delete(tabId);
+      }
       for (const tab of members) {
-        if (tab.groupId === group.groupId && !attachedTabs.has(tab.id) && !isAllowedNavigationUrl(tab.url)) {
+        if (tab.groupId === group.groupId && !attachedTabs.has(tab.id) && !pausedTabs.has(tab.id) && !isAllowedNavigationUrl(tab.url)) {
           skipTab(group, tab, 'browser_page');
         }
       }
     }));
+    if (pausedTabs.size !== pausedCount) await persistDetachedTabs();
     syncKeepaliveAlarm();
   }
 
@@ -1290,6 +1302,7 @@ export function createExtensionController(chromeApi) {
         if (paused && newGroupId === paused.groupId) return;
         if (paused) {
           pausedTabs.delete(tabId);
+          void persistDetachedTabs();
           publishTabGroups();
           releaseIdleNativeConnection();
         }
@@ -1359,6 +1372,7 @@ export function createExtensionController(chromeApi) {
         tabConsoleErrors.delete(tabId);
         if (unskipTab(tabId)) publishTabGroups();
         if (pausedTabs.delete(tabId)) {
+          void persistDetachedTabs();
           publishTabGroups();
           releaseIdleNativeConnection();
         }

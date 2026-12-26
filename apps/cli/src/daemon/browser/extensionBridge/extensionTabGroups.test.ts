@@ -296,6 +296,41 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('only offers Hand back for a cancelled tab still in its group after the worker restarts', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      await ext.open('https://example.test/other', 'Other task', 'sess-other');
+      const [retained, moved] = [...ext.mock.tabs.values()];
+      const storageWrites = ext.mock.chrome.storage.session.set.mock.calls.length;
+      ext.mock.emitDebuggerDetach(retained!.id, 'canceled_by_user');
+      ext.mock.emitDebuggerDetach(moved!.id, 'canceled_by_user');
+      await vi.waitFor(() => expect(ext.mock.chrome.storage.session.set.mock.calls).toHaveLength(storageWrites + 2));
+      await ext.mock.sendPopupMessage({ kind: 'popup_disconnect' });
+      ext.mock.stopWorker();
+      moved!.groupId = -1;
+      const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+      const restarted = createExtensionController(ext.mock.chrome);
+      const debuggerAttaches = ext.mock.chrome.debugger.attach.mock.calls.length;
+      try {
+        await restarted.init();
+        expect(ext.mock.chrome.debugger.attach).toHaveBeenCalledTimes(debuggerAttaches);
+        expect(await ext.mock.sendPopupMessage({ kind: 'popup_status' })).toMatchObject({
+          groups: [expect.objectContaining({ browserSessionId: 'surface-sess-auth', pausedTabCount: 1 })],
+        });
+
+        await ext.mock.sendPopupMessage({ kind: 'popup_connect' });
+        ext.mock.emitNativeMessage({ kind: 'bridge_ready' });
+        expect((await ext.popup()).notices).toEqual([
+          expect.objectContaining({ actionLabel: 'Hand back', groupKey: 'surface-sess-auth' }),
+        ]);
+        await expect(ext.mock.sendPopupMessage({ kind: 'popup_handback', groupKey: 'surface-sess-auth' })).resolves.toEqual({ ok: true });
+        expect([...restarted.getAttachedTabs().keys()]).toEqual([retained!.id]);
+        expect(ext.mock.chrome.debugger.attach).toHaveBeenCalledTimes(debuggerAttaches + 1);
+      } finally { restarted.disconnect(); }
+    } finally { ext.dispose(); }
+  });
+
   // Lab Scene 1: the toolbar button carries an at-a-glance dot. None while nothing is shared, green while a group is
   // in use, amber while a group waits for the person, rose for a tab the agent skipped, grey while its groups are
   // disconnected. The badge is written only when that state changes.
