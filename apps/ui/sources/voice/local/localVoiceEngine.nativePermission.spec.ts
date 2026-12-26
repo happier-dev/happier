@@ -51,6 +51,55 @@ const run120Choices = buildCodexPermissionChoices('16367ecb-d8ca-463b-8155-cf0fd
 describe('native Voice permission input', () => {
   registerLocalVoiceEngineHarnessHooks();
 
+  it('admits a standalone question only after native speech finishes', async () => {
+    const storage = await getStorage();
+    const { settings } = storage.getState();
+    const config = readLocalConversationVoiceSettings(settings.voice);
+    storage.__setState({ settings: { ...settings, voice: { ...settings.voice,
+      providerId: 'local_conversation', canApproveRequests: true,
+      welcome: { ...settings.voice.welcome, enabled: false },
+      providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1,
+        config: { ...config, conversationMode: 'agent', agent: { ...config.agent, prewarmOnConnect: false },
+          tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } },
+    } } });
+    const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+    const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const { setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
+    const { readLocalVoiceSpokenDecisionLedger, reserveActiveVoiceSpokenRequestReadout } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { voiceAgentSessions } = await import('@/voice/agent/voiceAgentSessions');
+    const { sendLocalVoiceAgentTextUpdate } = await import('./localVoiceEngine');
+    registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
+    const lifecycle = createVoiceSessionLifecycleController();
+    setVoiceSessionLifecycleController(lifecycle);
+    lifecycle.setConfiguredProviderId('local_conversation');
+    await lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: 's1' });
+    const controlSessionId = lifecycle.getSnapshot().sessionId!;
+    const playback = localVoiceSpeechOutputBoundary.holdNextPlayback('device');
+    try {
+      await voiceAgentSessions.ensureRunning(controlSessionId);
+      const requestKey = 'approval:browser_review:reviewed-form';
+      const ledger = readLocalVoiceSpokenDecisionLedger()!;
+      const heard = reserveActiveVoiceSpokenRequestReadout(requestKey);
+      const completed = createDeferred<void>();
+      const question = 'Ready to send to after@example.test. Yes or no?';
+      await sendLocalVoiceAgentTextUpdate(controlSessionId, Object.assign(
+        () => ({ text: question, continuesPersonTurn: false }),
+        { exact: { signal: new AbortController().signal, heard() { heard(); completed.resolve(); } } },
+      ));
+      await playback.started;
+      expect(expoSpeechSpeak).toHaveBeenLastCalledWith(question, expect.any(Object));
+      const tooEarly = ledger.beginPersonTurn();
+      expect(ledger.canDecide(requestKey, 'person', tooEarly)).toBe(false);
+      playback();
+      await completed.promise;
+      expect(ledger.canDecide(requestKey, 'person', tooEarly)).toBe(false);
+      const answer = ledger.beginPersonTurn();
+      expect(ledger.consumeDecision(requestKey, 'person', answer)).toBe(true);
+      expect(ledger.consumeDecision(requestKey, 'person', answer)).toBe(false);
+    } finally { playback(); await lifecycle.stop(controlSessionId); }
+  });
+
   it.each([false, true])('retains a delayed native permission transcript without replacing newer Say playback (announcement waits: %s)', async announcementWaits => {
     const storage = await getStorage();
     const state = storage.getState();

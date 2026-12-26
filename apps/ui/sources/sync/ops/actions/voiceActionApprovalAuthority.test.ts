@@ -48,6 +48,28 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.canDecide('approval:ask-2', 'person', turn3)).toBe(false);
   });
 
+  it('requires the refreshed question to drain even after its previous version was heard', () => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    const key = 'approval:browser_review:send';
+    ledger.recordRequestObserved(key, { created: true });
+    const previousReply = ledger.snapshotPendingReadout();
+    ledger.markObservedRequestsReadOut(previousReply);
+    expect(ledger.canDecide(key, 'person', ledger.beginPersonTurn())).toBe(true);
+
+    const heard = ledger.reserveReadout(key);
+    ledger.recordRequestObserved(key); // Listing the open review still leaves the announcement in charge.
+    ledger.markObservedRequestsReadOut(previousReply);
+    ledger.markObservedRequestsReadOut();
+    const earlyYes = ledger.beginPersonTurn();
+    expect(ledger.consumeDecision(key, 'person', earlyYes)).toBe(false);
+
+    heard();
+    expect(ledger.consumeDecision(key, 'person', earlyYes)).toBe(false);
+    const yes = ledger.beginPersonTurn();
+    expect(ledger.consumeDecision(key, 'person', yes)).toBe(true);
+    expect(ledger.consumeDecision(key, 'person', yes)).toBe(false);
+  });
+
   it('records a request at the current turn when the person speaks while creation is in flight', () => {
     const ledger = createVoiceSpokenDecisionLedger();
     const _turn1 = ledger.beginPersonTurn();

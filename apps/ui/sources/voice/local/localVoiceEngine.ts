@@ -113,7 +113,8 @@ let currentVoiceTurn: Promise<void> | null = null;
 /** The person's words now being recognized; settles once the capture hands them over or drops them. */
 let liveUtterance: Readonly<{ ended: Promise<void>; end(): void }> | null = null;
 let announcementTail: Promise<void> = Promise.resolve();
-const waitingAnnouncements = new Map<string, (() => boolean) | undefined>();
+type ExactAnnouncement = NonNullable<VoiceHostTextNow['exact']>;
+const waitingAnnouncements = new Map<string | ExactAnnouncement, (() => boolean) | undefined>();
 let activeTurnAbortController: AbortController | null = null;
 let activeTurnAbortSessionId: string | null = null;
 let activeDaemonWarmAbortController: AbortController | null = null;
@@ -924,6 +925,7 @@ async function readNativeTurnMessage(
   isPromptCurrent: () => boolean,
   onReady: () => void,
   playbackEpoch = playbackController.captureEpoch(),
+  onHeard?: () => void,
 ): Promise<void> {
   const sessionId = captureAttempt.controlSessionId;
   const isCurrent = () => isPromptCurrent() && isCaptureAttemptCurrent(admission, captureAttempt);
@@ -960,6 +962,7 @@ async function readNativeTurnMessage(
         voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
       },
     });
+    if (spoken && !interrupted && isCurrent()) onHeard?.();
   } catch (error) {
     if (!isCurrent() || interrupted) return;
     // Only speech failed. Keep the native turn and its pending request alive
@@ -1489,18 +1492,19 @@ async function waitForQuietMoment(admission: LocalVoiceCaptureAdmission): Promis
   return waited;
 }
 
-export function announceLocalVoiceAgentAssistantText(sessionId: string, text: string, admit?: () => boolean): void {
+export function announceLocalVoiceAgentAssistantText(sessionId: string, text: string, admit?: () => boolean, exact?: ExactAnnouncement): void {
   const settings = storage.getState().settings;
   const controlSessionId = resolveLocalConversationControlSessionId(settings, sessionId);
   const admission = readCaptureAdmission(controlSessionId);
   const binding = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId });
   if (!admission || binding?.transcriptMode !== 'native_session') {
-    fireAndForget(persistLocalVoiceAgentAssistantText(sessionId, text), { tag: 'voice.assistantAnnouncement.persist' });
+    if (!exact) fireAndForget(persistLocalVoiceAgentAssistantText(sessionId, text), { tag: 'voice.assistantAnnouncement.persist' });
     return;
   }
   // A part that keeps changing still has one thing to say.
-  const alreadyWaits = waitingAnnouncements.has(text);
-  waitingAnnouncements.set(text, admit);
+  const key = exact ?? text;
+  const alreadyWaits = waitingAnnouncements.has(key);
+  waitingAnnouncements.set(key, admit);
   if (alreadyWaits) return;
   const requestedEpoch = playbackController.captureEpoch();
   // A delegated Session can finish after the carrier Voice turn has settled.
@@ -1508,12 +1512,13 @@ export function announceLocalVoiceAgentAssistantText(sessionId: string, text: st
   // Announcements keep their order and never talk over the person or a reply.
   const announcement = announcementTail.then(async () => {
     const waited = await waitForQuietMoment(admission);
-    const admitted = waitingAnnouncements.get(text)?.() !== false;
-    waitingAnnouncements.delete(text);
-    if (!admitted) return;
+    const shouldSpeak = waitingAnnouncements.get(key);
+    waitingAnnouncements.delete(key);
+    if (shouldSpeak?.() === false || exact?.signal.aborted) return;
     if (await activeNativePermissionInput?.waitForPendingReadout()) return;
-    await readNativeTurnMessage(admission, admission.captureAttempt, text, true, () => true, () => {},
-      waited ? playbackController.captureEpoch() : requestedEpoch);
+    await readNativeTurnMessage(admission, admission.captureAttempt, text, true,
+      () => !exact || !exact.signal.aborted && shouldSpeak?.() !== false, () => {},
+      waited ? playbackController.captureEpoch() : requestedEpoch, exact?.heard);
   });
   announcementTail = announcement.catch(() => {});
   fireAndForget(announcement, { tag: 'voice.nativeSession.announce' });
@@ -1555,6 +1560,10 @@ export async function sendLocalVoiceAgentTextTurn(
 }
 
 export async function sendLocalVoiceAgentTextUpdate(sessionId: string, update: string | VoiceHostTextNow, context?: string, admit?: () => boolean): Promise<void> {
+  if (typeof update === 'function' && update.exact) {
+    announceLocalVoiceAgentAssistantText(sessionId, update().text, admit, update.exact);
+    return;
+  }
   const settings = storage.getState().settings as any;
   const resolvedSessionId = resolveLocalConversationControlSessionId(settings, sessionId);
   const currentUiContext = readCaptureCurrentUiContext(resolvedSessionId);

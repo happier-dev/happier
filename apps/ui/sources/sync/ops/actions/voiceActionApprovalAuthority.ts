@@ -24,6 +24,8 @@ export type VoiceSpokenDecisionLedger = Readonly<{
   currentPersonTurnSeq(): number;
   /** Records a request observed by Voice at the current turn; still unanswerable until read-out completes. */
   recordRequestObserved(requestKey: string, options?: Readonly<{ created?: boolean }>): void;
+  /** Reserves the read-out for host playback, outside ordinary model replies. */
+  reserveReadout(requestKey: string): () => void;
   /** Host-only: captures which pending requests exist when a spoken reply starts. */
   snapshotPendingReadout(): ReadonlySet<string>;
   /** Host-only: the spoken reply that reads these out can be heard now. */
@@ -40,7 +42,7 @@ export type VoiceSpokenDecisionLedger = Readonly<{
 
 export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   let currentTurnSeq = 0;
-  const pendingReadout = new Set<string>();
+  const pendingReadout = new Map<string, 'reply' | (() => void)>();
   const presentedAtTurn = new Map<string, number>();
   const begun = new Set<string>();
   /** Read out before a newer request came: a yes now is for the newer one, until this one is asked again. */
@@ -84,23 +86,36 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
         begun.delete(requestKey);
         presentedAtTurn.delete(requestKey);
         supersedeReadOut();
-        pendingReadout.add(requestKey);
-      } else if (!presentedAtTurn.has(requestKey)) {
-        pendingReadout.add(requestKey);
+        pendingReadout.set(requestKey, 'reply');
+      } else if (!presentedAtTurn.has(requestKey) && !pendingReadout.has(requestKey)) {
+        pendingReadout.set(requestKey, 'reply');
       }
     },
+    reserveReadout(requestKey) {
+      begun.delete(requestKey);
+      presentedAtTurn.delete(requestKey);
+      superseded.delete(requestKey);
+      const heard = () => {
+        if (pendingReadout.get(requestKey) !== heard) return;
+        supersedeReadOut();
+        presentedAtTurn.set(requestKey, currentTurnSeq);
+        pendingReadout.delete(requestKey);
+      };
+      pendingReadout.set(requestKey, heard);
+      return heard;
+    },
     snapshotPendingReadout() {
-      return new Set(pendingReadout);
+      return new Set([...pendingReadout.keys()].filter(key => pendingReadout.get(key) === 'reply'));
     },
     markReadoutBegun(keys) {
-      for (const key of keys) begun.add(key);
+      for (const key of keys) if (typeof pendingReadout.get(key) !== 'function') begun.add(key);
     },
     hasReadoutBegun: requestKey => begun.has(requestKey),
     heardOnlyAnother: (requestKey, family) => !heard(requestKey)
       && [...begun, ...presentedAtTurn.keys(), ...superseded].some(key => key.startsWith(family)),
     markObservedRequestsReadOut(keys) {
       if (pendingReadout.size === 0) return;
-      const targets = keys ? [...keys].filter(key => pendingReadout.has(key)) : [...pendingReadout];
+      const targets = [...(keys ?? pendingReadout.keys())].filter(key => pendingReadout.get(key) === 'reply');
       if (targets.length === 0) return;
       supersedeReadOut();
       for (const key of targets) {
@@ -112,7 +127,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     consumeDecision(requestKey, turnOrigin, personTurnSeq) {
       if (!canDecide(requestKey, turnOrigin, personTurnSeq)) {
         // Voice asks it again now, and once that is read out it can be answered.
-        if (superseded.delete(requestKey)) pendingReadout.add(requestKey);
+        if (superseded.delete(requestKey)) pendingReadout.set(requestKey, 'reply');
         return false;
       }
       consumedTurns.add(personTurnSeq!);
@@ -177,6 +192,11 @@ export function recordActiveVoiceSpokenRequestObserved(requestKey: string, optio
   for (const ledger of activeVoiceDecisionLedgers.keys()) {
     ledger.recordRequestObserved(requestKey, options);
   }
+}
+
+export function reserveActiveVoiceSpokenRequestReadout(requestKey: string): () => void {
+  const readouts = [...activeVoiceDecisionLedgers.keys()].map(ledger => ledger.reserveReadout(requestKey));
+  return () => { for (const heard of readouts) heard(); };
 }
 
 function readTrimmedId(value: unknown): string {

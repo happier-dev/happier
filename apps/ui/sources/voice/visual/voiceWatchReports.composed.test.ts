@@ -1,8 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
-import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 
 const homeSockets = vi.hoisted(() => new Set<Readonly<{ listeners(event: string): readonly ((value: unknown) => void)[] }>>());
 vi.mock('socket.io-client', async importOriginal => {
@@ -30,8 +28,6 @@ vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
 import { createDeferred } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
-import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
-import { XaiVoiceWebSocket } from '@/dev/testkit/harness/xaiVoiceRuntime';
 import '@/sync/syncEngine';
 import type { Message } from '@happier-dev/session-core/messages';
 import { composeExecutionRunWorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -41,28 +37,13 @@ import type { ComputerScreenStreamRequest } from '@/components/computer/Computer
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
-import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
 import { VoiceAnnouncer } from '@/components/voice/surface/VoiceAnnouncer';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { getVoiceContextSinkForSession } from '@/voice/context/getVoiceContextSinkForSession';
-import * as realtimeMicSession from '@/voice/runtime/mic/createRealtimeMicSession';
-import { VoiceSessionRuntime } from '@/voice/session/VoiceSessionRuntime';
-import { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
 import { getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 
-class HostedVoiceSocket extends XaiVoiceWebSocket {
-    private announcedSession = false;
-
-    override send(frame: string) {
-        super.send(frame);
-        if (this.announcedSession || JSON.parse(frame).type !== 'session.update') return;
-        this.announcedSession = true;
-        this.emit('message', { data: JSON.stringify({
-            type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted', happier_image_tool_results: true, happier_exact_speech: true },
-        }) });
-    }
-}
+import { openHostedVoiceCall, settleHostedVoiceEvents as settled } from './hostedVoiceCall.testkit';
 
 const voiceRequest = vi.fn<(path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>>();
 const sessionRpc = vi.fn<(method: string, params: unknown) => unknown>();
@@ -85,78 +66,9 @@ beforeEach(async () => {
 afterEach(async () => { await environment?.dispose(); });
 
 /** One connected call: the provider socket and the speaker are the only test-owned parts. */
-async function withCall(run: (call: Awaited<ReturnType<typeof openCall>>) => Promise<void>): Promise<void> {
-    const call = await openCall();
+async function withCall(run: (call: Awaited<ReturnType<typeof openHostedVoiceCall>>) => Promise<void>): Promise<void> {
+    const call = await openHostedVoiceCall(environment);
     try { await run(call); } finally { await call.close(); }
-}
-
-async function openCall() {
-    const speaker = new TestVoiceAudioContext();
-    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => speaker as unknown as AudioContext });
-    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
-    vi.stubGlobal('WebSocket', HostedVoiceSocket);
-    XaiVoiceWebSocket.instances.length = 0;
-    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
-    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
-        welcome: { ...voice.welcome, enabled: false } });
-    const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
-    const lifecycle = getVoiceSessionLifecycleController();
-    if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
-    await act(async () => { await lifecycle.toggle(null); });
-    expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
-    const socket = XaiVoiceWebSocket.instances.at(-1)!;
-    let eventId = 0;
-    const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', {
-        data: JSON.stringify({ event_id: `event_${eventId += 1}`, ...event }),
-    });
-    const sent = (): Array<Record<string, any>> => socket.sent.map(frame => JSON.parse(frame));
-    const replyRequests = () => sent().filter(event => event.type === 'response.create').length;
-    return {
-        speaker, emit, sent,
-        spokenTexts: () => sent().filter(event => event.type === 'conversation.item.create' && event.item?.role === 'user')
-            .flatMap(event => event.item.content.map((part: { text?: string }) => part.text)),
-        replyRequests,
-        beginReply(id: string) { emit({ type: 'response.created', response: { id, status: 'in_progress' } }); },
-        playReply(id: string) {
-            emit({ type: 'response.output_audio.delta', response_id: id, item_id: `${id}_item`,
-                delta: Buffer.from(new Int16Array(24_000).fill(8_000).buffer).toString('base64') });
-        },
-        endReply(id: string, output: readonly unknown[] = []) {
-            emit({ type: 'response.done', response: { id, status: 'completed', output } });
-        },
-        /** The person asks for something, and Voice answers with one tool call. */
-        async askFor(words: string, name: string, args: unknown): Promise<Record<string, any>> {
-            const id = `asked_${eventId}`;
-            const call_id = `${id}_call`;
-            const replies = replyRequests();
-            emit({ type: 'input_audio_buffer.speech_started', item_id: id });
-            emit({ type: 'input_audio_buffer.speech_stopped', item_id: id });
-            emit({ type: 'input_audio_buffer.committed', item_id: id });
-            emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: words });
-            await vi.waitFor(() => expect(replyRequests()).toBe(replies + 1));
-            emit({ type: 'response.created', response: { id, status: 'in_progress' } });
-            emit({ type: 'response.done', response: { id, status: 'completed',
-                output: [{ type: 'function_call', call_id, name, arguments: JSON.stringify(args) }] } });
-            const output = () => sent().find(event => event.item?.call_id === call_id)?.item.output;
-            await vi.waitFor(() => expect(output()).toBeDefined());
-            return JSON.parse(output());
-        },
-        async close() {
-            for (const source of speaker.sources) source.onended?.();
-            await screen.unmount();
-            await lifecycle.dispose();
-            setVoiceSessionLifecycleController(null);
-            capture.mockRestore();
-            browser.restore();
-            vi.unstubAllGlobals();
-        },
-    };
-}
-
-/** Every already queued provider event has been handled once a later one has. */
-async function settled() {
-    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
-    await new Promise(resolve => setImmediate(resolve));
 }
 
 const SESSION_ID = 'voice-history-openai-composed';

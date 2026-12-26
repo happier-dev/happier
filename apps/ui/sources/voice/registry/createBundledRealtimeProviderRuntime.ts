@@ -2156,6 +2156,14 @@ export function createBundledRealtimeProviderRuntime(
       waitingRequests.splice(waitingRequests.indexOf(next), 1);
       if (next.admit?.() === false) continue;
       const { text, continuesPersonTurn } = readVoiceHostText(next.text);
+      const exact = typeof next.text === 'function' ? next.text.exact : undefined;
+      if (exact) {
+        if (!config.playHostText || exact.signal.aborted) continue;
+        fireAndForget(config.playHostText({ text, signal: exact.signal }).then(({ status }) => {
+          if (status === 'completed') exact.heard();
+        }), { tag: 'VoiceConversation.exactAnnouncement' });
+        return;
+      }
       const events = [...(next.context === undefined ? [] : config.encodeContextUpdate(next.context)), ...config.encodeTextTurn(text)];
       if (events.length === 0) continue;
       sendContextEvents(events, true, continuesPersonTurn);

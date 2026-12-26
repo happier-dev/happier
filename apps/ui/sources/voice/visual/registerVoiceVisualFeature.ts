@@ -58,6 +58,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceRunWatchState } from './resolveVoiceRunWatchMessage';
 import { createVoiceWaitingRequests, settleAskedAction, type VoiceWaitingRequests } from './voiceWaitingRequest';
 import { createVoiceBrowserWork, type VoiceBrowserActionResult, type VoiceBrowserWork } from './voiceBrowserWork';
+import { resolveOpenRequestOutcome } from '@/voice/context/spokenActionOutcome';
 
 export type {
     VoiceVisualAccess,
@@ -381,6 +382,10 @@ export async function registerVoiceVisualFeature(
         readController: selection => readSharedBrowserView(selection)?.automationController,
         subscribeController: subscribeRegisteredBrowserViews,
         readApprovalGuidance: () => selectVoiceCanApproveRequests(getStorage().getState().settings) ? 'spoken_decision' : 'tap_required',
+        announceReview(question, signal, isWanted, heard) {
+            const text = resolveOpenRequestOutcome(question);
+            if (text) voiceHooks.onWatchReport(Object.assign(() => ({ text, continuesPersonTurn: false }), { exact: { signal, heard } }), isWanted);
+        },
         present: presentVoiceCard,
         withdraw: artifactId => { waitingRequests.withdraw(artifactId); },
     });
