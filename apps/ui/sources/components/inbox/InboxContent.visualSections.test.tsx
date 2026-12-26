@@ -1095,8 +1095,11 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
 
     it('lists Updates newest first: finished sessions, what stopped asking, and people', async () => {
         const { InboxContent } = await import('./InboxContent');
-        const { tree } = await renderScreen(<InboxContent model={createModel()} view="updates" />, { wrapper: PagePresentation });
-        expect(tree.findAllByType(InboxReadySessionRow)).toHaveLength(1);
+        const screen = await renderScreen(<InboxContent model={createModel()} view="updates" />, { wrapper: PagePresentation });
+        const { tree } = screen;
+        const ready = tree.findAllByType(InboxReadySessionRow);
+        expect(ready).toHaveLength(1);
+        expect(screen.getTextContent(ready[0]!)).toContain('3m');
         expect(tree.root.findAllByProps({ testID: 'inbox.stalled.stalled-worker' }).length).toBeGreaterThan(0);
         expect(tree.root.findAllByProps({ testID: 'inbox.snoozed.snoozed' }).length).toBeGreaterThan(0);
         expect(tree.findAllByType(UserCard)).toHaveLength(1);

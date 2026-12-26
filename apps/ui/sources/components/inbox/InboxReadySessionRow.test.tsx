@@ -75,6 +75,8 @@ async function renderRow(overrides?: Partial<{
             sessionId="session-1"
             serverId={overrides?.serverId === undefined ? 'server-a' : overrides.serverId}
             title="Unread session"
+            timestamp={Date.now()}
+            narrow={false}
             pending={overrides?.pending ?? false}
             readUnavailableReason={overrides?.readUnavailableReason}
             onOpen={onOpen}

@@ -6,6 +6,7 @@ import type { InboxPluginSessionRow } from './inboxItemProjection';
 import { InboxPluginSessionLines } from './InboxPluginSessionLines';
 import type { InboxPluginSessionControlInvoker } from '@/hooks/inbox/useInboxPluginSessionControls';
 
+import { InboxRelativeTime } from './InboxRelativeTime';
 import { InboxWorkRow } from './InboxWorkRow';
 import { Icon } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -53,6 +54,8 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
     serverId: string | null;
     title: string;
     subtitle?: string;
+    timestamp: number;
+    narrow: boolean;
     /** The Session's own state word and tone, from the shared work-status owner (primitives keep the memo). */
     statusWord?: string;
     statusTone?: WorkStatusTone;
@@ -98,6 +101,8 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
             testID={testIdPrefix}
             title={props.title}
             facts={[props.subtitle]}
+            time={<InboxRelativeTime timestamp={props.timestamp} />}
+            narrow={props.narrow}
             status={props.statusWord ? { word: props.statusWord, tone: props.statusTone ?? 'neutral' } : null}
             phase="finished"
             accessibilityLabel={t('inbox.readySessionAccessibilityLabel', { session: props.title })}

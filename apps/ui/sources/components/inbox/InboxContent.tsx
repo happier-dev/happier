@@ -90,6 +90,7 @@ const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
     session: SessionPresentationRecord; presentationSource?: SessionListPresentationSource;
     serverId: string | null; identityDisplay: SessionListIdentityDisplay; title: string; subtitle?: string;
     route?: string; pending: boolean; readUnavailableReason?: string;
+    timestamp: number; narrow: boolean;
     navigate: (route: string) => void; markRead: InboxModel['markRead'];
     pluginSessionRows?: readonly InboxPluginSessionRow[]; invokePluginSessionControl?: InboxModel['invokePluginSessionControl'];
     showDivider?: boolean;
@@ -102,6 +103,7 @@ const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
     const status = presentInboxSessionStatus(props.session, nowMs, props.presentationSource);
     return <InboxReadySessionRow session={props.session} presentationSource={props.presentationSource} identityDisplay={props.identityDisplay}
         connected={getSessionStatus(props.session, nowMs, { presentationSource: props.presentationSource }).isConnected} sessionId={sessionId} serverId={serverId}
+        timestamp={props.timestamp} narrow={props.narrow}
         title={props.title} subtitle={props.subtitle} statusWord={status.word} statusTone={status.tone} pending={props.pending}
         readUnavailableReason={props.readUnavailableReason} onOpen={open} href={route} onMarkRead={mark}
         pluginSessionRows={props.pluginSessionRows} invokePluginSessionControl={props.invokePluginSessionControl} showDivider={props.showDivider} />;
@@ -362,6 +364,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 />
             );
         }
+        const narrow = !(page && wide);
         const ready = readyRows.get(item.key);
         if (ready) {
             const serverId = ready.address?.serverId ?? ready.serverId ?? null;
@@ -375,7 +378,9 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                     identityDisplay={identityDisplay}
                     serverId={serverId}
                     title={ready.title}
-                    subtitle={buildInboxSessionContextLine(ready, { showHome: model.spansHomes, showNeed: false, worker: readInboxItemWorker(item) })}
+                    timestamp={item.createdAt}
+                    narrow={narrow}
+                    subtitle={buildInboxSessionContextLine(ready, { showHome: model.spansHomes, showNeed: narrow, worker: readInboxItemWorker(item) })}
                     pending={model.pendingReadKeys.has(target.key)}
                     readUnavailableReason={model.readUnavailableReasonBySessionAddress.get(target.key)}
                     route={ready.route}
@@ -388,7 +393,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             );
         }
         return (
-            <InboxItemRow key={item.key} item={item} narrow={!(page && wide)} showDivider={showDivider}
+            <InboxItemRow key={item.key} item={item} narrow={narrow} showDivider={showDivider}
                 selected={focusedRouteKey !== null && createInboxItemRoute(item.focus).params.item === focusedRouteKey}
                 navigate={navigate} onSelectItem={props.onSelectItem} markOpened={model.markItemOpened} dismissNotice={dismissNotice}
                 setNoticeReminder={model.setAccountNoticeReminder}
