@@ -9,7 +9,7 @@ import {
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
 import { exactComposeAccount, nextSlotResult, publishComposeInput, publishComposeResult, scheduleComposeResult, type PublishComposeInput } from '../composePublication.js';
-import { accountKey, projectSocialPublished, type SocialInboxEntry, type SocialInboxReadFailure, type SocialPublishedPost, type SocialQueuedPost } from './model.js';
+import { accountKey, projectSocialPublished, type SocialCampaign, type SocialInboxEntry, type SocialInboxReadFailure, type SocialPublishedPost, type SocialQueuedPost } from './model.js';
 import { CampaignSiteVisits } from './posts/CampaignSiteVisits.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
@@ -264,10 +264,19 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   };
 
   // A page has no workspace. An Agent can work from the post's saved project in a Session.
-  const openAgent = async (task: string, post?: Readonly<{ id: string }>) => {
-    const project = post
-      ? accountScope && await projectForPost(post.id)
-      : rows.map(row => automationProject(row.automation)).find(project => project !== undefined);
+  const openAgent = async (task: string, source?: Readonly<{ id: string } | { campaign: SocialCampaign }>) => {
+    const post = source && 'id' in source ? source : undefined;
+    const campaign = source && 'campaign' in source ? source.campaign : undefined;
+    let project;
+    if (post) {
+      project = accountScope && await projectForPost(post.id);
+    } else if (campaign) {
+      const rowIds = [...campaign.scheduled.map(post => post.id), ...campaign.published.map(post => post.recordId)];
+      const projects = scheduleProjects(rowIds.flatMap(id => rowsById.get(id) ?? []));
+      project = projects.length === 1 ? projects[0] : undefined;
+    } else {
+      project = rows.map(row => automationProject(row.automation)).find(project => project !== undefined);
+    }
     return hostApi.openSideChat({ kind: 'seed', seed: {
       prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
       skills: ['social-posting'],
@@ -475,7 +484,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       } }),
     }}
     campaignIntents={{
-      draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`),
+      draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`, { campaign }),
       renderMeasured: (campaign, render) => <CampaignSiteVisits key={campaign.tag} host={hostApi} campaign={campaign}>{render}</CampaignSiteVisits>,
     }}
     feedback={<>

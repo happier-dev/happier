@@ -2725,6 +2725,30 @@ describe('Growth: Social live published posts', () => {
     }));
   }
 
+  it.each(['same project', 'mixed projects', 'no project'] as const)(
+    'seeds a campaign draft from its own history (%s)', async (scenario) => {
+      const requests: Parameters<NonNullable<PluginUiTestkitHostHandlers['openSideChat']>>[0]['request'][] = [];
+      const campaignRow = { ...sent, id: 'release-web', campaign: 'spring-release', keywordListIds: ['spring-terms'] };
+      const other = { ...sent, id: 'other', campaign: 'unrelated', automation: {
+        ...sent.automation, project: { machineId: 'other-machine', directory: '/work/other' },
+      } };
+      const items = [other, { ...campaignRow, ...(scenario === 'no project' ? { automation: null } : {}) },
+        ...(scenario === 'mixed projects' ? [{ ...other, id: 'release-api', campaign: 'spring-release' }] : [])];
+      const page = await livePublished({
+        [SOCIAL_ACTIONS.scheduledList]: () => ({ items, nextCursor: null }),
+      }, false, { view: 'campaigns' }, ({ request }) => { requests.push(request); });
+      await page.press(await vi.waitFor(() => buttonNamed(page, 'spring-release')));
+      const buttons = await page.getAllByRole('button', { name: 'Draft with agent' });
+      await page.press(buttons[buttons.length - 1]!);
+      expect(requests).toHaveLength(1);
+      const request = requests[0];
+      if (request?.kind !== 'seed') throw new Error('Expected a campaign Session seed');
+      expect(request.seed.prompt).toContain('spring-terms');
+      expect(request.seed.placement).toEqual(scenario === 'same project' ? {
+        kind: 'exactTarget', serverId: 'social-test-home', machineId: 'machine-1', directory: '/work/lumen',
+      } : undefined);
+    });
+
   it('adds up the site visits of one campaign when it is opened, with one read for its posts', async () => {
     const post = (id: string) => ({ ...sent, id, campaign: 'spring', publicToken: `post.${id}`,
       outcome: { ...sent.outcome, posts: [{ id: `network-${id}`, url: `https://x.com/alice/status/${id}` }] } });
