@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import '@happier-tests/ui-action-client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -10,7 +11,10 @@ import { z } from 'zod';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2, upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { readEnrolledProjectDaemonHome } from '../../src/testkit/daemon/projectDaemonEnrollment';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
+import { resolveCliTestLaunchSpec, type CliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -29,13 +33,15 @@ describe.each(['encrypted', 'plain'] as const)('workspace Document export on a %
   let sessionId: string;
   let logPath: string;
   let artifactId: string;
+  let cliLaunchSpec: CliTestLaunchSpec;
+  let workspaceSessions: readonly { directory: string; sessionId: string }[];
 
   function createAccount(name: string) {
     return home.createAccount(name, mode === 'plain' ? { encryptionMode: 'plain' } : {});
   }
 
-  async function createWorkspaceSession(computer: Machine, label: string) {
-    const started = await home.createSessionFromArgv(computer, ['--agent', 'claude', '--permission-mode', 'yolo'], label);
+  async function createWorkspaceSession(computer: Machine, label: string, agent: 'claude' | 'opencode' = 'claude') {
+    const started = await home.createSessionFromArgv(computer, ['--agent', agent, '--permission-mode', 'yolo'], label);
     expect(started, JSON.stringify(started)).toMatchObject({ ok: true, kind: 'session_create' });
     return z.object({ session: z.object({ id: z.string() }) }).parse(started.data).session.id;
   }
@@ -50,9 +56,39 @@ describe.each(['encrypted', 'plain'] as const)('workspace Document export on a %
     const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'native'),
       captureEnvironmentKeys: [], logFullStdin: false });
     logPath = native.logPath;
+    const openCodeDir = join(testDir, 'opencode');
+    const terminalDir = join(testDir, 'terminal');
+    await mkdir(openCodeDir);
+    await mkdir(terminalDir);
+    await writeOpenCodeResponsesBoundary(openCodeDir);
     owner = await createAccount('document-owner');
-    machine = await home.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
-    sessionId = await createWorkspaceSession(machine, 'owner-session');
+    const ownerHome = join(testDir, 'owner-cli');
+    const cliEnv = { ...process.env, NODE_OPTIONS: home.sourceOptions };
+    cliLaunchSpec = { ...await resolveCliTestLaunchSpec({ testDir, env: cliEnv }, {
+      preferSourceEntrypoint: true, skipSharedDepsBuild: true,
+    }), cwd: terminalDir };
+    const signedIn = await runCliJson({
+      testDir, cliHomeDir: ownerHome, serverUrl: home.actionServerApiUrl, webappUrl: home.server.baseUrl,
+      env: cliEnv, cliLaunchSpec, label: 'owner-sign-in', acceptedExitCodes: [1],
+      args: ['auth', 'login', '--server-url', home.server.baseUrl, '--local-server-url', home.actionServerApiUrl,
+        '--persist', '--secrets-json-stdin', ...(mode === 'plain' ? ['--keep-encryption-keys'] : []), '--json'],
+      stdin: JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(owner.auth.accountSigningSeed) } }),
+    });
+    expect(signedIn, JSON.stringify(signedIn)).toMatchObject({ ok: true, data: { machineId: expect.any(String) } });
+    const pairedHome = await readEnrolledProjectDaemonHome({
+      homeDir: ownerHome, serverId: home.serverId, accountToken: owner.auth.token,
+    });
+    machine = await home.enrollDaemon(owner, { pairedHome, env: { HAPPIER_CLAUDE_PATH: native.executablePath,
+      HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+      HAPPIER_OPENCODE_PATH: join(openCodeDir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode'),
+    } });
+    const selectedWorkspace = join(testDir, 'selected-workspace');
+    await mkdir(selectedWorkspace);
+    workspaceSessions = [
+      { directory: machine.workspaceDir, sessionId: await createWorkspaceSession(machine, 'first-workspace', 'opencode') },
+      { directory: selectedWorkspace, sessionId: await createWorkspaceSession({ ...machine, workspaceDir: selectedWorkspace }, 'second-workspace', 'opencode') },
+    ];
+    sessionId = await createWorkspaceSession(machine, 'agent-session');
     const result = await owner.execute('artifact.create', {
       header: { v: 1, kind: 'prompt_doc.v2', title: 'Release checklist' },
       body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 2 }),
@@ -65,8 +101,8 @@ describe.each(['encrypted', 'plain'] as const)('workspace Document export on a %
 
   function invoke(computer: Machine, session: string, action: string, input: unknown, label: string) {
     return runCliJson({ testDir, cliHomeDir: computer.homeDir, serverUrl: home.actionServerApiUrl,
-      webappUrl: home.server.baseUrl, label, env: computer.cliEnv,
-      launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1],
+      webappUrl: home.server.baseUrl, label, cliLaunchSpec,
+      env: { ...computer.cliEnv, HAPPIER_ACTIVE_SERVER_ID: computer.cliServerId }, acceptedExitCodes: [1],
       args: ['actions', 'invoke', action, '--session-id', session, '--input-json', JSON.stringify(input), '--json'],
     });
   }
@@ -98,15 +134,21 @@ describe.each(['encrypted', 'plain'] as const)('workspace Document export on a %
     await expect(readFile(outputPath, 'utf8')).resolves.toBe(markdown);
   }
 
-  it('exports from the terminal through the enrolled service and Home to the Session folder', async () => {
-    const path = 'shelf-document-export.md';
-    home.takeRequestObservations();
-    const outcome = await invoke(machine, sessionId, 'artifact.export', { artifactId, path }, 'owner-export');
-    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
-    await expect(readFile(join(machine.workspaceDir, path), 'utf8')).resolves.toBe(markdown);
-    expect(home.takeRequestObservations()).toContainEqual(expect.objectContaining({
-      path: `/v1/artifacts/${encodeURIComponent(artifactId)}`, statusCode: 200,
-    }));
+  it('exports from a separate terminal folder into each selected Session folder', async () => {
+    for (const [index, selected] of workspaceSessions.entries()) {
+      const path = index === 0 ? 'shelf-document-export.md' : 'shelf-document-export-second.md';
+      home.takeRequestObservations();
+      const outcome = await invoke(machine, selected.sessionId, 'artifact.export', { artifactId, path }, `owner-export-${index}`);
+      expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+      await expect(readFile(join(selected.directory, path), 'utf8')).resolves.toBe(markdown);
+      for (const other of workspaceSessions.filter(session => session !== selected)) {
+        await expect(readFile(join(other.directory, path))).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+      await expect(readFile(join(testDir, 'terminal', path))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(home.takeRequestObservations()).toContainEqual(expect.objectContaining({
+        path: `/v1/artifacts/${encodeURIComponent(artifactId)}`, statusCode: 200,
+      }));
+    }
   });
 
   it('opens the current Document before listing its versions from the terminal', async () => {
@@ -115,14 +157,12 @@ describe.each(['encrypted', 'plain'] as const)('workspace Document export on a %
   });
 
   it('exports after terminal approval into the originally selected Session folder', async () => {
-    const workspaceDir = join(testDir, 'selected-workspace');
-    await mkdir(workspaceDir);
-    const selectedSession = await createWorkspaceSession({ ...machine, workspaceDir }, 'selected-session');
+    const selected = workspaceSessions[1]!;
     await requireExportApproval(owner);
     const path = 'approved-terminal-export.md';
-    const pending = await invoke(machine, selectedSession, 'artifact.export', { artifactId, path }, 'owner-approved-export');
+    const pending = await invoke(machine, selected.sessionId, 'artifact.export', { artifactId, path }, 'owner-approved-export');
     expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true });
-    await approveExport(owner, pending.data, join(workspaceDir, path));
+    await approveExport(owner, pending.data, join(selected.directory, path));
     await expect(readFile(join(machine.workspaceDir, path))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 

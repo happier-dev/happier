@@ -15,7 +15,7 @@ import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prom
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { createCliArtifactActions } from '../artifactActions';
 import { configuration } from '@/configuration';
-import { isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isHomeAdmittedPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isOriginalCliActionContext } from './terminalClientActions';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -212,9 +212,11 @@ export function createCliArtifactsActionDeps(
             // The person's own typed command may name one of their Sessions. It only says where: the request stays theirs.
             const localTerminal = !configuration.isDaemonProcess && isOriginalCliActionContext(context)
               && context.authority !== 'account_automation';
-            const signedTerminalExport = args.actionId === ARTIFACT_EXPORT_ACTION_ID_V1
-              && !foreignRequester && isTypedTerminalCommand(context, ARTIFACT_EXPORT_ACTION_ID_V1);
-            if (!context.approvedActionReplay && (localTerminal || signedTerminalExport)) {
+            const signedCliExport = args.actionId === ARTIFACT_EXPORT_ACTION_ID_V1
+              && !foreignRequester && context.surface === 'cli'
+              && (isTypedTerminalCommand(context, ARTIFACT_EXPORT_ACTION_ID_V1)
+                || isHomeAdmittedPresentUserHostInvocation(context, ARTIFACT_EXPORT_ACTION_ID_V1));
+            if (!context.approvedActionReplay && (localTerminal || signedCliExport)) {
               return await resolveWorkspacePublishCaller({ ...context, actionCaller: { kind: 'host' } }, context.defaultSessionId ?? undefined);
             }
             const origin = context.approvedActionReplay?.origin;
