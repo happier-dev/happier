@@ -5,6 +5,7 @@ import { readExactCurrentPublisherSessionInTx, type HomeSessionPublisherAuthorit
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { publishSessionTurnMutationAfterCommit } from '@/app/session/turns/publishSessionTurnMutationUpdate';
 import { parseStoredSessionTurn } from '@/app/session/turns/parseSessionTurnState';
+import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 
 import type { HomeCloudRequester } from './homeCloudRequester';
@@ -30,6 +31,16 @@ export function createHomeCloudTurnPort(
             });
         },
     } satisfies SessionTurnLifecycleMutationPort;
+}
+
+/** Resolve the vendor handles of the exact running turns selected for Home recovery. */
+export async function readHomeCloudRunningTurns(candidates: readonly Readonly<{ sessionId: string; turnId: string }>[]) {
+    const turns = await db.sessionTurn.findMany({
+        where: { status: 'in_progress', OR: candidates.map(({ sessionId, turnId }) => ({ sessionId, turnId })) },
+        select: { sessionId: true, turnId: true, agentTurnId: true },
+    });
+    return turns.flatMap(({ sessionId, turnId, agentTurnId }) =>
+        agentTurnId ? [{ sessionId, turnId, agentTurnId }] : []);
 }
 
 /** On reopen, load the Session's exact current Turn under the publisher fence. */

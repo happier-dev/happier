@@ -337,6 +337,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
             agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
         { name: 'takes up a running Devin turn after a new Home process starts', homeRestart: 'devin_running', refusal: undefined,
             agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        ...(['open', 'send', 'race'] as const).map(restartEntry => ({
+            name: `continues the same Devin turn after a Home restart via ${restartEntry}`, restartEntry,
+            homeRestart: 'devin_running' as const, refusal: undefined, agent: 'devin' as const,
+            service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
+        })),
         ...([
             { ends: 'finished', answer: { status: 'running', status_detail: 'finished' }, turn: 'completed' },
             { ends: 'failed', answer: { status: 'error' }, turn: 'failed' },
@@ -366,6 +371,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
         const recovery = 'recovery' in delivery && delivery.recovery;
         const homeRestart = 'homeRestart' in delivery ? delivery.homeRestart : undefined;
+        const restartEntry = 'restartEntry' in delivery ? delivery.restartEntry : undefined;
         const restartingDevin = homeRestart === 'devin_completed' || homeRestart === 'devin_running';
         const devinCompletedBeforeTakeUp = homeRestart === 'devin_completed';
         const restartingDroid = homeRestart === 'droid_completed' || homeRestart === 'droid_without_answer' || homeRestart === 'droid_stop';
@@ -426,6 +432,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const droidExecute = '/api/v0/droid/execute';
         const requests: string[] = [];
         const submissions: unknown[] = [];
+        let beforeFollowUp: (() => Promise<void>) | undefined;
         let usesExpectedCredential = true;
         const priorFetch = globalThis.fetch;
         const fetchVendor: typeof globalThis.fetch = async (input, init) => {
@@ -447,6 +454,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             };
             if (method === 'POST' && [devinSessions, vendorPath + '/messages', droidExecute].includes(url.pathname)) {
                 const submission = input instanceof Request ? await input.json() : await new Response(init?.body).json();
+                if (i === 1) await beforeFollowUp?.();
                 submissions.push(submission);
                 if (agent === 'devin') {
                     devinPrompts.push({ message: submission.prompt ?? submission.message, createdAt: Math.floor(Date.now() / 1000) });
@@ -483,7 +491,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 items: devinTranscript(), has_next_page: false,
             });
             if (url.pathname === vendorPath) return Response.json(agent === 'devin'
-                ? { ...devin, status_detail: 'finished' }
+                ? { ...devin, status_detail: 'finished', ...devinState }
                 : { sessionId: vendorId, computerId: 'factory-computer', status: 'idle' });
             if (url.pathname === vendorPath + '/messages') {
                 const reply = `reply from ${agent} ${i} and ${currentCanary}`;
@@ -739,29 +747,53 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         devinState = { status: 'running', status_detail: 'finished' };
                     }
                 });
-                await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true, latestTurnStatus: true } }))
-                    .resolves.toEqual({ active: false, latestTurnStatus: 'in_progress' });
+                const readStatus = () => db.session.findUniqueOrThrow({ where: { id: sessionId },
+                    select: { active: true, latestTurnStatus: true, latestReadyEventSeq: true, publisherGeneration: true } });
+                const inactive = await readStatus();
+                expect(inactive).toMatchObject({ active: false, latestTurnStatus: 'in_progress' });
                 socket = createObservationSocket();
-                await homeCloud.takeUpRunningTurns([sessionId]);
+                const reopen = () => invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers);
+                if (restartEntry === 'open') {
+                    expect((await reopen()).json()).toMatchObject({ execution: { ok: true, result: { status: 'opened' } } });
+                    await homeCloud.takeUpRunningTurns([sessionId]);
+                } else if (restartEntry === 'send') {
+                    await send('next prompt');
+                } else if (restartEntry === 'race') {
+                    await Promise.all([reopen(), homeCloud.takeUpRunningTurns([sessionId])]);
+                } else {
+                    await homeCloud.takeUpRunningTurns([sessionId]);
+                }
                 await vi.waitFor(async () => expect(await db.session.findUnique({ where: { id: sessionId }, select: { active: true } }))
                     .toEqual({ active: true }), { timeout: 30_000 });
-                await refresh();
+                if (!restartEntry) await refresh();
+                let turnsAtFollowUp: string[] | undefined;
+                if (restartEntry) {
+                    expect(await readStatus()).toEqual({
+                        active: true, latestTurnStatus: 'in_progress', latestReadyEventSeq: null,
+                        publisherGeneration: inactive.publisherGeneration + 1n,
+                    });
+                    expect(submissions).toHaveLength(1);
+                    beforeFollowUp = async () => { turnsAtFollowUp = await readTurns(); };
+                }
                 if (!devinCompletedBeforeTakeUp) {
                     expect(await readTurns()).toEqual(['in_progress']);
+                    if (restartEntry === 'send') devinPostState = { status: 'claimed' };
                     devinSays('The recovered Devin answer is complete.');
                     devinState = { status: 'running', status_detail: 'finished' };
-                    await refresh();
+                    if (!restartEntry) await refresh();
                 }
-                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
+                await vi.waitFor(async () => expect((await readTurns())[0]).toBe('completed'), { timeout: 30_000 });
                 const recovered = (await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } }))
                     .filter(({ content }) => JSON.stringify(content).includes(JSON.stringify('The recovered Devin answer is complete.')));
                 expect(recovered).toHaveLength(1);
-                expect(submissions).toHaveLength(1);
-
-                devinState = { status: 'suspended', status_detail: 'inactivity' };
-                devinPostState = { status: 'claimed' };
-                await send('next prompt');
+                if (restartEntry !== 'send') {
+                    expect(submissions).toHaveLength(1);
+                    devinState = { status: 'suspended', status_detail: 'inactivity' };
+                    devinPostState = { status: 'claimed' };
+                    await send('next prompt');
+                }
                 await vi.waitFor(() => expect(texts()).toEqual(['first prompt', 'next prompt']), { timeout: 30_000 });
+                if (restartEntry) expect(turnsAtFollowUp?.[0]).toBe('completed');
                 devinSays('The next Devin answer is complete.');
                 devinState = { status: 'running', status_detail: 'waiting_for_user' };
                 await refresh();
@@ -1009,6 +1041,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
             // A Home restart ends the runtime without anybody stopping the Session. The next message starts it again.
             const ended = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, headers);
             expect(ended.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+            if (agent === 'devin') {
+                // The old answer finishes at the vendor while Home is inactive.
+                devinState = { status: 'exit', status_detail: 'finished' };
+                devinPostState = { status: 'claimed' };
+            }
             expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'different on reopen' }, headers)).json())
                 .toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
             await vi.waitFor(() => expect(submissions, JSON.stringify({ requests, hostFailures, diagnosticCodes })).toHaveLength(3), { timeout: 30_000 });

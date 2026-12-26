@@ -11,6 +11,7 @@ import { db } from '@/storage/db';
 
 import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCloudRequester';
+import { readHomeCloudRunningTurns } from './homeCloudTurnPort';
 import { prepareAdmittedHomeCloudRuntime, readRetainedHomeCloudSelection } from './prepareAdmittedHomeCloudRuntime';
 import type { OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
 
@@ -46,6 +47,9 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
     }
     const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
     if (!selection) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
+    const [runningTurn] = !metadata.active && metadata.runningTurnId
+        ? await readHomeCloudRunningTurns([{ sessionId, turnId: metadata.runningTurnId }])
+        : [];
     const prepared = await prepareAdmittedHomeCloudRuntime({
         ...selection, ownerAccountId, signal, reportCleanupFailure,
     });
@@ -53,7 +57,7 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
     const stop = readSessionExplicitStopV1FromMetadata(runtimeMetadata);
     await params.openPublisher({
         placement, expectedPublisherGeneration: metadata.publisherGeneration, prepared,
-        metadata, requester, openSignal: signal,
+        metadata, requester, openSignal: signal, runningTurn,
         ...(stop && 'requestId' in stop ? { resumedStopRequestId: stop.requestId } : {}),
     });
     return { ok: true, result: { ok: true, status: 'opened', sessionId, serverId: homeId,

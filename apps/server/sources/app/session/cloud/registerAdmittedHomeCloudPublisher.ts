@@ -20,7 +20,7 @@ export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepare
         placement: HomeSessionRuntimePlacement;
         expectedPublisherGeneration: bigint;
         metadata?: Awaited<ReturnType<typeof readAdmittedHomeCloudOwnerMetadata>>;
-        /** This turn still ran at the vendor when its Home process ended; the requester sent it. */
+        /** The retained vendor turn this requester is admitted to take up. */
         runningTurn?: Readonly<{ turnId: string; agentTurnId: string }>;
     }>) => Promise<void>;
 

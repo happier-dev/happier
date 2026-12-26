@@ -37,7 +37,7 @@ export async function readAdmittedHomeCloudOwnerMetadata(params: Readonly<{
         select: withSessionContentSelect({
             id: true, accountId: true, runtimeMachineTarget: true, encryptionMode: true,
             account: { select: { encryptionMode: true } },
-            metadataLayoutVersion: true, ownerMetadata: true, publisherGeneration: true, active: true, latestTurnId: true,
+            metadataLayoutVersion: true, ownerMetadata: true, publisherGeneration: true, active: true, latestTurnId: true, latestTurnStatus: true,
             metadata: true, metadataVersion: true, agentState: true, agentStateVersion: true,
         }),
     }).then(decodeSessionStoredContent);
@@ -69,6 +69,7 @@ export async function readAdmittedHomeCloudOwnerMetadata(params: Readonly<{
         publisherGeneration: row.publisherGeneration,
         active: row.active,
         hasTurn: row.latestTurnId !== null,
+        runningTurnId: row.latestTurnStatus === 'in_progress' ? row.latestTurnId : null,
         admittedSharedMetadata: sharedMetadata.data,
         sharedMetadata: { ciphertext: row.metadata, expectedVersion: row.metadataVersion },
         agentState: { ciphertext: row.agentState, expectedVersion: row.agentStateVersion },

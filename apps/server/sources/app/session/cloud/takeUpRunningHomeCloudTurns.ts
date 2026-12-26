@@ -15,6 +15,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import type { HomeCloudRequester } from './homeCloudRequester';
+import { readHomeCloudRunningTurns } from './homeCloudTurnPort';
 import { prepareAdmittedHomeCloudRuntime, readRetainedHomeCloudSelection } from './prepareAdmittedHomeCloudRuntime';
 import type { OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
 
@@ -61,12 +62,9 @@ async function readRetainedTurns(candidates: readonly RecoveryCandidate[], signa
     // Each Session contributes its one latest turn, so results can be joined by Session after the exact pair queries.
     for (const chunk of portableQueryChunks({ values: candidates, bindingsPerValue: 2, fixedBindings: 1 })) {
         if (signal.aborted) break;
-        const turns = await db.sessionTurn.findMany({
-            where: { OR: chunk.map(({ placement, turnId }) => ({ sessionId: placement.sessionId, turnId })) },
-            select: { sessionId: true, turnId: true, agentTurnId: true },
-        });
-        const vendorTurns = turns.flatMap(({ sessionId, turnId, agentTurnId }) =>
-            agentTurnId ? [{ sessionId, turnId, agentTurnId }] : []);
+        const vendorTurns = await readHomeCloudRunningTurns(chunk.map(({ placement, turnId }) => ({
+            sessionId: placement.sessionId, turnId,
+        })));
         if (vendorTurns.length === 0 || signal.aborted) continue;
         const messages = await db.sessionMessage.findMany({
             where: { acceptedTurnKind: 'newTurn', OR: vendorTurns.map(({ sessionId, turnId }) => ({ sessionId, acceptedTurnId: turnId })) },
@@ -100,7 +98,7 @@ async function takeUp(
 
     const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId });
     // A Session somebody stopped stays stopped.
-    if (metadata.active || resolveSessionAutoResumeAdmissionV1({
+    if (metadata.active || metadata.runningTurnId !== turnId || resolveSessionAutoResumeAdmissionV1({
         metadata: metadata.ownerEnvelope.v.runtime ?? {}, machineAvailable: true, authorityAvailable: true,
     }) !== 'eligible') return;
     const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
