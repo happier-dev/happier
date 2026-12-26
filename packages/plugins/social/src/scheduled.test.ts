@@ -53,8 +53,9 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
     let bytes = Uint8Array.of(1, 2, 3);
     let artifactAvailable = false;
     let activeCloudRun = false;
+    let admittedMachineRun: { automationId: string; state: 'running' | 'queued' | 'claimed' } | undefined;
     const artifactRevision = { headerVersion: 1, bodyVersion: 1 };
-    const trigger = vi.fn(async (id: typeof AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1 | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.update' | 'workflow.trigger.run_now' | 'artifact.publish_from_file' | 'artifact.get' | 'artifact.create' | { pluginId: string; localId: string }, raw: unknown, _options?: ActionExecutionOptions): Promise<unknown> => {
+    const trigger = vi.fn(async (id: typeof AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1 | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.run.list' | 'workflow.trigger.update' | 'workflow.trigger.run_now' | 'artifact.publish_from_file' | 'artifact.get' | 'artifact.create' | { pluginId: string; localId: string }, raw: unknown, _options?: ActionExecutionOptions): Promise<unknown> => {
         if (typeof id !== 'string') {
             if (id.localId === SOCIAL_ACTIONS.publish) return {
                 kind: 'approval_request_created', artifactId: 'approved-draft', actionId: 'happier.social/actions/post-publish',
@@ -108,6 +109,12 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
                 bindingTag: 'bound',
             });
             return { artifact: { revision: artifactRevision, body: { sha256: photo.sha256 } } };
+        }
+        if (id === 'workflow.run.list') {
+            const input = getActionSpec(id).inputSchema.parse(raw);
+            const runs = admittedMachineRun && input.automationId === admittedMachineRun.automationId
+                && (!input.states || input.states.includes(admittedMachineRun.state)) ? [admittedMachineRun] : [];
+            return { runs, nextCursor: null };
         }
         if (id === 'workflow.trigger.list') {
             const input = getActionSpec(id).inputSchema.parse(raw);
@@ -204,6 +211,7 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
         restorePhoto: () => { bytes = Uint8Array.of(1, 2, 3); },
         enableArtifact: () => { artifactAvailable = true; },
         markCloudRunActive: () => { activeCloudRun = true; },
+        markMachineRunAdmitted: (run: NonNullable<typeof admittedMachineRun>) => { admittedMachineRun = run; },
         changePerson: () => { requester = 'other'; } };
 }
 
@@ -439,6 +447,36 @@ it.each(['surviving target', 'last target'] as const)('cancels the selected dest
     }
 });
 
+
+it.each(['queued', 'claimed', 'running'] as const)(
+    'refuses a grouped Machine withdrawal after its occurrence was admitted (%s)', async state => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        const other = { ...account, accountId: 'bob' };
+        try {
+            await host.invokeAction(SOCIAL_ACTIONS.schedule, { project, scheduledAt: 2000, targets: [
+                { account, parts: [{ text: 'Admitted Alice' }] },
+                { account: other, parts: [{ text: 'Admitted Bob' }] },
+            ] }, fixture.context(1000));
+            const [automation] = [...fixture.automations.values()];
+            const { targets: [first, second] } = automation!.inputs as { targets: { scheduledPostId: string }[] };
+            fixture.markMachineRunAdmitted({ automationId: automation!.automationId, state });
+            clock.mockReturnValue(2000);
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledCancel, { scheduledPostId: second!.scheduledPostId },
+                fixture.context(2000))).rejects.toMatchObject({ code: 'scheduled_post_active' });
+            expect((await fixture.store.get(second!.scheduledPostId))?.value.outcome).toBeNull();
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, automation!.inputs, fixture.context(2000, true)))
+                .resolves.toMatchObject({ targets: [
+                    { scheduledPostId: first!.scheduledPostId, outcome: { status: 'published' } },
+                    { scheduledPostId: second!.scheduledPostId, outcome: { status: 'published' } },
+                ] });
+        } finally {
+            clock.mockRestore();
+            await host.dispose();
+        }
+    },
+);
 
 it('keeps an admitted posting profile when a different account is refused', async () => {
     const refused = { ...account, accountId: 'refused' };

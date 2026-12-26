@@ -958,15 +958,23 @@ export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: st
     const saved = await savedPost(scheduledPostId, context);
     const row = saved.value;
     const outcome = asObject(row.outcome);
+    const schedule = row.automationId === null ? undefined : await readSchedule(row.automationId, context);
+    if (isPluginActionApprovalRequestCreated(schedule)) throw refusal('approval_required');
+    const rows = await scheduleRows(schedule?.context?.inputs?.targets, saved, context);
+    if (row.automationId !== null && row.siteId === undefined && rows.length > 1 && outcome.status !== 'cancelled') {
+        const active = await context.services.actions.execute('workflow.run.list', {
+            automationId: row.automationId, origin: 'automation', states: ['queued', 'claimed', 'running'],
+            projection: 'membership', limit: 1,
+        }, { signal: context.signal });
+        if (isPluginActionApprovalRequestCreated(active)) throw refusal('approval_required');
+        if (active.runs.length > 0) throw refusal('scheduled_post_active');
+    }
     if (outcome.code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
     if (row.outcome !== null && outcome.status !== 'cancelled') throw refusal('already_settled');
     const store = postStore(context, row);
     if (row.automationId === null) {
         await store.delete(saved.rowId, saved.revision);
     } else {
-        const schedule = await readSchedule(row.automationId, context);
-        if (isPluginActionApprovalRequestCreated(schedule)) throw refusal('approval_required');
-        const rows = await scheduleRows(schedule?.context?.inputs?.targets, saved, context);
         const hasQueuedSibling = rows.some(({ rowId, value }) => rowId !== saved.rowId && value.outcome === null);
         const disabling = schedule?.enabled && !hasQueuedSibling;
         if (disabling && await disableSchedule(schedule.automationId, schedule.revision, context)) throw refusal('approval_required');
