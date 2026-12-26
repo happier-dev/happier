@@ -560,7 +560,10 @@ wait then answers `pending_requests_changed` with the two current counts when
 they differ. The executor feeds those counts to its existing attention observer
 and opens the next held read. Home wakes these readers after committed count
 changes and never sends request content. Older Homes ignore the counts query,
-and callers that omit it receive only the existing settled responses. Without
+and callers that omit it receive only the existing settled responses. When the
+connection of a held read is lost, the executor opens the same read again; a
+signed Workflow start also does so after `server_shutdown`, because it may wait
+long for a person. Without
 `wait=settled` the read is unchanged. An older Home that ignores the opt-in
 answers an unsettled read at once, and the executor settles it once as
 `result_read_failed` with cause `reply_wait_unsupported` instead of polling.

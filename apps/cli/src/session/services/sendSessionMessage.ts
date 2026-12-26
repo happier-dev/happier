@@ -96,6 +96,7 @@ import {
 import { fetchSessionById, fetchSessionTurnsProjection, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { SessionMessageReplyKnownPendingRequestsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS, retryHomeOperation } from '@/api/client/retryHomeOperation';
 import { createSessionInputAttentionObserver, createSessionInputAttentionPublisher, type SessionInputAttention } from './sessionInputAttention';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { openSessionEventSource, waitForIdleViaSocket, type SessionEventSource, type SessionEventSourceWatch } from '@/session/transport/socket/sessionSocketAgentState';
@@ -1397,13 +1398,16 @@ function createHomeReplyWaitEndedError(errorCode: 'session_archived' | 'server_s
 
 /**
  * Change source for an input observed through Home's held reply read. Each wait is one held
- * request; the existing readers re-read and keep every decision. Once custody has settled there
+ * request; the existing readers re-read and keep every decision. Reading changes nothing, so a
+ * lost connection only opens the same read again. Once custody has settled there
  * is no further change to wait for, so the source never re-requests an answered read.
  */
 function openHomeReplyWaitEventSource(params: Readonly<{
   credentials: StoredCredentials; sessionId: string; localId: string; onSessionDeleted: () => void;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
+  /** A signed start waits as long as its Agent does, also for a person. An API token's caller is gone with the Home. */
+  outlivesHomeRestart: boolean;
 }>): SessionEventSource {
   const publishAttention = params.onAttentionRequired && createSessionInputAttentionPublisher(params.onAttentionRequired);
   let knownPendingRequests: SessionMessageReplyKnownPendingRequestsV1 = 'unknown';
@@ -1424,10 +1428,16 @@ function openHomeReplyWaitEventSource(params: Readonly<{
       while (!signal.aborted) {
         let held: Awaited<ReturnType<typeof waitForSessionMessageReplySettled>>;
         try {
-          held = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
-            localId: params.localId, signal,
-            ...(publishAttention ? { knownPendingRequests } : {}),
-            ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
+          held = await retryHomeOperation({ signal, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS }, async () => {
+            const answer = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
+              localId: params.localId, signal,
+              ...(publishAttention ? { knownPendingRequests } : {}),
+              ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
+            if (params.outlivesHomeRestart && answer !== 'unsupported' && answer.settled === 'server_shutdown') {
+              throw Object.assign(createHomeReplyWaitEndedError(answer.settled), { retryable: true });
+            }
+            return answer;
+          });
         } catch (error) {
           if (signal.aborted) return false;
           throw error;
@@ -1504,6 +1514,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     const usesHomeReplyWait = params.observeThroughHomeReplyWait || params.throughSignedStart;
     events = usesHomeReplyWait
       ? openHomeReplyWaitEventSource({ credentials: params.credentials, sessionId: sessionTarget.sessionId, localId,
+          outlivesHomeRestart: params.throughSignedStart === true,
           onSessionDeleted: () => removed.abort(),
           ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) })

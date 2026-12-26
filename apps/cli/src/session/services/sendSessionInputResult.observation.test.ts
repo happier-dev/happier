@@ -642,6 +642,42 @@ it('observes native attention through a signed held read without reading the Ses
   expect(socketBoundary.create.mock.calls.length).toBe(socketsBefore);
 });
 
+it('keeps a signed wait for a person through a lost connection and a restarted Home', async () => {
+  const sessionId = 'c' + 'b'.repeat(24);
+  const localId = 'signed-long-wait';
+  const waiting = { v: 1, mode: 'wait', disposition: 'observing' };
+  const answered = { v: 1, status: 'available', progress: { ...waiting, outcome: { kind: 'cancelled' } } };
+  const refused = (status: number) => Object.assign(new Error('refused'), { isAxiosError: true, response: { status, data: {} } });
+  const held: Array<() => unknown> = [
+    () => ({ v: 1, settled: 'pending_requests_changed', pendingRequests: { pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0 } }),
+    () => { throw Object.assign(new Error('socket hang up'), { isAxiosError: true, code: 'ECONNRESET' }); },
+    () => { throw refused(504); },
+    () => ({ v: 1, settled: 'server_shutdown', reply: { v: 1, status: 'available', progress: waiting } }),
+    () => { throw Object.assign(new Error('connect ECONNREFUSED'), { isAxiosError: true, code: 'ECONNREFUSED' }); },
+    () => ({ v: 1, settled: 'reply', reply: answered }),
+  ];
+  const heldCounts: Array<string | null> = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (!pathname.endsWith('/reply')) throw new Error(`unexpected_read:${url}`);
+    if (!searchParams.has('wait')) return { status: 200, data: held.length > 0 ? { v: 1, status: 'available', progress: waiting } : answered };
+    heldCounts.push(searchParams.get('pendingRequests'));
+    return { status: 200, data: held.shift()!() };
+  });
+  const observe = async () => await waitForSessionInputResult({ credentials: { token: 'token', encryption: null },
+    idOrPrefix: sessionId, localId, observeReply: true, throughSignedStart: true, onAttentionRequired: async () => {},
+    observation: { kind: 'no_deadline' },
+    resolvedSessionTarget: { ok: true, mode: 'plain', ctx: null, sessionId, accountEncryptionCurrentness: null,
+      rawSession: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } });
+  expect(await observe()).toMatchObject({ ok: true, result: { kind: 'fulfilled', outcome: { kind: 'cancelled' } } });
+  // The person isn't told a second time about the same question.
+  expect(heldCounts).toEqual(['unknown', '1,0', '1,0', '1,0', '1,0', '1,0']);
+  // A refusal is Home's answer and ends the wait at once.
+  held.push(() => { throw refused(403); });
+  expect(await observe()).toMatchObject({ ok: false, code: 'result_read_failed' });
+  expect(heldCounts).toHaveLength(7);
+});
+
 it.each([1_900_000_000_000, null, undefined])('carries the exact failed turn usage-limit issue into strict workflow progress (reset %s)', async resetAtMs => {
   const sessionId = 'c' + 'e'.repeat(24);
   const issue = resetAtMs === undefined ? undefined : SessionRuntimeIssueV1Schema.parse({
