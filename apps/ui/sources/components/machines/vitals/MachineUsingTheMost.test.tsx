@@ -14,6 +14,10 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 
 import { MachineUsingTheMost } from './MachineUsingTheMost';
 
+vi.mock('@/sync/sync', async () => ({
+  sync: (await import('@/dev/testkit/mocks/sync')).createSessionListHydrationSyncBoundary(),
+}));
+
 const { MB, GB } = PROCESSES_FIXTURE_BYTES;
 afterEach(() => standardCleanup());
 

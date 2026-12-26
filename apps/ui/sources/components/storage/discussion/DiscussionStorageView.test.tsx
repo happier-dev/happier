@@ -19,7 +19,7 @@ vi.mock('@/modal', async () => {
   return mock.module;
 });
 vi.mock('@/text', async () => {
-  const { createTextModuleMock } = await import('@/dev/testkit');
+  const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
   return createTextModuleMock();
 });
 

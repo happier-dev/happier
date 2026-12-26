@@ -60,7 +60,7 @@ vi.mock('@/modal', async () => {
   return createModalModuleMock({ confirmResult: true }).module;
 });
 vi.mock('@/text', async () => {
-  const { createTextModuleMock } = await import('@/dev/testkit');
+  const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
   return createTextModuleMock();
 });
 // The file handoff crosses into the browser download or the OS share sheet.

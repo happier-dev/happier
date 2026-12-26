@@ -55,7 +55,7 @@ it('reveals and dismisses the same exact datum through its UI trigger and mounte
     expect(tooltipOpen()).toBe(false);
     await screen.pressByTestIdAsync('usage.exact');
     expect(tooltipOpen()).toBe(true);
-    const dismiss = read().commands.find(command => command.title === 'Close Cache hit');
+    const dismiss = read().commands.find(command => command.title === `${t('common.close')}: Cache hit`);
     expect(dismiss).toBeDefined();
     await act(async () => {
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: dismiss!.id }, { surface: 'agent' }))
