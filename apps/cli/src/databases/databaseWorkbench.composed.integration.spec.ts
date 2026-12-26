@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import { registerHooks } from 'node:module';
 import { delimiter, join, resolve, sep } from 'node:path';
@@ -14,6 +14,7 @@ import { createPluginUiTestkit, createSurfaceContextFixture,
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
+import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
@@ -42,6 +43,11 @@ import { WORKBENCH_PAGE_VIEW_ID } from '../../../../packages/plugins/database-wo
 vi.mock('react-native-unistyles', async () => (
     await import('../../../ui/sources/dev/testkit/mocks/unistyles')
 ).createUnistylesMock());
+// Expo Router ships CommonJS files, whose own requires reach native modules past these replacements.
+vi.mock('expo-router', () => import('../../../ui/sources/dev/expoRouterStub'));
+vi.mock('expo-router/build/react-navigation/native/index', async () => (
+    await import('../../../ui/sources/dev/testkit/mocks/reactNavigation')
+).createReactNavigationNativeMock());
 vi.mock('expo-file-system', async () => (
     await import('../../../ui/sources/dev/testkit/mocks/expoFileSystem')
 ).createExpoFileSystemFileMock().module);
@@ -57,8 +63,10 @@ vi.mock('@shopify/react-native-skia', async () => (
 describe('Database workbench first use through the credentialed Action executor', () => {
     it('connects a fresh Account, starts PostgreSQL with Happier and reads its discovered service through the enrolled daemon', async () => {
         const testDir = await mkdtemp(join(tmpdir(), 'happier-database-workbench-u0-'));
-        // The CLI test setup isolates PATH. Admit only the fixture's explicitly selected Docker binary.
-        const dockerPath = process.env.DBW_F1_DOCKER_PATH;
+        const workspaceDir = join(testDir, 'workspace');
+        // The CLI test setup isolates PATH. Admit only Docker: the selected binary or the installed one.
+        const dockerPath = process.env.DBW_F1_DOCKER_PATH
+            ?? ['/usr/bin/docker', '/usr/local/bin/docker'].find((path) => existsSync(path));
         const dockerBin = join(testDir, 'docker-bin');
         if (dockerPath) {
             await mkdir(dockerBin);
@@ -97,22 +105,54 @@ describe('Database workbench first use through the credentialed Action executor'
             const daemonEnv = { [MANAGED_TOOLS_ROOT_ENV_KEY]: join(testDir, 'managed-tools') };
             expect(await ensureManagedJavaScriptRuntimeCommand({ ...process.env, ...daemonEnv })).toBeTruthy();
 
+            // Prepare the declaration and PostgreSQL passfile before starting the daemon.
+            // The real launcher still starts the service below.
+            postgres = await prepareDatabaseWorkbenchPostgresService(workspaceDir);
             // G2: the canonical fixture drives production terminal Connect,
             // including authenticated pairing and persisted Machine registration.
-            const machine = await running.enrollDaemon(owner, { env: daemonEnv,
+            const machine = await running.enrollDaemon(owner, {
+                workspaceDir,
+                env: { ...daemonEnv, ...postgres.clientEnv, PGPASSWORD: undefined },
                 cliLaunchSpec: { command: process.execPath,
                     args: ['--import', resolve(repoRootDir(), 'packages/cli-common/registerSourceRuntime.mjs'),
                         resolve(repoRootDir(), 'apps/cli/src/index.ts')], cwd: repoRootDir() } });
             await installDatabaseWorkbenchPluginFixture({ testDir, daemonPort: machine.daemon.state.httpPort,
                 controlToken: machine.daemon.state.controlToken });
-            const invokeDatabase = (actionId: DatabaseActionIdV1, input: unknown) => owner.executeReviewed('action.invoke', {
-                action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(actionId) }, input,
-            }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
-                presentUserConfirmation: { actionId: 'action.invoke' } });
+            expect(postgres.databaseUrl === running.postgres.selectedDatabaseUrl,
+                'The Worktree service must use its own test database').toBe(false);
 
-            // Only declaration and seed bytes are prepared here. The real launcher starts this target.
-            postgres = await prepareDatabaseWorkbenchPostgresService(machine.workspaceDir);
-            expect(postgres.databaseUrl).not.toBe(running.postgres.selectedDatabaseUrl);
+            const databases = [postgres.databaseUrl, running.postgres.selectedDatabaseUrl, running.postgres.homeDatabaseUrl].map(url => new URL(url));
+            function databaseFailure(code: string, message?: string, nativeCode?: string) {
+                let text = message?.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'`]+/giu, '[address]') ?? code;
+                for (const { host, hostname, password } of databases) {
+                    for (const privateValue of [host, hostname, password, decodeURIComponent(password)]) {
+                        if (privateValue) text = text.replaceAll(privateValue, '[redacted]');
+                    }
+                }
+                return [code, nativeCode, projectPluginFailureMessage(text)].filter(Boolean).join(' — ');
+            }
+            const invokeDatabase = async (actionId: DatabaseActionIdV1, input: unknown) => {
+                const localId = databaseActionLocalIdV1(actionId);
+                const response = await owner.executeReviewed('action.invoke', {
+                    action: { pluginId: DATABASE_PLUGIN_ID_V1, localId }, input,
+                }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
+                    presentUserConfirmation: { actionId: 'action.invoke' } });
+                if (!response.ok) {
+                    const cause = response.failureCause;
+                    const nativeCode = cause && 'nativeErrorCode' in cause ? cause.nativeErrorCode : undefined;
+                    throw new Error(`U0 ${localId} ${databaseFailure(response.errorCode, response.error, nativeCode)}`);
+                }
+                return response.result;
+            };
+            const readOperationResult = (actionId: DatabaseActionIdV1, value: unknown) => {
+                const result = DatabaseOperationResultV1Schema.parse(value);
+                if (!result.ok) {
+                    const cause = 'cause' in result ? result.cause : undefined;
+                    const reason = 'reason' in result ? result.reason : undefined;
+                    throw new Error(`U0 ${databaseActionLocalIdV1(actionId)} ${databaseFailure(result.code, cause?.message ?? reason, cause?.code)}`);
+                }
+                return result;
+            };
 
             // Accepted Project identity comes from the real Open producer.
             // This folder effect is setup, not a database G1 control.
@@ -154,10 +194,7 @@ describe('Database workbench first use through the credentialed Action executor'
             if (!started.currentTarget) throw new Error('U0 PostgreSQL start omitted its managed lifetime');
             await postgres.ready();
 
-            const listed = await invokeDatabase(DATABASE_TARGETS_LIST_ACTION_ID_V1, listInput);
-            expect(listed.ok, listed.ok ? undefined : `U0 targets/list: ${listed.errorCode}`).toBe(true);
-            if (!listed.ok) return;
-            const targets = DatabaseTargetsListResultV1Schema.parse(listed.result);
+            const targets = DatabaseTargetsListResultV1Schema.parse(await invokeDatabase(DATABASE_TARGETS_LIST_ACTION_ID_V1, listInput));
             expect(targets.completeness).toEqual({ complete: true });
             const descriptor = targets.targets.find(row => row.target.kind === 'worktree'
                 && row.target.source.kind === 'service' && row.target.source.serviceId === service.id
@@ -168,16 +205,14 @@ describe('Database workbench first use through the credentialed Action executor'
                 installationId: installation.installationId, projectKey: opened.facts.projectKey,
                 workspace: opened.workspace, source: { kind: 'service', serviceId: service.id, variable: 'DATABASE_URL' } });
             expect(descriptor.engine).toBe('postgresql');
-            expect(JSON.stringify(targets)).not.toContain(postgres.databaseUrl);
+            expect(JSON.stringify(targets).includes(postgres.databaseUrl),
+                'Database discovery must omit the credentialed URL').toBe(false);
 
             const read = await invokeDatabase(DATABASE_ROWS_READ_ACTION_ID_V1,
                 DatabaseRowsReadInputV1Schema.parse({ operation: 'rows.read', target: descriptor.target,
                     relation: { schema: 'public', name: 'sentinel' }, columns: ['id', 'target'],
                     order: [], page: { rows: 1 } }));
-            expect(read.ok, read.ok ? undefined : `U0 rows/read: ${read.errorCode}`).toBe(true);
-            if (!read.ok) return;
-            const result = DatabaseOperationResultV1Schema.parse(read.result);
-            expect(result.ok, result.ok ? undefined : `U0 rows/read engine: ${result.code}`).toBe(true);
+            const result = readOperationResult(DATABASE_ROWS_READ_ACTION_ID_V1, read);
             expect(result).toMatchObject({ ok: true, operation: 'rows.read', result: {
                 columns: [{ name: 'id' }, { name: 'target' }],
                 rows: [{ cells: [{ type: 'integer', value: '1' }, { type: 'text', value: 'dbw_started' }] }],
@@ -205,10 +240,8 @@ describe('Database workbench first use through the credentialed Action executor'
                         if (action !== databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)) {
                             throw new Error('U0 servicesPanel requested an unexpected Action');
                         }
-                        const read = invokeDatabase(DATABASE_TARGETS_LIST_ACTION_ID_V1, input).then(response => {
-                            if (!response.ok) throw new Error(`U0 servicesPanel Action refused (${response.errorCode})`);
-                            return projectNativeJsonValueForTransport(response.result);
-                        });
+                        const read = invokeDatabase(DATABASE_TARGETS_LIST_ACTION_ID_V1, input)
+                            .then(projectNativeJsonValueForTransport);
                         panelRead = read;
                         return read;
                     },
@@ -244,14 +277,12 @@ describe('Database workbench first use through the credentialed Action executor'
             const structured = await invokeDatabase(DATABASE_STRUCTURE_READ_ACTION_ID_V1,
                 DatabaseRelationStructureInputV1Schema.parse({ operation: 'relation.structure', target: descriptor.target,
                     relation: { schema: 'public', name: 'dbw_child' } }));
-            expect(structured.ok, JSON.stringify(structured)).toBe(true);
-            if (!structured.ok) throw new Error(`F1 Structure refused (${structured.errorCode})`);
-            const structure = DatabaseOperationResultV1Schema.parse(structured.result);
+            const structure = readOperationResult(DATABASE_STRUCTURE_READ_ACTION_ID_V1, structured);
             expect(structure).toMatchObject({ ok: true, operation: 'relation.structure', structure: {
                 primaryKey: ['id'], foreignKeys: [{ columns: ['parent_id'],
                     target: { schema: 'public', name: 'dbw_parent' }, targetColumns: ['id'] }],
             } });
-            if (!structure.ok || structure.operation !== 'relation.structure') throw new Error('F1 Structure unavailable');
+            if (structure.operation !== 'relation.structure') throw new Error('F1 Structure unavailable');
             const foreignKey = structure.structure.foreignKeys[0];
             if (!foreignKey) throw new Error('F1 Structure omitted the foreign key');
             const jumped = await invokeDatabase(DATABASE_ROWS_READ_ACTION_ID_V1,
@@ -259,9 +290,7 @@ describe('Database workbench first use through the credentialed Action executor'
                     relation: foreignKey.target, columns: foreignKey.targetColumns, order: [], page: { rows: 1 },
                     filter: { kind: 'comparison', column: foreignKey.targetColumns[0], operator: 'eq',
                         value: { type: 'integer', value: '7' } } }));
-            expect(jumped.ok, JSON.stringify(jumped)).toBe(true);
-            if (!jumped.ok) throw new Error(`F1 foreign-key jump refused (${jumped.errorCode})`);
-            expect(DatabaseOperationResultV1Schema.parse(jumped.result)).toMatchObject({ ok: true,
+            expect(readOperationResult(DATABASE_ROWS_READ_ACTION_ID_V1, jumped)).toMatchObject({ ok: true,
                 operation: 'rows.read', result: { rows: [{ cells: [{ type: 'integer', value: '7' }] }] } });
 
             // Manual Connect is an adjacent recovery path after the launched-service G1 succeeds.
@@ -273,15 +302,13 @@ describe('Database workbench first use through the credentialed Action executor'
             const connected = await invokeDatabase(DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
                 DatabaseTargetsConnectInputV1Schema.parse({ ...listInput,
                     savedSecretRef: savedSecret.secretRef, label: 'Manual recovery PostgreSQL' }));
-            if (!connected.ok) throw new Error(`Manual recovery Connect refused (${connected.errorCode})`);
-            const connection = DatabaseDescriptorV1Schema.parse(connected.result);
+            const connection = DatabaseDescriptorV1Schema.parse(connected);
             expect(connection.target).toMatchObject({ kind: 'connection', ownerAccountId: accountId,
                 connectionId: expect.any(String) });
             const recoveredRead = await invokeDatabase(DATABASE_ROWS_READ_ACTION_ID_V1,
                 DatabaseRowsReadInputV1Schema.parse({ operation: 'rows.read', target: connection.target,
                     relation: { schema: 'public', name: 'sentinel' }, columns: ['target'], order: [], page: { rows: 1 } }));
-            if (!recoveredRead.ok) throw new Error(`Manual recovery read refused (${recoveredRead.errorCode})`);
-            expect(DatabaseOperationResultV1Schema.parse(recoveredRead.result)).toMatchObject({ ok: true,
+            expect(readOperationResult(DATABASE_ROWS_READ_ACTION_ID_V1, recoveredRead)).toMatchObject({ ok: true,
                 operation: 'rows.read', result: { rows: [{ cells: [{ type: 'text', value: 'dbw_selected' }] }] } });
 
             const stopped = await owner.executeReviewed('localServices.actions.stopManaged', {
@@ -291,8 +318,10 @@ describe('Database workbench first use through the credentialed Action executor'
             expect(LocalServiceActionResultV1Schema.parse(stopped.result).status).toBe('succeeded');
         } finally {
             try {
-                // The fixture owns the workspace that Compose needs to stop the service.
-                try { await postgres?.cleanup(); } finally { await fixture?.stop(); }
+                // Compose needs the workspace until the service has stopped.
+                try { await postgres?.cleanup(); } finally {
+                    try { await fixture?.stop(); } finally { await rm(workspaceDir, { recursive: true, force: true }); }
+                }
             } finally {
                 metroAssets.deregister();
                 vi.unstubAllGlobals();
