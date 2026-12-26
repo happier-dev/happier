@@ -2,7 +2,7 @@
 import { ACCOUNT_ID, ACCOUNT_TOKEN, type SyncAccountChangeCatchUpHarness, type SyncAccountChangeWakeSchedulingHarness, account, accountChangeWake, changesResponse, domainHttp, jsonResponse, prepareAccountChangeWakeSchedulingHarness, restoreTestAccount, sockets, syncRuntime } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -338,6 +338,147 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
         } finally {
             stop();
             await screen.unmount();
+        }
+    });
+
+    it('keeps mounted Account readers quiet when a committed send holds its own Session cursor', async () => {
+        const sessionId = 'outbound-session';
+        let sessionReads = 0;
+        let sessionAvailable = false;
+        await restoreTestAccount({ connectedSocket: true, physicalRequest: url => {
+            if (new URL(url).pathname !== '/v2/sessions/read-batch' || sessionAvailable) return undefined;
+            sessionReads++;
+            return Promise.resolve(Response.json({ error: 'temporarily_unavailable' }, { status: 503 }));
+        } });
+        if (!syncRuntime || !account) throw new Error('Expected restored Sync');
+        const sync = syncRuntime;
+        const runtime = sync as unknown as SyncAccountChangeCatchUpHarness;
+        const { storage } = await import('./domains/state/storage');
+        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        const { observeTeamsDirectory } = await import('./engine/teams/teamsDirectoryEngine');
+        const { getTeamsDirectorySnapshot } = await import('./store/teams/teamsSnapshots');
+        const { observeHomeGovernance } = await import('./engine/home/governance/homeGovernanceEngine');
+        const { getHomeGovernanceSnapshot } = await import('./store/home/governance/homeGovernanceSnapshots');
+        const { NO_HOME_CAPABILITIES_V1 } = await import('@happier-dev/protocol/home/governance');
+        const { teamDirectoryQueryKeyV1 } = await import('@happier-dev/protocol/teams');
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected restored Account scope');
+        const session = createSessionFixture({ id: sessionId, serverId: account.serverId, seq: 0, active: true });
+        if (!session.metadata) throw new Error('Expected Session metadata');
+        // This runtime uses the acknowledged message transport for direct sends.
+        storage.getState().applySessions([{ ...session, metadata: { ...session.metadata, version: '0.0.1' } }]);
+        const reads: string[] = [];
+        domainHttp.mockImplementation(async ({ url }) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/teams/list') {
+                reads.push(path);
+                return jsonResponse({ items: [], nextCursor: null });
+            }
+            if (path === '/v1/home/governance/eligibility/get') return governanceEligibilityResponse();
+            if (path === '/v1/home/governance/get') {
+                reads.push(path);
+                return jsonResponse(homeGovernanceProjectionFixture({
+                    viewer: { accountId: ACCOUNT_ID, homeRole: 'owner', status: 'active' },
+                    capabilities: { ...NO_HOME_CAPABILITIES_V1, viewAdministration: true },
+                    policy: homeGovernancePolicyProjectionFixture({ revision: 1 }),
+                    activeOwnerCount: 1,
+                }));
+            }
+            if (path === `/v2/sessions/${sessionId}`) {
+                return jsonResponse({ session: createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 1 }) });
+            }
+            return Response.json({}, { status: 404 });
+        });
+        const input = { v: 1, scope: 'member', archived: 'active' } as const;
+        const stopTeams = observeTeamsDirectory(scope, input);
+        const stopHome = observeHomeGovernance(scope);
+        const beforeCursor = runtime.changesCursor;
+        const feedCursor = Number(beforeCursor) + 1;
+        // The socket boundary commits the message and makes its exact Session change readable.
+        sync.setMessageTransport({
+            emitWithAck: async <T,>(event: string, payload: unknown) => {
+                expect(event).toBe('message');
+                expect(payload).toMatchObject({ sid: sessionId, localId: 'outbound-local-id' });
+                changesResponse.mockResolvedValue({
+                    changes: [{ cursor: feedCursor, changedAt: 1, kind: 'session', entityId: sessionId,
+                        hint: { lastMessageSeq: 1, lastMessageId: 'outbound-message' } }],
+                    nextCursor: feedCursor,
+                });
+                return { ok: true, id: 'outbound-message', seq: 1, localId: 'outbound-local-id', didWrite: true } as T;
+            },
+            send: () => { throw new Error('Expected acknowledged send'); },
+        });
+        try {
+            await waitForHomeGovernance(() => {
+                expect(getTeamsDirectorySnapshot(scope, teamDirectoryQueryKeyV1(input))?.status).toBe('ready');
+                expect(getHomeGovernanceSnapshot(scope)?.status).toBe('ready');
+            });
+            expect(reads).toHaveLength(2);
+            reads.length = 0;
+            sessionReads = 0;
+            await expect(sync.sendMessage(sessionId, 'hello', undefined, undefined, { localId: 'outbound-local-id' }))
+                .resolves.toMatchObject({ persistence: 'transcript_committed', seq: 1 });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            expect(sessionReads).toBeGreaterThan(0);
+            expect(runtime.changesCursor).toBe(beforeCursor);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(reads).toEqual([]);
+
+            sessionAvailable = true;
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            expect(runtime.changesCursor).toBe(String(feedCursor));
+        } finally {
+            sync.resetMessageTransport();
+            stopTeams();
+            stopHome();
+        }
+    });
+
+    it('retries a blocked Saved Secret catalog row and keeps its recovery wake', async () => {
+        let available = true;
+        let catalogReads = 0;
+        await restoreTestAccount({ physicalRequest: url => {
+            if (new URL(url).pathname !== '/v1/account/saved-secrets/resources') return undefined;
+            catalogReads++;
+            return Promise.resolve(available
+                ? jsonResponse({ resources: [] })
+                : Response.json({ error: 'temporarily_unavailable' }, { status: 503 }));
+        } });
+        const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
+        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        const { observeSavedSecretCatalog } = await import('./engine/settings/savedSecretCatalogEngine');
+        const { getSavedSecretCatalogSnapshot } = await import('./store/settings/savedSecretCatalogSnapshot');
+        const { subscribeHomeAccountChange } = await import('./runtime/orchestration/homeAccountChange');
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected restored Account scope');
+        const stopCatalog = observeSavedSecretCatalog(scope, { includeMaterial: false });
+        let broadWakes = 0;
+        const stopWakes = subscribeHomeAccountChange(event => {
+            if (event.source === 'catch-up-pending' && event.entityIds === undefined) broadWakes++;
+        }, { includeCatchUpPending: true });
+        try {
+            await waitForHomeGovernance(() => expect(getSavedSecretCatalogSnapshot(scope)?.status).toBe('ready'));
+            const beforeCursor = runtime.changesCursor;
+            const feedCursor = Number(beforeCursor) + 1;
+            changesResponse.mockResolvedValue({ changes: [{ cursor: feedCursor, changedAt: 1,
+                kind: 'savedSecretResource', entityId: 'updated-saved-secret', hint: null }], nextCursor: feedCursor });
+            const beforeFailure = catalogReads;
+            available = false;
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            expect(catalogReads).toBeGreaterThan(beforeFailure);
+            expect(runtime.changesCursor).toBe(beforeCursor);
+            expect(broadWakes).toBe(1);
+
+            const beforeRetry = catalogReads;
+            available = true;
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            expect(catalogReads).toBeGreaterThan(beforeRetry);
+            expect(broadWakes).toBe(1);
+            expect(getSavedSecretCatalogSnapshot(scope)?.status).toBe('ready');
+            expect(runtime.changesCursor).toBe(String(feedCursor));
+        } finally {
+            stopWakes();
+            stopCatalog();
         }
     });
 

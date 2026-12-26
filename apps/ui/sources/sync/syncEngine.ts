@@ -665,6 +665,7 @@ import { fetchAndApplyAccountPets } from './domains/pets/syncAccountPets';
 import { placeSessionListRows, readSessionListRowPlacementFacts } from './domains/session/listing/sessionListRowPlacement';
 import type { AccountPetMetadata, AccountPetLibraryStatus } from './domains/pets/accountPetLibraryTypes';
 import {
+    isRowLevelSessionChangeHint,
     planSyncActionsFromChanges,
     type PlannedSessionTranscriptRepair,
     plannedChangesAffectSessionListQuery,
@@ -15541,11 +15542,15 @@ class Sync {
                     return true;
                 },
                 onCursorBlocked: ({ blockedCursor, blockedReason, safeAdvanceCursor, changes }) => {
-                    // Later catalog rows may lie beyond this blocked page. Revalidate
-                    // mounted Account projections through their existing snapshot owner
-                    // without advancing past the unmaterialized change.
+                    const blockedIndex = changes.findIndex(change => String(change.cursor) === blockedCursor);
+                    const blockedChange = changes[blockedIndex];
+                    // Later pages still deliver their own wakes. Keep coarse recovery for
+                    // Account data in this page's uncheckpointed range, where some wakes
+                    // depend on successful materialization.
                     if (!embedScope && shouldContinue() && isAppliedTransportCurrent() && transportTarget.serverId
-                        && this.blockedCursorWakePublished !== blockedCursor) {
+                        && this.blockedCursorWakePublished !== blockedCursor
+                        && (blockedIndex < 0 || !changes.slice(blockedIndex).every(change =>
+                            change.kind === 'session' && isRowLevelSessionChangeHint(change.hint)))) {
                         this.blockedCursorWakePublished = blockedCursor;
                         publishHomeAccountChange(transportTarget.serverId, undefined, { source: 'catch-up-pending' });
                     }
@@ -15554,7 +15559,6 @@ class Sync {
                         blockedReason,
                         safeAdvanceCursor,
                     });
-                    const blockedChange = changes.find((change) => String(change.cursor) === blockedCursor);
                     syncReliabilityTelemetry.recordCritical('sync.cursor.blocked', {
                         blockedCursor,
                         blockedReason,
