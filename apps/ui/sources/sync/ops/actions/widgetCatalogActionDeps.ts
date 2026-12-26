@@ -79,7 +79,7 @@ async function readWidgetActionProjectionV1(
         let addressedBundlesEnabled = false;
         if (active) {
             hasDemandedCoverage = declarationDemand !== undefined
-                && await prepareCurrentAppShellWidgetDeclarations({ scope, ...declarationDemand, signal });
+                && (await prepareCurrentAppShellWidgetDeclarations({ scope, ...declarationDemand, signal })) === true;
         } else {
             if (surface.owner.kind !== 'project' || !lifetime?.isCurrent()) return unavailable('widget_catalog_unavailable');
             addressedBundlesEnabled = await isRuntimeFeatureEnabled({ featureId: 'plugins.ui.reactNativeBundles',
