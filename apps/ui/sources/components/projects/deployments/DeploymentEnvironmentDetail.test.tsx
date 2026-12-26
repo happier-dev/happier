@@ -4922,6 +4922,22 @@ describe('Deployment receipt header actions', () => {
       } finally { controller.retire(); }
     });
 
+  it.each([
+    [undefined, 'Cancellation requested'],
+    ['pending_controller', 'Waiting for the computer to confirm cancellation.'],
+  ] as const)('shows the accepted cancellation on the receipt (%s)', async (cancellation, message) => {
+    const { controller, detail, receipt } = controllerFor({ receipt: running(true) as never });
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} {...receiptProps}
+        environmentId={detail.environment.id} deploymentId={receipt.deployment.id}
+        cancel={async () => ({ ok: true, deploymentId: receipt.deployment.id, cancellation }) as never} />);
+      await act(async () => { await waitForTestEvent(screen.subscribe,
+        () => screen.findByTestId('project-deployments.receipt.cancel'), node => node !== null); });
+      await screen.pressByTestIdAsync('project-deployments.receipt.cancel');
+      expect(screen.getTextContent()).toContain(message);
+    } finally { controller.retire(); }
+  });
+
   it('cancels with the receipt revision it showed, and says a refusal where Cancel was pressed', async () => {
     const { controller, detail, receipt } = controllerFor({ receipt: running(true) as never });
     const cancel = vi.fn(async () => ({ ok: false as const, error: 'deployment_conflict' }));

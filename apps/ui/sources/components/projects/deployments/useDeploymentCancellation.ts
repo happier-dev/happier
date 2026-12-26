@@ -21,6 +21,10 @@ export function useDeploymentCancellation(input: Readonly<{
     // The receipt records an accepted Cancel, so it stays requested here after a reload or a press on another surface.
     const cancelRequested = (pressedHere && (press.outcome?.kind === 'receipt' || press.outcome?.kind === 'started'))
         || input.receipt?.deployment.cancelRequestedAtMs !== undefined;
+    const awaitingCancelConfirmation = (pressedHere && press.outcome?.kind === 'receipt'
+        && press.outcome.cancellation === 'pending_controller')
+        || (input.receipt?.deployment.cancelRequestedAtMs !== undefined
+            && input.receipt.deployment.state === 'outcome_unknown' && input.receipt.deployment.settledAtMs === undefined);
     const cancelRefusal = pressedHere && press.outcome?.kind === 'refused' ? press.outcome : null;
     const requestCancel = () => {
         const { cancel, receipt } = input;
@@ -40,5 +44,5 @@ export function useDeploymentCancellation(input: Readonly<{
                 { text: t('projects.deployments.receipt.cancelAnyway'), style: 'destructive', onPress: requestCancel },
             ]);
     };
-    return { press, canCancel, cancelRequested, cancelRefusal, pressCancel };
+    return { press, canCancel, cancelRequested, awaitingCancelConfirmation, cancelRefusal, pressCancel };
 }

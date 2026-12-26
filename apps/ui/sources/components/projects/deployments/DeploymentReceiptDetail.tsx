@@ -207,7 +207,7 @@ export const DeploymentReceiptDetail = React.memo(
     const nativeAddressDemand = deploymentLiveAddressDemand(opened, serving);
     const domains = useDeploymentEnvironmentDomains(nativeAddressDemand ? props.controller : null,
       nativeAddressDemand ? props.environmentId : null, props.demand);
-    const { press: cancelPress, canCancel, cancelRequested, pressCancel } = useDeploymentCancellation({
+    const { press: cancelPress, canCancel, cancelRequested, awaitingCancelConfirmation, pressCancel } = useDeploymentCancellation({
       receipt: value, cancel: props.cancel, review: props.review, onOpenReceipt: props.onOpenReceipt,
       onRequest: () => setLatestPress('cancel'),
     });
@@ -340,6 +340,13 @@ export const DeploymentReceiptDetail = React.memo(
         onPress={pressCancel}
       />
     ) : null;
+    const cancelNotice = cancelRequested && value.deployment.settledAtMs === undefined ? (
+      <AttentionBanner
+        tone="neutral"
+        title={t('projects.deployments.receipt.cancelRequested')}
+        description={awaitingCancelConfirmation ? t('projects.deployments.receipt.cancelAwaitingComputer') : undefined}
+      />
+    ) : null;
     if (!opened) {
       const { deployment } = value;
       const actor = deployment.requestedByAccountId === null ? t('projects.deployments.receipt.removedPerson') : null;
@@ -359,6 +366,7 @@ export const DeploymentReceiptDetail = React.memo(
                 actions={phone ? undefined : cancelButton}
                 actionsPlacement="page"
               />
+              {cancelNotice}
               {pressAttention && !phone ? (
                 <DeployOutcomeBanner controller={cancelPress.banner} machine={null} copy="cancel" />
               ) : null}
@@ -753,7 +761,8 @@ export const DeploymentReceiptDetail = React.memo(
               actionsLayout={phone && !rollbackButton && !noticeRecovery ? 'hang' : undefined}
               actionsPlacement="page"
             />)}
-            {!pressAttention && deploymentInProgressStates().includes(deployment.state)
+            {cancelNotice}
+            {!cancelNotice && !pressAttention && deploymentInProgressStates().includes(deployment.state)
               ? <DeploymentPendingRequest pending={environmentValue?.pendingDeployment} serverId={props.serverId} /> : null}
             {pressAttention && latestPress && !pressInPinnedBar ? outcomeBanner(pressed, latestPress) : null}
             {!pressAttention && releasePruned && againTarget && sourceLabel !== null ? (
