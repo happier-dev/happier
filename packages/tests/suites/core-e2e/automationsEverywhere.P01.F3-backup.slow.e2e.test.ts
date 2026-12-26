@@ -90,12 +90,14 @@ it('P01.F3 observes a native backup failure before its first snapshot from a sec
     const resourceId = randomUUID();
     const resourceDataKey = Uint8Array.from(randomBytes(32));
     const accountId = await fetchAccountId(fixture.server.baseUrl, actor.credentials.token);
+    const { encryption } = actor.credentials;
+    if (encryption?.type !== 'dataKey') throw new Error('The backup journey needs an encrypted Account with its data key');
     const secret = SharedSavedSecretMutationOutputV1Schema.parse(await invoke('secrets.shared.create', {
         resourceId, displayName: 'Backup repository password', kind: 'password', encryptionMode: 'e2ee', teamGrants: [], groupGrants: [],
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
             content: { v: 1, name: 'Backup repository password', kind: 'password', value: 'BACKUP_PRIVATE_SENTINEL' }, randomBytes }),
         keyEnvelopes: [{ recipientAccountId: accountId, ...sealSavedSecretResourceRecipientEnvelopeV1({
-            resourceDataKey, recipientContentPublicKey: actor.credentials.encryption.publicKey, randomBytes }) }],
+            resourceDataKey, recipientContentPublicKey: encryption.publicKey, randomBytes }) }],
     }));
     const destination = BACKUP_DESTINATIONS.contributes.backupDestinations?.find(row => row.id === 'local');
     if (!destination) throw new Error('Native local backup destination unavailable');

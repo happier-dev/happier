@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
-import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { ArmedWorkflowRunMaterialV1Schema, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { createHostedChannelsArmingSigningInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
@@ -128,9 +128,9 @@ async function capturedArm(scenario = 'hosted') {
         resources: [],
         material: {
             v: 1 as const, scope: expected.scope,
-            definition: { workspace: { directory: '/test' }, executionTarget: { kind: 'session' as const },
-                inlineDefinition: { version: 1 as const, blocks: [{ kind: 'wait' as const, id: 'wait',
-                    document: { text: 'Wait', references: [], attachments: [] } }] } },
+            definition: ArmedWorkflowRunMaterialV1Schema.shape.definition.parse({ workspace: { directory: '/test' },
+                executionTarget: { kind: 'session' }, inlineDefinition: { version: 1, blocks: [{ kind: 'wait', id: 'wait',
+                    document: { text: 'Wait', references: [], attachments: [] } }] } }),
             launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
             runKeySeed: encodeBase64(new Uint8Array(32).fill(42)),
             runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: { mode: 'e2ee' as const,
