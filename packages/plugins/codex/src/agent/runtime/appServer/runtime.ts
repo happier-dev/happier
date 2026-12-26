@@ -322,7 +322,7 @@ type PendingTurn = {
   retrying?: boolean;
   /** Codex sends the limits of a refused request just before the turn's error. */
   rateLimits?: unknown;
-  endpointFailureOnRetry?: Error;
+  structuredFailureOnRetry?: Error;
   /** The host could not renew the account's sign-in; Codex then reports only a failed request. */
   refusedRenewal?: Error;
   promise: Promise<void>;
@@ -2334,7 +2334,7 @@ export function createCodexAppServerRuntime(
       const cause = readCodexAppServerFailureCause(failure);
       // Native retry exhaustion can replace a structured disconnect with Other.
       // An explicit terminal cause still takes precedence.
-      const typedFailure = pendingTurn?.refusedRenewal ?? pendingTurn?.endpointFailureOnRetry;
+      const typedFailure = pendingTurn?.refusedRenewal ?? pendingTurn?.structuredFailureOnRetry;
       failPendingTurn(typedFailure && !cause?.code && cause?.providerErrorCode === 'Other'
         && cause.failureReason === 'unclassified_provider_error' && cause.httpStatus === undefined
         ? typedFailure : failure);
@@ -2674,8 +2674,10 @@ export function createCodexAppServerRuntime(
       );
       if (record?.willRetry === true && pendingTurn) {
         if (pendingTurn.agentTurnId === errorTurnId && !pendingTurn.failureSettling) {
-          pendingTurn.endpointFailureOnRetry = readCodexAppServerProviderError(providerError)?.code === 'provider_endpoint_unreachable'
-            ? providerError : undefined;
+          pendingTurn.structuredFailureOnRetry = (
+            readCodexAppServerProviderError(providerError)?.code === 'provider_endpoint_unreachable'
+            || readCodexAppServerTurnFailureDiagnostic(providerError).httpStatus === 401
+          ) ? providerError : undefined;
           // Count accepted, correlated native retry notifications for this turn;
           // app-server does not expose its lower-level HTTP attempt counter.
           pendingTurn.retryAttempt = (pendingTurn.retryAttempt ?? 0) + 1;
@@ -2754,7 +2756,7 @@ export function createCodexAppServerRuntime(
         }
         if (pendingTurn?.retrying) {
           pendingTurn.retrying = false;
-          pendingTurn.endpointFailureOnRetry = undefined;
+          pendingTurn.structuredFailureOnRetry = undefined;
           publishRuntimeEvent({
             kind: 'turn-progress',
             turnId: pendingTurn.sessionTurnId,

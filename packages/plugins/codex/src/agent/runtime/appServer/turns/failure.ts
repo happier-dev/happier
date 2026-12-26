@@ -205,7 +205,9 @@ class CodexAppServerTurnFailure extends Error {
           ? 'authentication_required'
           : options.isAuthAccountChanged
             ? 'auth_account_changed'
-            : (CODEX_APP_SERVER_RUNTIME_AUTH_KIND_VALUES.find(
+            : options.providerFailureReason === 'model_selection_required'
+              ? options.providerFailureReason
+              : (CODEX_APP_SERVER_RUNTIME_AUTH_KIND_VALUES.find(
                 (kind) => kind === classification?.kind,
               ) ?? options.providerFailureReason ?? 'unclassified_provider_error');
     if (options.providerErrorCode !== undefined)
@@ -828,7 +830,7 @@ export function createCodexAppServerTurnFailure(
   const retainedCause = readRetainedFailureCause(params.value, params.phase ?? 'turn');
   const phase = retainedCause?.phase ?? params.phase ?? 'turn';
   const providerFailureReason = phase === 'turn'
-    ? readCodexCompletedTurnProviderFailureReason(upstreamEvidence, modelUnavailable)
+    ? readCodexCompletedTurnProviderFailureReason(upstreamEvidence, modelUnavailable || refusedModelId !== null)
     : undefined;
   const structuredTurnResponse = phase === 'turn' && payload?.hasStructuredProviderError === true;
   const nativeStartup = isCodexAppServerStartupPhase(phase);

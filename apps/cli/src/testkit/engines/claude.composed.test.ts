@@ -9,6 +9,23 @@ import { describeEngine } from './engineContract';
 
 describeEngine('Claude', withClaudeEngine, recording);
 
+it('shows the provider capacity preview for a Claude 529', () => withClaudeEngine(async engine => {
+  const conversation = await openSession(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const message = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+    await engine.vendor.replay!([
+      { type: 'assistant', error: 'server_error', is_api_error_message: true, api_error_status: 529,
+        session_id: '$conversation', uuid: '$id', parent_tool_use_id: null,
+        message: { id: '$id', role: 'assistant', type: 'message', model: '<synthetic>', content: [{ type: 'text', text: message }] } },
+      { type: 'result', subtype: 'success', is_error: true, api_error_status: 529,
+        session_id: '$conversation', uuid: '$id', result: message },
+    ]);
+    expect((await conversation.outcome()).status).toBe('failed');
+    expect(conversation.shown()).toContain('The provider is at capacity. Try again shortly.');
+  } finally { await conversation.dispose(); }
+}));
+
 it('shows the applied effort from a running Session until a later choice takes effect', async () => {
   await withClaudeEngine(async engine => {
     const model = 'claude-sonnet-5-5';

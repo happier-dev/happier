@@ -9,6 +9,7 @@ import { withCodexEngine } from './codex';
 import recording from './recordings/codex.json';
 import { describeEngine } from './engineContract';
 import { openSession, startRun } from './host';
+import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { splitDurableSessionToolOutput } from '@/api/session/client/transport/outboundSessionMessagePayload';
 
 // Isolate only the OS-user startup lock of the Codex client.
@@ -18,6 +19,61 @@ vi.mock('node:os', async importOriginal => {
 });
 
 describeEngine('Codex', withCodexEngine, recording);
+
+describe('Codex provider failure previews', () => {
+  const threadId = '$conversation';
+  const turnId = '$turn';
+  const failed = (error: object) => ({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'failed', error } } });
+  const unauthorized = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header';
+
+  it('uses the 401 from the retry when Codex gives up with Other', () => withCodexEngine(async engine => {
+    const conversation = await startRun(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      // provider-bridge-protocol Codex auth-failure recording, with ids and URL removed.
+      await engine.vendor.replay!([
+        { method: 'error', params: { threadId, turnId, willRetry: true, error: { message: unauthorized,
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 401 } }, additionalDetails: null } } },
+        { method: 'error', params: { threadId, turnId, willRetry: false, error: { message: unauthorized,
+          codexErrorInfo: 'other', additionalDetails: null } } },
+        failed({ message: unauthorized, codexErrorInfo: 'other', additionalDetails: null }),
+      ]);
+      expect((await conversation.outcome()).status).toBe('failed');
+      const issue = conversation.readRun()?.error?.runtimeIssueV1;
+      expect(issue).toMatchObject({ code: 'provider_endpoint_auth_required', source: 'auth_error', failureCause: { httpStatus: 401 } });
+      expect(projectRuntimeIssueForServer(issue!).sanitizedPreview).toMatch(/sign in to Codex/i);
+      expect(conversation.shown()).not.toContain(unauthorized);
+    } finally { await conversation.dispose(); }
+  }));
+
+  it('names the model the ChatGPT account cannot use', () => withCodexEngine(async engine => {
+    const conversation = await startRun(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.replay!([failed({ codexErrorInfo: 'badRequest', additionalDetails: null,
+        message: JSON.stringify({ type: 'error', status: 400, error: { type: 'invalid_request_error',
+          message: "The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account." } }),
+      })]);
+      expect((await conversation.outcome()).status).toBe('failed');
+      const issue = conversation.readRun()?.error?.runtimeIssueV1;
+      expect(issue?.failureCause?.failureReason).toBe('model_selection_required');
+      const published = projectRuntimeIssueForServer(issue!);
+      expect(readNativeFailureReason(issue!, published)?.line).toContain('gpt-5.6-sol');
+      expect(published.sanitizedPreview).not.toMatch(/plan|payment/i);
+    } finally { await conversation.dispose(); }
+  }));
+
+  it.each([{ responseTooManyFailedAttempts: { httpStatusCode: 503 } }, 'serverOverloaded'])(
+    'shows one capacity preview for %j', codexErrorInfo => withCodexEngine(async engine => {
+      const conversation = await openSession(engine, 'First message');
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        await engine.vendor.replay!([failed({ message: 'The model is at capacity.', codexErrorInfo, additionalDetails: null })]);
+        expect((await conversation.outcome()).status).toBe('failed');
+        expect(conversation.shown()).toContain('The provider is at capacity. Try again shortly.');
+      } finally { await conversation.dispose(); }
+    }));
+});
 
 describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => {
   const parent = { threadId: '$conversation', turnId: '$turn' };

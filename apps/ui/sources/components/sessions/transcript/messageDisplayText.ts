@@ -109,7 +109,8 @@ export function prepareTranscriptMessageBody(
         : usageLimitIssue
         // Worded like the usage card's cause; the card owns the recovery action.
         ? formatSessionFailureLine([usageLimitIssue.summary, usageLimitIssue.reset])
-        : runtimeIssue && presentedIssue?.transcriptSummary
+        : runtimeIssue && (presentedIssue?.transcriptSummary
+            || (presentedIssue?.unexplained && message.meta?.runtimeIssueHasNativeReason))
         ? formatSessionFailureLine([message.meta?.runtimeIssueHasNativeReason ? message.text : presentedIssue.transcriptSummary])
         : readAgentStartupFailureCode(runtimeIssue?.code) !== null
         ? formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage)

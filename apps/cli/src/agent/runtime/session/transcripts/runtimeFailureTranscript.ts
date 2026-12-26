@@ -111,7 +111,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
             body: { type: 'message', message: (refusedTool && event.diagnostic.message)
               || formatRuntimeIssueTranscriptMessage(issue, params.providerName, event.kind, native?.line) },
             localId: diagnosticId,
-            meta: native?.isRefusal && !refusedTool ? { ...meta, runtimeIssueHasNativeReason: true } : meta,
+            meta: native && !refusedTool ? { ...meta, runtimeIssueHasNativeReason: true } : meta,
             provenance: { kind: 'non_dependent', source: 'background' }, eventKind: event.kind,
           });
           projectedDiagnostics.add(diagnosticId);

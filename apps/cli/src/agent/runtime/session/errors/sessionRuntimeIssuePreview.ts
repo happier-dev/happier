@@ -69,7 +69,11 @@ export function presentSessionRuntimeIssueSourcePreview(
   source: SessionRuntimeIssueSourceV1,
   failureCause?: Pick<NonNullable<SessionRuntimeIssueV1['failureCause']>, 'httpStatus' | 'phase' | 'providerErrorCode' | 'failureReason'>,
   inputRejected?: true,
+  usageLimit?: SessionRuntimeIssueV1['usageLimit'],
 ): string {
+  if (failureCause?.failureReason === 'capacity' || usageLimit?.limitCategory === 'capacity') {
+    return 'The provider is at capacity. Try again shortly.';
+  }
   if (source === 'agent_session_error' || source === 'agent_status_error') {
     const terminalPreview = failureCause?.phase === 'turn' && readAcpTerminalPreview(failureCause.providerErrorCode);
     if (terminalPreview) return terminalPreview;

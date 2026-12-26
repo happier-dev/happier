@@ -3039,7 +3039,7 @@ export class AcpBackend implements CatalogAcpBackend {
       return false;
     }
 
-    const outcome = projectedOutcome ?? mapStopReasonToAcpTurnOutcome(stopReason, this.options.projectPromptStopReason);
+    let outcome = projectedOutcome ?? mapStopReasonToAcpTurnOutcome(stopReason, this.options.projectPromptStopReason);
     if (outcome.kind === 'completed' && this.options.emitPromptResponseHistory) {
       this.emit({ type: 'event', name: 'prompt_response_history', payload: asRecord(promptResponse)?._meta });
     }
@@ -3050,14 +3050,23 @@ export class AcpBackend implements CatalogAcpBackend {
           detail.providerErrorCode === undefined ? {} : { code: detail.providerErrorCode });
       }
     }
-    if ((outcome.kind === 'refused' || outcome.kind === 'completed') && this.options.projectTerminalEvidence) {
+    if ((outcome.kind === 'refused' || outcome.kind === 'completed' || outcome.kind === 'aborted')
+      && this.options.projectTerminalEvidence) {
       // A stop reason alone can be the Agent's failure evidence (e.g. a quota refusal without `_meta`).
       const meta = AgentRuntimeJsonValueV1Schema.safeParse(asRecord(promptResponse)?._meta);
       const diagnostic = this.options.projectTerminalEvidence(
         { kind: 'prompt_response', stopReason, meta: meta.success ? meta.data : null },
         { providerSessionId: this.acpSessionId },
       );
-      if (diagnostic) outcome.diagnostic = diagnostic;
+      if (diagnostic) {
+        if (outcome.kind === 'aborted') {
+          outcome = { kind: 'failed', error: createCompletionEvidenceError(
+            { kind: 'failed', ...(diagnostic.message ? { message: diagnostic.message } : {}), diagnostic }, 'ACP prompt failed',
+          ) };
+        } else {
+          outcome.diagnostic = diagnostic;
+        }
+      }
     }
     this.settlePromptTurnOutcome({ outcome, source }, turnGeneration);
     return true;

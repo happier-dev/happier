@@ -61,7 +61,20 @@ function projectGrokLimit(
   });
 }
 
+function projectGrokHookDenial(value: unknown): (PluginDiagnosticData & { message: string }) | null {
+  const record = asRecord(value);
+  if (record?.cancellationCategory !== 'HookDenied') return null;
+  const reason = asRecord(record.cancellationContext)?.reason;
+  const message = (typeof reason === 'string' && formatAgentResult(reason)) || 'A Grok hook blocked the message.';
+  return { code: 'acp_turn_failed', severity: 'error', message, details: {
+    failureCause: { phase: 'turn', failureReason: 'permission_denied', providerErrorMessage: message },
+  } };
+}
+
 export function projectGrokPromptError(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null {
+  if (evidence.kind === 'prompt_response' && evidence.stopReason === 'cancelled') {
+    return projectGrokHookDenial(evidence.meta);
+  }
   if (evidence.kind !== 'request_error') return null;
   const detail = typeof evidence.data === 'string' ? evidence.data : asRecord(evidence.data)?.message;
   const message = formatAgentResult(typeof detail === 'string' ? detail : evidence.message) || 'Grok prompt failed';
@@ -79,7 +92,7 @@ export function translateGrokPromptCompletion(params: unknown): Readonly<{
   if (!record || !sessionId || !promptId) {
     throw new Error('Grok prompt completion requires exact sessionId and promptId values');
   }
-  const allowedKeys = new Set(['sessionId', 'promptId', 'stopReason', 'agentResult']);
+  const allowedKeys = new Set(['sessionId', 'promptId', 'stopReason', 'agentResult', 'cancellationCategory', 'cancellationContext']);
   if (Object.keys(record).some((key) => !allowedKeys.has(key))) {
     throw new Error('Grok prompt completion contains unsupported fields');
   }
@@ -89,7 +102,12 @@ export function translateGrokPromptCompletion(params: unknown): Readonly<{
   ) throw new Error('Grok prompt completion stopReason must be a bounded string');
 
   const stopReason = record.stopReason ?? 'end_turn';
-  if (stopReason === 'cancelled') return { sessionId, promptId, outcome: { kind: 'cancelled' } };
+  if (stopReason === 'cancelled') {
+    const diagnostic = projectGrokHookDenial(record);
+    return { sessionId, promptId, outcome: diagnostic
+      ? { kind: 'failed', message: diagnostic.message, diagnostic }
+      : { kind: 'cancelled' } };
+  }
   if (stopReason === 'end_turn' || stopReason === 'max_tokens' || stopReason === 'max_turn_requests') {
     return { sessionId, promptId, outcome: { kind: 'completed', stopReason } };
   }

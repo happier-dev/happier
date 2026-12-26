@@ -32,16 +32,16 @@ const REASON_SOURCES: ReadonlySet<SessionRuntimeIssueV1['source']> = new Set(
  */
 export function readNativeFailureReason(
     issue: SessionRuntimeIssueV1, published: SessionRuntimeIssueV1,
-): Readonly<{ reason: string; line: string; isRefusal: boolean }> | undefined {
+): Readonly<{ reason: string; line: string }> | undefined {
     const startup = projectNativeStartupFailureCauseMessage(issue.failureCause);
-    if (startup) return { reason: startup, line: startup, isRefusal: false };
+    if (startup) return { reason: startup, line: startup };
     const isRefusal = published.inputRejected === true || published.sanitizedPreview === PROVIDER_REQUEST_REFUSED_PREVIEW;
     const unexplained = isRefusal || (REASON_SOURCES.has(issue.source)
             && published.sanitizedPreview === SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[published.source]);
     const reason = unexplained ? projectNativeTurnFailureReason(issue.failureCause) : undefined;
     if (!reason) return undefined;
     // The Agent's words may not name the limit.
-    return { reason, isRefusal, line: published.inputRejected ? presentRefusedInput(reason)
+    return { reason, line: published.inputRejected ? presentRefusedInput(reason)
         : published.source === 'usage_limit' ? `${published.sanitizedPreview}: ${reason}` : reason };
 }
 
@@ -60,7 +60,7 @@ export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue 
         ?? readSessionStartupFailurePreview(issue.code, null, issue.failureCause)
         ?? presentNativeSessionSignInPreview(issue)
         ?? (providerCause.success ? presentProviderCliRefusal(createProviderErrorV1(providerCause.data)).slice(0, 2).join(' ') : null)
-        ?? presentSessionRuntimeIssueSourcePreview(source, issue.failureCause, inputRejected);
+        ?? presentSessionRuntimeIssueSourcePreview(source, issue.failureCause, inputRejected, issue.usageLimit);
     // Readers localize the closed line from this fact, so it travels only with that line.
     const refusal = inputRejected && staticPreview === INPUT_REFUSED_PREVIEW ? { inputRejected } : {};
     if (source === issue.source && !issue.agentProcessExitAfterSwitch && !issue.failureCause?.providerErrorMessage
