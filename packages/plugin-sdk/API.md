@@ -3290,6 +3290,7 @@
 | `./protocol` | `WorkflowMetricSeriesResultV1ProtocolSchema` | value | any |
 | `./protocol` | `applyDeploymentPreviewHeadV1` | value | any |
 | `./protocol` | `areDeploymentSourceLabelsEqualV1` | value | any |
+| `./protocol` | `buildComposerExpressionAttachmentV1` | value | any |
 | `./protocol` | `buildDeploymentPreviewEnvironmentQueryV1` | value | any |
 | `./protocol` | `buildTranscriptAnnotationPresentationV1` | value | any |
 | `./protocol` | `classifyAcceptedDeploymentObservationFailureV1` | value | any |
