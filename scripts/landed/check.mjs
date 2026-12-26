@@ -819,7 +819,15 @@ async function follow(folder) {
       state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
       return sha;
     }, large === APPS ? 'types' : large ? `types (${large})` : 'types (small packages)'))) };
-  await Promise.all(steps.map(name => loops[name]()));
+  // What Stacks built on a worker is none of the launcher's files, so no run cleans it up.
+  const sweep = async worker => {
+    for (;;) {
+      const run = await sh(`apps/stack/bin/hstack-exec --target=${worker} --base=${NEWEST} -- node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/stack/scripts/utils/dev_targets/worker_disk_reclaim.mjs`, { minutes: 60 });
+      appendFileSync(join(folder, 'LANDED.log'), `${clock(Date.now())} disk of ${worker}: ${tail(run.output) || run.reason}\n`);
+      await new Promise(next => setTimeout(next, 60 * MINUTE));
+    }
+  };
+  await Promise.all([...steps.map(name => loops[name]()), ...get('Sweeps').split(' ').filter(Boolean).map(sweep)]);
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 

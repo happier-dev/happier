@@ -299,7 +299,7 @@ test('the page tells what a worker says, and that its files did not land', async
   writeFileSync(join(home, 'worker/repo/scripts/landed/check.mjs'), `if (!process.argv.includes('newest')) throw new Error('?'); console.log('{"state":{"gen'); console.log(JSON.stringify({ state: { generated: { sha: 'right', failures: { x: { text: 'generator two: broke' } } } }, patches: { 'packages/a/made.json': 'x' } }));`);
   mkdirSync(join(home, 'out'));
   writeFileSync(join(home, 'out/NOW.md'), '# Now\n- one\n');
-  const settings = { Steps: 'generated tests', Worker: 'here', WorkerDir: join(home, 'worker'), Note: 'Types pause.' };
+  const settings = { Steps: 'generated tests', Worker: 'here', WorkerDir: join(home, 'worker'), Note: 'Types pause.', Sweeps: 'nowhere' };
   const env = { ...process.env, GIT_CONFIG_COUNT: String(Object.keys(settings).length) };
   Object.entries(settings).forEach(([name, value], i) => Object.assign(env, { [`GIT_CONFIG_KEY_${i}`]: `happier.landed${name}`, [`GIT_CONFIG_VALUE_${i}`]: value }));
   const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
@@ -309,6 +309,8 @@ test('the page tells what a worker says, and that its files did not land', async
     await new Promise(next => setTimeout(next, 100));
     try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
   }
+  for (let i = 0; i < 100 && !/disk of/u.test(readFileSync(join(home, 'out/LANDED.log'), 'utf8')); i += 1) await new Promise(next => setTimeout(next, 100));
+  assert.match(readFileSync(join(home, 'out/LANDED.log'), 'utf8'), /disk of nowhere: \[hstack-exec\] /u, 'the hourly sweep of a worker says how it went');
   assert.match(readFileSync(join(home, 'out/NOW.md'), 'utf8'), /^# Now\n- [^\n]*standing still since[^\n]*NOT landed[^\n]*\n- one\n$/u);
   assert.match(page, /tests\n\n\*\*Generated files: standing still since \d{4}[^\n]* UTC\*\*, generated files NOT landed[^\n]*\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests:/u);
 });
