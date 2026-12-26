@@ -20,6 +20,8 @@ import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deploymen
 import { deploymentSettledReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { MIGRATION_STEP } from './targets/ownServer/migration';
 
+type MachineResult = DeploymentReceiptDetailV1['content']['machineResults'][number];
+
 /** Capture saved selection at native admission. An unavailable read is never legacy absence. */
 export async function readEnvironmentAlertDeliveryForHost(host: Pick<OwnServerDeploymentTargetHostInput,
   'credentials' | 'serverHttpBaseUrl'>, environmentId: string, signal: AbortSignal): Promise<Readonly<
@@ -39,6 +41,16 @@ export async function readEnvironmentAlertDeliveryForHost(host: Pick<OwnServerDe
     return { kind: 'unavailable', code };
   }
 }
+
+// These notices also reach email and phones: words a person uses, never state names or ids.
+const ALERT_SETTINGS_UNREAD = 'Your alert settings couldn’t be read, so this is only in your Inbox.';
+const BACKUP_WORK = { run: 'backup', verify: 'backup check', prune: 'removing old backups', restore: 'restore',
+  writer_restart: 'restart after a backup' } as const satisfies Record<Extract<HealthAlertIdentityV1, { kind: 'backup' }>['check'], string>;
+const MACHINE_HEALTH = { healthy: 'healthy', unhealthy: 'health check failing', unverified: 'health not checked',
+  unknown: 'health not known' } as const satisfies Record<MachineResult['health'], string>;
+const RESTORATION = { succeeded: 'the earlier version runs again', failed: 'the earlier version couldn’t be put back',
+  unreachable: 'it couldn’t be reached to put the earlier version back',
+  outcome_unknown: 'it isn’t confirmed that the earlier version runs again' } as const satisfies Record<NonNullable<MachineResult['restoration']>, string>;
 
 /** Native backup settlement lends its already admitted Environment and exact check.
  * C1 alone decides initial recovery suppression and same-condition deduplication. */
@@ -85,22 +97,20 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
         page: { kind: 'host', page: 'environment', targetLinkId: input.targetLinkId,
           environment: { serverId: host.serverId, projectSourceId: environment.environment.projectSourceId,
             environmentId: environment.environment.id } },
-        title: `${subjectName}: backup ${input.check} ${recovered ? 'recovered'
-          : degradedWriters ? 'completed with writer restart failure'
-          : incomplete ? 'incomplete'
-          : input.missedSchedule ? 'missed'
-          : input.outcome === 'outcome_unknown' ? 'outcome unknown' : 'failed'}`,
+        title: `${subjectName}: ${degradedWriters ? 'backup made, but not everything started again'
+          : `${BACKUP_WORK[input.check]} ${recovered ? 'recovered' : incomplete ? 'incomplete' : input.missedSchedule ? 'missed'
+            : input.outcome === 'outcome_unknown' ? 'not confirmed' : 'failed'}`}`,
         type: 'update', healthPhase: recovered ? 'recovered' : 'open', resolved: false,
         ...((input.outcome === 'failed' || incomplete) && input.retryTarget && input.configRevision !== undefined
           ? { recoveryChoices: [{ actionId: DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
             label: input.missedSchedule ? 'Run backup now' : 'Run backup again',
             input: buildDeploymentBackupActionInputV1(DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, { ...input.retryTarget,
               expectedRevision: environment.environment.revision, configRevision: input.configRevision }) }] } : {}),
-        body: [...(reason ? [reason] : []), `Backup ${input.check}. Operation: ${input.operationId}. Outcome: ${input.outcome}.`,
-          ...(degradedWriters ? [`Backup completed, but failed to restart writer service(s): ${degradedWriters.join(', ')}.`] : []),
-          ...(input.missedSchedule ? [`Missed scheduled backup: ${input.missedSchedule.automationId}/${input.missedSchedule.triggerId}, due at ${input.missedSchedule.dueAt}.`] : []),
-          ...(input.configRevision === undefined ? [] : [`Configuration revision: ${input.configRevision}.`]),
-          ...(input.delivery.kind === 'unavailable' ? [`Off-app alert settings are unavailable (${input.delivery.code}).`] : [])].join(' '), signal,
+        body: [reason ?? (recovered ? 'It succeeded again.' : input.missedSchedule || degradedWriters ? ''
+            : 'Open the environment’s backups to see what happened.'),
+          degradedWriters ? `These services didn’t start again after the backup: ${degradedWriters.join(', ')}.` : '',
+          input.missedSchedule ? `It was due on ${new Date(input.missedSchedule.dueAt).toISOString().slice(0, 16).replace('T', ' at ')} UTC and didn’t start.` : '',
+          input.delivery.kind === 'unavailable' ? ALERT_SETTINGS_UNREAD : ''].filter(Boolean).join(' '), signal,
       }));
       if (input.delivery.kind === 'available') await deliver({ receipt: committed, signal,
         controllerMachineId: environment.environment.controllerMachineId, alerts: input.delivery.alerts });
@@ -157,6 +167,8 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       if (!current) return;
       const { environment, receipt, link, outcome } = current;
       const recovered = outcome === 'succeeded';
+      const { failure } = receipt.content;
+      const reason = !recovered && failure ? readDeploymentRefusalRecoveryV1(failure.code, failure)?.remedy : undefined;
       const needsMigrationRecoveryChoice = receipt.deployment.state === 'failed'
         && receipt.content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy === 'ask'
         && receipt.content.steps.some(step => step.id === MIGRATION_STEP && (step.state === 'succeeded' || step.state === 'failed'));
@@ -194,13 +206,13 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
           recoveryChoices: ({ artifactId }) => deploymentNoticeMigrationRecoveryChoices(environment, link, receipt, artifactId),
         } : rollbackChoice ? { recoveryChoices: [rollbackChoice] } : {}),
         title: `${subjectName}: ${recovered ? 'deployment recovered' : receipt.deployment.state === 'outcome_unknown'
-          ? 'deployment outcome unknown' : 'deployment failed'}`,
+          ? 'deployment not confirmed' : 'deployment failed'}`,
         type: needsMigrationRecoveryChoice || needsProductionAttention ? 'blocked' : 'update',
         healthPhase: recovered ? 'recovered' : 'open', resolved: false,
-        body: [`${deploymentLabel ? `Deployment: ${deploymentLabel}` : 'Deployment'}. Outcome: ${outcome}.`,
-          ...(delivery.kind === 'unavailable' ? [`Off-app alert settings are unavailable (${delivery.code}).`] : []),
+        body: [...(deploymentLabel ? [`Version: ${deploymentLabel}.`] : []), ...(reason ? [reason] : []),
+          ...(delivery.kind === 'unavailable' ? [ALERT_SETTINGS_UNREAD] : []),
           ...[...receipt.content.machineResults].sort((left, right) => left.machineId.localeCompare(right.machineId)).map(row =>
-            `${labels.get(row.machineId) ?? 'Machine name unavailable'}: ${row.health}${row.restoration ? `; restoration ${row.restoration}` : ''}.`),
+            `${labels.get(row.machineId) ?? 'Machine name unavailable'}: ${MACHINE_HEALTH[row.health]}${row.restoration ? `; ${RESTORATION[row.restoration]}` : ''}.`),
         ].join(' '), signal,
       }));
       if (delivery.kind === 'available') await deliver({ receipt: committed, signal,

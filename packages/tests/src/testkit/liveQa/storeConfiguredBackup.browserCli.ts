@@ -710,7 +710,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                     browserCensus?.setPhase('restore-inbox-failure');
                     await open('/inbox?view=updates');
                     const notice = page.getByTestId(/^inbox\.item\.notice:/).filter({
-                        visible: true, hasText: `${name}: backup restore failed`,
+                        visible: true, hasText: `${name}: restore failed`,
                     }).first();
                     await notice.waitFor();
                     failedRestoreNotice = await notice.getAttribute('data-testid');
@@ -782,7 +782,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                     browserCensus?.setPhase('restore-inbox-recovered');
                     await open('/inbox?view=updates');
                     const recovered = page.getByTestId(failedRestoreNotice).filter({
-                        visible: true, hasText: `${name}: backup restore recovered`,
+                        visible: true, hasText: `${name}: restore recovered`,
                     }).first();
                     await recovered.click();
                     await visible('inbox.notice.header').getByText(new RegExp(observed.operation.operationId)).waitFor();

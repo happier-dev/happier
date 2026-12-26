@@ -230,6 +230,7 @@ describe('settlement notice admission and arrival cost', () => {
         .toEqual({ environmentReads: expectedReads, receiptReads: expectedReads });
     };
     receipt.deployment.state = 'failed'; receipt.deployment.revision++;
+    receipt.content.failure = { code: 'native_build_failed', phase: 'build' };
     receipt.content.ownServer = { approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({
       v: 1, environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
       targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: receipt.content.sourceIntent,
@@ -256,6 +257,9 @@ describe('settlement notice admission and arrival cost', () => {
     expect.soft(failedNotice).toHaveProperty('body', expect.stringContaining('Production server'));
     expect.soft(failedNotice).toHaveProperty('body', expect.not.stringContaining(receipt.deployment.id));
     expect.soft(failedNotice).toHaveProperty('body', expect.not.stringContaining('machine-a'));
+    // This text also reaches email and phones: why it failed, in words, and no internal state names.
+    expect.soft(failedNotice).toHaveProperty('body', expect.stringContaining(readDeploymentFailureRecoveryV1('native_build_failed').remedy));
+    expect.soft(failedNotice).toHaveProperty('body', expect.not.stringMatching(/Outcome:|unverified|outcome_unknown|\bunknown\b/));
     // Restoration is historical evidence, not an eligible rollback destination.
     history = [receipt, restored];
     await arrive();
@@ -436,6 +440,7 @@ describe('settlement notice admission and arrival cost', () => {
         });
         expect(caller.signal.aborted).toBe(terminal === 'outcome_unknown');
         const notice = artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner');
+        expect(notice).toHaveProperty('body', expect.not.stringMatching(/Outcome:|outcome_unknown|Operation:|Configuration revision/));
         // The notice says why in words, so nobody has to open the run to learn that the disk is missing.
         if (terminal === 'backup_repository_missing') expect(notice && 'body' in notice ? notice.body : undefined).toContain(readDeploymentFailureRecoveryV1(terminal).remedy);
         if (terminal === 'backup_failed' || terminal === 'backup_repository_missing') expect(notice).toMatchObject({ recoveryChoices: [
