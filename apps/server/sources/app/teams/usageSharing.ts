@@ -1,7 +1,7 @@
 import type { TeamErrorCodeV1 } from '@happier-dev/protocol/teams';
 import { TEAM_USAGE_SHARING_LEVELS_V1, TeamUsageSharingLevelV1Schema, type TeamSharedUsageInputV1, type TeamSharedUsageResponseV1, type TeamSharedUsageV1, type TeamOwnUsageSharingV1,
     type TeamUsageSharingSetInputV1, type TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
-import { TEAM_USAGE_NAME_LISTS_V1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
+import { TEAM_USAGE_NAME_LISTS_V1, type TeamUsageNameListV1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { createEmptyUsageCost, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { UsageAnalyticsQueryRequestSchema, type UsageObservationCost } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -184,12 +184,13 @@ async function readMemberUsage(accountId: string, sharing: TeamUsageSharingV1, q
     return result.value;
 }
 
-/** Every Project and Session a Team page can show of this member: the finished days of its longest period. */
+/** Keys for the member's selected name lists, over the longest period a Team page can show. */
 export async function readSharedUsageKeys(accountId: string, sharing: TeamUsageSharingV1,
-    isReaderClosed: () => boolean): Promise<Readonly<{ projects: string[]; sessions: string[] }>> {
+    lists: readonly TeamUsageNameListV1[], isReaderClosed: () => boolean): Promise<Readonly<{ projects: string[]; sessions: string[] }>> {
     const value = await readMemberUsage(accountId, sharing, {
         dateRange: resolveUsageQueryPeriod({ period: { relative: 'year' }, timeZoneOffsetMinutes: 0 }, startOfUtcDay(Date.now()) - 1),
-        breakdowns: ['project', 'session'], topLimit: Number.MAX_SAFE_INTEGER, includeSeries: false,
+        breakdowns: lists.map(list => list === 'projects' ? 'project' : 'session'),
+        topLimit: Number.MAX_SAFE_INTEGER, includeSeries: false,
     }, isReaderClosed);
     const keysOf = (rows: readonly { key: string }[] | undefined) => (rows ?? []).map(row => row.key).filter(key => key !== 'unknown');
     return { projects: keysOf(value.breakdowns?.project), sessions: keysOf(value.breakdowns?.session) };

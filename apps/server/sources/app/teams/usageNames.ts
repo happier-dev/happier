@@ -59,7 +59,7 @@ export async function readOwnTeamUsageNames(
     const lists = TEAM_USAGE_NAME_LISTS_V1[own.sharing.level];
     const names = { membershipId: own.id, sharing: own.sharing };
     if (lists.length === 0) return { ok: true, names };
-    const keys = await readSharedUsageKeys(input.actorAccountId, own.sharing, input.isReaderClosed);
+    const keys = await readSharedUsageKeys(input.actorAccountId, own.sharing, lists, input.isReaderClosed);
     const versions: Record<string, number> = {};
     if (lists.includes('sessions')) {
         for (const ids of portableQueryChunks({ values: keys.sessions, bindingsPerValue: 1, fixedBindings: 1 })) {

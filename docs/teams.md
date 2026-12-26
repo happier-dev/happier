@@ -791,7 +791,8 @@ The names are two private labels on the same membership (`usageProjectNames`,
 Account's names, so only that member's App writes them, sealed for the member and the
 Team's effective owners and admins; a plain Account stores readable text, and an admin
 without encryption can't open an encrypted member's names. `GET /v1/teams/usage/sharing/names`
-tells the App which Project keys and Session ids the Team can see over the longest period;
+gathers the keys for the name lists the member chose to share over the longest period.
+Projects gathers only Project keys. Projects and Session titles also gathers Session ids.
 `PUT` stores complete lists. A write states the choice it was made for and is refused when the
 choice has changed, so a late write can't restore withdrawn names. A lower choice deletes the
 names it no longer covers in the same transaction, and switching the Account between encrypted

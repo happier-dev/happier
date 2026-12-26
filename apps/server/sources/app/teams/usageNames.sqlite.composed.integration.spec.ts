@@ -4,6 +4,7 @@ import { TeamLabelEnvelopeWorkV1Schema } from '@happier-dev/protocol/teams';
 import { TEAM_SHARED_USAGE_NAMES_PATH_V1, TEAM_USAGE_NAMES_PATH_V1, TeamSharedUsageNamesV1Schema, TeamUsageNamesV1Schema, TeamUsageProjectNamesV1Schema,
     TeamUsageSessionTitlesV1Schema, teamUsageNamesBindingV1, type TeamUsageNameListV1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import { TeamSharedUsageResponseV1Schema, type TeamUsageSharingLevelV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
+import * as usageCost from '@happier-dev/protocol/usage/usageCost';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
@@ -174,16 +175,27 @@ describe('names of shared Team usage', () => {
         const [owner, member] = [await plain(), await plain()];
         const teamId = await team([[owner, 'owner'], [member, 'member']]);
         const used = await recordUsage(member);
-        await choose(member, teamId, 'totals');
-        expect(await readOwn(member, teamId)).toEqual({ membershipId: (await membership(teamId, member)).id, sharing: { level: 'totals', includeOutside: false } });
-        await choose(member, teamId, 'projects');
-        const projects = await readOwn(member, teamId);
-        expect(projects.projects).toEqual({ label: null, keys: [used.projectKey] });
-        expect(projects.sessions).toBeUndefined();
-        await choose(member, teamId, 'sessions', true);
-        const sessions = await readOwn(member, teamId);
-        expect([...sessions.projects!.keys].sort()).toEqual([`outside-${used.projectKey}`, used.projectKey].sort());
-        expect(sessions.sessions).toEqual({ label: null, versions: { [used.inProject]: 7, [used.alone]: 7 } });
+        const membershipId = (await membership(teamId, member)).id;
+        const resolveKey = vi.spyOn(usageCost, 'resolveUsageContributionDimensionKey');
+        const lookedUpSessions = () => resolveKey.mock.calls.some(([, dimension]) => dimension === 'session');
+        try {
+            for (const level of ['none', 'totals'] as const) {
+                await choose(member, teamId, level);
+                expect(await readOwn(member, teamId)).toEqual({ membershipId, sharing: { level, includeOutside: false } });
+            }
+            await choose(member, teamId, 'projects');
+            expect(await readOwn(member, teamId)).toEqual({ membershipId, sharing: { level: 'projects', includeOutside: false },
+                projects: { label: null, keys: [used.projectKey] } });
+            expect(lookedUpSessions()).toBe(false);
+
+            await choose(member, teamId, 'sessions', true);
+            const sessions = await readOwn(member, teamId);
+            expect([...sessions.projects!.keys].sort()).toEqual([`outside-${used.projectKey}`, used.projectKey].sort());
+            expect(sessions.sessions).toEqual({ label: null, versions: { [used.inProject]: 7, [used.alone]: 7 } });
+            expect(lookedUpSessions()).toBe(true);
+        } finally {
+            resolveKey.mockRestore();
+        }
     });
 
     it('keeps an encrypted member\'s names unreadable for the Home and opens them for its encrypted owners and admins only', async () => {
