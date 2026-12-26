@@ -388,7 +388,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           return deliverCaptureToSessionDraft(openSessionId, captureBrowserContext(capture), 'Side Chat');
         }
 
-        const target = explicitSessionId ? { sessionId: explicitSessionId } : await resolveActiveCaptureTarget(scope?.signal);
+        const target: { sessionId: string; clientId?: string } | undefined = explicitSessionId ? { sessionId: explicitSessionId } : await resolveActiveCaptureTarget(scope?.signal);
         if (!target) {
           throw new ExtensionBridgeTransportError('capture_target_unavailable', 'No open Side Chat target is available for capture delivery.');
         }

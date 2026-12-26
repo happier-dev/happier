@@ -629,7 +629,7 @@ function readPeerRefusal(error: unknown): AdmissionSourceStatus['code'] | undefi
     if (error.status === 401 || error.status === 403) return 'access_denied';
     if (error.status === 429) return 'rateLimited';
   }
-  if (!(error instanceof ProtocolError)) return;
+  if (!(error instanceof ProtocolError)) return undefined;
   // SEP-3415 § Error Handling. The pinned SDK has no Events extension export.
   switch (error.code) {
     case -32024: return 'access_denied';
@@ -637,6 +637,7 @@ function readPeerRefusal(error: unknown): AdmissionSourceStatus['code'] | undefi
     case -32602:
     case -32026: return 'sourceContractIncompatible';
     case -32025: return 'capacityBlocked';
+    default: return undefined;
   }
 }
 
