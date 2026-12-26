@@ -345,7 +345,7 @@ describe('useSessionSubagentSourceMessages', () => {
 
     it.each([
         { runId: 'run_2' },
-        { label: 'Review' },
+        { display: { title: 'Review' } },
         { sidechainId: 'other-chain' },
         { backendTarget: { kind: 'configuredAcpBackend', backendId: 'reviewer' } },
         { intent: 'review' },
