@@ -522,11 +522,11 @@ export function DesignSaveToLibrary({
             ? destination?.audience ?? say('plugins.design.ui.unknown', 'Unknown')
             : say('plugins.design.ui.onlyYou', 'Only you')}</span>
         </Field> : null}
-        {hostApi.selectActionInput ? <Field label={say('plugins.design.ui.folder', 'Folder')}>
+        <Field label={say('plugins.design.ui.folder', 'Folder')}>
           <Button title={draft.folder?.name ?? (draft.folder ? say('plugins.design.ui.chosen', 'Chosen') : say('plugins.design.ui.none', 'None'))}
             variant="secondary" disabled={saving} onPress={() => void chooseFolder()} />
           <span className="dce-hint">{say('plugins.design.ui.onlyYouSeeHowYou', 'Only you see how you file. Sharing a design never shares your folders.')}</span>
-        </Field> : null}
+        </Field>
         <TextField label={say('plugins.design.ui.name2', 'Name')} value={title} required onChange={setTitle} onSubmitEditing={submit} />
         <TextField label={say('plugins.design.ui.category', 'Category')} value={category} placeholder={say('plugins.design.ui.cards', 'Cards')} onChange={setCategory} onSubmitEditing={submit} />
         {parameters.length ? (
