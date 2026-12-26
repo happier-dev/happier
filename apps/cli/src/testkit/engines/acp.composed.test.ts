@@ -1,10 +1,88 @@
-import { withGeminiEngine, withKiloEngine } from './acp';
+import { withCustomAcpEngine, withGeminiEngine, withKiloEngine } from './acp';
 import { expect, it, vi } from 'vitest';
 import { describeEngine } from './engineContract';
 import { openSession, startRun } from './host';
 
 describeEngine('Gemini', withGeminiEngine);
 describeEngine('Kilo', withKiloEngine);
+
+it.each([
+  { surface: 'Session', open: openSession, oldestReply: 'before the next message' },
+  { surface: 'kept Run', open: startRun, oldestReply: 'before the next message' },
+  { surface: 'Session', open: openSession, oldestReply: 'after the next answer' },
+  { surface: 'kept Run', open: startRun, oldestReply: 'after the next answer' },
+])('shows the next ACP answer in a $surface when the oldest Stop reply arrives $oldestReply', async ({ open, oldestReply }) => {
+  const cancelledReplies: Array<() => Promise<void>> = [];
+  await withCustomAcpEngine(async engine => {
+    const { vendor } = engine;
+    const conversation = await open(engine, 'First message');
+    const stop = async (count: number) => {
+      await vi.waitFor(() => {
+        expect(vendor.prompts).toHaveLength(count);
+        expect(conversation.working).toBe(true);
+      }, { timeout: 5_000 });
+      await vendor.say(`Partial answer ${count}`);
+      await conversation.stop();
+      expect((await conversation.outcome()).status).toBe('cancelled');
+      await vi.waitFor(() => expect(cancelledReplies).toHaveLength(count));
+    };
+    try {
+      await stop(1);
+      await conversation.send('Second message');
+      await stop(2);
+      await cancelledReplies[1]!();
+      if (oldestReply === 'before the next message') await cancelledReplies[0]!();
+
+      await conversation.send('Third message');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3), { timeout: 5_000 });
+      await vendor.say('The third answer');
+      await vendor.finishTurn();
+      expect((await conversation.outcome()).status).toBe('completed');
+      expect(conversation.shown()).toContain('The third answer');
+
+      if (oldestReply === 'after the next answer') {
+        await cancelledReplies[0]!();
+        await conversation.send('Fourth message');
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(4), { timeout: 5_000 });
+        await vendor.say('The fourth answer');
+        await vendor.finishTurn();
+        expect((await conversation.outcome()).status).toBe('completed');
+        expect(conversation.shown()).toContain('The fourth answer');
+      }
+      expect(new Set(vendor.prompts.map(prompt => prompt.conversation)).size).toBe(1);
+    } finally {
+      await conversation.dispose();
+    }
+  }, reply => cancelledReplies.push(reply));
+});
+
+it('shows the next ACP answer in a one-off Run after two replacements', async () => {
+  const cancelledReplies: Array<() => Promise<void>> = [];
+  await withCustomAcpEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun(engine, 'First message', { bounded: true });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      await run.sendWhileBusy('Second message', 'stop and send');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+      await run.sendWhileBusy('Third message', 'stop and send');
+      await vi.waitFor(() => {
+        expect(cancelledReplies).toHaveLength(2);
+        expect(vendor.prompts).toHaveLength(3);
+      }, { timeout: 5_000 });
+      expect(vendor.prompts[2]).toMatchObject({ text: expect.stringContaining('Third message') });
+      await cancelledReplies[1]!();
+      await cancelledReplies[0]!();
+      await vendor.say('The third answer');
+      await vendor.finishTurn();
+      await vi.waitFor(() => expect(run.readRun()?.status).toBe('succeeded'), { timeout: 5_000 });
+      expect(run.shown()).toContain('The third answer');
+      expect(new Set(vendor.prompts.map(prompt => prompt.conversation)).size).toBe(1);
+    } finally {
+      await run.dispose();
+    }
+  }, reply => cancelledReplies.push(reply));
+});
 
 it('keeps the ACP sign-in refusal reason and code in a failed background Run', async () => {
   await withGeminiEngine(async engine => {

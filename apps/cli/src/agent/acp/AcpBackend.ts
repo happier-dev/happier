@@ -3470,7 +3470,7 @@ export class AcpBackend implements CatalogAcpBackend {
         }
       };
       const endPrompt = (): void => {
-        this.endedPromptTurnGeneration = turnGeneration;
+        this.endedPromptTurnGeneration = Math.max(this.endedPromptTurnGeneration ?? 0, turnGeneration);
         if (this.turnGeneration !== turnGeneration + 1 || this.prePromptResponseUpdateGuard !== 'terminal') return;
         this.prePromptResponseUpdateGuard = 'none';
         this.dropPromptTurnUpdatesUntilPromptResponse = false;

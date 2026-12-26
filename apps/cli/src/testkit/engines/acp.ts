@@ -61,7 +61,10 @@ type AcpWire = Readonly<{
 type Message = Readonly<{ id?: number | string; method?: string; params?: any; result?: any }>;
 
 /** An Agent that speaks ACP over its own stdio process. The process only relays its bytes to this test. */
-const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: AcpWire = {}): WithSimulatedEngine => run =>
+const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: AcpWire = {}) => (
+  run: Parameters<WithSimulatedEngine>[0],
+  holdCancelledReply?: (reply: () => Promise<void>) => void,
+) =>
   withTempDir(`happier-engine-${agentId}-`, async cwd => {
     const prompts: VendorPrompt[] = [];
     const steers: string[] = [];
@@ -273,7 +276,20 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               replayStop();
               continue;
             }
-            endTurn({ result: { stopReason: 'cancelled' } });
+            if (holdCancelledReply) {
+              const { promptId } = live;
+              live = null;
+              holdCancelledReply(async () => {
+                write(socket, { id: promptId, result: { stopReason: 'cancelled' } });
+                // The response to this request confirms the client has read the preceding reply.
+                const id = `flush-${promptId}`;
+                const flushed = new Promise<void>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
+                write(socket, { id, method: '_fixture/flush', params: {} });
+                await flushed;
+              });
+            } else {
+              endTurn({ result: { stopReason: 'cancelled' } });
+            }
           }
           else if (id !== undefined) write(socket, { id, result: {} });
         }
