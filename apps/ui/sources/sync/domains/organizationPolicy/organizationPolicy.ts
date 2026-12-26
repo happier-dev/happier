@@ -10,6 +10,7 @@ import {
 import { isDevice } from 'expo-device';
 import { Platform } from 'react-native';
 import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { readWebRuntimeConfig, type HappierWebRuntimeConfig } from '@/sync/runtime/webRuntimeConfig';
 
@@ -21,6 +22,7 @@ let loadedFeatureLock: OrganizationPolicyLock | null = null;
 
 let mobilePolicy: { raw: string | null; result: OrganizationPolicyLoadResult } | undefined;
 let mobileRead: Promise<void> | undefined;
+const mobileHomeSelectionListeners = new Set<() => void>();
 const mobileCertificatePolicyListeners = new Set<(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult) => void>();
 
 /** A policy change can replace the grant even when its reference stays the same. */
@@ -34,10 +36,42 @@ export function subscribeToHomeCertificatePolicy(origin: string, listener: (refe
     return () => { mobileCertificatePolicyListeners.delete(onPolicyChange); };
 }
 
+export function subscribeToMobileOrganizationHomeSelection(listener: () => void): void {
+    mobileHomeSelectionListeners.add(listener);
+}
+
+function readPolicyHome(result: OrganizationPolicyLoadResult) {
+    return result.status === 'loaded' ? result.policy.home : undefined;
+}
+
+function readLockedHomeCertificateOrigin(result: OrganizationPolicyLoadResult): string | null {
+    const home = readPolicyHome(result);
+    const selector = home && getOrganizationPolicyClientCertificateSelector(result, 'home', home.url);
+    return home && selector?.locked ? resolveHomeClientCertificateOrigin(home.url) : null;
+}
+
+export function subscribeToMobileHomeCertificateLock(listener: (origin: string) => void): () => void {
+    function onPolicyChange(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult): void {
+        const before = readLockedHomeCertificateOrigin(previous);
+        const after = readLockedHomeCertificateOrigin(next);
+        if (before === after) return;
+        if (before) listener(before);
+        if (after) listener(after);
+    }
+    mobileCertificatePolicyListeners.add(onPolicyChange);
+    return () => { mobileCertificatePolicyListeners.delete(onPolicyChange); };
+}
+
 function commitMobilePolicy(raw: string | null, result: OrganizationPolicyLoadResult): void {
     const previous = mobilePolicy;
     mobilePolicy = { raw, result };
     // Initial consumers already await this observation before reading a grant.
+    const before = readPolicyHome(previous?.result ?? absent);
+    const after = readPolicyHome(result);
+    // Publish the effective selection before transport observers read it.
+    if (before?.url !== after?.url || before?.locked !== after?.locked) {
+        for (const listener of mobileHomeSelectionListeners) listener();
+    }
     if (previous) {
         for (const listener of mobileCertificatePolicyListeners) listener(previous.result, result);
     }

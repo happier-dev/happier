@@ -5,7 +5,7 @@ const boundary = vi.hoisted(() => ({
     readBinding: vi.fn(async (_origin: string) => null),
     readManagedBinding: vi.fn(),
     prepareManagedBinding: vi.fn(),
-    prepareBinding: vi.fn(async () => ({ status: 'unbound' })),
+    prepareBinding: vi.fn<(origin: string) => Promise<{ status: string; bindingId?: string }>>(),
     startEndpoint: vi.fn(async (_origin: string, bindingId: string) => ({ handle: bindingId, port: 49_151, capability: 'local-header' })),
     stopEndpoint: vi.fn(async () => {}),
     isEndpointListening: vi.fn(async () => true),
@@ -46,6 +46,7 @@ beforeEach(() => {
     platform.isDevice = true;
     boundary.readManagedOrganizationPolicy.mockResolvedValue(raw);
     boundary.readManagedBinding.mockResolvedValue(null);
+    boundary.prepareBinding.mockResolvedValue({ status: 'unbound' });
     boundary.prepareManagedBinding.mockImplementation(async (_origin, reference, _locked, policy, scope) => (
         policy === raw && (scope === 'home' ? reference === 'home-grant' : scope === 'accountService' && reference === 'service-grant')
             ? { status: 'ready', bindingId: reference }
@@ -112,6 +113,89 @@ describe('managed phone Home certificate admission', () => {
         } finally {
             await selected.unmount();
             await other.unmount();
+        }
+    });
+
+    it('switches the active Home on a lock-only policy change and restores the retained choice on unlock', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', 'mobile-organization-policy-home-lock');
+        const { initializeMobileOrganizationPolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const unlocked = JSON.stringify({ schemaVersion: 4, organization: 'Example', home: { url: home, locked: false } });
+        const locked = JSON.stringify({ schemaVersion: 4, organization: 'Example', home: { url: home, locked: true } });
+        boundary.readManagedOrganizationPolicy.mockResolvedValue(unlocked);
+        await initializeMobileOrganizationPolicy();
+        const moved = await profiles.upsertServerProfile({ serverUrl: 'https://moved.example.test' });
+        const retained = await profiles.upsertServerProfile({ serverUrl: alternate });
+        await profiles.setActiveServerId(retained.id);
+        expect(profiles.getActiveServerSnapshot().serverUrl).toBe(alternate);
+
+        const selected: string[] = [];
+        const unsubscribe = profiles.subscribeActiveServer(snapshot => selected.push(snapshot.serverUrl));
+        const nativePolicyChanged = boundary.addListener.mock.calls.find(([event]) => event === 'managedOrganizationPolicyChanged')?.[1];
+        if (!nativePolicyChanged) throw new Error('Managed policy event listener was not registered');
+        async function publishPolicy(value: string) {
+            boundary.readManagedOrganizationPolicy.mockResolvedValue(value);
+            nativePolicyChanged!();
+            await initializeMobileOrganizationPolicy();
+        }
+        try {
+            await publishPolicy(locked);
+            expect(profiles.getActiveServerSnapshot().serverUrl).toBe(home);
+            expect(selected).toEqual([home]);
+            const snapshot = profiles.getActiveServerSnapshot();
+            await publishPolicy(locked + '\n');
+            expect(profiles.getActiveServerSnapshot()).toBe(snapshot);
+            expect(selected).toEqual([home]);
+
+            await publishPolicy(JSON.stringify({ schemaVersion: 4, organization: 'Example', home: { url: moved.serverUrl, locked: true } }));
+            expect(profiles.getActiveServerSnapshot().serverId).toBe(moved.id);
+            expect(selected).toEqual([home, moved.serverUrl]);
+
+            await publishPolicy(unlocked);
+            expect(profiles.getActiveServerSnapshot().serverId).toBe(retained.id);
+            expect(selected).toEqual([home, moved.serverUrl, alternate]);
+        } finally {
+            unsubscribe();
+            profiles.resetServerProfilesRuntimeForTests();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('publishes the affected origin when the managed certificate takes precedence', async () => {
+        const { initializeMobileOrganizationPolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
+        const runtime = await import('./runtime');
+        const selectedOrigin = new URL(home).origin;
+        boundary.readManagedOrganizationPolicy.mockResolvedValue(null);
+        boundary.prepareBinding.mockImplementation(async origin => ({
+            status: 'ready', bindingId: origin === selectedOrigin ? 'personal' : 'unrelated-personal',
+        }));
+        const previous = await runtime.prepareHomeClientCertificateEndpoint(home, null);
+        const unrelated = await runtime.prepareHomeClientCertificateEndpoint(alternate, null);
+        expect(previous?.bindingId).toBe('personal');
+        expect(unrelated?.bindingId).toBe('unrelated-personal');
+
+        const changes: string[] = [];
+        const unsubscribe = runtime.subscribeHomeClientCertificateEndpointRecovery(change => {
+            if ('origin' in change) changes.push(change.origin);
+        });
+        try {
+            const nativePolicyChanged = boundary.addListener.mock.calls.find(([event]) => event === 'managedOrganizationPolicyChanged')?.[1];
+            if (!nativePolicyChanged) throw new Error('Managed policy event listener was not registered');
+            boundary.readManagedOrganizationPolicy.mockResolvedValue(raw);
+            nativePolicyChanged();
+            await initializeMobileOrganizationPolicy();
+            expect(changes).toEqual([selectedOrigin]);
+            const next = await runtime.prepareHomeClientCertificateEndpoint(home, null);
+            try {
+                expect(next?.bindingId).toBe('home-grant');
+                expect(unrelated?.endpoint.requestUrl(alternate)).toBe('http://127.0.0.1:49151/home');
+            } finally {
+                await next?.endpoint.release();
+            }
+        } finally {
+            unsubscribe();
+            await previous?.endpoint.release();
+            await unrelated?.endpoint.release();
         }
     });
 

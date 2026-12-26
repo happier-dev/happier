@@ -642,7 +642,7 @@ function startActiveCertificateRecoveryLifecycle(): void {
             const address = snapshot.runtimeOrigin ?? (profile ? resolveHomeConnectionAddress(profile) : snapshot.serverUrl);
             if (resolveHomeClientCertificateOrigin(address) !== change.origin) return;
             if (!endpoint) {
-                if (change.kind === 'binding_committed') {
+                if (change.kind !== 'binding_removed') {
                     fireAndForget(retryActiveHomeConnection({ endpoint: null, httpsAddress: address }), {
                         tag: 'connectionManager.addedHomeCertificate',
                     });
@@ -651,8 +651,8 @@ function startActiveCertificateRecoveryLifecycle(): void {
             }
         }
         if (!endpoint) return;
-        if (change.kind === 'binding_removed') {
-            fireAndForget(reopenHomeAfterCertificateLoss(endpoint), { tag: 'connectionManager.removedHomeCertificate' });
+        if (change.kind === 'binding_removed' || change.kind === 'binding_policy_changed') {
+            fireAndForget(reopenHomeAfterCertificateLoss(endpoint), { tag: 'connectionManager.displacedHomeCertificate' });
             return;
         }
         fireAndForget(retryActiveHomeConnection({ endpoint }).catch(async (error: unknown) => {

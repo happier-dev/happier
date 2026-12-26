@@ -1,6 +1,6 @@
 import { log } from '@/log';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { initializeMobileOrganizationPolicy, readOrganizationCertificate, readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { initializeMobileOrganizationPolicy, readOrganizationCertificate, readOrganizationPolicy, subscribeToMobileHomeCertificateLock } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -41,9 +41,10 @@ export function resolveHomeClientCertificateControlNative() {
 
 type CertificateConnectionChange =
     | Readonly<{ kind: 'endpoint_lost'; leaseId: string }>
-    | Readonly<{ kind: 'binding_committed' | 'binding_removed'; origin: string }>;
+    | Readonly<{ kind: 'binding_committed' | 'binding_removed' | 'binding_policy_changed'; origin: string }>;
 const recoveryListeners = new Set<(change: CertificateConnectionChange) => void>();
 let nativeClosureSubscription: Readonly<{ remove(): void }> | undefined;
+let unsubscribeCertificatePolicy: (() => void) | undefined;
 
 async function recoverClosedCertificateEndpoint(leaseId: string): Promise<void> {
     if (await supervisor?.retireClosed(leaseId)) {
@@ -55,6 +56,11 @@ export function subscribeHomeClientCertificateEndpointRecovery(
     listener: (change: CertificateConnectionChange) => void,
 ): () => void {
     recoveryListeners.add(listener);
+    if (!unsubscribeCertificatePolicy && supervisor) {
+        unsubscribeCertificatePolicy = subscribeToMobileHomeCertificateLock(origin => {
+            for (const listener of recoveryListeners) listener({ kind: 'binding_policy_changed', origin });
+        });
+    }
     if (!nativeClosureSubscription && supervisor) {
         nativeClosureSubscription = native?.addListener?.('endpointClosed', ({ leaseId }) => {
             void recoverClosedCertificateEndpoint(leaseId)
@@ -66,6 +72,8 @@ export function subscribeHomeClientCertificateEndpointRecovery(
         if (recoveryListeners.size === 0) {
             nativeClosureSubscription?.remove();
             nativeClosureSubscription = undefined;
+            unsubscribeCertificatePolicy?.();
+            unsubscribeCertificatePolicy = undefined;
         }
     };
 }

@@ -22,7 +22,7 @@ import { normalizeStoredServerSelectionGroups } from './selection/serverSelectio
 import type { ServerSelectionGroup } from './selection/serverSelectionTypes';
 import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMutationLock';
 import { parseHomeAddressSelection, readHomeAddressSelection, resolveHomeConnectionAddress, type HomeAddressSelection } from './homeAddressSelection';
-import { readOrganizationPolicy, assertOrganizationHomeSelectionAllowed } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { readOrganizationPolicy, assertOrganizationHomeSelectionAllowed, subscribeToMobileOrganizationHomeSelection } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -191,6 +191,7 @@ let activeServerSnapshotBasis: Readonly<{
     generation: number;
     runtimeTargetGeneration: number;
     runtimeOriginLease: ActiveRuntimeOriginLease | null;
+    organizationHome: string | null;
 }> | null = null;
 const runtimeOriginListeners = new Set<(snapshot: ActiveServerSnapshot) => void>();
 
@@ -1695,9 +1696,8 @@ function getWebSameOriginServerUrl(): string | null {
 function buildActiveSnapshotFromState(
     state: Required<PersistedServerState>,
     tabId: string | null,
+    policyHome: Readonly<{ url: string; locked: boolean }> | undefined,
 ): ActiveServerSnapshot {
-    const organizationPolicy = readOrganizationPolicy();
-    const policyHome = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.home : undefined;
     const lockedHome = policyHome?.locked ? findProfileByEquivalentUrl(state.servers, policyHome.url) : null;
     const tabProfile = lockedHome ?? findProfileByServerIdentifier(state.servers, tabId);
     const tabExplicit = Boolean(tabProfile);
@@ -3205,8 +3205,15 @@ export function consumeWebServerUrlOverrideFromLocation(params: Readonly<{
     emitActiveServerChanged(previous);
 }
 
+subscribeToMobileOrganizationHomeSelection(() => {
+    if (activeServerSnapshotCache) emitActiveServerChanged(activeServerSnapshotCache);
+});
+
 export function getActiveServerSnapshot(): ActiveServerSnapshot {
     const state = readPersistedState();
+    const organizationPolicy = readOrganizationPolicy();
+    const policyHome = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.home : undefined;
+    const organizationHome = policyHome ? `${policyHome.locked}:${policyHome.url}` : null;
     const tabId = readTabActiveServerId();
     const webOrigin = typeof window !== 'undefined' ? window.location?.origin ?? null : null;
     const webHref = typeof window !== 'undefined' ? window.location?.href ?? null : null;
@@ -3217,14 +3224,15 @@ export function getActiveServerSnapshot(): ActiveServerSnapshot {
     if (activeServerSnapshotCache && previous?.state === state && previous.tabId === tabId
         && previous.webOrigin === webOrigin && previous.webHref === webHref && previous.web === web && previous.desktop === desktop
         && previous.stack === stack && previous.generation === activeServerGeneration
+        && previous.organizationHome === organizationHome
         && previous.runtimeTargetGeneration === activeRuntimeTargetGeneration
         && previous.runtimeOriginLease === activeRuntimeOriginLease) return activeServerSnapshotCache;
     // Reuse the existing snapshot before URL/profile derivation, not only after
     // deriving an equal result for every external-store read and notification.
-    const snapshot = getStableActiveServerSnapshot(buildActiveSnapshotFromState(state, tabId));
+    const snapshot = getStableActiveServerSnapshot(buildActiveSnapshotFromState(state, tabId, policyHome));
     activeServerSnapshotBasis = { state, tabId, webOrigin, webHref, web, desktop, stack,
         generation: activeServerGeneration, runtimeTargetGeneration: activeRuntimeTargetGeneration,
-        runtimeOriginLease: activeRuntimeOriginLease };
+        runtimeOriginLease: activeRuntimeOriginLease, organizationHome };
     return snapshot;
 }
 
