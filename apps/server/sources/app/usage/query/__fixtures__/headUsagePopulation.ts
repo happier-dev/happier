@@ -6,7 +6,7 @@ import { foldScopedUsageContributions as foldFrozenHead } from './headScopedUsag
 import { orderRuntimeObservations, usageAccountingSubjectKey } from '../resolveScopedUsageContributions';
 import { foldScopedUsageContributions } from '../scopedUsageContributionFold';
 import { isPublicEligibleUsageRow, toScopedUsageEventRow } from '../scopedUsageEventRow';
-import { canMatchUsageFilters, matchesUsageFilters } from '../usageQueryFilters';
+import { canMatchUsageFilters, createUsageSessionMembership, matchesUsageFilters } from '../usageQueryFilters';
 import { projectUsageAnalyticsDemands } from '../projectUsageAnalyticsDemands';
 import { resolveUsageCostMode } from '../resolveUsageCostMode';
 
@@ -55,6 +55,9 @@ export function headPopulation(rows: readonly Row[], query: Query): UsageAnalyti
     const replayIds = startMs === -Infinity ? undefined : new Set(selected.flatMap(group => group.map(row => row.id)));
     let evidenceRows = replayIds === undefined ? history
         : history.filter(row => row.observedAt.getTime() >= startMs || replayIds.has(row.id));
+    // c17cc539d79 keeps replay baselines in the fold and limits coverage to the requested Sessions.
+    const sessionMembership = createUsageSessionMembership(query.filters?.sessionIds);
+    if (sessionMembership) evidenceRows = evidenceRows.filter(row => sessionMembership(row.sessionId));
     if (publicPopulation || query.filters?.execution !== undefined) {
         const ids = new Set(totalContributions.flatMap(row => row.contributingEventIds));
         evidenceRows = evidenceRows.filter(row => ids.has(row.id) && (!publicPopulation || isPublicEligibleUsageRow(row)));
