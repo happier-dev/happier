@@ -10,6 +10,8 @@ import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/exter
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { selectPromptStackSystemAppendEntriesV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
+import { selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -215,13 +217,19 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const authority = authorization && readRestrictedSessionHttpAuthority(authorization, token);
     if (!authorization || !authority) throw new WorkflowSessionCompositionError('credential_scope_denied');
     const launchProfile = presetId ? readWorkflowRunLaunchProfileV1(heldWorkflowRun.birth, presetId) : null;
+    const { skillsIncomplete, promptsIncomplete } = heldWorkflowRun.birth.launchFacts;
+    const hasChosenSkills = sessionInput.capabilitySelection?.skills &&
+      (await selectStartSkills({ spawnInput: sessionInput, readSkillRules: async () => null })).selected.length > 0;
+    const hasChosenPrompts = selectPromptStackSystemAppendEntriesV1({ surface: 'coding', sessionEntries: sessionInput.promptStack }).length > 0;
     retainRestrictedSessionBirthCarrier(authorization, { birth,
-      ...(ownAgent || launchProfile || named || startKeyNames.length > 0 ? { startValues: {
+      startValues: {
         ...(ownAgent ? { agent: ownAgent.definition } : {}),
         ...(launchProfile ? { launchProfile } : {}),
         ...(named ? { provider: named.provider } : {}),
         ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}),
-      } } : {}),
+        ...(skillsIncomplete || hasChosenSkills ? { skillsIncomplete: true } : {}),
+        ...(promptsIncomplete || hasChosenPrompts ? { prompts: { inheritedBlocks: [], sessionBlocks: [], incomplete: true } } : {}),
+      },
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
       // The Session's own process reads its key back from here, as every Session of another person does.
       publishKey: async bornSessionId => {

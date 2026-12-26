@@ -252,14 +252,16 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = options;
     // A rejoined birth carries no identity here; the existing-Session identity owner refuses it visibly.
     const identity = birth.created || !scopedSessionReopen && movesSession ? mintedIdentity : undefined;
+    const startSkills = requester?.startValues?.skillsIncomplete
+      ? { ...(grants.startSkills ?? { chosen: [], contents: new Map() }), incomplete: true as const }
+      : grants.startSkills;
     return { ok: true, session: {
       sessionId: birth.sessionId, created: birth.created, sessionCreationOutcome: creationOutcome,
       restrictedEnvironment: grants.environment,
       ...(grants.connectedServices.size > 0 ? { restrictedConnectedServices: grants.connectedServices } : {}),
       ...(grants.teamCredentials.length > 0 ? { restrictedTeamCredentials: grants.teamCredentials } : {}),
       ...(grants.teamModel?.material ? { restrictedTeamModelMaterial: grants.teamModel.material } : {}),
-      ...(grants.startSkills ? { restrictedStartSkills: { ...grants.startSkills,
-        ...(requester?.startValues?.skillsIncomplete ? { incomplete: true as const } : {}) } } : {}),
+      ...(startSkills ? { restrictedStartSkills: startSkills } : {}),
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: buildRestrictedSessionRuntime({ sessionId: birth.sessionId, binding: authorization.binding,
           projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),

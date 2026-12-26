@@ -69,6 +69,9 @@ export const WorkflowMaterializationLaunchFactsSchema = lazyZodSchema(() => z.st
   workDepthLimit: z.number().check(z.int(), z.nonnegative()),
   allowLists: requireCompleteSettingsObject(SessionAgentStartAllowListsV1StrictSchema),
   memoryUseInNewBots: z.optional(z.boolean()),
+  /** The requester's device selected inherited sources that the held start doesn't carry, or could not read them. */
+  skillsIncomplete: z.optional(z.literal(true)),
+  promptsIncomplete: z.optional(z.literal(true)),
   /**
    * All of the person's Off and Ask choices, because an Agent or code in the Workflow can use any Action, and one without a
    * row here counts as never changed. Without them the computer runs none of its Action steps.

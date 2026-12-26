@@ -93,8 +93,10 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
-import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, selectStartSkills, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
+import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
+import { prepareRestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
 import { getAgentCore } from '@happier-dev/agents';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { readMcpServerCatalogInContext } from '@/sync/api/account/apiMcpServerCatalog';
@@ -1453,8 +1455,26 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         scope: account.accountLifetime.scope, activeRequest: account.request,
                     }, authority => readOwnSessionKeysOnMachine({ authority, sessionIds: namedSessionIds, machineId: root.machineId,
                         signal: params.signal, assertCurrent: account.assertCurrent }));
+                    const project = params.workflowPlacement?.workflowPreparation.project;
+                    const projectFolder = project?.machineId === root.machineId ? { machineId: root.machineId, path: project.directory } : undefined;
+                    const { readUiStartSkillRules } = await import('@/sync/ops/actions/readUiStartSkillRules');
+                    const skillRules = readUiStartSkillRules(account, root.machineId, params.signal);
+                    const { agentTargets } = readWorkflowRunSignInNeedsV1({ ...choices, roles });
+                    const [skills, promptsIncomplete] = await Promise.all([
+                        Promise.all((agentTargets.size ? [...agentTargets.values()] : [undefined]).map(agentTarget => selectStartSkills({
+                            spawnInput: { agentTarget, ...(projectFolder ? { directory: { kind: 'path', path: projectFolder.path } } : {}) },
+                            readSkillRules: () => skillRules,
+                        }))),
+                        prepareRestrictedStartPromptsV1({ ...createUiStartPromptPorts(account, params.signal), projectFolder })
+                            .then(prompts => prompts !== undefined, () => true),
+                    ]);
+                    params.signal?.throwIfAborted();
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,
-                        launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings), roles, ...(signIns ? { signIns } : {}),
+                        launchFacts: { ...projectWorkflowMaterializationLaunchFacts(requesterSettings),
+                            ...(skills.some(result => result.incomplete || result.selected.some(({ skillId }) =>
+                                !FIRST_PARTY_SKILLS_V1.some(bundled => bundled.skillId === skillId))) ? { skillsIncomplete: true } : {}),
+                            ...(promptsIncomplete ? { promptsIncomplete: true } : {}) },
+                        roles, ...(signIns ? { signIns } : {}),
                         ...(launchProfiles.size ? { launchProfiles: choices.launchProfiles } : {}),
                         ...(reviewKey ? { reviewKey } : {}),
                         ...(sessionStartRules.length > 0 ? { sessionStartRules } : {}),

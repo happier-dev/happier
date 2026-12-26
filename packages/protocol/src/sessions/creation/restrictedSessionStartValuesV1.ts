@@ -308,7 +308,7 @@ export function readStartSkillArtifactV1({ skillId, sourceFolderName, files }: S
  * The Skills this Session gets by its person's own choice and rules, as their own Machine would decide it. `incomplete` when a rule
  * could add more and only the other Machine or a later read can tell. While no rule can be judged, only the chosen ones go.
  */
-async function selectStartSkills({ spawnInput, readSkillRules }: Pick<Parameters<typeof prepareRestrictedSessionStartV1>[0], 'spawnInput' | 'readSkillRules'>,
+export async function selectStartSkills({ spawnInput, readSkillRules }: Pick<Parameters<typeof prepareRestrictedSessionStartV1>[0], 'spawnInput' | 'readSkillRules'>,
 ): Promise<Readonly<{ selected: readonly Readonly<{ skillId: string; rule?: true }>[]; incomplete?: true }>> {
   const chosen = spawnInput.capabilitySelection?.skills;
   const directory = spawnInput.directory?.kind === 'path' ? spawnInput.directory.path : null;

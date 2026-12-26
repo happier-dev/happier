@@ -1,6 +1,7 @@
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readBroughtPromptSources } from '@/daemon/agentRuntime/readAdmittedSessionPromptSources';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { beforeEach, afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
@@ -225,11 +226,13 @@ async function createFixture(homeNames: keyof typeof secrets,
   }) });
   const prepare = async (credentials: StoredCredentials = held, creationKey = `workflow:${runId}:step`,
     connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: (name: string) => boolean = () => true, agentTarget?: AgentExecutionTargetV1,
-    botStart?: { memoryEnabled?: boolean }, profileId?: string, modelSelection?: SessionModelSelection) => {
+    botStart?: { memoryEnabled?: boolean }, profileId?: string, modelSelection?: SessionModelSelection,
+    capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1) => {
     const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
       executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
       agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}),
-      ...(botStart ? { identity: { bot: { kind: 'bot' } }, ...botStart } : {}), ...(profileId ? { profileId } : {}), ...(modelSelection ? { modelSelection } : {}) }));
+      ...(botStart ? { identity: { bot: { kind: 'bot' } }, ...botStart } : {}), ...(profileId ? { profileId } : {}), ...(modelSelection ? { modelSelection } : {}),
+      ...(capabilitySelection ? { capabilitySelection } : {}) }));
     return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext() },
       serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
       installation, isCurrent: async () => true, isAcceptedStep });
@@ -485,6 +488,28 @@ describe('prepareHeldWorkflowSessionStart', () => {
       if (!sessionDataKey) throw new Error('The guest cannot open the step Session');
       expect(openWorkflowStepSessionOwnerFactsV1({ runDataKey: f.runDataKey, sessionId: first.session.sessionId, sessionDataKey,
         ownerMetadata: birth.ownerMetadata })).toMatchObject({ work: { memoryEnabled: memoryEnabled ?? false } });
+    });
+  });
+
+  it('names Skills selected by the step even when the guest has no inherited Skills or prompts', async () => {
+    await withGuestRun('guest', async f => {
+      const start = await f.prepare(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        { skills: { forceIncludeSkillIds: ['deploy'] } });
+      const prompts = readBroughtPromptSources(readRestrictedSessionBirthCarrier(start.authorization)?.startValues?.prompts);
+      const launched = await f.launch(start);
+      expect(launched.ok && launched.session.restrictedStartSkills?.incomplete).toBe(true);
+      expect(prompts.incomplete).toBe(false);
+    });
+  });
+
+  it('starts without capability notices when the guest has no applicable Skills or prompts', async () => {
+    await withGuestRun('guest', async f => {
+      const start = await f.prepare();
+      const prompts = readBroughtPromptSources(readRestrictedSessionBirthCarrier(start.authorization)?.startValues?.prompts);
+      const launched = await f.launch(start);
+      expect(launched.ok).toBe(true);
+      expect(launched.ok && launched.session.restrictedStartSkills).toBeUndefined();
+      expect(prompts.incomplete).toBe(false);
     });
   });
 
@@ -1039,7 +1064,9 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const signIns: RunSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [agent('mine'), agent('other')] };
       const lending = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth, signIns } });
       const prepared = await f.prepare(lending, undefined, undefined, undefined, { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'mine' });
-      expect(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues).toEqual({ agent: agent('mine').definition, secretEnvironmentNames: ['MINE_KEY'] });
+      expect(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues).toEqual({
+        agent: agent('mine').definition, secretEnvironmentNames: ['MINE_KEY'],
+      });
       const started = await f.launch(prepared);
       if (!started.ok) throw new Error(JSON.stringify(started.result));
       const [lent] = f.home.grants;

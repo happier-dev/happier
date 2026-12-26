@@ -1201,6 +1201,10 @@ computer for the due Run, the Home sends it the Run as frozen
 (`useTeamArmedWorkflowFirstStart`) checks both installation keys and the current
 Account recipient before it releases the scoped material.
 
+For a held Workflow started by hand, the requester's device checks its inherited
+Skills and prompts at Run birth. Only the incomplete flags go along. The step
+Session also sets the corresponding flag for a Skill or prompt selected by the step.
+
 Private trigger evidence can also carry one optional copy for that installation.
 The writer uses the same X-Wing recipient-envelope codec as the arm. The Account's
 current ML-DSA signing key binds the copy to the signed arm, exact trigger revision

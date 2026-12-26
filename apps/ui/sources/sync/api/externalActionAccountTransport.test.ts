@@ -2678,6 +2678,10 @@ describe('captured Account Action response decoding', () => {
             envelope: decodeBase64(dataEncryptionKey, 'base64') })!) === runDataKey).toBe(true);
         // That computer opens neither the person's Settings nor their saved Workflow, so the start brings both.
         expect(opened.workflowRunBirth.launchFacts).toMatchObject({ workDepthLimit: 3 });
+        if (variant === 'signed encrypted') {
+            expect(opened.workflowRunBirth.launchFacts).not.toHaveProperty('skillsIncomplete');
+            expect(opened.workflowRunBirth.launchFacts).not.toHaveProperty('promptsIncomplete');
+        }
         expect(opened.workflowRunSources).toEqual([savedWorkflow]);
         // And the Roles its steps name, as this person changed them.
         expect(opened.workflowRunBirth.roles).toEqual({ changes: { status: 'ready', overrides: { reviewer: changedReviewer } }, own: { status: 'ready', entries: [] }, leftOut: [] });
