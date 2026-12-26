@@ -3697,7 +3697,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                         reasonCode="render_error" statePresentation="control" /> }
                     : embeddedFallback !== undefined
                     ? { fallback: embeddedFallback }
-                    : composerBinding?.mount.role === 'region'
+                    : composerMount?.statusStrip
                         ? { fallback: <PluginSurfaceFallback testID="plugin-surface-unavailable" reasonCode="render_error" /> }
                         : {})}
                 {...(targetedBinding ? { onCrash: reportTargetedSurfaceRenderFailure } : {})}
