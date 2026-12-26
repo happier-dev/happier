@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import type {
   AgentAcpExtensionContext,
@@ -191,16 +191,27 @@ export function createCursorAcpExtensionHandlers(params: Readonly<{
       });
     }
     if (extensionContext.signal.aborted) return buildCursorPlanResponse('cancelled');
-    const result = await params.context.services.interactions.confirm({
-      kind: 'confirmation',
+    const result = await params.context.services.interactions.requestApproval({
+      kind: 'approval',
       title: readPlanTitle(request.name),
-      message: buildCursorPlanPermissionInput(request),
-    }, { signal: extensionContext.signal });
-    return buildCursorPlanResponse(
-      result.status === 'approved'
-        ? 'accepted'
-        : result.status === 'declined' ? 'rejected' : 'cancelled',
-    );
+      subject: {
+        kind: 'tool',
+        name: 'ExitPlanMode',
+        input: { plan: buildCursorPlanPermissionInput(request) },
+        ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
+      },
+      nativeChoices: {
+        requirementId: request.toolCallId ?? extensionContext.requestId ?? randomUUID(),
+        source: 'cursor',
+        choices: [
+          { id: 'approve', label: 'Approve plan', decision: 'approved', scope: 'once', response: { approved: true } },
+          { id: 'reject', label: 'Reject plan', decision: 'denied', scope: 'once', allowsFeedback: true, response: { approved: false } },
+        ],
+      },
+    }, { signal: extensionContext.signal, requireExplicitApproval: true });
+    if (result.status === 'approved') return buildCursorPlanResponse('accepted');
+    if (result.status === 'declined') return buildCursorPlanResponse('rejected', result.nativeChoice?.feedback);
+    return buildCursorPlanResponse('cancelled');
   };
 
   async function handleUpdateTodos(

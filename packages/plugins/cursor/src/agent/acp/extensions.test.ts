@@ -1,6 +1,6 @@
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
-  InteractionTransientConfirmationResultV1,
+  InteractionTransientApprovalResultV1,
   InteractionTransientQuestionsResultV1,
 } from '@happier-dev/plugin-sdk/interactions';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,7 +15,7 @@ function extensionContext(method: string, requestId = 'request-1') {
 
 function createFixture(params?: Readonly<{
   questionsResult?: InteractionTransientQuestionsResultV1;
-  confirm?: () => Promise<InteractionTransientConfirmationResultV1>;
+  requestApproval?: () => Promise<InteractionTransientApprovalResultV1>;
   publish?: (...args: unknown[]) => Promise<unknown>;
   publishGenerated?: (...args: unknown[]) => Promise<unknown>;
   currentSessionAvailable?: boolean;
@@ -26,10 +26,11 @@ function createFixture(params?: Readonly<{
     status: 'answered' as const,
     answers: {},
   }));
-  const confirm = vi.fn(params?.confirm ?? (async () => ({
-    requestId: 'confirmation-default',
-    kind: 'confirmation' as const,
+  const requestApproval = vi.fn(params?.requestApproval ?? (async () => ({
+    requestId: 'approval-default',
+    kind: 'approval' as const,
     status: 'approved' as const,
+    persistence: 'once' as const,
   })));
   const publish = vi.fn(params?.publish ?? (async () => ({
     status: 'applied' as const,
@@ -46,7 +47,7 @@ function createFixture(params?: Readonly<{
     session: { id: 'happier-session-1', services: { subagents: { observe } } },
     workState: { publisher },
     services: {
-      interactions: { askQuestions, confirm },
+      interactions: { askQuestions, requestApproval },
       logger: { debug },
       sessions: {
         current: params?.currentSessionAvailable === false
@@ -58,7 +59,7 @@ function createFixture(params?: Readonly<{
   return {
     context,
     askQuestions,
-    confirm,
+    requestApproval,
     publish,
     publisher,
     publishGenerated,
@@ -184,22 +185,40 @@ describe('createCursorAcpRuntimeExtensions', () => {
         providerData: { phaseName: 'Migration' },
       })],
     }), { signal: SIGNAL });
-    expect(fixture.confirm).toHaveBeenCalledWith(
-      {
-        kind: 'confirmation',
+    expect(fixture.requestApproval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'approval',
         title: 'Ship it',
-        message: 'Overview\n\nDetailed plan',
-      },
-      { signal: SIGNAL },
+        subject: { kind: 'tool', name: 'ExitPlanMode', input: { plan: 'Overview\n\nDetailed plan' } },
+      }),
+      { signal: SIGNAL, requireExplicitApproval: true },
     );
     expect(fixture.publish.mock.invocationCallOrder[0]).toBeLessThan(
-      fixture.confirm.mock.invocationCallOrder[0]!,
+      fixture.requestApproval.mock.invocationCallOrder[0]!,
     );
   });
 
+  it('reviews a 9,000-character plan whole and returns revision feedback to Cursor', async () => {
+    // Cursor CLI create_plan request from cursor-plan.cliprobe.test.ts.
+    const plan = 'Review the migration. '.repeat(450).slice(0, 8_999) + '\n';
+    const fixture = createFixture({ requestApproval: async () => ({
+      requestId: 'approval-revision', kind: 'approval', status: 'declined',
+      nativeChoice: { requirementId: 'plan-call', choiceId: 'reject', feedback: 'Add a rollback step.' },
+    }) });
+    await expect(createCursorAcpRuntimeExtensions({ context: fixture.context })
+      .requests?.['cursor/create_plan']?.(
+        { toolCallId: 'plan-call', name: 'Migration', plan },
+        extensionContext('cursor/create_plan'),
+      )).resolves.toEqual({ outcome: { outcome: 'rejected', reason: 'Add a rollback step.' } });
+    expect(plan).toHaveLength(9_000);
+    expect(fixture.requestApproval).toHaveBeenCalledWith(expect.objectContaining({
+      subject: { kind: 'tool', name: 'ExitPlanMode', toolCallId: 'plan-call', input: { plan } },
+    }), { signal: SIGNAL, requireExplicitApproval: true });
+  });
+
   it('maps plan rejection and host cancellation to Cursor outcomes', async () => {
-    const rejected = createFixture({ confirm: async () => ({
-      requestId: 'confirmation-declined', kind: 'confirmation', status: 'declined',
+    const rejected = createFixture({ requestApproval: async () => ({
+      requestId: 'approval-declined', kind: 'approval', status: 'declined',
     }) });
     await expect(createCursorAcpRuntimeExtensions({ context: rejected.context })
       .requests?.['cursor/create_plan']?.(
@@ -207,8 +226,8 @@ describe('createCursorAcpRuntimeExtensions', () => {
         extensionContext('cursor/create_plan'),
       )).resolves.toEqual({ outcome: { outcome: 'rejected' } });
 
-    const cancelled = createFixture({ confirm: async () => ({
-      requestId: 'confirmation-cancelled', kind: 'confirmation', status: 'userCancelled',
+    const cancelled = createFixture({ requestApproval: async () => ({
+      requestId: 'approval-cancelled', kind: 'approval', status: 'userCancelled',
     }) });
     await expect(createCursorAcpRuntimeExtensions({ context: cancelled.context })
       .requests?.['cursor/create_plan']?.(
@@ -235,7 +254,7 @@ describe('createCursorAcpRuntimeExtensions', () => {
     }, extensionContext('cursor/create_plan'))).rejects.toMatchObject({
       code: 'cursor_work_state_publish_unavailable',
     });
-    expect(fixture.confirm).not.toHaveBeenCalled();
+    expect(fixture.requestApproval).not.toHaveBeenCalled();
   });
 
   it('publishes replacement and merged todo snapshots while ignoring malformed payloads', async () => {

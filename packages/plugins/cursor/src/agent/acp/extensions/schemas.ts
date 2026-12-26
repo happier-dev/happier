@@ -35,7 +35,7 @@ function parseOptionalExactShortText(value: unknown): string | undefined | null 
 
 function parseOptionalLongText(value: unknown): string | undefined | null {
   if (value === undefined) return undefined;
-  return parseTrimmedString(value, 0, LONG_TEXT_MAX);
+  return parseBoundedString(value, 0, LONG_TEXT_MAX);
 }
 
 export type CursorTodoInput = {
