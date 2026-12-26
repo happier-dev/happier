@@ -787,6 +787,8 @@ export const bundledContentCa = {
             saveTheseDatabaseRowsQuestion: "Vols desar aquestes files de la base de dades?",
             saveTheSelectedLoadedRowsToThe: "Desa les files carregades seleccionades a la destinació que triï el dispositiu receptor.",
             readDatabaseCell: "Llegeix la cel·la de la base de dades",
+            runThisQueryQuestion: "Vols executar aquesta consulta?",
+            explainThisQueryQuestion: "Vols explicar aquesta consulta?",
             runTheseDatabaseChangesQuestion: "Vols executar aquests canvis a la base de dades?",
             runsTheSqlInAWriteTransaction: "Executa l’SQL en una transacció d’escriptura.",
             parameters: "Paràmetres",

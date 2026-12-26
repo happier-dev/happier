@@ -787,6 +787,8 @@ export const bundledContentRu = {
             saveTheseDatabaseRowsQuestion: "Сохранить эти строки базы данных?",
             saveTheSelectedLoadedRowsToThe: "Сохранить выбранные загруженные строки в месте, которое выберет принимающее устройство.",
             readDatabaseCell: "Читать ячейку базы данных",
+            runThisQueryQuestion: "Выполнить этот запрос?",
+            explainThisQueryQuestion: "Объяснить этот запрос?",
             runTheseDatabaseChangesQuestion: "Выполнить эти изменения в базе данных?",
             runsTheSqlInAWriteTransaction: "Выполняет SQL в транзакции записи.",
             parameters: "Параметры",

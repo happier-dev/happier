@@ -82,6 +82,11 @@ const oneTimeConnection = 'oneTimeConnection.**';
 const oneTimeConnectionInput = { secretInputPaths: [oneTimeConnection] } satisfies Pick<Metadata, 'secretInputPaths'>;
 // Pending approval reviews show SQL. Live-only custody clears it on settlement.
 const confidentialStatementInput = ['statement.parameters.[].value', oneTimeConnection];
+const singleStatementFields = [{ path: 'statement.sql', title: 'SQL' }, { path: 'statement.parameters.[].value', title: { key: 'bundledPlugins.shared.parameters', fallback: 'Parameters' } }];
+const explainsWithoutChanges = { op: 'or' as const, any: [
+    { op: 'eq' as const, path: 'mode', value: 'plan' },
+    { op: 'eq' as const, path: 'accessMode', value: 'read' },
+] };
 const selectedExport = { ...read, returnsContent: 'download', approvalInputCustody: 'live_only',
     secretInputPaths: ['result.rows.[].cells.[].value', 'result.rows.[].identity.**.value.value', 'result.completeness.continuation.**.value.value'],
 } satisfies Omit<Metadata, 'title'>;
@@ -130,23 +135,21 @@ const databaseActionDeclarations = {
         confirmationWhen: { presentUserUi: false, default: { op: 'eq', path: 'mode', value: 'write' } },
         confirmation: { title: { key: 'bundledPlugins.shared.runTheseDatabaseChangesQuestion', fallback: 'Run these database changes?' }, body: { key: 'bundledPlugins.shared.runsTheSqlInAWriteTransaction', fallback: 'Runs the SQL in a write transaction.' }, inputFields: [
             { path: 'statements.[].sql', title: 'SQL' }, { path: 'statements.[].parameters.[].value', title: { key: 'bundledPlugins.shared.parameters', fallback: 'Parameters' } },
-        ] },
+        ],
+        // A read asks only for a saved connection or by the person's own setting. It then says that it reads.
+        variant: { when: { op: 'eq', path: 'mode', value: 'read' }, title: { key: 'bundledPlugins.shared.runThisQueryQuestion', fallback: 'Run this query?' }, inputFields: singleStatementFields } },
         secretInputPaths: [...confidentialStatementInput, 'statements.[].parameters.[].value', 'parameters.[].value'],
     },
     [database.DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1]: {
         ...targetWrite, title: { key: 'bundledPlugins.shared.explainSql', fallback: 'Explain SQL' }, placementBindings: ['toolbar'], approvalScope: 'environment',
         operation: databaseOperation,
-        readOnly: { op: 'or', any: [
-            { op: 'eq', path: 'mode', value: 'plan' },
-            { op: 'eq', path: 'accessMode', value: 'read' },
-        ] },
+        readOnly: explainsWithoutChanges,
         confirmationWhen: { presentUserUi: false, default: { op: 'and', all: [
             { op: 'eq', path: 'mode', value: 'analyze' },
             { op: 'eq', path: 'accessMode', value: 'write' },
         ] } },
-        confirmation: { title: { key: 'bundledPlugins.shared.analyzeTheseDatabaseChangesQuestion', fallback: 'Analyze these database changes?' }, inputFields: [
-            { path: 'statement.sql', title: 'SQL' }, { path: 'statement.parameters.[].value', title: { key: 'bundledPlugins.shared.parameters', fallback: 'Parameters' } },
-        ] },
+        confirmation: { title: { key: 'bundledPlugins.shared.analyzeTheseDatabaseChangesQuestion', fallback: 'Analyze these database changes?' }, inputFields: singleStatementFields,
+            variant: { when: explainsWithoutChanges, title: { key: 'bundledPlugins.shared.explainThisQueryQuestion', fallback: 'Explain this query?' }, inputFields: singleStatementFields } },
         approvalInputCustody: 'live_only', secretInputPaths: confidentialStatementInput,
     },
     [database.DATABASE_EDITS_APPLY_ACTION_ID_V1]: {

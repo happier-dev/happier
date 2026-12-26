@@ -787,6 +787,8 @@ export const bundledContentPl = {
             saveTheseDatabaseRowsQuestion: "Zapisać te wiersze bazy danych?",
             saveTheSelectedLoadedRowsToThe: "Zapisz wybrane wczytane wiersze w miejscu wybranym na urządzeniu odbierającym.",
             readDatabaseCell: "Odczytaj komórkę bazy danych",
+            runThisQueryQuestion: "Wykonać to zapytanie?",
+            explainThisQueryQuestion: "Wyjaśnić to zapytanie?",
             runTheseDatabaseChangesQuestion: "Wykonać te zmiany w bazie danych?",
             runsTheSqlInAWriteTransaction: "Wykonuje SQL w transakcji zapisu.",
             parameters: "Parametry",

@@ -787,6 +787,8 @@ export const bundledContentZhHant = {
             saveTheseDatabaseRowsQuestion: "儲存這些資料庫資料列？",
             saveTheSelectedLoadedRowsToThe: "將所選的已載入資料列儲存到接收裝置所選的位置。",
             readDatabaseCell: "讀取資料庫儲存格",
+            runThisQueryQuestion: "執行此查詢？",
+            explainThisQueryQuestion: "解釋此查詢？",
             runTheseDatabaseChangesQuestion: "執行這些資料庫變更？",
             runsTheSqlInAWriteTransaction: "在寫入交易中執行該 SQL。",
             parameters: "參數",

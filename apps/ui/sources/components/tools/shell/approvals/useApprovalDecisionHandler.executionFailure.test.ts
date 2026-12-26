@@ -47,6 +47,11 @@ describe('approval decision execution outcome', () => {
         expect(presentRecordedApprovalFailure(failure).reason).toBe(t('approvals.approveWhereAsked'));
         expect(presentApprovalFailure(failure).reason).toBe(t('approvals.approveWhereAsked'));
     });
+    it('says that the saved item an Ask needs isn’t the person’s to use', () => {
+        // The App looked for the saved item before it sent the answer, so nothing ran.
+        const refused = presentApprovalFailure(new HappyError('collection_unavailable', false, { code: 'collection_unavailable' }));
+        expect(refused).toEqual({ reason: t('plugins.database.failure.collection_unavailable'), code: 'collection_unavailable' });
+    });
     it('keeps confirmed execution cancellation quiet without treating the cancelled effect as success', () => {
         let cancelled: unknown;
         try {

@@ -6,7 +6,7 @@ import {
   DATABASE_TARGETS_CONNECT_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
   TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
 } from './actionIdsDatabaseV1.js';
-import { describeApprovalRequestFields } from './actionApprovalPresentation.js';
+import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from './actionApprovalPresentation.js';
 import { databaseActionMetadata, readDatabaseActionMachineAdmissionV1 } from './databaseActionMetadata.js';
 import { rankToolCatalogSearchV1 } from '../tools/toolCatalogSearchV1.js';
 import {
@@ -68,6 +68,22 @@ describe('the question before a database change', () => {
     expect(visible({ kind: 'plugin_target_action', qualifiedActionId: DATABASE_STATS_ENABLE_ACTION_ID_V1, input, secretInputPaths: [] })).toEqual(secret);
     // The same operands before a person's own press, whose receiver could not read the declaration.
     expect(visible({ actionId: 'action.invoke', actionArgs: { action: { pluginId, localId }, input } })).toEqual(secret);
+  });
+
+  it.each([
+    ['Run this query?', DATABASE_STATEMENT_RUN_ACTION_ID_V1, { operation: 'statement.run', mode: 'read' }],
+    ['Explain this query?', DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, { operation: 'statement.explain', mode: 'plan', accessMode: 'read' }],
+  ] as const)('asks "%s" with the exact SQL and never speaks of changes when nothing is written', (question, actionId, operands) => {
+    const { confirmation, secretInputPaths, approvalInputCustody } = databaseActionMetadata[actionId];
+    const input = { ...operands, target: { kind: 'connection', ownerAccountId: 'person', connectionId: 'connection' },
+      statement: { sql: 'SELECT total FROM orders WHERE id = $1', parameters: [{ type: 'text', value: 'private-1' }] } };
+    const shown = resolveTargetActionConfirmationPresentation(confirmation, projectTargetActionApprovalInput(input, secretInputPaths ?? []));
+    expect(shown).toMatchObject({ title: { fallback: question } });
+    expect(shown?.body).toBeUndefined();
+    const visible = describeApprovalRequestFields({ kind: 'plugin_target_action', qualifiedActionId: actionId, input,
+      secretInputPaths: [...secretInputPaths ?? []], inputFields: [...shown?.inputFields ?? []], ...(approvalInputCustody ? { approvalInputCustody } : {}) })
+      .rows.flatMap(row => row.kind === 'value' && !row.technical ? [[row.title, row.valueFormat ?? row.value]] : []);
+    expect(visible).toEqual([['SQL', 'SELECT total FROM orders WHERE id = $1'], ['Parameters', 'confidential']]);
   });
 
   it('leads with the exact SQL of a write', () => {

@@ -787,6 +787,8 @@ export const bundledContentJa = {
             saveTheseDatabaseRowsQuestion: "これらのデータベースの行を保存しますか？",
             saveTheSelectedLoadedRowsToThe: "読み込み済みの選択行を、受信側デバイスで選んだ保存先に保存します。",
             readDatabaseCell: "データベースのセルを読み取る",
+            runThisQueryQuestion: "このクエリを実行しますか？",
+            explainThisQueryQuestion: "このクエリを説明しますか？",
             runTheseDatabaseChangesQuestion: "これらのデータベースの変更を実行しますか？",
             runsTheSqlInAWriteTransaction: "SQLを書き込みトランザクションで実行します。",
             parameters: "パラメーター",

@@ -1157,8 +1157,10 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
             : { label, text: sources.storeListingName ?? reference.id, named: true };
     }
     if (reference?.kind === 'databaseConnection') {
-        return { text: sources.databaseConnectionName ?? t(sources.databaseConnectionResolving ? 'common.loading' : 'common.unavailable'),
-            named: sources.databaseConnectionName != null, ...(sources.databaseConnectionResolving ? { resolving: true } : {}) };
+        if (sources.databaseConnectionName != null) return { text: sources.databaseConnectionName, named: true };
+        if (sources.databaseConnectionResolving) return { text: t('common.loading'), named: false, resolving: true };
+        // Which database is what the person decides, so a folded question says why it can't name it.
+        return { text: t('approvals.referenceNameUnavailable'), named: false, explained: true };
     }
     if (reference?.kind === 'privateLabel') {
         return { text: sources.privateLabelName ?? t(sources.privateLabelResolving ? 'common.loading' : 'common.unavailable'),

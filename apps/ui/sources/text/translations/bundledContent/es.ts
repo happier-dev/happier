@@ -787,6 +787,8 @@ export const bundledContentEs = {
             saveTheseDatabaseRowsQuestion: "¿Guardar estas filas de la base de datos?",
             saveTheSelectedLoadedRowsToThe: "Guarda las filas cargadas seleccionadas en el destino que elija el dispositivo receptor.",
             readDatabaseCell: "Leer celda de la base de datos",
+            runThisQueryQuestion: "¿Ejecutar esta consulta?",
+            explainThisQueryQuestion: "¿Explicar esta consulta?",
             runTheseDatabaseChangesQuestion: "¿Ejecutar estos cambios en la base de datos?",
             runsTheSqlInAWriteTransaction: "Ejecuta el SQL en una transacción de escritura.",
             parameters: "Parámetros",

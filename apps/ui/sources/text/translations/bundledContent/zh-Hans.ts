@@ -787,6 +787,8 @@ export const bundledContentZhHans = {
             saveTheseDatabaseRowsQuestion: "保存这些数据库行？",
             saveTheSelectedLoadedRowsToThe: "将所选的已加载行保存到接收设备所选的位置。",
             readDatabaseCell: "读取数据库单元格",
+            runThisQueryQuestion: "运行此查询？",
+            explainThisQueryQuestion: "解释此查询？",
             runTheseDatabaseChangesQuestion: "运行这些数据库更改？",
             runsTheSqlInAWriteTransaction: "在写入事务中运行该 SQL。",
             parameters: "参数",

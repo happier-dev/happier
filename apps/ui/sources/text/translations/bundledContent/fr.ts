@@ -787,6 +787,8 @@ export const bundledContentFr = {
             saveTheseDatabaseRowsQuestion: "Enregistrer ces lignes de la base de données ?",
             saveTheSelectedLoadedRowsToThe: "Enregistre les lignes chargées et sélectionnées à l’emplacement choisi sur l’appareil destinataire.",
             readDatabaseCell: "Lire une cellule de la base de données",
+            runThisQueryQuestion: "Exécuter cette requête ?",
+            explainThisQueryQuestion: "Expliquer cette requête ?",
             runTheseDatabaseChangesQuestion: "Exécuter ces modifications de la base de données ?",
             runsTheSqlInAWriteTransaction: "Exécute le SQL dans une transaction d’écriture.",
             parameters: "Paramètres",

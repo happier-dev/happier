@@ -791,6 +791,8 @@ export const bundledContentEn = {
             saveTheseDatabaseRowsQuestion: "Save these database rows?",
             saveTheSelectedLoadedRowsToThe: "Save the selected loaded rows to the receiving device’s chosen destination.",
             readDatabaseCell: "Read database cell",
+            runThisQueryQuestion: "Run this query?",
+            explainThisQueryQuestion: "Explain this query?",
             runTheseDatabaseChangesQuestion: "Run these database changes?",
             runsTheSqlInAWriteTransaction: "Runs the SQL in a write transaction.",
             parameters: "Parameters",

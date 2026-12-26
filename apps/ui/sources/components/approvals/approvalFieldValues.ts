@@ -17,10 +17,7 @@ import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } fro
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
-import {
-    DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1,
-    DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1,
-} from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { DatabaseTargetV1Schema, type DatabaseTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
@@ -177,12 +174,7 @@ export function readTriggerStandingApproval(input: WorkflowTriggerApprovalInput)
     return reviewed && 'actionApproval' in reviewed && reviewed.actionApproval === 'automatic' ? change : null;
 }
 
-const DATABASE_CHANGE_ACTION_IDS: ReadonlySet<string> = new Set([
-    DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1,
-    DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1,
-]);
-
-/** The database a reviewed change goes to, from a retained target request or a reviewed invocation. Its values may already be redacted. */
+/** The database a reviewed read or change goes to, from a retained target request or a reviewed invocation. Its values may already be redacted. */
 export function readDatabaseChangeApprovalTarget(
     request: Pick<ApprovalRequest, 'actionId' | 'actionArgs'> | TargetActionApprovalRequestV1,
 ): DatabaseTargetV1 | null {
@@ -200,7 +192,7 @@ export function readDatabaseChangeApprovalTarget(
         actionId = formatQualifiedPluginActionId(invocation.data.action);
         operands = invocation.data.input;
     }
-    if (!DATABASE_CHANGE_ACTION_IDS.has(actionId)) return null;
+    if (!isDatabaseActionIdV1(actionId)) return null;
     const target = DatabaseTargetV1Schema.safeParse(readRecord(operands)?.target);
     return target.success ? target.data : null;
 }
