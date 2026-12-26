@@ -87,7 +87,7 @@ export function resolveTeamJoinPresentation(
                 ...base,
                 glyph: 'check-circle',
                 title: t('teams.join.usedTitle'),
-                body: t('teams.join.askForNew'),
+                body: t('teams.join.usedBody'),
                 askForNew: true,
             });
         case 'team_archived':

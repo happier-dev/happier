@@ -20977,6 +20977,7 @@ const japanese: TeamsTranslationRoot = {
             expiredTitle: 'この招待は期限切れです',
             revokedTitle: 'この招待は取り消されました',
             usedTitle: 'この招待はすでに使用されています',
+            usedBody: 'すでに参加済みの場合は、サインインするとチームを開けます。それ以外の場合は、チームの管理者に新しい招待を依頼してください。',
             archivedTitle: 'このチームはアーカイブ済みです',
             archivedBody: "チームの管理者はチームを復元して、新しい招待を送ることができます。",
             inactiveTitle: 'このアカウントは現在参加できません',

@@ -20976,6 +20976,7 @@ const spanish: TeamsTranslationRoot = {
             expiredTitle: 'Esta invitación ha caducado',
             revokedTitle: 'Esta invitación fue revocada',
             usedTitle: 'Esta invitación ya se usó',
+            usedBody: '¿Ya formas parte del equipo? Inicia sesión para abrirlo. Si no, pide una invitación nueva a un responsable del equipo.',
             archivedTitle: 'Este equipo está archivado',
             archivedBody: "Una persona que gestione el equipo puede restaurarlo y enviarte una nueva invitación.",
             inactiveTitle: 'Esta cuenta no puede unirse ahora mismo',

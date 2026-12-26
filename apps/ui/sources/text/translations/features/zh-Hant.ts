@@ -20937,6 +20937,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             expiredTitle: '此邀請已到期',
             revokedTitle: '此邀請已被撤銷',
             usedTitle: '此邀請已被使用',
+            usedBody: '已經加入了？登入即可開啟團隊。否則，請向團隊管理者索取新的邀請。',
             archivedTitle: '此團隊已封存',
             archivedBody: "團隊管理員可以還原團隊並向你傳送新邀請。",
             inactiveTitle: '此帳戶目前無法加入',

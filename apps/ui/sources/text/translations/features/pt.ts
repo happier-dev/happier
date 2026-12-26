@@ -21026,6 +21026,7 @@ const portuguese: TeamsTranslationRoot = {
             expiredTitle: 'Este convite expirou',
             revokedTitle: 'Este convite foi revogado',
             usedTitle: 'Este convite já foi utilizado',
+            usedBody: 'Já entrou na equipa? Inicie sessão para a abrir. Caso contrário, peça um novo convite a um responsável da equipa.',
             archivedTitle: 'Esta equipa está arquivada',
             archivedBody: "Uma pessoa que gere a equipa pode restaurá-la e enviar-lhe um novo convite.",
             inactiveTitle: 'Esta conta não pode juntar-se neste momento',

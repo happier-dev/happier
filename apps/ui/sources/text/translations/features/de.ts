@@ -20847,6 +20847,7 @@ const german: TeamsTranslationRoot = {
             expiredTitle: 'Diese Einladung ist abgelaufen',
             revokedTitle: 'Diese Einladung wurde widerrufen',
             usedTitle: 'Diese Einladung wurde bereits verwendet',
+            usedBody: 'Schon dabei? Melde dich an, um das Team zu öffnen. Bitte sonst die Teamverwaltung um eine neue Einladung.',
             archivedTitle: 'Dieses Team ist archiviert',
             archivedBody: "Wer das Team verwaltet, kann es wiederherstellen und dir eine neue Einladung senden.",
             inactiveTitle: 'Dieser Account kann derzeit nicht beitreten',

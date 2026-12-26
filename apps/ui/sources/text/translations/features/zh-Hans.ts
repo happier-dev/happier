@@ -20917,6 +20917,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             expiredTitle: '此邀请已过期',
             revokedTitle: '此邀请已被撤销',
             usedTitle: '此邀请已被使用',
+            usedBody: '已经加入了？登录即可打开团队。否则，请向团队管理者索取新的邀请。',
             archivedTitle: '此团队已归档',
             archivedBody: "团队管理员可以恢复团队并向你发送新邀请。",
             inactiveTitle: '此账户目前无法加入',

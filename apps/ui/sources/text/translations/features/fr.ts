@@ -21114,6 +21114,7 @@ const french: TeamsTranslationRoot = {
             expiredTitle: 'Cette invitation a expiré',
             revokedTitle: 'Cette invitation a été révoquée',
             usedTitle: 'Cette invitation a déjà été utilisée',
+            usedBody: 'Tu fais déjà partie de l’équipe ? Connecte-toi pour l’ouvrir. Sinon, demande une nouvelle invitation à un responsable de l’équipe.',
             archivedTitle: 'Cette équipe est archivée',
             archivedBody: "Une personne qui gère l’équipe peut la restaurer et vous envoyer une nouvelle invitation.",
             inactiveTitle: 'Ce compte ne peut pas rejoindre pour le moment',

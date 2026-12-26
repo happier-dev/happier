@@ -1173,6 +1173,7 @@ export const english = {
             expiredTitle: 'This invitation has expired',
             revokedTitle: 'This invitation was revoked',
             usedTitle: 'This invitation has already been used',
+            usedBody: 'Already joined? Sign in to open the Team. Otherwise, ask a Team manager for a new invitation.',
             archivedTitle: 'This Team is archived',
             archivedBody: "A Team manager can restore the Team and send you a new invitation.",
             inactiveTitle: 'This Account cannot join right now',

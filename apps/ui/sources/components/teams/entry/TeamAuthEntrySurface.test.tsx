@@ -317,7 +317,7 @@ describe('TeamAuthEntrySurface', () => {
         // A certificate login wears the certificate glyph here for the same
         // reason it does on Welcome and the shared auth host: one owner answers
         // per execution, so the same journey never looks like two.
-        expect(actionIconNames(screen, 'team-auth-entry-action:mtls')).toContain('shield-check');
+        expect(actionIconNames(screen, 'team-auth-entry-action:mtls')).toContain('seal-check');
     });
 
     it('renders each admitted authentication action with the shared entry icon', async () => {
@@ -381,7 +381,7 @@ describe('TeamAuthEntrySurface', () => {
             t('settingsAccount.nativePassword.title'),
             t('settingsAccount.nativePassword.signUpWithEmail'),
             t('welcome.signInWithCertificate'),
-            t('addFlows.signInNewAccountSubmit'),
+            t('welcome.createAccountWithCertificate'),
         ]);
         expect(unique.map((card) => card.primary === true)).toEqual([true, false, false, false, false, false]);
     });
@@ -635,11 +635,12 @@ describe('TeamAuthEntrySurface', () => {
     });
 
     it.each([
-        ['revoked', 'teams.join.revokedTitle', true],
-        ['used', 'teams.join.usedTitle', true],
-        ['expired', 'teams.join.expiredTitle', true],
-        ['team_archived', 'teams.join.archivedTitle', false],
-    ] as const)('shows the exact invitation refusal and recovery for %s', async (reason, title, replacementHelps) => {
+        ['revoked', 'teams.join.revokedTitle', 'teams.join.askForNew'],
+        // The person who used it may be the one reading this, signed out.
+        ['used', 'teams.join.usedTitle', 'teams.join.usedBody'],
+        ['expired', 'teams.join.expiredTitle', 'teams.join.askForNew'],
+        ['team_archived', 'teams.join.archivedTitle', 'teams.join.archivedBody'],
+    ] as const)('shows the exact invitation refusal and recovery for %s', async (reason, title, body) => {
         endpointFetch.mockImplementation(async (path: string) => new Response(JSON.stringify(
             path === PREVIEW_PATH
                 ? TeamInvitationPreviewResultV1Schema.parse({ outcome: 'unavailable', reason })
@@ -652,7 +653,7 @@ describe('TeamAuthEntrySurface', () => {
         const screen = await renderScreen(<TeamAuthEntrySurface invitation={{ token: 'F'.repeat(43) }}
             target={target} onSelectAction={() => {}} onAdmissionComplete={() => {}} />);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t(title)));
-        expect(screen.getTextContent().includes(t('teams.join.askForNew'))).toBe(replacementHelps);
+        expect(screen.getTextContent()).toContain(t(body));
         expect(screen.findByTestId('team-auth-entry-unavailable-secondary-action')).not.toBeNull();
         expect(screen.findByTestId('team-auth-entry-unavailable-action')).toBeNull();
     });

@@ -21041,6 +21041,7 @@ const italian: TeamsTranslationRoot = {
             expiredTitle: 'Questo invito è scaduto',
             revokedTitle: 'Questo invito è stato revocato',
             usedTitle: 'Questo invito è già stato usato',
+            usedBody: 'Fai già parte del team? Accedi per aprirlo. Altrimenti chiedi un nuovo invito a un responsabile del team.',
             archivedTitle: 'Questo team è archiviato',
             archivedBody: "Chi gestisce il team può ripristinarlo e inviarti un nuovo invito.",
             inactiveTitle: 'Questo account non può entrare in questo momento',

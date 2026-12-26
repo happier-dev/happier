@@ -21054,6 +21054,7 @@ const catalan: TeamsTranslationRoot = {
             expiredTitle: 'Aquesta invitació ha caducat',
             revokedTitle: 'Aquesta invitació s’ha revocat',
             usedTitle: 'Aquesta invitació ja s’ha fet servir',
+            usedBody: 'Ja formes part de l’equip? Inicia la sessió per obrir-lo. Si no, demana una invitació nova a un responsable de l’equip.',
             archivedTitle: 'Aquest equip està arxivat',
             archivedBody: "Una persona que gestioni l’equip pot restaurar-lo i enviar-te una invitació nova.",
             inactiveTitle: 'Aquest compte no s’hi pot unir ara mateix',

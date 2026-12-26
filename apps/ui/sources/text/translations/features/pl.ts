@@ -21069,6 +21069,7 @@ const polish: TeamsTranslationRoot = {
             expiredTitle: 'To zaproszenie wygasło',
             revokedTitle: 'To zaproszenie zostało unieważnione',
             usedTitle: 'To zaproszenie zostało już wykorzystane',
+            usedBody: 'Jesteś już w zespole? Zaloguj się, aby go otworzyć. W przeciwnym razie poproś osobę zarządzającą zespołem o nowe zaproszenie.',
             archivedTitle: 'Ten zespół jest zarchiwizowany',
             archivedBody: "Osoba zarządzająca zespołem może go przywrócić i wysłać Ci nowe zaproszenie.",
             inactiveTitle: 'To konto nie może teraz dołączyć',
