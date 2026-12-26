@@ -40,13 +40,29 @@ export async function mountCommunityPayloadPreview({ container, item, readPayloa
       return;
     }
 
-    const [{ isStoreArtifactPayload, openStorePayloadPreview }, { artifactReadOnlyViewerLoaders }] = await Promise.all([
-      import('../../../ui/sources/components/store/catalog/storePayloadPreview.ts'),
-      import('../../../ui/sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.js'),
-    ]);
-    if (controller.signal.aborted || !isStoreArtifactPayload(payload)) return;
+    const { isStoreArtifactPayload, isStoreExactDocumentPayload, openStorePayloadPreview } =
+      await import('../../../ui/sources/components/store/catalog/storePayloadPreview.ts');
+    if (controller.signal.aborted) return;
+    if (isStoreExactDocumentPayload(payload)) {
+      const preview = await openStorePayloadPreview(payload, item.title || 'Store preview');
+      if (controller.signal.aborted || !preview) return;
+      const disclosure = document.createElement('details');
+      disclosure.className = 'store-public-content';
+      const label = document.createElement('summary');
+      label.textContent = 'What is public';
+      const text = document.createElement('pre');
+      text.textContent = preview.exactText;
+      disclosure.append(label, text);
+      container.append(disclosure);
+      unmountViewer = () => disclosure.remove();
+      return;
+    }
+    if (!isStoreArtifactPayload(payload)) return;
     const preview = await openStorePayloadPreview(payload, item.title || 'Store preview');
     if (controller.signal.aborted || !preview?.artifact) return;
+    const { artifactReadOnlyViewerLoaders } =
+      await import('../../../ui/sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.js');
+    if (controller.signal.aborted) return;
 
     const { artifact, binaryBytes } = preview;
     const header = artifact.rawHeader;

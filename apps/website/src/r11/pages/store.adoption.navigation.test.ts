@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { HAPPIER_COMMUNITY_SOURCE_ID, communityIndexListingUrlV1 } from '@happier-dev/protocol/registries';
+import { HAPPIER_COMMUNITY_SOURCE_ID, communityIndexListingUrlV1, communityIndexVersionUrlV1 } from '@happier-dev/protocol/registries';
 import { HTML } from './html/store';
 
 afterEach(() => {
@@ -32,6 +32,8 @@ it('shows adoption counts on Community cards and exact details, and ranks the wh
     const second = listed('long-review', 'Long Review', 'Yuki', 5, 2);
     const detailUrl = new URL(communityIndexListingUrlV1(catalogUrl, second.summary.itemId));
     detailUrl.searchParams.set('creatorProfile', '1');
+    const exactRoleText = 'Check long-running jobs before merging.';
+    const versionUrl = communityIndexVersionUrlV1(catalogUrl, second.summary.itemId, second.summary.version);
     vi.stubGlobal('fetch', async (url: string) => {
         if (url === '/r11/data/store/index.json') {
             return Response.json({ kinds: {}, sources: {}, items: [], total: 0, pageSize: 1, featured: [], jobs: [], discoveryCopy: {} });
@@ -44,6 +46,9 @@ it('shows adoption counts on Community cards and exact details, and ranks the wh
                 versions: [{ version: '2', changelog: null, createdAt: 1 }],
             });
         }
+        if (url === versionUrl) return Response.json({ fetchedAt: 1, summary: second.summary,
+            payload: { kind: 'role', version: '2', artifactKind: 'role.v1',
+                header: { kind: 'role.v1', title: 'Long Review' }, body: JSON.stringify({ instructions: exactRoleText }) } });
         throw new Error(`Unexpected Store request ${url}`);
     });
 
@@ -76,5 +81,11 @@ it('shows adoption counts on Community cards and exact details, and ranks the wh
             fact.querySelector('dd')?.textContent,
         ]));
         expect(facts).toMatchObject({ Uses: '6', Likes: '3', Followers: '0' });
+        expect(detail?.querySelector('.store-public-content > summary')?.textContent).toBe('What is public');
     });
+    const disclosure = Array.from(document.querySelectorAll('details')).find(element =>
+        element.querySelector('summary')?.textContent === 'What is public');
+    disclosure!.querySelector('summary')!.click();
+    expect(disclosure?.open).toBe(true);
+    expect(disclosure?.querySelector('pre')?.textContent).toContain(exactRoleText);
 });

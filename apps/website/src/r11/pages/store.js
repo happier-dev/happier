@@ -1,5 +1,5 @@
 // Happier Store: one presentation for every kind, a listing sheet, and an honest "Add to Happier".
-import { COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1, HAPPIER_COMMUNITY_SOURCE_ID, communityStoreListingPageUrlV1, readCommunityStoreListingPageSlugV1 } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1, HAPPIER_COMMUNITY_SOURCE_ID, communityStoreListingPageUrlV1, isWave2CommunityArtifactKindV1, readCommunityStoreListingPageSlugV1 } from '@happier-dev/protocol/registries';
 import { mountNav, mountFooter, armReveals, armCopy, isDark, reduced, onTheme } from '../engines/lab-shim.js';
 import { createField } from '../engines/field.js';
 import { fieldOptions, skyOptions } from '../engines/calm.js';
@@ -619,7 +619,8 @@ let previewDispose = null;
 const clearCommunityPreview = () => { previewDispose?.(); previewDispose = null; };
 function mountLiveCommunityPreview(container, it, page) {
   clearCommunityPreview();
-  if (!container || !it?.slug?.startsWith('item-community-') || !['workflow', 'designTemplate', 'designSystem', 'asset'].includes(it.kind)) return;
+  if (!container || !it?.slug?.startsWith('item-community-')) return;
+  if (!isWave2CommunityArtifactKindV1(it.kind) && !['workflow', 'designTemplate', 'designSystem', 'asset', 'theme'].includes(it.kind)) return;
   let cancelled = false;
   let innerDispose = null;
   previewDispose = () => { cancelled = true; innerDispose?.(); innerDispose = null; };
