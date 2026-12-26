@@ -247,7 +247,7 @@ describe('footer materialization through the Action front door', () => {
         }
     });
 
-    it.each(['alert', 'chooser'] as const)('presents the missing native Agent and the source Machine through the %s', async (surface) => {
+    it.each(['alert', 'chooser'] as const)('presents the native import refusal through the %s', async (surface) => {
         const targetAgent = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' };
         const openSession = vi.fn();
         const onAgentCliMissing = vi.fn();
@@ -276,7 +276,7 @@ describe('footer materialization through the Action front door', () => {
                 });
                 expect(modal.alert).not.toHaveBeenCalled();
             } else {
-                expect(modal.alert.mock.calls.at(-1)?.[1]).toMatch(/Oh My Pi.*Workshop/u);
+                expect(modal.alert.mock.calls.at(-1)?.slice(0, 2)).toEqual([t('common.error'), t('machineAgents.agentNotReady')]);
             }
             expect(openSession).not.toHaveBeenCalled();
         } finally {

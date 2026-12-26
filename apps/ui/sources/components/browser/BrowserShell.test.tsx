@@ -755,7 +755,7 @@ describe('BrowserShell', () => {
       try { await act(async () => { await annotator.pickElement({ x: 4, y: 5 }); }); }
       finally { deactivate?.(); }
       await act(async () => { annotator.apply([{ kind: 'mark.add', mark: {
-        id: 'blur_shell', kind: 'blur', rect: { x: 24, y: 12, width: 8, height: 8 }, size: 'm',
+        id: 'blur_shell', kind: 'blur', rect: { x: 24, y: 22, width: 8, height: 8 }, size: 'm',
       } }]); });
       const draft = contextState.annotationDraftByViewId[view.viewId]!;
       expect(draft.document?.marks.map(mark => mark.kind)).toEqual(['element', 'blur']);
