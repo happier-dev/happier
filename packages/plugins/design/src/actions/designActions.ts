@@ -415,19 +415,21 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
         ...(designCheck ? { designCheck } : {}), rebased: !pluginJsonValuesEqual(expected, basis.artifact.revision) };
 }
 
-const storage = (context: PluginAccountActionContext) => requireAccountStorage(context, {
+type BreakpointContext = WorkActionContext & Parameters<typeof requireAccountStorage>[0];
+
+const storage = (context: Parameters<typeof requireAccountStorage>[0]) => requireAccountStorage(context, {
     code: 'design_settings_unavailable', message: 'Design preferences need Account storage.',
 }).kv;
 
-export async function readDesignSettings(context: PluginAccountActionContext) {
+export async function readDesignSettings(context: Pick<BreakpointContext, 'signal' | 'services'>) {
     const entry = await storage(context).get(settingsKey, { signal: context.signal });
     return DesignPreferencesSchema.parse(entry && !('deleted' in entry) ? entry.value : {});
 }
 
 export function readWorkBreakpoints(
-    context: PluginAccountActionContext,
+    context: BreakpointContext,
     serverId: string,
-    basis: Pick<OpenRepoWork, 'repoSaveBasis' | 'header' | 'work'> | OpenArtifactWork,
+    basis: Pick<OpenRepoWork, 'repoSaveBasis' | 'header' | 'work'> | Parameters<typeof readOpenedDesignBreakpoints>[0],
     prefetchedPreferences?: Promise<z.output<typeof DesignPreferencesSchema>>,
 ) {
     const opened = 'repoSaveBasis' in basis ? { artifact: { header: basis.header }, work: basis.work } : basis;

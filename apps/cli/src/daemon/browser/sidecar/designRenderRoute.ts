@@ -99,7 +99,7 @@ export function createDaemonDesignRenderRoute(input: Readonly<{
             return serverId;
         };
         // The renderer loads with the first drawing, not with every daemon start.
-        const { openRepoWorkOnDaemon, runDesignRenderAction } = await import('@happier-dev/plugins-design/render-actions');
+        const { openRepoWorkOnDaemon, readWorkBreakpoints, runDesignRenderAction } = await import('@happier-dev/plugins-design/render-actions');
         return runDesignRenderAction(action, value, {
             requesterAccountId, signal,
             async reverse(request, clientId) {
@@ -126,6 +126,7 @@ export function createDaemonDesignRenderRoute(input: Readonly<{
                         'The exact Design snapshot is unavailable to this requester.');
                 }
             },
+            readBreakpoints: async opened => readWorkBreakpoints(invocation, await renderHome ?? admitted?.serverId ?? input.serverId, opened),
             openRepo: (ref, basis) => openRepoWorkOnDaemon(invocation, ref, basis),
             render: frames => input.render(frames, signal),
             async persist(pngBase64, ref, destination) {

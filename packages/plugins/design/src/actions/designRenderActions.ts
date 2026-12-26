@@ -8,14 +8,14 @@ import type { DesignRasterScale } from '../artifacts/designExport.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
 import { applyDesignParameters, inspectDesignParameterBindings } from '../artifacts/designParameters.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
-import type { DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
+import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designCheckHint } from './designActionIds.js';
 import { renderInput, type DesignPdfPage, type RenderActionId, type RepoRenderTarget } from './designRenderDeclarations.js';
 
 export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, isDesignRenderAction } from './designActionIds.js';
-export { openRepoWorkOnDaemon } from './designActions.js';
+export { openRepoWorkOnDaemon, readWorkBreakpoints } from './designActions.js';
 
 type RenderTarget = MountedRenderRequestV1['target'];
 type PdfOperation = Readonly<{ kind: 'pdf'; allPages?: true }>;
@@ -29,7 +29,8 @@ type FiniteDesignFrame = Readonly<{ viewport: Viewport }> & (
     | Readonly<{ operation: { kind: 'screenshot' }; rasterExpression: string }>
     | Readonly<{ operation: Exclude<RenderOperation, { kind: 'screenshot' }>; html: string }>
 );
-type RenderContent = Readonly<{ work: DesignWorkV1; repoTokenModes?: readonly DesignTokenModeV1[]; media?: Readonly<{
+type RenderContent = Readonly<{ work: DesignWorkV1; header?: OpenedDesignSnapshot['artifact']['header'];
+    breakpoints?: DesignBreakpointProjection; repoTokenModes?: readonly DesignTokenModeV1[]; media?: Readonly<{
     assets: ReadonlyMap<string, DesignPackageAssetV1>;
     fontFaces: readonly DesignPackageFontFaceV1[];
 }> }>;
@@ -55,6 +56,7 @@ export type DesignRenderEffects = Readonly<{
     reverse(request: MountedRenderRequestV1, clientId?: string): Promise<MountedRenderResponseV1
         | Readonly<{ v: 1; status: 'transport_failure'; errorCode: string; error?: string; details?: JsonValue }>>;
     open(target: RenderTarget): Promise<OpenedDesignSnapshot | null>;
+    readBreakpoints?(opened: Readonly<{ artifact: { header: OpenedDesignSnapshot['artifact']['header'] }; work: DesignWorkV1 }>): Promise<DesignBreakpointProjection>;
     openRepo(ref: RepoRenderTarget['ref'], basis: RepoRenderTarget['repoSaveBasis']): Promise<RenderContent>;
     render(frames: readonly FiniteDesignFrame[]): Promise<
         | Readonly<{ ok: true; observations: readonly FiniteRenderObservation[]; cleanupFailed?: true }>
@@ -72,11 +74,11 @@ function exactArtifactContent(snapshot: OpenedDesignSnapshot, requested: RenderT
     if (artifact.artifactId !== requested.ref.artifactId || artifact.revision.bodyVersion !== requested.revision.bodyVersion) {
         failure('stale_renderer', 'The exact Design Artifact revision is unavailable.');
     }
-    return decodeDesignWorkContent(artifact, bytes);
+    return { ...decodeDesignWorkContent(artifact, bytes), header: artifact.header };
 }
 
-function resolveRenderFrame({ work, media, repoTokenModes }: RenderContent, requested: DesignRenderTarget) {
-    const scene = resolveDesignRenderScene(work, requested, undefined, repoTokenModes);
+function resolveRenderFrame({ work, media, breakpoints, repoTokenModes }: RenderContent, requested: DesignRenderTarget) {
+    const scene = resolveDesignRenderScene(work, requested, breakpoints, repoTokenModes);
     if (!scene.ok) failure(scene.code, 'The requested Design frame, viewport, or mode is unavailable.');
     const { frame, viewport, tokens } = scene;
     return { frame, viewport, tokens: tokens ?? {},
@@ -156,15 +158,21 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
         const snapshot = await effects.open(target);
         if (!snapshot) failure('design_content_unavailable', 'The exact Design snapshot is unavailable to this requester.');
         content = exactArtifactContent(snapshot, target);
-        if (operation.kind === 'screenshot' && operation.draftScene) {
-            resolveRenderFrame(content, target);
-            content = { ...content, work: operation.draftScene };
-        }
     } else {
         const { target } = parsed.data;
         content = await effects.openRepo(target.ref, target.repoSaveBasis);
     }
+    const pages = 'pages' in parsed.data ? parsed.data.pages : undefined;
+    const { work, header } = content;
+    if (effects.readBreakpoints && (!work.viewports.some(viewport => viewport.id === requested.viewportId)
+        || pages?.some(page => !work.viewports.some(viewport => viewport.id === page.viewportId)))) {
+        content = { ...content, breakpoints: await effects.readBreakpoints({ artifact: { header: header ?? {} }, work }) };
+    }
     effects.signal.throwIfAborted();
+    if (parsed.data.source === 'artifact' && operation.kind === 'screenshot' && operation.draftScene) {
+        resolveRenderFrame(content, requested);
+        content = { ...content, work: operation.draftScene };
+    }
     let sceneTarget = requested;
     if (filledValues !== undefined) {
         // A mounted renderer has the saved scene. Fill renders an unsaved variant of that exact source revision.
@@ -176,7 +184,7 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
             modeId: selected.modeId ?? requested.modeId };
         content = { ...content, work: filled!.work, ...(filled!.media ? { media: filled!.media } : {}) };
     }
-    const frame = await compileFrame(content, sceneTarget, operation, 'pages' in parsed.data ? parsed.data.pages : undefined);
+    const frame = await compileFrame(content, sceneTarget, operation, pages);
     const rendered = await effects.render([frame]);
     if (!rendered.ok) {
         const rendererUnavailable = rendered.errorCode === 'design_renderer_unavailable' || rendered.errorCode === 'adapter_unavailable';

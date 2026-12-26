@@ -9,6 +9,7 @@ import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { runDesignRenderAction, type DesignRenderEffects } from './designRenderActions.js';
 import { designRenderActions } from './designRenderDeclarations.js';
+import { readOpenedDesignBreakpoints } from './designWorkBreakpoints.js';
 
 const ref = { kind: 'repo', workspaceId: 'launch', machineId: 'selected-checkout', path: '.happier/designs/launch/work.json' } as const;
 const source: DesignFrameV1 = { frameId: 'story', frameRevision: 1, viewportId: 'social-story-reel', styles: {},
@@ -78,6 +79,39 @@ it('lints rendered repo geometry, unmeasured contrast, and a retained parameter 
             expect.objectContaining({ code, frameId: target.frameId, nodeId: headlineId }))),
     });
     expect(effects.persist).not.toHaveBeenCalled();
+});
+
+it.each([
+    { sourceId: 'launch-project', project: [760], account: [420], width: 760, foreignWidth: 420 },
+    { sourceId: undefined, project: undefined, account: [520], width: 520, foreignWidth: 760 },
+])('renders only the inherited widths of the exact open Work ($width)', async ({ sourceId, project, account, width, foreignWidth }) => {
+    const { viewportId: _viewportId, ...linked } = frame;
+    const responsive = { ...work, viewports: [], frames: { story: linked } };
+    const breakpointReads = {
+        readPreferences: async () => ({ breakpoints: account }),
+        readProjectBreakpoints: async (id: string) => {
+            expect(id).toBe(sourceId);
+            return project;
+        },
+    };
+    const effects = {
+        ...renderFixture(),
+        async reverse() { return { v: 1, status: 'unavailable', reason: 'mount_unavailable' } as const; },
+        async open() {
+            return { artifact: { artifactId: 'design', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1,
+                ...(sourceId ? { projectSourceId: sourceId } : {}) },
+                revision: artifactTarget.revision, body: JSON.stringify(responsive) } };
+        },
+        readBreakpoints: (opened: Parameters<typeof readOpenedDesignBreakpoints>[0]) => readOpenedDesignBreakpoints(opened, breakpointReads),
+        async render([input]: Parameters<DesignRenderEffects['render']>[0]) {
+            expect(input?.viewport.width).toBe(width);
+            return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'capture' }] } as const;
+        },
+    };
+    const capture = { ...artifactTarget, viewportId: `bp-${width}` };
+    await expect(runDesignRenderAction(ids.screenshot, capture, effects)).resolves.toMatchObject({ placement: 'daemon', width });
+    await expect(runDesignRenderAction(ids.screenshot, { ...capture, viewportId: `bp-${foreignWidth}` }, effects))
+        .rejects.toMatchObject({ code: 'design_viewport_unavailable' });
 });
 
 it('sends exact mounted PNG bytes to Artifact custody when Studio explicitly saves a capture', async () => {
