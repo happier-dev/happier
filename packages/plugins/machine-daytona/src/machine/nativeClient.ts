@@ -1,5 +1,5 @@
 import { decodeBase64, defineProtocolObject, defineProtocolString, defineProtocolNumber, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { readMachineProvisionerCredentialRefusal, isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, buildMachineProvisionerShellCommand, runMachineProvisionerCommandWithUploadedInput, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { readMachineProvisionerCredentialRefusal, isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, buildMachineProvisionerShellCommand, runMachineProvisionerCommandWithUploadedInput, observeMachineProvisionerNativeRead, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { isAllowedDaytonaToolboxProxyUrl } from '../account.js';
 import { BILLING, CONTRIBUTION, DaytonaLaunchSchema, DaytonaOperationSchema, DaytonaResourceSchema, ROLE_SCHEMAS, reference, type DaytonaLaunch, type DaytonaOperation, type DaytonaResource } from './schemas.js';
 
@@ -182,13 +182,26 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
     const now = Date.now();
     return { kind: 'renewed', nativeExpiry: now + 3_600_000, renewAt: now + 900_000 };
   }
-  async function cleanup(operation: DaytonaOperation): Promise<{ kind: 'confirmed' } | { kind: 'unknown'; code: string }> {
+  async function cleanup(operation: DaytonaOperation): Promise<{ kind: 'confirmed' } | { kind: 'retryable' } | { kind: 'unknown'; code: string }> {
     if (operation.kind !== 'delete') return { kind: 'unknown', code: 'invalid_request' };
-    const observation = await inspect(operation.resource);
-    return projectMachineProvisionerDeleteReadback(observation, 'daytona_delete_unconfirmed');
+    try {
+      const native = await read(operation.resource);
+      if (native.state === 'destroyed') return { kind: 'confirmed' };
+      if (native.state === 'destroying') return { kind: 'retryable' };
+      return { kind: 'unknown', code: 'daytona_delete_unconfirmed' };
+    } catch (error) {
+      if (error instanceof NativeError && error.status === 404) return { kind: 'confirmed' };
+      return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: 'daytona_delete_unconfirmed' }));
+    }
+  }
+  async function observeDelete(operation: Extract<DaytonaOperation, { kind: 'delete' }>, conflictCode?: string): Promise<Destruction> {
+    const observed = await cleanup(operation);
+    if (observed.kind === 'retryable') return { kind: 'accepted', nativeOperationRef: reference(operation) };
+    if (observed.kind === 'unknown' && conflictCode) return { kind: 'unknown', code: conflictCode };
+    return observed;
   }
   async function destroy(input: { resource?: DaytonaResource; nativeOperation?: DaytonaOperation }): Promise<Destruction> {
-    if (input.nativeOperation?.kind === 'delete') return cleanup(input.nativeOperation);
+    if (input.nativeOperation?.kind === 'delete') return observeDelete(input.nativeOperation);
     let value = input.resource;
     if (!value && input.nativeOperation?.kind === 'acquire') {
       const recovered = await recover(input.nativeOperation);
@@ -196,12 +209,14 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
       value = recovered.resource.value;
     }
     if (!value) return { kind: 'unknown', code: 'invalid_request' };
+    const operation = { kind: 'delete', resource: value } as const;
     try {
       const native = await http(path(value.sandboxId), 'DELETE');
       if (native !== null && identity(native, value).state === 'destroyed') return { kind: 'confirmed' };
-      return { kind: 'accepted', nativeOperationRef: reference({ kind: 'delete', resource: value } as const) };
+      return { kind: 'accepted', nativeOperationRef: reference(operation) };
     } catch (error) {
-      if (error instanceof NativeError && error.status === 404) return cleanup({ kind: 'delete', resource: value });
+      if (error instanceof NativeError && error.status === 404) return observeDelete(operation);
+      if (error instanceof NativeError && error.status === 409) return observeDelete(operation, error.code);
       return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) }));
     }
   }

@@ -204,15 +204,37 @@ describe('Daytona HTTP leaf qualification', () => {
       const result = await client.destroy({ resource: acquired.resource.value });
       expect(result.kind).toBe('accepted');
       if (result.kind !== 'accepted') throw new Error('Missing retained cleanup identity');
-      expect(await client.cleanup(result.nativeOperationRef.value)).toMatchObject({ kind: 'unknown' });
+      expect(await client.cleanup(result.nativeOperationRef.value)).toEqual({ kind: 'retryable' });
       v.setState('destroyed');
       expect(await client.cleanup(result.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
       expect(v.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
     } finally { v.cleanup(); }
   });
+  it.each(['destroying', 'gone', 'started'] as const)('checks the exact sandbox after a DELETE conflict (%s)', async state => {
+    const v = vendor();
+    const request: typeof fetch = async (input, init) => {
+      if (new URL(String(input)).pathname !== '/api/sandbox/sandbox-owned') return v.request(input, init);
+      if (init?.method === 'DELETE') return Response.json({}, { status: 409 });
+      if (state === 'gone') return Response.json({}, { status: 404 });
+      return Response.json({ ...v.dto(), state });
+    };
+    try {
+      const client = createDaytonaNativeClient(request);
+      const acquired = await client.acquire(launch, 'managed');
+      if (acquired.kind !== 'bound') throw new Error('Missing native resource');
+      const result = await client.destroy({ resource: acquired.resource.value });
+      if (state === 'destroying') {
+        expect(result).toMatchObject({ kind: 'accepted', nativeOperationRef: { value: { resource: acquired.resource.value } } });
+      } else if (state === 'gone') {
+        expect(result).toEqual({ kind: 'confirmed' });
+      } else {
+        expect(result).toEqual({ kind: 'unknown', code: 'daytona_http_409' });
+      }
+    } finally { v.cleanup(); }
+  });
   it('accepts Daytona DESTROYED_<name>_<timestamp> rename during destroying and destroyed states while rejecting unrelated names', async () => {
     const v = vendor({ toolboxProxyUrl: 'https://proxy.app-eu.daytona.io/toolbox' });
-    let phase: 'started' | 'destroying' | 'destroyed' | 'tampered' = 'started';
+    let phase: 'started' | 'destroying' | 'destroyed' | 'gone' | 'tampered' = 'started';
     const baseDto = v.dto;
     const request: typeof fetch = async (input, init) => {
       const url = new URL(String(input)), method = init?.method ?? 'GET';
@@ -223,6 +245,7 @@ describe('Daytona HTTP leaf qualification', () => {
       if (url.pathname === '/api/sandbox/sandbox-owned' && method === 'GET') {
         if (phase === 'destroying') return Response.json({ ...baseDto(), name: 'DESTROYED_happier-managed_1796653302299', state: 'destroying' });
         if (phase === 'destroyed') return Response.json({ ...baseDto(), name: 'DESTROYED_happier-managed_1796653302299', state: 'destroyed' });
+        if (phase === 'gone') return Response.json({}, { status: 404 });
         if (phase === 'tampered') return Response.json({ ...baseDto(), name: 'DESTROYED_other-sandbox_1796653302299', state: 'destroyed' });
       }
       return v.request(input, init);
@@ -236,12 +259,15 @@ describe('Daytona HTTP leaf qualification', () => {
       expect(deleted.kind).toBe('accepted');
       if (deleted.kind !== 'accepted') throw new Error('Expected accepted delete');
       expect(await client.inspect(resource)).toMatchObject({ availability: 'present', power: 'unknown' });
-      expect(await client.cleanup(deleted.nativeOperationRef.value)).toMatchObject({ kind: 'unknown' });
+      expect(await client.destroy({ nativeOperation: deleted.nativeOperationRef.value })).toEqual(deleted);
+      expect(await client.cleanup(deleted.nativeOperationRef.value)).toEqual({ kind: 'retryable' });
       phase = 'destroyed';
       expect(await client.cleanup(deleted.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
       expect(await client.inspect(resource)).toMatchObject({ availability: 'absent' });
       phase = 'tampered';
       expect(await client.inspect(resource)).toMatchObject({ availability: 'unavailable', reason: 'daytona_identity_mismatch' });
+      phase = 'gone';
+      expect(await client.destroy({ nativeOperation: deleted.nativeOperationRef.value })).toEqual({ kind: 'confirmed' });
     } finally { v.cleanup(); }
   });
   it('binds, inspects, executes, and destroys an EU sandbox through its regional toolboxProxyUrl', async () => {
