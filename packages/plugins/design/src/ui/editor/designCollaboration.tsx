@@ -736,6 +736,7 @@ export function DesignCommentPopover(props: {
                     return <button key={row.key} id={`${shortcodes.listId}-${index}`} type="button" role="option" tabIndex={-1}
                         aria-selected={active} className={`dce-mi2${active ? ' on' : ''}`}
                         onMouseDown={(event) => event.preventDefault()} onClick={() => shortcodes.choose(row, composer.current)}>
+                        {row.replacement.text ? <span aria-hidden="true">{row.replacement.text}</span> : null}
                         <span className="t">{row.label}</span>
                     </button>;
                 })}
