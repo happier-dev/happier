@@ -1,5 +1,5 @@
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
-import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { RpcHandlerManager, type RpcRequestSource } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandlerContext, RpcRequest } from '@/api/rpc/types';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import {
@@ -13,6 +13,7 @@ type EncryptionVariant = 'legacy';
 interface CreateEncryptedRpcTestClientOptions {
   scopePrefix: string;
   manager?: RpcHandlerManager;
+  source?: RpcRequestSource;
   /** Models the Home's authenticated ingress stamp, not encrypted caller input. */
   callerAuthority?: RpcRequest['callerAuthority'];
   /** The Home's Session receipt, stamped at ingress like `callerAuthority`. */
@@ -72,7 +73,7 @@ export function createEncryptedRpcTestClient(
       ...(options.machineAdmission ? { machineAdmission: options.machineAdmission } : {}),
       ...(options.callerInputAuthorization ? { callerInputAuthorization: options.callerInputAuthorization } : {}),
     };
-    const encryptedResponse = await manager.handleRequest(rpcRequest);
+    const encryptedResponse = await manager.handleRequest(rpcRequest, undefined, options.source);
     return await socketRpcCodec.decodeResult(content, { ok: true, result: encryptedResponse }, callId) as TResponse;
   };
 

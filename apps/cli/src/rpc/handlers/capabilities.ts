@@ -1,7 +1,7 @@
 import type { CliProbeDependencies, CliProbeRequestContext } from '@/capabilities/probes/agentPreflight';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
-import { parseCapabilityId, type CapabilitiesDescribeRequest, type InstalledPluginCapabilityEntryV1 } from '@happier-dev/protocol/capabilities';
+import { parseCapabilityId, readCapabilityInvokeFailure, type CapabilitiesDescribeRequest, type InstalledPluginCapabilityEntryV1 } from '@happier-dev/protocol/capabilities';
 import { createCapabilityChecklists } from '@/capabilities/checklists';
 import { buildDetectContext } from '@/capabilities/context/buildDetectContext';
 import { buildCliCapabilityData } from '@/capabilities/probes/cliBase';
@@ -194,7 +194,7 @@ export async function invokeCliProbeOrInstallMethod(
         return result;
       });
     } catch (error) {
-        if (method !== 'probeCatalogs') throw error;
+        if (method !== 'probeCatalogs' || readCapabilityInvokeFailure(error)) throw error;
         logger.infoFile('[capabilities] Native preflight catalog probe unavailable');
         return { ok: false, error: { code: 'preflight-catalog-unavailable', message: 'Could not discover the selected backend catalogs.' } };
     } finally {

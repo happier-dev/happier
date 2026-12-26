@@ -26,19 +26,22 @@ type CredentialFileScope = Parameters<ManagedServiceCredentialFileOwner['materia
 export function assertQualifiedConnectedAccountLaunchUsesProduced(input: Readonly<{
   snapshot: AgentSpawnQualifiedPurposeBindingSnapshot;
   producedPurposeKeys: ReadonlySet<string>;
-  includeNativeHomeUses?: boolean;
+  nativeHomeUses?: 'defer' | 'include';
   isPurposeBound?(purpose: QualifiedConnectedAccountPurposeV1): boolean;
 }>): void {
-  const nativePurposeKeys = new Set((input.snapshot.fileMaterializationPurposes ?? []).map(scope => qualifiedPurposeKey(scope.purpose)));
+  const nativeHomeUses = input.snapshot.fileMaterializationPurposes ?? [];
+  const deferredPurposes = input.nativeHomeUses === 'defer'
+    ? new Set(nativeHomeUses.map(scope => qualifiedPurposeKey(scope.purpose)))
+    : undefined;
   const uses = [
     ...(input.snapshot.environmentUses ?? []),
     ...(input.snapshot.fileEnvironmentUses ?? []),
-    ...(input.includeNativeHomeUses ? input.snapshot.fileMaterializationPurposes ?? [] : []),
+    ...(input.nativeHomeUses === 'include' ? nativeHomeUses : []),
   ];
   for (const { purpose } of uses) {
     const key = qualifiedPurposeKey(purpose);
     const bound = input.isPurposeBound?.(purpose) ?? input.snapshot.bindings.some(binding => qualifiedPurposeKey(binding.purpose) === key);
-    if (!bound || (!input.includeNativeHomeUses && nativePurposeKeys.has(key))) continue;
+    if (!bound || deferredPurposes?.has(key)) continue;
     if (!input.producedPurposeKeys.has(key)) throw new PluginError({
       code: 'credential_unavailable',
       message: 'Connected Account launch credential is unavailable',
@@ -63,6 +66,7 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
   sessionId?: string;
   signal: AbortSignal;
   agentLaunchTarget?: AgentLaunchMaterializationTarget;
+  deferToNativeHome?: boolean;
   writeArtifacts?: <T>(write: () => Promise<T>) => Promise<T>;
   isPurposeBound?(purpose: QualifiedConnectedAccountPurposeV1): boolean;
   expectedAccountsByPurposeKey?: ReadonlyMap<string, QualifiedConnectedAccountRef>;
@@ -215,7 +219,10 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
     environmentKeysByMaterializedId.set(materializedId, use.environmentKey);
   }
 
-  assertQualifiedConnectedAccountLaunchUsesProduced({ snapshot: input.snapshot, producedPurposeKeys, isPurposeBound });
+  assertQualifiedConnectedAccountLaunchUsesProduced({
+    snapshot: input.snapshot, producedPurposeKeys, isPurposeBound,
+    ...(input.deferToNativeHome ? { nativeHomeUses: 'defer' } : {}),
+  });
 
   if (environmentKeysByMaterializedId.size > 0) {
     const { credentialFileOwner, credentialFileScope, retainCredentialFileCleanup } = input;

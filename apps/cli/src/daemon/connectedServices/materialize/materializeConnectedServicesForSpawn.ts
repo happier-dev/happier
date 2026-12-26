@@ -365,6 +365,9 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       lease.registry.resolveManagedServiceCredentialFileOwner?.();
     const stateSharingDescriptor =
       await catalogEntry?.getConnectedServiceStateSharingDescriptor?.() ?? null;
+    const nativeHome = supportsConnectedServiceNativeHome(stateSharingDescriptor, params.allowNativeAccountState === false)
+      ? stateSharingDescriptor?.nativeHome
+      : undefined;
     const expectedAccountsByPurposeKey = new Map(
       (snapshot?.bindings ?? []).flatMap((binding) => (
         binding.target.kind === 'account'
@@ -433,6 +436,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           : {}),
         signal: signalController.signal,
         agentLaunchTarget: params.agentLaunchTarget,
+        deferToNativeHome: nativeHome !== undefined,
         writeArtifacts,
         expectedAccountsByPurposeKey,
         ...(identity && currentRuntime
@@ -475,12 +479,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     // native-home projection uses it. Keep the exact v0.2.1 layout intact.
     let targetMaterializedRoot: string | null = params.legacyV021 ? params.rootDir : null;
     // Requester isolation is separate from sharing state with the Machine's native Agent.
-    const nativeHome = stateSharingDescriptor?.nativeHome;
-    const supportsNativeHome = supportsConnectedServiceNativeHome(stateSharingDescriptor, params.allowNativeAccountState === false);
-    if (params.nativeHomeOnly && (!supportsNativeHome || !nativeHome)) {
+    if (params.nativeHomeOnly && !nativeHome) {
       throw new Error('agent_native_home_unavailable');
     }
-    if (stateSharingDescriptor && nativeHome && supportsNativeHome) {
+    if (stateSharingDescriptor && nativeHome) {
       const homesRoot = join(params.activeServerDir, 'daemon', 'connected-services', 'homes');
       const homesRootIsOwned = await isCanonicalConnectedServiceMaterializedRoot({
         baseDir: params.activeServerDir, rootDir: homesRoot, allowMissing: true,
@@ -900,7 +902,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             });
           }
           if (snapshot && !projectionOnly) assertQualifiedConnectedAccountLaunchUsesProduced({
-            snapshot, producedPurposeKeys, includeNativeHomeUses: true,
+            snapshot, producedPurposeKeys, nativeHomeUses: 'include',
           });
           if (Object.keys(nativeHomeFiles).length === 0 && !nativeHomeSelection.prepareWithoutFiles && !params.nativeHomeOnly && !params.agentLaunchTarget
             && !params.legacyV021 && !projectionOnly && !requesterOwnedHome) {

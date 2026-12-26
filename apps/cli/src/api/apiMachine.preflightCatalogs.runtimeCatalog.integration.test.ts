@@ -2,12 +2,16 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, sep } from 'node:path';
 import {
   FeaturesResponseSchema, PluginManifestV2Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema,
   QualifiedConnectedAccountListResponseV4Schema, sealQualifiedConnectedAccountContentEnvelope,
 } from '@happier-dev/protocol';
+import homeHttp from '@/api/client/credentialAxios';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ApiClient } from '@/api/api';
 import type { Machine } from '@/api/types';
@@ -19,11 +23,11 @@ import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedSer
 import { createActionPurposeBindingAdmission } from '@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { bindPluginRuntimeSourceAuthority } from '@/plugins/runtime/sourceAuthority';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
-import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
+import { createEncryptedRpcTestClient, createOwnerMachineRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
 import { ApiMachineClient } from './apiMachine';
 import { resolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -49,7 +53,7 @@ vi.mock('node:fs/promises', async importOriginal => {
     },
     async open(...args: Parameters<typeof actual.open>) {
       const path = String(args[0]);
-      if (filesystemBoundary.gate?.kind === 'open' && path.endsWith('.credential')) {
+      if (filesystemBoundary.gate?.kind === 'open' && path.includes(`${sep}.attempts${sep}`) && basename(path).startsWith('auth.json.')) {
         const gate = filesystemBoundary.gate; gate.entered(path); await gate.wait;
       }
       return actual.open(...args);
@@ -69,16 +73,20 @@ describe('final machine native catalog scope admission', () => {
   const originalEnvironment = { ...process.env };
   const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
   const account = { service, accountId: 'selected' };
-  const credentials = { token: 'fixture-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+  const ownerClaims = Buffer.from(JSON.stringify({ sub: 'fixture-account', tokenEpoch: 1,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url');
+  const credentials = { token: `e30.${ownerClaims}.signature`, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
   const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
   let root: string;
   let home: string;
   let lease: PluginRuntimeRegistryLease;
   let purposeOwner: ReturnType<typeof createConnectedAccountPurposeBindingOwner>;
+  let installationId: string;
   let machineClient: ApiMachineClient | undefined;
   let capture: string;
   let configuredNativeHome: string;
   let holdNativeCredential = false;
+  let credentialServerUrl: string | undefined;
   let credentialReadEntered: (() => void) | undefined;
   let releaseCredentialRead: (() => void) | undefined;
   let heldCredentialSignal: AbortSignal | undefined;
@@ -97,6 +105,7 @@ describe('final machine native catalog scope admission', () => {
     process.env = { ...originalEnvironment, HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: 'http://fixture.invalid',
       HAPPIER_JS_RUNTIME_PATH: process.execPath };
     reloadConfiguration();
+    ({ installationId } = await readOrCreateInstallationIdentity());
     await writeCredentialsLegacy({ token: credentials.token, secret: credentials.encryption.secret });
     const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
       material: credentials.encryption, payload: { v: 1, values: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh',
@@ -105,9 +114,11 @@ describe('final machine native catalog scope admission', () => {
     const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account,
       authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: revision,
       configurationRevision: null, content, metadata: { scopes: [] } });
+    const axiosGet = axios.get.bind(axios);
     vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: 'fixture-account' } };
+      if (path === '/v1/account/encryption/currentness') return { status: 404 };
       if (path === '/v4/connect/qualified/accounts') return { status: 200,
         data: QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{ ref: account,
           authenticationModeId: 'oauth', status: 'connected', kind: 'oauth', expiresAt: Date.now() + 3_600_000,
@@ -119,12 +130,17 @@ describe('final machine native catalog scope admission', () => {
           heldAttemptRoots = readdirSync(stagingDirectory).map(name => join(stagingDirectory, name));
           heldCredentialSignal = options?.signal as AbortSignal | undefined;
           credentialReadEntered?.();
+          if (credentialServerUrl) return await axiosGet(credentialServerUrl, { ...options, proxy: false });
           // HTTP deliberately ignores cancellation until the test releases its late response.
           await new Promise<void>(resolve => { releaseCredentialRead = resolve; });
         }
         return { status: 200, data: snapshot };
       }
       throw new Error(`Unexpected HTTP fixture endpoint ${path}`);
+    });
+    const post = homeHttp.post.bind(homeHttp);
+    vi.spyOn(homeHttp, 'post').mockImplementation(async (url, body, config) => {
+      return absentAccountPluginAvailabilityHttpResponse(url, body) ?? post(url, body, config);
     });
     const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({ reloadController: pluginReloadController,
       credentials, getAccountEncryptionMode: async () => 'e2ee', configuration: { read: async () => null,
@@ -161,7 +177,7 @@ describe('final machine native catalog scope admission', () => {
     await seedCurrentLocalPathPluginFixture({ happyHomeDir: home, pluginRoot: externalRoot,
       pluginId: SAMPLE_PLUGIN_ID, manifestVersion: manifest.version });
     const emptyConsumerPluginIds: string[] = [];
-    for (const kind of ['environment', 'file', 'native-home', 'file-success', 'undeclared'] as const) {
+    for (const kind of ['environment', 'file', 'native-home', 'undeclared'] as const) {
       const pluginId = `acme.empty-${kind}`;
       emptyConsumerPluginIds.push(pluginId);
       const pluginRoot = join(root, pluginId);
@@ -169,8 +185,8 @@ describe('final machine native catalog scope admission', () => {
       const environmentKey = 'UNSUPPORTED_CREDENTIAL';
       const connectedAccountLaunch = kind === 'environment'
         ? { environmentUses: [{ purpose: 'selected-account', environmentKey }] }
-        : kind === 'file' || kind === 'file-success'
-          ? { fileEnvironmentUses: [{ purpose: 'selected-account', environmentKey, fileId: kind === 'file-success' ? 'auth.json' : 'unsupported.json' }] }
+        : kind === 'file'
+          ? { fileEnvironmentUses: [{ purpose: 'selected-account', environmentKey, fileId: 'unsupported.json' }] }
           : { stateSharingDescriptor: {
             nativeHome: { environmentKey, defaultRelativePath: '.fixture' },
             providerSupportStatus: 'supported',
@@ -194,8 +210,8 @@ describe('final machine native catalog scope admission', () => {
           sessionRunnerFactory: {`));
       await seedCurrentLocalPathPluginFixture({ happyHomeDir: home, pluginRoot, pluginId, manifestVersion: manifest.version });
     }
-    lease = await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
-      happyHomeDir: home, pluginIds: ['happier.agent.codex', 'happier.agent.ohmypi', SAMPLE_PLUGIN_ID, ...emptyConsumerPluginIds], connectedAccounts: purposeOwner,
+    const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, happyHomeDir: home, runtimeOptions: {
+      pluginIds: ['happier.agent.codex', 'happier.agent.ohmypi', SAMPLE_PLUGIN_ID, ...emptyConsumerPluginIds], connectedAccounts: purposeOwner,
       accountSettingsRecordAdapter: { async bindOperation() { return {
         async readRecord(model) { return model.identity.pluginId === 'happier.agent.ohmypi'
           ? { status: 'present' as const, revision: 1, values: { ohMyPiAgentDir: configuredNativeHome } }
@@ -203,12 +219,8 @@ describe('final machine native catalog scope admission', () => {
         async writeRecord() { return { status: 'unavailable' as const }; },
       }; } },
       qualifiedConnectedAccountEstablishedRuntimeOwner: established,
-      resolveDevelopmentSourceAuthority: ({ rootPath }) => {
-        const authority = bindPluginRuntimeSourceAuthority({ custody: { kind: 'development', registeredRootId: rootPath },
-          resolvedRoot: rootPath, observedRevision: 0 });
-        if (authority.kind !== 'development') throw new Error('Expected development authority'); return authority;
-      },
-    }) });
+    } });
+    lease = fixture.lease;
     capture = join(root, 'native-capture.json');
     const codex = join(root, 'codex.mjs');
     writeFileSync(codex, `#!${process.execPath}\nimport {existsSync,readFileSync,writeFileSync} from 'node:fs';
@@ -222,7 +234,7 @@ describe('final machine native catalog scope admission', () => {
     chmodSync(codex, 0o755);
     const omp = join(root, 'omp.mjs');
     writeFileSync(omp, `#!${process.execPath}\nimport {writeFileSync} from 'node:fs';
-      writeFileSync(${JSON.stringify(capture)},JSON.stringify({nativeHome:process.env.PI_CODING_AGENT_DIR,pid:process.pid}));
+      writeFileSync(${JSON.stringify(capture)},JSON.stringify({nativeHome:process.env.PI_CODING_AGENT_DIR,pid:process.pid,selected:process.env.OPENAI_CODEX_OAUTH_TOKEN==='fixture-access'}));
       const send=value=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\\n');
       let buffer='';process.stdin.on('data',chunk=>{buffer+=chunk;const lines=buffer.split('\\n');buffer=lines.pop()||'';
         for(const line of lines){if(!line.trim())continue;const req=JSON.parse(line);if(req.id===undefined)continue;
@@ -256,14 +268,14 @@ describe('final machine native catalog scope admission', () => {
   const connectedServices = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
     source: 'connected', selection: 'profile', profileId: 'selected' } } };
   function directRpc() {
-    return createEncryptedRpcTestClient({ scopePrefix: 'qualified-catalog', registerHandlers: manager => registerCapabilitiesHandlers(manager, {
-      createApiClient, activatePurposeBindings: input => purposeOwner.activatePurposeBindings(input),
+    return createOwnerMachineRpcTestClient({ machineId: 'qualified-catalog', registerHandlers: (manager, filesystemEffectAdmission) => registerCapabilitiesHandlers(manager, {
+      filesystemEffectAdmission, createApiClient, connectedAccountsOwner: purposeOwner, activatePurposeBindings: input => purposeOwner.activatePurposeBindings(input),
     }) });
   }
   function finalMachineRpc() {
     const machine: Machine = { id: 'catalog-machine', encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy',
-      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
-    machineClient = new ApiMachineClient(credentials.token, machine, undefined, { createCapabilitiesApiClient: createApiClient });
+      encryptionMode: 'e2ee', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+    machineClient = new ApiMachineClient(credentials.token, machine, undefined, { createCapabilitiesApiClient: createApiClient, resolveCurrentServerIdentityId: () => 'srv_catalog_fixture' });
     machineClient.registerConnectedAccountPurposeBindingRuntime({ activatePurposeBindings: input => purposeOwner.activatePurposeBindings(input),
       owner: purposeOwner,
       readSessionPurposeBindingSnapshot: purposeOwner.readSessionPurposeBindingSnapshot,
@@ -274,6 +286,10 @@ describe('final machine native catalog scope admission', () => {
       stopSession: async () => true, requestShutdown: () => undefined });
     // The existing Machine test boundary exposes its real private RPC manager.
     return createEncryptedRpcTestClient({ scopePrefix: machine.id, encryptionKey: machine.encryptionKey,
+      source: 'authenticated_home_socket',
+      callerAuthority: 'present_user',
+      machineAdmission: { actorAccountId: 'fixture-account', custodianAccountId: 'fixture-account', machineId: machine.id,
+        installationId, role: 'manage', encryptionMode: 'e2ee' },
       manager: (machineClient as unknown as { rpcHandlerManager: RpcHandlerManager }).rpcHandlerManager,
       registerHandlers() {},
     });
@@ -284,10 +300,10 @@ describe('final machine native catalog scope admission', () => {
     if (!consumer) throw new Error('Fixture Agent identity unavailable');
     const identity = generateConnectedServiceMaterializationIdentityV1();
     return resolveConnectedServiceAuthForSpawn({
-      agentId, connectedServicesBindingsRaw: connectedServices, credentials, api: await createApiClient(),
+      agentId, connectedServicesBindingsRaw: connectedServices, connectedAccountsOwner: purposeOwner, credentials, api: await createApiClient(),
       materializationKey: identity.id, activeServerDir: configuration.activeServerDir,
       baseDir: join(home, 'daemon', 'connected-services', 'materialized'), sessionDirectory: root,
-      signal, retainCleanup: cleanupScope.retain,
+      signal, probePurpose: 'probe', retainCleanup: cleanupScope.retain,
       resolveQualifiedPurposeBindingSnapshot: bindings => resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
         agentId, bindings, contributions: lease.registry.contributes, catalogEntry,
       }),
@@ -297,6 +313,12 @@ describe('final machine native catalog scope admission', () => {
       }),
     });
   }
+  async function waitForBoundary(entered: Promise<void>, operation: Promise<unknown>) {
+    await Promise.race([
+      entered,
+      operation.then(result => { throw new Error('Operation settled before entering its test boundary', { cause: result }); }),
+    ]);
+  }
   it.each(['mkdir', 'open'] as const)('waits for a started host %s before cancel cleanup and prevents artifact resurrection', async kind => {
     const controller = new AbortController();
     const cleanupScope = createPreflightCatalogCleanupScope();
@@ -305,9 +327,9 @@ describe('final machine native catalog scope admission', () => {
     let enteredPath = '';
     const entered = new Promise<void>(resolve => { filesystemBoundary.gate = { kind, wait,
       entered(path) { enteredPath = path; resolve(); } }; });
-    const preparation = prepareAuth(kind === 'mkdir' ? 'codex' : 'acme.empty-file-success/sample-provider', controller.signal, cleanupScope);
+    const preparation = prepareAuth('codex', controller.signal, cleanupScope);
     const outcome = preparation.then(() => null, error => error);
-    await entered;
+    await waitForBoundary(entered, outcome);
     controller.abort();
     const disposal = cleanupScope.dispose();
     let settled = false;
@@ -334,7 +356,7 @@ describe('final machine native catalog scope admission', () => {
     const controller = new AbortController();
     const cleanupScope = createPreflightCatalogCleanupScope();
     const outcome = prepareAuth('codex', controller.signal, cleanupScope).then(() => null, error => error);
-    await entered;
+    await waitForBoundary(entered, outcome);
     const attempt = heldAttemptRoots[0]!;
     filesystemBoundary.rejectedRemoval = attempt;
     controller.abort();
@@ -357,7 +379,7 @@ describe('final machine native catalog scope admission', () => {
         runtimeKindOverride: 'appServer' },
     });
     expect(result).toMatchObject({ ok: true, result: { skills: { supported: true,
-      items: [expect.objectContaining({ name: 'selected-skill', origin: 'vendor' })] } } });
+      items: [{ name: 'selected-skill', origin: 'vendor' }] } } });
     const observation = JSON.parse(readFileSync(capture, 'utf8')) as { nativeHome: string; selected: boolean; pid: number };
     expect(observation.selected).toBe(true);
     expect(existsSync(observation.nativeHome)).toBe(false);
@@ -375,43 +397,61 @@ describe('final machine native catalog scope admission', () => {
     expect(existsSync(observation.nativeHome)).toBe(false);
     expect(() => process.kill(observation.pid, 0)).toThrow();
   }, 30_000);
-  it('removes a hanging auth staging root and prevents late credential continuation from launching native discovery', async () => {
+  it('cancels the credential HTTP request and removes its staging root when the catalog deadline expires', async () => {
+    let requestStarted!: () => void;
+    let requestClosed!: () => void;
+    const started = new Promise<void>(resolve => { requestStarted = resolve; });
+    const closed = new Promise<void>(resolve => { requestClosed = resolve; });
+    const server = createServer((_request, reply) => {
+      reply.once('close', requestClosed);
+      requestStarted();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a loopback HTTP address');
+    credentialServerUrl = `http://127.0.0.1:${address.port}/v4/connect/qualified/credential`;
     holdNativeCredential = true;
     heldAttemptRoots = [];
-    const entered = new Promise<void>(resolve => { credentialReadEntered = resolve; });
-    const response = directRpc().call(RPC_METHODS.CAPABILITIES_INVOKE, {
-      id: 'cli.codex', method: 'probeCatalogs', params: { cwd: root, timeoutMs: 5_000,
-        connectedServices, runtimeKindOverride: 'appServer' },
-    });
-    await entered;
-    expect(heldAttemptRoots.length).toBeGreaterThan(0);
-    expect(await response).toMatchObject({ ok: false, error: { code: 'preflight-catalog-unavailable' } });
-    for (const path of heldAttemptRoots) expect(existsSync(path)).toBe(false);
-    expect(heldCredentialSignal?.aborted).toBe(true);
-    expect(existsSync(capture)).toBe(false);
-    releaseCredentialRead?.();
-    // Let the already-returned HTTP response and its awaited promise continuations run.
-    await new Promise<void>(resolve => setImmediate(resolve));
-    for (const path of heldAttemptRoots) expect(existsSync(path)).toBe(false);
-    expect(existsSync(capture)).toBe(false);
+    try {
+      const response = directRpc().call(RPC_METHODS.CAPABILITIES_INVOKE, {
+        id: 'cli.codex', method: 'probeCatalogs', params: { cwd: root, timeoutMs: 5_000,
+          connectedServices, runtimeKindOverride: 'appServer' },
+      });
+      await waitForBoundary(started, response);
+      expect(heldAttemptRoots.length).toBeGreaterThan(0);
+      expect(await response).toMatchObject({ ok: false, error: { code: 'preflight-catalog-unavailable' } });
+      await closed;
+      for (const path of heldAttemptRoots) expect(existsSync(path)).toBe(false);
+      expect(existsSync(capture)).toBe(false);
+    } finally {
+      credentialServerUrl = undefined;
+      const stopped = once(server, 'close');
+      server.close();
+      server.closeAllConnections();
+      await stopped;
+    }
   }, 30_000);
-  it('refuses a selected bound purpose whose native launch materialization is undeclared', async () => {
+  it('uses a selected Codex account from OhMyPi’s catalog probe', async () => {
     expect(await directRpc().call(RPC_METHODS.CAPABILITIES_INVOKE, { id: 'cli.ohMyPi', method: 'probeCatalogs',
       params: { cwd: root, timeoutMs: 10_000, connectedServices } }))
-      .toMatchObject({ ok: false, error: { code: 'connected-service-preflight-failed' } });
-    expect(existsSync(capture)).toBe(false);
+      .toMatchObject({ ok: true, result: { commands: { supported: true, items: [{ command: 'native-command' }] } } });
+    const observation = JSON.parse(readFileSync(capture, 'utf8')) as { nativeHome: string; selected: boolean };
+    expect(observation.selected).toBe(true);
+    expect(observation.nativeHome).not.toBe(configuredNativeHome);
+    expect(existsSync(observation.nativeHome)).toBe(false);
   }, 30_000);
-  it('materializes qualified selection metadata for an external Agent before discovery', async () => {
+  it('refuses discovery for a declared purpose with no native destination', async () => {
     expect(await directRpc().call(RPC_METHODS.CAPABILITIES_INVOKE, {
       id: `cli.${SAMPLE_PLUGIN_ID}/sample-provider`, method: 'probeCatalogs',
       params: { cwd: root, timeoutMs: 10_000, connectedServices },
     })).toMatchObject({ ok: false, error: { code: 'connected-service-preflight-failed' } });
   }, 30_000);
-  it('refuses selected native discovery when the Agent declares no Connected Account services', async () => {
+  it('uses the native catalog without a credential when the Agent declares no Connected Account services', async () => {
     expect(await directRpc().call(RPC_METHODS.CAPABILITIES_INVOKE, {
       id: 'cli.acme.empty-undeclared/sample-provider', method: 'probeCatalogs',
       params: { cwd: root, timeoutMs: 10_000, connectedServices },
-    })).toMatchObject({ ok: false, error: { code: 'connected-service-preflight-failed' } });
+    })).toMatchObject({ ok: true, result: { commands: { supported: true, items: [{ command: 'unscoped-command' }] } } });
   }, 30_000);
   it('keeps native-only binding discovery available without materializing a Connected Account', async () => {
     expect(await directRpc().call(RPC_METHODS.CAPABILITIES_INVOKE, {
@@ -426,11 +466,15 @@ describe('final machine native catalog scope admission', () => {
     expect(await directRpc().call(RPC_METHODS.CAPABILITIES_INVOKE, {
       id: `cli.acme.empty-${kind}/sample-provider`, method: 'probeCatalogs',
       params: { cwd: root, timeoutMs: 10_000, connectedServices },
-    })).toMatchObject({ ok: false, error: { code: 'connected-service-preflight-failed' } });
+    })).toMatchObject({ ok: false, error: {
+      code: 'credential_unavailable', retryable: false,
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
+    } });
   }, 30_000);
   it('keeps native OhMyPi discovery available without a selected Connected Account', async () => {
-    expect(await directRpc().call(RPC_METHODS.CAPABILITIES_INVOKE, { id: 'cli.ohMyPi', method: 'probeCatalogs',
-      params: { cwd: root, timeoutMs: 10_000 } }))
+    const result = await directRpc().call(RPC_METHODS.CAPABILITIES_INVOKE, { id: 'cli.ohMyPi', method: 'probeCatalogs',
+      params: { cwd: root, timeoutMs: 10_000 } });
+    expect(result, JSON.stringify(result))
       .toMatchObject({ ok: true, result: { commands: { supported: true, items: [{ command: 'native-command' }] },
         skills: { supported: false, items: [] } } });
     const observation = JSON.parse(readFileSync(capture, 'utf8')) as { pid: number; nativeHome: string };
@@ -445,7 +489,7 @@ describe('final machine native catalog scope admission', () => {
     const controller = new AbortController();
     const cleanupScope = createPreflightCatalogCleanupScope();
     const outcome = prepareAuth('codex', controller.signal, cleanupScope).then(() => null, error => error);
-    await entered;
+    await waitForBoundary(entered, outcome);
     controller.abort();
     await cleanupScope.dispose();
     let drained = false;
