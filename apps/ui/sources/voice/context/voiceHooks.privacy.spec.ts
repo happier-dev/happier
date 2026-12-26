@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
 
 import { composeCurrentUiContextSnapshot } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { describeVoiceCurrentUi } from '@/voice/tools/currentUiContextToolPort';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -340,7 +342,7 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     expect(prompt).toContain('<session_not_found>true</session_not_found>');
   });
 
-  it('prefers visible lookup session metadata over stale raw session metadata when voice starts', () => {
+  it('omits both visible and stale Session titles when Voice starts', () => {
     storage.setState((state: any) => ({
       ...state,
       sessions: {
@@ -383,7 +385,7 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
 
     const prompt = voiceHooks.onVoiceStarted('s1', 'session_context');
 
-    expect(prompt).toContain('Lookup session summary');
+    expect(prompt).not.toContain('Lookup session summary');
     expect(prompt).not.toContain('Raw session summary');
   });
 
@@ -459,7 +461,9 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
   it('dedupes full session context within an attempt and clears it at both lifecycle boundaries', () => {
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([{ serverId: TEST_SERVER_ID, sessionId: 's1' }]);
 
-    expect(voiceHooks.onVoiceStarted('s1', 'session_context')).toContain('# Session: Summary');
+    const startup = voiceHooks.onVoiceStarted('s1', 'session_context');
+    expect(startup).toContain('THIS IS AN ACTIVE SESSION:');
+    expect(startup).not.toContain('Summary');
     voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     expect(fakeSink.sendContextualUpdate).not.toHaveBeenCalledWith(
       expect.stringContaining('# Session: Summary'),
@@ -789,23 +793,62 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     expect(fakeSink.sendContextualUpdate).toHaveBeenCalledTimes(2);
   });
 
-  it('sends the open Session by id and shared name, and follows to the next one', () => {
-    storage.setState((state: any) => ({
-      ...state,
-      settings: { ...state.settings, voice: { ...state.settings.voice,
-        privacy: { ...state.settings.voice.privacy, currentUiContextMode: 'automatic' } } },
+  it.each(['s1', VOICE_AGENT_GLOBAL_SESSION_ID])('sends only the open Session id and follows page changes in a %s call', (controlSessionId) => {
+    storage.setState(state => ({
+      settings: { ...state.settings, voice: { ...state.settings.voice, privacy: {
+        ...state.settings.voice.privacy,
+        currentUiContextMode: 'automatic',
+        shareSessionSummary: true,
+        shareRecentMessages: true,
+        shareToolNames: true,
+        shareToolArgs: true,
+        shareFilePaths: true,
+        sharePermissionRequests: true,
+        shareDeviceInventory: true,
+      } } },
+    }));
+    storage.setState(state => ({
+      sessions: {
+        ...state.sessions,
+        s1: {
+          ...state.sessions.s1,
+          metadata: { ...state.sessions.s1.metadata!, summary: { text: 'Harbour list', updatedAt: 1 } },
+        },
+      },
     }));
     const projector = createCurrentUiContextAutomaticUpdateProjector();
-    const show = (session: { sessionId: string; title?: string }) => voiceHooks.onCurrentUiContextChanged('s1', {
-      navigation: { area: 'session', screen: 'overview' }, detail: { payload: 'PRIVATE DETAIL' }, commands: [], session,
-    }, projector);
+    const show = (sessionId: string, title: string) => {
+      const session = createSessionFixture({
+        id: sessionId,
+        encryptionMode: 'plain',
+        metadata: { summary: { text: title, updatedAt: 1 } },
+      });
+      const snapshot = composeCurrentUiContextSnapshot({
+        route: projectParameterFreeRoute(['session', '[id]']),
+        sessionActive: true,
+        session,
+        privacy: storage.getState().settings.voice.privacy,
+      });
+      expect(snapshot.navigation.title).toBe(title);
+      voiceHooks.onCurrentUiContextChanged(
+        controlSessionId,
+        describeVoiceCurrentUi({ readCurrentSessionId: () => session.id }, snapshot),
+        projector,
+      );
+    };
 
-    show({ sessionId: 'open-1', title: 'Harbour list' });
-    show({ sessionId: 'open-2' });
+    const startup = voiceHooks.onVoiceStarted(controlSessionId, 'session_context');
+    expect(startup).not.toContain('## Session Summary');
+    expect(startup).not.toContain('Harbour list');
+    show('s1', 'Harbour list');
+    show('s1', 'Renamed harbour list');
+    show('open-2', 'Wind rose');
 
-    expect(fakeSink.sendContextualUpdate.mock.calls.map(([update]) => update)).toEqual([
-      'CURRENT UI CONTEXT\n\n{"navigation":{"area":"session","screen":"overview"},"session":{"sessionId":"open-1","title":"Harbour list"}}',
-      'CURRENT UI CONTEXT\n\n{"navigation":{"area":"session","screen":"overview"},"session":{"sessionId":"open-2"}}',
+    const updates = fakeSink.sendContextualUpdate.mock.calls.map(([update]) => update);
+    expect(updates).toHaveLength(2);
+    expect(updates.map(update => JSON.parse(update.slice('CURRENT UI CONTEXT\n\n'.length)))).toEqual([
+      { navigation: { area: 'session', screen: 'session/:id', presentation: 'screen' }, session: { sessionId: 's1' } },
+      { navigation: { area: 'session', screen: 'session/:id', presentation: 'screen' }, session: { sessionId: 'open-2' } },
     ]);
   });
 

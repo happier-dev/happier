@@ -32,6 +32,7 @@ import { createBuiltinVoiceAdapterAssembly } from '@/dev/testkit/harness/builtin
 import { buildVoiceTranscriptHistorySessionMetadata, VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@/voice/persistence/voiceTranscriptHistorySession';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { createVoiceToolHandlers } from '@/voice/tools/handlers';
 import { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } from './generatedBundledVoiceRuntimeEntries';
 
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -48,7 +49,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 await loadSyncSingletonForTests();
 
 describe('bundled conversation runtime host current UI lifecycle', () => {
-  it('delivers privacy-filtered current UI for the connected attempt without naming a different Session', async () => {
+  it('shares the open Session id automatically and its title on request during the connected attempt', async () => {
     const previousState = storage.getState();
     const previousAdapters = getVoiceAdapterRegistry().list();
     const previousLifecycle = getVoiceSessionLifecycleController();
@@ -193,6 +194,14 @@ describe('bundled conversation runtime host current UI lifecycle', () => {
       expect(JSON.parse(automatic.slice('CURRENT UI CONTEXT\n\n'.length))).toEqual({
         navigation: { area: 'session', screen: 'session/:id', presentation: 'screen' },
         session: { sessionId: target.id },
+      });
+      const tools = createVoiceToolHandlers({
+        resolveSessionId: () => bound.id,
+        currentServerId: home.id,
+        currentUiContext,
+      });
+      expect(JSON.parse(await tools.readCurrentUiContext!({}))).toMatchObject({
+        session: { sessionId: target.id, title: 'private session title' },
       });
       route.segments = ['(app)', 'settings', 'voice'];
       route.pathname = '/settings/voice';

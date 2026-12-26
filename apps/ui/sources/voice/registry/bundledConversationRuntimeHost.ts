@@ -567,16 +567,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     const publishCurrentSnapshot = (): void => {
       generation.runIfCurrent(() => {
         if (currentUiContextSubscription !== subscription) return;
-        let snapshot = describeVoiceCurrentUi(port, port.readCurrentUiContext());
-        if (snapshot?.session?.title) {
-          const target = voiceConversationBindingResolver.resolveByControlSessionId({
-            controlSessionId: sessionId,
-            adapterId: getVoiceConversationRuntimeSnapshot().adapterId,
-          })?.targetSessionAddress;
-          if (target && !areSessionAddressesEqual(target, port.readCurrentSessionAddress?.())) {
-            snapshot = { ...snapshot, session: { sessionId: snapshot.session.sessionId } };
-          }
-        }
+        const snapshot = describeVoiceCurrentUi(port, port.readCurrentUiContext());
         voiceHooks.onCurrentUiContextChanged(sessionId, snapshot, automaticUpdateProjector);
       });
     };

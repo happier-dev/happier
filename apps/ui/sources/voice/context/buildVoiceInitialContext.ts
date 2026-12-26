@@ -40,7 +40,7 @@ export type VoiceInitialContextResolution =
 
 /** How a call that is bound to no Session learns which one is open, as far as the person shares the screen. */
 const OPEN_SESSION_GUIDANCE = {
-  automatic: 'The latest CURRENT UI CONTEXT names it under session: use that sessionId. If there is none yet, call readCurrentUiContext with {}.',
+  automatic: 'The latest CURRENT UI CONTEXT identifies it under session: use that sessionId. If there is none yet, call readCurrentUiContext with {}.',
   on_demand: 'Before you answer or do anything about it, call readCurrentUiContext with {} and use its session.sessionId, every time, because they move around.',
   off: 'You cannot see the screen, so ask which Session they mean.',
 } as const;
@@ -136,6 +136,8 @@ export function resolveVoiceInitialContext(
       contextSessionAddress,
     ),
   });
+  // The Session summary is also its title. Startup leaves titles to explicit lookups.
+  const startupPrefs = { ...prefs, voiceShareSessionSummary: false };
   const heading = contextSessionId === requestedSessionId
     ? 'THIS IS AN ACTIVE SESSION:'
     : 'THIS IS THE CURRENT TARGET SESSION:';
@@ -143,7 +145,7 @@ export function resolveVoiceInitialContext(
     kind: 'session',
     sessionId: contextSessionId,
     sessionAddress: contextSessionAddress!,
-    initialContext: `${preface}${heading}\n\n${formatSessionFull(session, messages, prefs, contextSessionAddress ?? undefined)}`,
+    initialContext: `${preface}${heading}\n\n${formatSessionFull(session, messages, startupPrefs, contextSessionAddress ?? undefined)}`,
   };
 }
 

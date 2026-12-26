@@ -163,8 +163,9 @@ function reportContextualUpdate(
  */
 function formatCurrentUiNavigationUpdate(snapshot: VoiceCurrentUiContext): string {
   const navigation = snapshot.navigation;
-  // A Session is named under `session`, with its id. Machine titles are device
-  // identity: available to an explicit current-UI read, never sent by themselves.
+  const session = snapshot.session;
+  // Automatic navigation identifies an open Session by id. Session and Machine
+  // titles are available in explicit current-UI reads.
   const hasAutomaticSafeTitle = navigation.title !== undefined
     && navigation.area !== 'plugin'
     && navigation.screen !== 'settings.plugin_page'
@@ -179,7 +180,7 @@ function formatCurrentUiNavigationUpdate(snapshot: VoiceCurrentUiContext): strin
     // The composer preserves external plugin Settings title provenance through
     // this host-owned semantic screen without exposing page identity or text.
     ...(hasAutomaticSafeTitle ? { title: navigation.title } : {}),
-  }, ...(snapshot.session ? { session: snapshot.session } : {}) })}`;
+  }, ...(session ? { session: { sessionId: session.sessionId } } : {}) })}`;
 }
 
 /**

@@ -56,9 +56,10 @@ describe('buildVoiceInitialContext', () => {
         'other-home': ['s1'],
       },
     }) as never);
-    const out = buildVoiceInitialContext('s1', { targetSessionAddress: { serverId: 'other-home', sessionId: 's1' } });
-    expect(out).toContain('Other Home summary');
-    expect(out).not.toContain('Recent context');
+    const result = resolveVoiceInitialContext('s1', { targetSessionAddress: { serverId: 'other-home', sessionId: 's1' } });
+    expect(result).toMatchObject({ kind: 'session', sessionAddress: { serverId: 'other-home', sessionId: 's1' } });
+    expect(result.initialContext).not.toContain('Other Home summary');
+    expect(result.initialContext).not.toContain('Recent context');
   });
   beforeEach(() => {
     storage.setState((state: any) => ({
@@ -143,23 +144,25 @@ describe('buildVoiceInitialContext', () => {
     expect(out).not.toContain('Recent context');
   });
 
-  it('includes summary and recent messages for the qualified current target', () => {
+  it('includes recent messages without the Session title for the qualified current target', () => {
     useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: getActiveServerSnapshot().serverId, sessionId: 's1' });
 
     const out = buildVoiceInitialContext('s1');
 
-    expect(out).toContain('## Session Summary');
-    expect(out).toContain('Summary visible only for tracked sessions');
+    expect(out).not.toContain('## Session Summary');
+    expect(out).not.toContain('Summary visible only for tracked sessions');
     expect(out).toContain('## Recent Messages');
     expect(out).toContain('Recent messages in');
     expect(out).toContain('Recent context');
   });
 
-  it('includes an explicit attempt target without attempt-local tracking state', () => {
-    const out = buildVoiceInitialContext('s1', { targetSessionAddress: { serverId: getActiveServerSnapshot().serverId, sessionId: 's1' } });
+  it('includes recent messages without the target Session title when Global Voice starts with a target', () => {
+    const out = buildVoiceInitialContext(VOICE_AGENT_GLOBAL_SESSION_ID, {
+      targetSessionAddress: { serverId: getActiveServerSnapshot().serverId, sessionId: 's1' },
+    });
 
-    expect(out).toContain('## Session Summary');
-    expect(out).toContain('Summary visible only for tracked sessions');
+    expect(out).toContain('THIS IS THE CURRENT TARGET SESSION:');
+    expect(out).not.toContain('Summary visible only for tracked sessions');
     expect(out).toContain('## Recent Messages');
     expect(out).toContain('Recent messages in');
     expect(out).toContain('Recent context');
@@ -190,7 +193,7 @@ describe('buildVoiceInitialContext', () => {
 
     const out = buildVoiceInitialContext('s1');
 
-    expect(out).toContain('Followed session summary');
+    expect(out).not.toContain('Followed session summary');
     expect(out).toContain('Recent context');
   });
 
@@ -253,7 +256,7 @@ describe('buildVoiceInitialContext', () => {
     expect(out).not.toContain('Recent context');
   });
 
-  it('prefers visible lookup session metadata over stale raw session metadata in the prompt', () => {
+  it('omits the Session title from both the visible lookup and raw metadata', () => {
     storage.setState((state: any) => ({
       ...state,
       sessions: {
@@ -274,7 +277,7 @@ describe('buildVoiceInitialContext', () => {
             // content-availability evidence rather than inheriting the raw session's.
             encryptionMode: 'plain',
             metadata: {
-              ...createSession('Lookup session summary').metadata,
+              summaryText: 'Lookup session summary',
               path: '/Users/alice/project-alpha',
             },
           },
@@ -298,7 +301,7 @@ describe('buildVoiceInitialContext', () => {
 
     const out = buildVoiceInitialContext('s1');
 
-    expect(out).toContain('Lookup session summary');
+    expect(out).not.toContain('Lookup session summary');
     expect(out).not.toContain('Raw session summary');
   });
 
@@ -332,10 +335,10 @@ describe('buildVoiceInitialContext', () => {
     });
 
     expect(out).toContain('THIS IS THE CURRENT TARGET SESSION:');
-    expect(out).toContain('## Session Summary');
-    expect(out).toContain('# Session: Target session summary');
+    expect(out).toContain('# Session: the current session');
+    expect(out).not.toContain('## Session Summary');
     expect(out).not.toContain('# Session ID: s1');
-    expect(out).toContain('Target session summary');
+    expect(out).not.toContain('Target session summary');
     expect(out).toContain('Target transcript');
     expect(out).not.toContain('Hidden voice session summary');
     expect(out).not.toContain('Hidden transcript');
@@ -824,7 +827,8 @@ describe('buildVoiceInitialContext', () => {
     expect(out).not.toContain('## Pending Requests');
     expect(out).not.toContain('<request_id>req_inactive</request_id>');
     expect(out).not.toContain('Tell the human to use the canonical session UI to approve or deny it.');
-    expect(out).toContain('# Session: Target session summary');
+    expect(out).toContain('# Session: the current session');
+    expect(out).not.toContain('Target session summary');
   });
 
   it('fails closed for file paths when shareFilePaths is omitted from voice privacy settings', () => {
