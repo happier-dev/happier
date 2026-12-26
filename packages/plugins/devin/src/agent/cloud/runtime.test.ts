@@ -288,6 +288,25 @@ it.each(['user_usage_limit_exceeded', 'org_usage_limit_exceeded'])('ends a follo
     } finally { await session.dispose(); }
 });
 
+it('ends the turn when the next key of the pool is used up too', async () => {
+    const { session, refreshRuntimeAuth, send, observeWithCore, setState, delayPrompt, publishPrompt } = await openOnPool('resume');
+    const core = observeWithCore();
+    try {
+        delayPrompt();
+        setState({ status: 'suspended', status_detail: 'user_usage_limit_exceeded' });
+        await send('first');
+        await core.read();
+        await send('second');
+        await core.read();
+        expect(core.terminal).toMatchObject([{ kind: 'turn-failed', turnId: 'first' }]);
+        // Devin lists the message once it has woken for it, so the limit is now that of the second key.
+        publishPrompt();
+        await core.read();
+        expect(core.terminal.at(-1)).toMatchObject({ kind: 'turn-failed', turnId: 'second', diagnostic: { code: 'provider_usage_limit' } });
+        expect(refreshRuntimeAuth).toHaveBeenCalledTimes(2);
+    } finally { await session.dispose(); }
+});
+
 it('ends the first turn with the quota reason when the creation receipt only says suspended', async () => {
     const { session, delayPrompt, refreshRuntimeAuth, send, observeWithCore, setState } = await openOnPool('create');
     const core = observeWithCore();

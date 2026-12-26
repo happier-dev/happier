@@ -46,6 +46,7 @@ type ActiveTurn = {
     prompt?: TurnPrompt;
     /** The pool member that sent this prompt. */
     sentBy: string | null;
+    /** Devin may still show the used-up limit of the key before this one. */
     staleKeyLimit: boolean;
     end?: TurnEnd;
     /** The person asked to stop, so a pause is their Stop. */
@@ -93,6 +94,8 @@ function readTurnReply(active: ActiveTurn, history: MessageHistory, after: strin
         const message = history.messages[index]!;
         if (message.source === 'user') sawPrompt ||= message.throughApi;
         else if (sawPrompt) return true;
+        // Devin lists a message only after it has woken for it (seen 2026-12-26), so a limit it shows now isn't the old key's.
+        if (sawPrompt) active.staleKeyLimit = false;
     }
     if (history.tailCursor) prompt.scanned = { cursor: history.tailCursor, sawPrompt };
     return false;
@@ -269,7 +272,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             id, submittedAt, replied: false, prompt,
                             endedBefore: followsUp ? { status: session.status, statusDetail: session.statusDetail } : null,
                             sentBy: named ? null : account.accountId,
-                            staleKeyLimit: lastKeyLimit !== null && lastKeyLimit !== account.accountId,
+                            staleKeyLimit: session.status === 'suspended' && lastKeyLimit !== null && lastKeyLimit !== account.accountId,
                         };
                         emit({ kind: 'turn-start', startedBy: 'host', turnId: id, agentTurnId: formatAgentTurnId(activeTurn) });
                         // A new Session has only this prompt, so its end is this turn's end.
