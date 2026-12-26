@@ -86,7 +86,10 @@ type PublisherPreview = Readonly<{
   destination: StorePublishDestination;
   slug: string | undefined;
   result: Awaited<ReturnType<typeof readCommunityIndexPublisherPreview>>;
+  suggestedByline?: string;
 }>;
+
+type PublishDraft = Omit<StorePublishDraft, 'byline'> & { byline?: string };
 
 type PublicationCard = Readonly<{
   title: string;
@@ -127,7 +130,7 @@ export function StorePublishSheet(
   const phone = useDeviceType() === 'phone';
   const gutter = useFlowSheetGutterPx();
   const router = useRouter();
-  const [draft, setDraft] = React.useState<StorePublishDraft>(() => ({
+  const [draft, setDraft] = React.useState<PublishDraft>(() => ({
     title: props.name,
     summary: '',
     description: '',
@@ -135,7 +138,6 @@ export function StorePublishSheet(
     category: '',
     licence: 'ccBy',
     customLicence: '',
-    byline: '',
   }));
   const defaultDestination = React.useMemo<StorePublishDestination>(
     () => ({
@@ -170,18 +172,18 @@ export function StorePublishSheet(
     const request = new AbortController();
     void readCommunityIndexPublisherPreview(selectedDestination, listingSlug, request.signal).then(async result => {
       if (request.signal.aborted) return;
-      setPreviewState({ destination: selectedDestination, slug: listingSlug, result });
-      if (!result.ok || !('publicByline' in result.value) || result.value.publicByline !== null) return;
-      // The name on the person's latest listing here is where the next one starts.
-      const mine = await readMyCommunityListings(selectedDestination, { signal: request.signal });
-      const latest = mine.ok ? mine.value.listings[0]?.publisherByline : undefined;
-      if (latest && !request.signal.aborted) setDraft(current => current.byline ? current : { ...current, byline: latest });
+      let suggestedByline: string | undefined;
+      if (result.ok && 'publicByline' in result.value && result.value.publicByline === null) {
+        const mine = await readMyCommunityListings(selectedDestination, { signal: request.signal });
+        suggestedByline = mine.ok ? mine.value.listings[0]?.publisherByline : undefined;
+      }
+      if (!request.signal.aborted) setPreviewState({ destination: selectedDestination, slug: listingSlug, result, suggestedByline });
     });
     return () => request.abort();
   }, [listingSlug, previewAttempt, selectedDestination]);
   const activePreview = previewState && previewState.destination === selectedDestination && previewState.slug === listingSlug
-    ? previewState.result : undefined;
-  const publisherFacts = activePreview?.ok ? activePreview.value : undefined;
+    ? previewState : undefined;
+  const publisherFacts = activePreview?.result.ok ? activePreview.result.value : undefined;
   const publicByline = publisherFacts && 'publicByline' in publisherFacts ? publisherFacts.publicByline : null;
   const existingListing = publisherFacts && 'listing' in publisherFacts ? publisherFacts.listing : undefined;
   const expectedWorkflowVersion = existingListing?.expectedWorkflowVersion;
@@ -191,7 +193,7 @@ export function StorePublishSheet(
     retryPreview();
   };
   const update = React.useCallback(
-    <K extends keyof StorePublishDraft>(key: K, value: StorePublishDraft[K]) => {
+    <K extends keyof PublishDraft>(key: K, value: PublishDraft[K]) => {
       setDraft((current) =>
         current[key] === value ? current : { ...current, [key]: value },
       );
@@ -201,7 +203,8 @@ export function StorePublishSheet(
   const updateGallery = React.useCallback((change: (gallery: StoreListingGallery) => StoreListingGallery) => {
     setDraft(current => ({ ...current, gallery: change(current.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
   }, []);
-  const byline = existingListing?.publisherByline ?? publicByline ?? draft.byline.trim();
+  const editableByline = draft.byline ?? activePreview?.suggestedByline ?? '';
+  const byline = existingListing?.publisherByline ?? publicByline ?? editableByline.trim();
   const { setChrome, onClose, publishedAs, onPublished, scope } = props;
 
   const frozenGallery = !publishedAs && publication.payload.kind === 'designTemplate' ? publication.payload.contentBase64 : null;
@@ -432,7 +435,8 @@ export function StorePublishSheet(
       : {}),
   }));
   const disabled = phase.kind === 'publishing';
-  const previewFailure = activePreview && !activePreview.ok ? activePreview : null;
+  const previewResult = activePreview?.result;
+  const previewFailure = previewResult && !previewResult.ok ? previewResult : null;
   const failure = phase.kind === 'draft' ? phase.failure ?? previewFailure : null;
   const needsPreviewRetry = previewFailure || failure?.code === 'byline_changed'
     || expectedWorkflowVersion !== undefined && failure?.code === 'version_exists';
@@ -582,7 +586,7 @@ export function StorePublishSheet(
           >
             <HappierTextField
               label={t('capabilities.store.community.publish.bylineLabel')}
-              value={publicByline ?? draft.byline}
+              value={publicByline ?? editableByline}
               disabled={disabled || !toFile && !publisherFacts || publicByline !== null}
               required
               onChangeText={(value) => update('byline', value)}

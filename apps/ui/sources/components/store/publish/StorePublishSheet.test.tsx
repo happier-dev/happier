@@ -440,6 +440,62 @@ describe('Publish to Store', () => {
     }
   });
 
+  it('uses the selected Index’s previous byline for a new publication', async () => {
+    const posts: ServedHomeRequest[] = [];
+    served = await serveActionHomes({
+      homes: [
+        { key: 'team', serverUrl: 'https://team.example.test', accountId, currentAccount: true },
+        { key: 'public', serverUrl: 'https://public.example.test', accountId, currentAccount: true },
+        { key: 'new', serverUrl: 'https://new.example.test', accountId, currentAccount: true },
+      ],
+      route: (request) => {
+        if (request.path === '/v1/community-index/publisher-preview') return Response.json({ publicByline: null });
+        if (request.path === '/v1/community-index/mine') {
+          if (request.home === 'new') return Response.json({ listings: [] });
+          return Response.json({ listings: [{
+            id: 'earlier', slug: 'warm-paper', kind: 'designSystem', status: 'live', restrictionReason: null,
+            title: 'Warm Paper', summary: '', markdownDescription: '', galleryKeys: [], cover: null, tags: [],
+            category: null, license: 'CC BY 4.0', versions: [], reportCount: 0,
+            publisherByline: request.home === 'team' ? 'Team name' : 'Public alias',
+          }] });
+        }
+        if (request.path === '/v1/community-index/listings' && request.method === 'POST') {
+          posts.push(request);
+          return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
+        }
+        return undefined;
+      },
+    });
+    const teamScope = { serverId: served.homes.team!.id, accountId };
+    showStorePublishSheet({
+      scope: teamScope,
+      name: 'Line icons',
+      publication: { registryKind: 'asset', payload: pack, removed: [] },
+      destinations: [
+        { kind: 'home', id: 'team', label: 'Team Index', scope: teamScope },
+        { kind: 'home', id: 'public', label: 'Public Index', scope: { serverId: served.homes.public!.id, accountId } },
+        { kind: 'home', id: 'new', label: 'New Index', scope: { serverId: served.homes.new!.id, accountId } },
+      ],
+    });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.byline')?.props.value).toBe('Team name'));
+      await screen.pressByTestIdAsync('store.publish.destination:new');
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('store.publish.byline')?.props.editable).toBe(true);
+        expect(screen.findByTestId('store.publish.byline')?.props.value).toBe('');
+      });
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+      await screen.pressByTestIdAsync('store.publish.destination:public');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.byline')?.props.value).toBe('Public alias'));
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toMatchObject({ home: 'public', body: { publisherByline: 'Public alias' } });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('shows no byline fact without a value, nor the listing\'s raw id under its title', async () => {
     const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }));
     try {
