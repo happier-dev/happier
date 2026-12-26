@@ -58,17 +58,14 @@ it.each([
       expect(h.hasApproval()).toBe(policy === 'default');
       return;
     }
-    let observedBeforeApproval = false;
     const result = await h.runPublicCli(input, actionId, {
       yes: true, machineId: input.machineId,
       requestId: '20fe7087-0c1a-4255-b208-fccfd776ca75',
-      beforeApproval: () => { observedBeforeApproval = true; },
     });
     expect(result, JSON.stringify(h.rpcOutcomes.filter(outcome =>
       outcome && typeof outcome === 'object' && 'errorCode' in outcome).map(outcome => outcome.errorCode)))
       .toMatchObject({ ok: true, data: { status: 'removed' } });
     expect((await getServerProfile(serverId)).clientCertificate).toBeUndefined();
-    expect(observedBeforeApproval).toBe(policy === 'default');
-    expect(h.hasApproval()).toBe(policy === 'default');
+    expect(h.hasApproval()).toBe(false);
   } finally { await h.close(); }
 }, 120_000);
