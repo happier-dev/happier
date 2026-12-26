@@ -7,10 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reloadConfiguration } from '@/configuration';
 import { removeTempDir } from '@/testkit/fs/tempDir';
 import { logger } from '@/ui/logger';
-import { canSteer, openSession, startRun, withFailingClose, type BusyChoice, type EngineConversation } from './host';
+import { canSteer, openCloudSession, openSession, startRun, withFailingClose, type BusyChoice, type CloudHome, type EngineConversation } from './host';
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 import type { ConversationRecording, VendorRecording } from './recordings/fill';
-import type { SimulatedEngine, WithSimulatedEngine } from './types';
+import type { CloudEnd, CloudEngine, CloudSituation, SimulatedEngine, WithSimulatedEngine } from './types';
 
 let home: string;
 /** Windows can need over a second to save a turn's end and start the next Agent; Vitest's own wait is one second. */
@@ -41,6 +41,229 @@ afterEach(async ({ task }) => {
 });
 
 const COMPLETED = { status: 'completed', reason: '' };
+
+const CLOUD_REPLY = 'The complete cloud answer, with both sentences. It ends here.';
+const CLOUD_NEXT = 'The second cloud answer has its own text.';
+
+/** Cloud Sessions exercise vendor turns through the computer publisher. */
+export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHome) {
+  describe(engine.agentId + ' Cloud Session', () => {
+    function check(situation: CloudSituation, name: string, exercise: (journey: Awaited<ReturnType<typeof open>>) => Promise<void>) {
+      it(name, async context => {
+        const reason = engine.unsupported[situation];
+        if (reason) return context.skip(`doesn't apply: ${reason}`);
+        const journey = await open(engine.freshSession === true || engine.freshSession === situation);
+        try {
+          await exercise(journey);
+        } finally {
+          await journey.close();
+        }
+      });
+    }
+
+    async function open(fresh: boolean) {
+      const fixture = await getHome().createSession('', { enqueueImmediately: false });
+      const vendor = engine.createVendor();
+      const bind = (resume?: string) => openCloudSession(engine, vendor, fixture, resume);
+      let active: Awaited<ReturnType<typeof bind>>;
+      try {
+        active = await bind(fresh ? undefined : engine.retainedId);
+      } catch (error) {
+        await fixture.close();
+        throw error;
+      }
+      let count = 0;
+      const turnId = () => `cloud-turn-${count}`;
+      const readTurn = () => active.readTurn(turnId());
+      const observe = async () => { await active.observe(); };
+      const working = () => waitFor(async () => expect(await readTurn()).toMatchObject({ status: 'in_progress' }));
+      const start = async (mayBeRefused = false) => {
+        const text = `Cloud question ${++count}`;
+        active.send(turnId(), text);
+        await waitFor(() => {
+          if (!mayBeRefused) expect(active.readSubmitError(), 'core submission error').toBeUndefined();
+          expect(vendor.submissions, 'the vendor got each question once').toEqual(
+            Array.from({ length: count }, (_, index) => `Cloud question ${index + 1}`));
+        });
+        if (!mayBeRefused) await working();
+      };
+      const refused = (code: string) => waitFor(() => {
+        expect(active.readRefusal()).toMatchObject({ code });
+      });
+      const settled = () => waitFor(async () => {
+        await observe();
+        const row = await readTurn();
+        expect(row?.status).toMatch(/^(completed|failed|cancelled)$/);
+        return row!;
+      });
+      const agentMessages = async () => (await fixture.readTranscript()).filter(row => row.messageRole === 'agent');
+      const visibleOnce = (text: string) => waitFor(async () => {
+        const transcript = (await agentMessages()).map(row => JSON.stringify(row.content)).join('\n');
+        expect(transcript.split(text), 'whole assistant reply or explanation, written once').toHaveLength(2);
+      });
+      const reply = async (text: string) => {
+        expect((await settled()).status).toBe('completed');
+        await observe();
+        await visibleOnce(text);
+      };
+      const end = (outcome: CloudEnd) => {
+        vendor.end(outcome);
+        vendor.releaseFinishedStream?.();
+      };
+      const next = async () => {
+        await start();
+        end({ text: CLOUD_NEXT });
+        await reply(CLOUD_NEXT);
+      };
+      const restart = async (afterExit?: () => void) => {
+        const providerId = active.readProviderId();
+        expect(providerId, 'the publishing runtime found the vendor Session').toBe(engine.retainedId);
+        await active.waitForTurnPublication(turnId());
+        await active.dispose();
+        afterExit?.();
+        await fixture.restartPublisher({ retireBeforeDispatch: true });
+        active = await bind(providerId);
+      };
+      return { vendor, start, working, refused, settled, agentMessages, reply, visibleOnce, end, next, restart, observe, readTurn,
+        stop: () => active.stop(),
+        async close() {
+          vendor.dispose?.();
+          try { await active.dispose(); }
+          finally { await fixture.close(); }
+        },
+      };
+    }
+
+    check('paused', 'shows the vendor pause and accepts a later message', async ({ start, working, end, observe, settled, reply, visibleOnce, next }) => {
+      await start();
+      end('paused');
+      const pause = engine.pause!;
+      if ('notice' in pause) {
+        await observe();
+        await visibleOnce(pause.notice);
+        await working();
+        end({ text: CLOUD_REPLY }); // The person answered the elicitation in Factory.
+        await reply(CLOUD_REPLY);
+      } else {
+        expect(await settled()).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: pause.failure } });
+      }
+      await next();
+    });
+
+    check('credit', 'shows that the account is out of credit and can send after it recovers', async ({ vendor, start, end, reply, settled, refused, next }) => {
+      await start();
+      end({ text: CLOUD_REPLY });
+      await reply(CLOUD_REPLY);
+      vendor.exhaust!();
+      await start(true);
+      if (engine.creditRefusal) await refused(engine.creditRefusal);
+      else expect(await settled()).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: 'usage_limit' } });
+      await next();
+    });
+
+    const empty = engine.emptyOutcome;
+    check('empty', empty && 'failure' in empty
+      ? 'reports a typed failure when Factory ends without an answer'
+      : 'completes vendor success without fabricating an answer or a failure',
+    async ({ start, end, settled, next, observe, agentMessages }) => {
+      await start();
+      await observe();
+      const before = await agentMessages();
+      end('empty');
+      const terminal = await settled();
+      if (empty && 'failure' in empty) {
+        expect(terminal).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: empty.failure } });
+      } else {
+        expect(terminal).toMatchObject({ status: 'completed', lastRuntimeIssue: null });
+        await observe();
+        const expected = empty ? [...before, expect.objectContaining({ localId: expect.stringMatching(empty.statusMessageId) })] : before;
+        expect(await agentMessages()).toEqual(expected);
+      }
+      await next();
+    });
+
+    check('quiet', 'handles a stream ending before the work, without leaving the person waiting', async ({ vendor, start, working, end, observe, reply, settled, next }) => {
+      await start();
+      vendor.quiet!();
+      if (engine.quietFailure) {
+        expect(await settled()).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: engine.quietFailure } });
+      } else {
+        await observe();
+        await working();
+        end({ text: CLOUD_REPLY });
+        await reply(CLOUD_REPLY);
+      }
+      await next();
+    });
+
+    check('lateStop', 'keeps the answer and allows the next message when Stop follows the vendor end', async ({ vendor, start, end, reply, stop, next }) => {
+      await start();
+      if (engine.lateStopRace) {
+        vendor.end({ text: CLOUD_REPLY }); // The vendor ended while the publisher still observes the stream.
+        await stop();
+        expect(vendor.stops).toBe(1);
+        vendor.releaseFinishedStream?.();
+        await reply(CLOUD_REPLY);
+      } else {
+        end({ text: CLOUD_REPLY });
+        await reply(CLOUD_REPLY);
+        await stop();
+        await reply(CLOUD_REPLY);
+      }
+      await next();
+    });
+
+    check('stop', 'shows cancellation and accepts another message when stopped while working', async ({ vendor, start, stop, settled, next }) => {
+      await start();
+      await stop();
+      expect(vendor.stops, 'Stop reached the vendor boundary').toBe(1);
+      expect((await settled()).status).toBe('cancelled');
+      await next();
+    });
+
+    check('quick', 'keeps a second message open until its own answer in the same vendor second', async ({ vendor, start, end, reply, observe, readTurn }) => {
+      vi.setSystemTime(new Date());
+      try {
+        await start();
+        end({ text: CLOUD_REPLY });
+        await reply(CLOUD_REPLY);
+        vendor.repeatPriorEnd?.();
+        await start();
+        await observe();
+        expect(await readTurn()).toMatchObject({ status: 'in_progress' });
+        end({ text: CLOUD_NEXT });
+        await reply(CLOUD_NEXT);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    check('restartRunning', 'closes the turn when its computer publisher exits and recovers the whole answer once', async ({ vendor, start, restart, end, settled, visibleOnce, observe, readTurn, next }) => {
+      await start();
+      const exactTurn = vendor.turnId;
+      const reads = vendor.reads;
+      if (reads) await waitFor(async () => expect(await readTurn()).toMatchObject({ agentTurnId: exactTurn }));
+      const priorReads = reads?.length ?? 0;
+      await restart(() => end({ text: CLOUD_REPLY }));
+      await settled();
+      await observe();
+      await visibleOnce(CLOUD_REPLY);
+      expect(vendor.submissions).toEqual(['Cloud question 1']);
+      if (reads) expect(new Set(reads.slice(priorReads))).toEqual(new Set([exactTurn]));
+      await next();
+    });
+
+    check('restartEnded', 'keeps the previous answer once and continues after the computer publisher exits', async ({ start, end, reply, restart, next }) => {
+      await start();
+      end({ text: CLOUD_REPLY });
+      await reply(CLOUD_REPLY);
+      await restart();
+      await reply(CLOUD_REPLY);
+      await next();
+    });
+  });
+}
+
 const TOOL = { name: 'Bash', input: { command: 'ls' } };
 const OTHER_TOOL = { name: 'Write', input: { filePath: 'other.txt', command: 'rm other.txt' } };
 const conversations = Object.values(import.meta.glob<ConversationRecording>('./recordings/*.conversation.json', { eager: true, import: 'default' }));

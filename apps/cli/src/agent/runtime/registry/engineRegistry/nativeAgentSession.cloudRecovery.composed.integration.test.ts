@@ -6,21 +6,15 @@ import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
-import { createCursorAgentRuntime } from '../../../../../../../packages/plugins/cursor/src/agent/runtime/engine';
-import { PLUGIN_MANIFEST as CURSOR } from '../../../../../../../packages/plugins/cursor/src/manifest';
 import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/kilo/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as KILO } from '../../../../../../../packages/plugins/kilo/src/manifest';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture,
     createSessionHostServiceOwners } from './nativeAgentSession.composed.testkit';
 
-const cases = [
-    { agentId: 'cursor', manifest: CURSOR, create: createCursorAgentRuntime,
-        vendorSessionId: 'bc-00000000-0000-0000-0000-000000000022', vendorTurnId: 'run-retained' },
-    { agentId: 'kilo', manifest: KILO, create: createKiloAgentRuntime,
-        vendorSessionId: 'workspace_b2c0f838-68cf-4e31-b89c-38ad469e8201', vendorTurnId: 'msg_000000000001abcdefghijklmn' },
-] as const;
-
-it.each(cases)('recovers the exact accepted $agentId reply after the publishing runtime exits', async ({ agentId, manifest, create, vendorSessionId, vendorTurnId }) => {
+it('recovers the exact accepted Kilo reply after the publishing runtime exits', async () => {
+    const agentId = 'kilo';
+    const vendorSessionId = 'workspace_b2c0f838-68cf-4e31-b89c-38ad469e8201';
+    const vendorTurnId = 'msg_000000000001abcdefghijklmn';
     const home = await createProtectedFirstInputHomeHarness();
     try {
         const fixture = await home.createSession('', { enqueueImmediately: false });
@@ -33,32 +27,6 @@ it.each(cases)('recovers the exact accepted $agentId reply after the publishing 
             const exactReads: string[] = [];
             const services = createUnavailablePluginServices();
             const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
-            const http = { ...services.http,
-                async request(request: Parameters<typeof services.http.request>[0]) {
-                    const path = new URL(request.url).pathname;
-                    const run = { agentId: vendorSessionId, id: vendorTurnId, status: 'CREATING' };
-                    let data: unknown;
-                    if (request.method === 'POST' && path === `/v1/agents/${vendorSessionId}/runs`) {
-                        submissions++;
-                        data = { run };
-                    } else if (request.method === 'GET' && path === `/v1/agents/${vendorSessionId}/runs/${vendorTurnId}`) {
-                        expect(originalRetired).toBe(true);
-                        exactReads.push(vendorTurnId);
-                        data = { ...run, status: 'FINISHED', result: reply };
-                    } else {
-                        throw new Error(`Unexpected Cursor Cloud request ${request.method} ${path}`);
-                    }
-                    return { status: 200, finalUrl: request.url, headers: {}, body: encode(data) };
-                },
-                async requestStream(_request: Parameters<typeof services.http.requestStream>[0], options?: { signal?: AbortSignal }) {
-                    const signal = options?.signal;
-                    if (!signal) throw new Error('Expected the original publisher signal');
-                    if (!signal.aborted) {
-                        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
-                    }
-                    throw signal.reason;
-                },
-            };
             const exec = { ...services.exec, systemTools: { ...services.exec.systemTools,
                 async resolve() {
                     return { executable: { kind: 'systemTool' as const, id: { pluginId: 'happier.agent.kilo', localId: 'kilo-cli' } },
@@ -79,7 +47,7 @@ it.each(cases)('recovers the exact accepted $agentId reply after the publishing 
                 return { stdout: encode(data), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
                     termination: { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } } };
             } };
-            const registered = ingestPluginManifestV2(manifest);
+            const registered = ingestPluginManifestV2(KILO);
             if (!registered.ok) throw new Error('Expected the shipped Cloud declaration');
             const { id: pluginId, version: pluginVersion } = registered.manifest;
             const definition = registered.manifest.contributes.agents?.find(agent => agent.id === agentId);
@@ -87,7 +55,7 @@ it.each(cases)('recovers the exact accepted $agentId reply after the publishing 
             const { agent, backend } = createExternalContributionFixtures(agentId);
             async function open() {
                 const client = fixture.client;
-                const runtime = await create({ agent: { id: agentId }, plugin: { id: pluginId, version: pluginVersion },
+                const runtime = await createKiloAgentRuntime({ agent: { id: agentId }, plugin: { id: pluginId, version: pluginVersion },
                     signal: new AbortController().signal });
                 const runtimeDescriptorV1 = await runtime.sessions?.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: vendorSessionId });
                 if (!runtimeDescriptorV1) throw new Error('Expected the shipped retained Session descriptor');
@@ -101,7 +69,7 @@ it.each(cases)('recovers the exact accepted $agentId reply after the publishing 
                     backend: { ...backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
                     lease: { ...createLease(agentId), pluginId, pluginVersion }, runtime, createSessionHostServiceOwners,
                     // Signed in with the Agent's own program: no Connected Account is bound.
-                    createInvocationServices: async () => ({ ...services, http, exec,
+                    createInvocationServices: async () => ({ ...services, exec,
                         connectedAccounts: { ...services.connectedAccounts, resolveSelection: async () => ({ credentialSource: 'machineLogin' as const }) } }),
                     sessionInput: { ...binding, bootstrap: { ...binding.bootstrap, runtimeDescriptorV1 } },
                 });

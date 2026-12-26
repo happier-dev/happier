@@ -1,4 +1,4 @@
-import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, sealSavedSecretResourceStoredContentV1, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import { vi } from 'vitest';
@@ -20,7 +20,7 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { createEmptyBackendExecutionSurfaces, type EngineAdapterResolution, type ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
-import { createLease, createNativeAgentRuntimeSessionPlanFixture,
+import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture,
   createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { resolveBackendRuntimeCore } from '@/agent/runtime/registry/engineRegistry/runtimeCore';
@@ -37,7 +37,7 @@ import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/se
 import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
-import { createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding, type HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
@@ -66,7 +66,110 @@ import type { ExecutionRunSendDelivery } from '@/agent/executionRuns/controllers
 import { SESSION_PROVIDER_BINDING_METADATA_KEY_V1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { configuration } from '@/configuration';
 import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
-import type { SimulatedEngine } from './types';
+import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { MessageBuffer } from '@/ui/ink/messageBuffer';
+import { logger } from '@/ui/logger';
+import type { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
+import type { CloudEngine, CloudVendor, SimulatedEngine } from './types';
+
+export type CloudHome = Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
+type CloudHomeSession = Awaited<ReturnType<CloudHome['createSession']>>;
+
+/** Rebind the same Home Session and transcript publisher to the shipped Cloud runtime. */
+export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor, fixture: CloudHomeSession, resume?: string) {
+  const registered = ingestPluginManifestV2(engine.manifest);
+  if (!registered.ok) throw new Error('Expected the shipped Cloud declaration');
+  const { id: pluginId, version: pluginVersion } = registered.manifest;
+  const { agentId } = engine;
+  const definition = registered.manifest.contributes.agents?.find(agent => agent.id === agentId);
+  if (!definition) throw new Error('Expected the shipped Cloud contribution');
+  const runtime = await engine.factory({ agent: { id: agentId }, plugin: { id: pluginId, version: pluginVersion },
+    signal: new AbortController().signal });
+  const client = fixture.client;
+  const runtimeDescriptorV1 = (resume ? await runtime.sessions?.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: resume }) : null)
+    ?? await runtime.sessions?.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: engine.environment });
+  if (!runtimeDescriptorV1) throw new Error('Expected the Cloud Session descriptor');
+  const directory = fixture.metadata.path;
+  const credentials = { token: fixture.token, encryption: null };
+  const permissionMode = 'yolo' as const;
+  const binding = buildPluginSessionBindingInput({ credentials, directory, permissionMode, ...(resume ? { resume } : {}) });
+  const { agent, backend } = createExternalContributionFixtures(agentId);
+  const plan = await createNativeAgentRuntimeSessionPlanFixture({
+    agent: { ...agent, provenance: 'first_party', source: { kind: 'bundled' }, pluginId,
+      richDefinition: { provenance: 'first_party', definition } },
+    backend: { ...backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
+    lease: { ...createLease(agentId), pluginId, pluginVersion }, runtime, createSessionHostServiceOwners,
+    createInvocationServices: async () => ({
+      ...vendor.services,
+      logger: {
+        debug: message => logger.debug(message),
+        info: message => logger.infoFile(message),
+        warn: message => logger.infoFile(message),
+        error: message => logger.infoFile(message),
+        diagnostic: issue => logger.infoFile(issue.message ?? issue.code),
+      },
+    }),
+    sessionInput: { ...binding, bootstrap: { ...binding.bootstrap, runtimeDescriptorV1 } },
+  });
+  const opened = await plan.config.createSessionRuntime({
+    directory, metadata: { ...client.getMetadataSnapshot(), runtimeDescriptorV1, sessionDirectoryV1: { v: 1, kind: 'managed' } },
+    machineId: fixture.machineId, session: client, transcriptSession: client, messageBuffer: new MessageBuffer(), mcpServers: {},
+    permissionHandler: new ProviderEnforcedPermissionHandler(client, { logPrefix: '[Cloud engine fixture]' }),
+    getPermissionMode: () => permissionMode, setThinking() {}, memoryRecallGuidanceEnabled: false,
+  } as never);
+  const { operations } = opened;
+  const lifecycle = createSessionTurnLifecycle({ session: client, agentId });
+  const projectTranscript = createRuntimeTranscriptProjector();
+  const bridge = createKeyedStreamedTranscriptBridge({ provider: agentId, createSessionForStream: () => client });
+  let projection = Promise.resolve();
+  const unsubscribe = operations.subscribeRuntimeEvents(event => {
+    lifecycle.observeRuntimeEvent(event);
+    projection = projectTranscript({ session: client, provider: agentId, event, runtimeMessageDeltaBridge: bridge, priorProjection: projection })
+      .then(() => undefined);
+    void projection.catch(() => undefined);
+  });
+  let submitted: Promise<unknown> | undefined;
+  let submitError: unknown;
+  let refusal: Extract<HostProviderInputOutcomeEvidence, { type: 'input-rejected' }> | undefined;
+  operations.setOnPromptDeliveryOutcome(outcome => {
+    if (outcome.type === 'input-rejected') refusal = outcome;
+  });
+  return {
+    send(turnId: string, text: string) {
+      submitError = undefined;
+      refusal = undefined;
+      submitted = operations.sendTurnPrompt(text, { turnId, localId: `input-${turnId}` });
+      void submitted.catch(error => { submitError = error; });
+    },
+    async readTurn(turnId: string) {
+      return (await client.readSessionTurnsProjection()).turns.find(row => row.turnId === turnId);
+    },
+    waitForTurnPublication: (turnId: string) => client.awaitTurnPublication(turnId, AbortSignal.timeout(30_000)),
+    readSubmitError: () => submitError,
+    readRefusal: () => refusal?.diagnostic,
+    readProviderId: () => operations.readSessionIdentity().sessionId ?? resume,
+    async observe() {
+      await opened.nativeRuntime?.observeCloudTranscript?.();
+      await projection;
+    },
+    stop: () => operations.cancelTurn('user'),
+    async dispose() {
+      operations.setOnPromptDeliveryOutcome(null);
+      unsubscribe();
+      lifecycle.dispose();
+      try {
+        await operations.resetOrDisposeRuntime('runtime_recovery');
+        await submitted?.catch(() => undefined);
+        await projection;
+      } finally {
+        bridge.clear();
+      }
+    },
+  };
+}
 
 /** The Machine whose loaded model lists an engine's Provider is compared with. */
 export const ENGINE_MACHINE_ID = 'engine-machine';

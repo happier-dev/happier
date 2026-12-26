@@ -1,5 +1,5 @@
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
-import type { AgentCliSessionCommandDeclarationV1, AgentConnectedAccountLaunchContributionV1, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentCliSessionCommandDeclarationV1, AgentConnectedAccountLaunchContributionV1, AgentRuntime, AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plugin-sdk/sessions/external';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
@@ -92,3 +92,38 @@ export type SimulatedEngine = Readonly<{
 }>;
 
 export type WithSimulatedEngine = (run: (engine: SimulatedEngine) => Promise<void>) => Promise<void>;
+
+export type CloudSituation = 'paused' | 'credit' | 'empty' | 'quiet' | 'lateStop' | 'stop' | 'quick' | 'restartRunning' | 'restartEnded';
+export type CloudEnd = { text: string } | 'paused' | 'empty';
+
+export interface CloudVendor {
+  readonly services: PluginServices;
+  readonly submissions: readonly string[];
+  readonly reads?: readonly string[];
+  readonly turnId?: string;
+  readonly stops: number;
+  end(outcome: CloudEnd): void;
+  /** The next submit or observation returns the vendor's exhausted-account response. */
+  exhaust?(): void;
+  repeatPriorEnd?(): void;
+  /** Release the disconnected observer while the vendor is still working. */
+  quiet?(): void;
+  releaseFinishedStream?(): void;
+  dispose?(): void;
+}
+
+export type CloudEngine = Readonly<{
+  agentId: string;
+  manifest: unknown;
+  factory: AgentRuntimeFactory;
+  environment: { savedEnvironmentId: string } | { repository: { repo: string; branch: string } };
+  retainedId: string;
+  createVendor: () => CloudVendor;
+  unsupported: Partial<Record<CloudSituation, string>>;
+  freshSession?: true | CloudSituation;
+  pause?: { failure: string } | { notice: string };
+  creditRefusal?: string;
+  emptyOutcome?: { failure: string } | { statusMessageId: RegExp };
+  quietFailure?: string;
+  lateStopRace?: true;
+}>;
