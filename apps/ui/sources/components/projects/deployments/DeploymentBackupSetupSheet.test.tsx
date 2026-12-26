@@ -51,8 +51,8 @@ const configured = async (draft: Parameters<ConfigureProps['configure']>[0], env
 
 describe('Backup destination setup fields', () => {
     it('passes first-use consent to the Vault configuration Action', async () => {
-        const serverId = await homes.addHome({ serverUrl: 'https://api.happier.dev' });
-        const otherServerId = await homes.addHome({ serverUrl: 'https://self-hosted.example' });
+        const serverId = await homes.addHome({ name: 'Hosted Home', serverUrl: 'https://api.happier.dev' });
+        const otherServerId = await homes.addHome({ name: 'Self-hosted Home', serverUrl: 'https://self-hosted.example' });
         const path = '/v1/account/legal/terms-acceptance';
         homes.answer(serverId, `GET ${path}?context=backup_vault`, { body: { accepted: false } });
         homes.answer(serverId, `POST ${path}`, { body: { accepted: true } });

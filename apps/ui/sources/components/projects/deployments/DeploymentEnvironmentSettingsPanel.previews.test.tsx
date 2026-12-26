@@ -57,7 +57,7 @@ it('hides the Previews settings section for platform targets that do not support
   const platformDetail: DeploymentEnvironmentReadDetailV1 = {
     ...ownServerDetail,
     environment: { ...ownServerDetail.environment, runtimeTargetLinkId: platformLink.id },
-    targetLinks: [{ targetLink: platformLink, content: null }],
+    targetLinks: [{ targetLink: platformLink, content: {} }],
     runtimeTargetLink: platformLink,
     memberVersions: {},
     secretRevisions: [],
@@ -85,7 +85,7 @@ it('hides the Previews settings section for platform targets that do not support
         <DeploymentEnvironmentSettingsPanel
           detail={platformDetail}
           controller={controller}
-          definitionDocument={{ document: '', change() {} }}
+          definitionDocument={{ document: '', changed: false, change() {} }}
           lifetime={null}
           demand={{ mounted: false, visible: false, focused: false }}
           machineName={id => id}
@@ -103,7 +103,7 @@ it('hides the Previews settings section for platform targets that do not support
         <DeploymentEnvironmentSettingsPanel
           detail={ownServerReadDetail}
           controller={controller}
-          definitionDocument={{ document: '', change() {} }}
+          definitionDocument={{ document: '', changed: false, change() {} }}
           lifetime={null}
           demand={{ mounted: false, visible: false, focused: false }}
           machineName={id => id}

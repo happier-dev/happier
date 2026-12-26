@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
+import { readDeploymentRefusal } from './deploymentActionOutcome';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -50,7 +51,7 @@ describe('DeployOutcomeBanner', () => {
   });
 
   it('says that the backup failed and which service was not running, never that a setting or a deployment did', async () => {
-    const refused = (code: string, details: object) => ({ outcome: { kind: 'refused' as const, reason: 'failed' as const, code,
+    const refused = (code: string, details: object) => ({ outcome: { ...readDeploymentRefusal(code),
       failure: { ok: false as const, errorCode: code, error: code, details } },
     pending: false, openReview: null, async retry() {}, openRecovery: vi.fn() });
     for (const [copy, action] of [['backupRun', 'databaseHistoryBackup'], ['backupVerify', 'databaseHistoryVerify'], ['backupPrune', 'databaseHistoryPrune']] as const) {

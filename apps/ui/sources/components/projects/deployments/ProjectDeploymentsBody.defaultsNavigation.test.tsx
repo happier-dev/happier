@@ -155,7 +155,7 @@ describe('Project deployment defaults navigation', () => {
             nextCursor: null,
           },
         }),
-        readEnvironment: async (environmentId) => ({
+        readEnvironment: async (_scope, environmentId) => ({
           ok: true,
           value: environmentId === detailB.environment.id ? detailB : detailA,
         }),

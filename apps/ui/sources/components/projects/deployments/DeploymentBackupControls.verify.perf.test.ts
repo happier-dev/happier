@@ -4,9 +4,10 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentBackupVerifyInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { DeploymentBackupVerifyResultV1Schema, type DeploymentBackupVerifyInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
-import type { createDeploymentActions } from './deploymentActions';
+import { createDeploymentActions } from './deploymentActions';
 import { useDeploymentBackupOperations } from './DeploymentBackupControls';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -24,11 +25,14 @@ it('dispatches multi-snapshot verifyBackup checks concurrently rather than seque
     activeDeploymentId: 'dep-1',
     members: [{ machineId: base.environment.controllerMachineId, installationId: 'inst-1', state: 'active' }],
   });
-  const detail = {
+  const detail: DeploymentEnvironmentReadDetailV1 = {
     ...base,
     environment: { ...base.environment, runtimeTargetLinkId: runtimeTargetLink.id },
-    targetLinks: [runtimeTargetLink],
+    targetLinks: [{ targetLink: runtimeTargetLink, content: {} }],
     runtimeTargetLink,
+    builtInUrls: null,
+    memberVersions: {},
+    secretRevisions: [],
   };
   const configuration = DeploymentBackupConfigurationV1Schema.parse({
     configRevision: 1,
@@ -45,6 +49,11 @@ it('dispatches multi-snapshot verifyBackup checks concurrently rather than seque
   let inFlight = 0;
   let maxInFlight = 0;
   const actions = {
+    ...createDeploymentActions({
+      scope: { serverId: detail.environment.serverId, accountId: 'account-owner' },
+      isCurrent: () => true,
+      onRetire: () => ({ dispose() {} }),
+    }),
     verifyBackup: vi.fn(async (input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>) => {
       inFlight++;
       maxInFlight = Math.max(maxInFlight, inFlight);
@@ -52,17 +61,19 @@ it('dispatches multi-snapshot verifyBackup checks concurrently rather than seque
       deferreds.set(input.snapshotId, gate);
       await gate.promise;
       inFlight--;
-      return {
-        kind: 'verify' as const,
+      return DeploymentBackupVerifyResultV1Schema.parse({
+        kind: 'verified',
+        operationId: `verify-${input.snapshotId}`,
         environmentId: input.environmentId,
         configRevision: input.configRevision,
         backupOperationId: input.backupOperationId,
         snapshotId: input.snapshotId,
+        repositoryId: 'd'.repeat(64),
         level: input.level,
-        result: 'verified' as const,
-      };
+        verified: true,
+      });
     }),
-  } as unknown as ReturnType<typeof createDeploymentActions>;
+  };
 
   const onSettled = vi.fn();
   const hook = await renderHook(() => useDeploymentBackupOperations({

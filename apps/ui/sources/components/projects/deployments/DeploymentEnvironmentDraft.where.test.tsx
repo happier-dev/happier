@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { describe, expect, it, vi } from 'vitest';
 import { act, createMachineFixture, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -93,8 +94,9 @@ describe('Deploy an app: a failed first deploy of a pasted repository (finding 8
       const actions: Actions = { ...createDeploymentActions(account.accountLifetime),
         prepareCreate: async input => {
           creates.push(input);
-          return { review: null, run: async () => ({ ok: true, environmentId: environment.id, projectSourceId: 'created-project',
-            revision: 1, runtimeTargetLinkId: 'runtime-link' }) };
+          return { input: DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...input, serverId, requestKey: 'first-create' }),
+            review: null, run: async () => ({ ok: true, environmentId: environment.id, projectSourceId: 'created-project',
+              revision: 1, runtimeTargetLinkId: 'runtime-link' }) };
         },
         updateEnvironment: async (header, patch) => {
           updates.push([header.id, patch]);
@@ -104,7 +106,7 @@ describe('Deploy an app: a failed first deploy of a pasted repository (finding 8
           deploys.push(input);
           if (deploys.length === 1) throw new HappyError('deployment_invalid', false, { code: 'deployment_invalid', effectAttempted: false });
           if (deploys.length < 5) throw new HappyError('deployment_source_unavailable', false, { code: 'deployment_source_unavailable',
-            effectAttempted: false, failureCause: { phase: 'deployment.source.compose_file.absent', errorClass: 'HappyError', errorCode: null } });
+            effectAttempted: false, failureCause: { phase: 'deployment.source.compose_file.absent', errorClass: 'Error', errorCode: null, httpStatus: null } });
           return { ok: true, environmentId: environment.id, revision: 2, deploymentId: 'third-try', deploymentRevision: 1, state: 'running' };
         } };
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
@@ -224,7 +226,9 @@ describe('Deploy an app: a Project that already has these Environments (finding 
       const saved: string[] = [];
       const actions: Actions = { ...createDeploymentActions(lifetime), prepareCreate: async input => {
         creates.push(input);
-        return { review: null, run: async () => ({ ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' }) };
+        return { input: DeploymentEnvironmentCreateIntentInputV1Schema.parse({
+          ...input, serverId: lifetime.scope.serverId, projectSourceId: 'source-app', requestKey: 'denied-create',
+        }), review: null, run: async () => ({ ok: false, error: 'deployment_access_denied' }) };
       } };
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
       const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');

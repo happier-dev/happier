@@ -2239,17 +2239,16 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
             recognized: {
               status: 'ready',
               facts: {
-                rootFiles: ['package.json'],
-                environmentExample: null,
-                healthPath: null,
-                staticOutputDirectory: null,
+                rootFiles: { dockerfile: 'absent', compose: 'absent' },
+                environmentExample: 'absent',
                 partial: false,
                 applications: [
                   {
                     file: 'package.json',
-                    framework: 'Next.js 15',
-                    runtime: 'node',
-                    start: { kind: 'script', target: 'pnpm start' },
+                    framework: 'next',
+                    runtime: { name: 'node', version: '22' },
+                    build: null,
+                    start: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'start' },
                     port: 3000,
                   },
                 ],
@@ -2286,10 +2285,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
 
       // The recognized command is a hint. A typed command is the override.
       const railpackStart = field(screen, 'project-deployments.draft.railpack.start');
-      expect(railpackStart.props.placeholder).toBe('pnpm start');
+      expect(railpackStart.props.placeholder).toBe('start');
       expect(railpackStart.props.value).toBe('');
       expect(field(screen, 'project-deployments.draft.railpack.port').props.value).toBe('3000');
-      expect(screen.findByTestId('project-deployments.draft.railpack.foundCaption')?.props.children).toBe('Railpack found Next.js 15');
+      expect(screen.findByTestId('project-deployments.draft.railpack.foundCaption')?.props.children).toBe('Railpack found Next.js');
       expect(screen.getTextContent()).not.toContain('fathom/storefront');
 
       // Direct edits update the inputs.
