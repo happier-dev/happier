@@ -2103,6 +2103,8 @@ jobs:
 
       - name: Install dependencies
         if: inputs.select_jobs_explicitly || steps.changes.outputs.action_dtos == 'true'
+        env:
+          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
