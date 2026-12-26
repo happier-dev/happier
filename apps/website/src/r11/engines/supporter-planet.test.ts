@@ -14,6 +14,11 @@ it('leaves a refunded number dark when the supporters around it show no name', (
     expect([...litSupporterNumbers({ total: 8, entries: active }, 100)].sort()).toEqual([1, 2, 3, 4, 5, 6, 8, 9]);
 });
 
+it('fills no gap for a listed supporter whose number is beyond the planet', () => {
+    const entries = [1, 501].map((number) => ({ number, name: null, since: null }));
+    expect([...litSupporterNumbers({ total: 2, entries }, 500)]).toEqual([1]);
+});
+
 it('never lights more dots than the planet has', () => {
     const lit = litSupporterNumbers({ total: 50, entries: [{ number: 60, name: 'Far', since: null }] }, 20);
     expect(lit.size).toBe(20);

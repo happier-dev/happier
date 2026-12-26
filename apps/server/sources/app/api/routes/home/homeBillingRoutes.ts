@@ -205,7 +205,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                     const mutation = await cancelPolarAccountPlanSubscription(polar, accountId,
                         config.config, request.body.timing ?? 'now', env, { subscriptionId: request.body.subscriptionId });
                     if (mutation.status === 'replaced') {
-                        // The page reads the person again after this answer, so it must find today's plan.
+                        // The page reads the person again after this answer; try to have today's plan there by then.
                         await reconcile();
                         return await reply.code(409).send({ error: 'home_billing_plan_changed' as const });
                     }

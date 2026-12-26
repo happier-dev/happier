@@ -17,7 +17,8 @@ const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
  * fewer supporters than it counts fills up with the lowest numbers, so `total` dots are lit.
  */
 export function litSupporterNumbers(file, capacity) {
-  const want = Math.min(file.total, capacity);
+  const beyond = file.entries.filter((e) => e.number > capacity).length;
+  const want = Math.min(file.total - beyond, capacity);
   const lit = new Set();
   for (const e of file.entries) if (e.number <= capacity && lit.size < want) lit.add(e.number);
   for (let n = 1; lit.size < want; n++) lit.add(n);

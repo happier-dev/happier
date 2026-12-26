@@ -201,7 +201,10 @@ export async function cancelPolarAccountPlanSubscription(
 ): Promise<PolarPlanRefusal
     | Readonly<{ status: 'replaced' }>
     | Readonly<{ status: 'revoked' | 'scheduled'; subscriptionId: string; customerId: string | null }>> {
-    const found = await readPolarAccountPlanSubscription(polar, accountId, config, env);
+    const subscriptions = await polar.listSubscriptionsForRef(accountId);
+    // A named subscription is that one, also while the person has a second one running.
+    const found = selectPolarAccountPlanSubscription(shown?.subscriptionId === undefined ? subscriptions
+        : subscriptions.filter(({ id }) => id === shown.subscriptionId), config, env);
     if (found.status === 'none' && shown?.subscriptionId !== undefined) return { status: 'replaced' };
     if (found.status !== 'single') return found;
     const { id: subscriptionId, customer_id: customerId = null } = found.subscription;

@@ -299,7 +299,7 @@ describe("Home billing mutations", () => {
         }
     });
 
-    it.each(["replaced-before-cancel", "validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
+    it.each(["replaced-before-cancel", "two-live", "validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
         "retries only the cancelled subscription's verified refund: %s", async (failure) => {
         const productId = "897b5f06-d925-45a8-8de7-af2815372d11";
         vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
@@ -390,6 +390,14 @@ describe("Home billing mutations", () => {
             expect(resync.statusCode, resync.body).toBe(200);
             const subscriptionId = await shown();
             expect(subscriptionId).toBe(subscription.id);
+            if (failure === "two-live") {
+                boughtAgain = true;
+                const named = await cancel({ subscriptionId });
+                expect(named.statusCode, named.body).toBe(200);
+                expect(named.json()).toMatchObject({ kind: "polar", subscriptionId });
+                expect(cancelled).toEqual([subscriptionId]);
+                return;
+            }
             if (failure === "replaced-before-cancel") {
                 endedElsewhere = true;
                 boughtAgain = true;
