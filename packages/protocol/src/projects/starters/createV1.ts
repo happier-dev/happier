@@ -11,13 +11,19 @@ import { ProjectSourceRepositorySelectorV1Schema } from '../sources/projectSourc
 const text = () => z.string().check(z.trim(), z.minLength(1));
 export const DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 = 'github' as const;
 /** Existing effects for a visible retry; the commit remains informational. */
-export const ProjectStarterCreateResumeV1Schema = lazyZodSchema(() => z.strictObject({
-  directory: ScmRepositoryCloneInputSchema.shape.destinationParentPath,
-  repositoryUrl: z.string().check(z.url()), repository: ProjectSourceRepositorySelectorV1Schema,
-  publishPending: z.optional(z.literal(true)),
-  commit: z.optional(text()), sourceId: z.optional(text()),
-  starterBuildGoal: z.optional(RegistryStarterV1Schema.shape.buildGoal),
-}));
+export const ProjectStarterCreateResumeV1Schema = lazyZodSchema(() => {
+  const checkout = {
+    directory: ScmRepositoryCloneInputSchema.shape.destinationParentPath,
+    commit: z.optional(text()),
+    starterBuildGoal: z.optional(RegistryStarterV1Schema.shape.buildGoal),
+  };
+  return z.union([
+    z.strictObject({ ...checkout, repositoryUrl: z.string().check(z.url()), repository: ProjectSourceRepositorySelectorV1Schema,
+      publishPending: z.optional(z.literal(true)), sourceId: z.optional(text()) }),
+    z.strictObject({ ...checkout, publishPending: z.literal(true),
+      repositoryUrl: z.optional(z.never()), repository: z.optional(z.never()), sourceId: z.optional(z.never()) }),
+  ]);
+});
 export type ProjectStarterCreateResumeV1 = z.infer<typeof ProjectStarterCreateResumeV1Schema>;
 export const ProjectStarterCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: text(), machineId: text(), requestKey: text(), starterId: z.optional(text()),

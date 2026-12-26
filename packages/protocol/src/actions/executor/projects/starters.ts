@@ -113,6 +113,11 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
   }
   if (!resume || resume.publishPending) {
     phase = 'publish';
+    const checkout = { directory: directory!,
+      ...(resolvedCommit ? { commit: resolvedCommit } : {}),
+      ...(starterBuildGoal ? { starterBuildGoal } : {}) };
+    resume ??= { ...checkout, publishPending: true };
+    // The existing publish action reads the destination before it creates a repository.
     const published = await executeReviewed(CHILD.publish, { cwd: directory, providerKind: input.repository.providerKind,
       ...(input.repository.providerId ? { providerId: input.repository.providerId } : {}),
       ...(input.repository.providerBaseUrl ? { providerBaseUrl: input.repository.providerBaseUrl } : {}),
@@ -120,9 +125,6 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
       remoteName: 'origin', remoteUrlKind: 'https', remoteConflictStrategy: 'set-url', pushCurrentBranch: !scratch });
     if (!published.ok) return failed(published.errorCode);
     const publish = ScmHostingRepositoryPublishResponseSchema.parse(published.result);
-    const checkout = { directory: directory!,
-      ...(resolvedCommit ? { commit: resolvedCommit } : {}),
-      ...(starterBuildGoal ? { starterBuildGoal } : {}) };
     if (!publish.success) {
       // SCM includes the created repository when attaching or pushing later fails; emit continuation so Retry reuses checkout and repo.
       const repository = ScmHostingRepositorySummarySchema.safeParse(publish.repository);

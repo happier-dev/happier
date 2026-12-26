@@ -205,7 +205,16 @@ it('retains the repository address for an uncertain publish after a checkout was
     code: SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED,
     outcome: createScmOperationUnknownOutcome({ kind: 'remote_ref', remote: 'origin', branch: 'main', expectedOid: commit }),
     resume,
-  })).toEqual({ kind: 'outcomeUnknown', repositoryUrl });
+  })).toEqual({ kind: 'outcomeUnknown', repositoryUrl, resume });
   expect(readStarterCreateOutcome({ kind: 'failed', code: 'outcome_unknown' }, resume))
-    .toEqual({ kind: 'outcomeUnknown', repositoryUrl });
+    .toEqual({ kind: 'outcomeUnknown', repositoryUrl, resume });
+});
+
+it.each([
+  ['REMOTE_REJECTED', { kind: 'failed', repositoryCreated: false }],
+  ['COMMAND_OUTCOME_UNKNOWN', { kind: 'outcomeUnknown', repositoryUrl: null }],
+] as const)('keeps the existing checkout for Retry after %s without claiming there is a repository', (code, expected) => {
+  const resume = { directory: '/home/alice/rye-orders', publishPending: true } satisfies ProjectStarterCreateResumeV1;
+  expect(readStarterCreateOutcome({ kind: 'partial', phase: 'publish', code, resume }))
+    .toMatchObject({ ...expected, resume });
 });

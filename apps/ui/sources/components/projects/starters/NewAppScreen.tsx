@@ -707,7 +707,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const submit = React.useCallback(async (retry = false) => {
     const reviewedInput = retry ? submittedInput.current ?? input : input;
     if (!reviewedInput || !scope || !lifetime || !lifetime.isCurrent()) return;
-    const actionInput = retry && create?.kind === 'failed' && create.resume
+    const actionInput = retry && (create?.kind === 'failed' || create?.kind === 'outcomeUnknown') && create.resume
       ? { ...reviewedInput, resume: create.resume }
       : reviewedInput;
     // A visible retry keeps the submitted operands, including an earlier continuation after transport failure.
@@ -912,7 +912,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               },
               testID: 'newApp.startBuilding',
             }
-        : create?.kind === 'failed'
+        : create?.kind === 'failed' || (create?.kind === 'outcomeUnknown' && create.resume)
           ? {
               title: t('newApp.retry'),
               disabled: !submittedInput.current && !input,

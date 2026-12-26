@@ -453,3 +453,47 @@ it.each(['source', 'project'] as const)('resumes the exact created repository an
   expect(sourceWrites.at(-1)).toMatchObject({ requestKey: input.requestKey, repository: { repository: { nameWithOwner: 'alice/bakery' } } });
   expect(opened.at(-1)).toMatchObject({ source: { kind: 'source', id: source.id, selector: { repository: { nameWithOwner: 'alice/bakery' } } } });
 });
+
+it.each(['REMOTE_REJECTED', 'COMMAND_OUTCOME_UNKNOWN'] as const)('continues the checkout after publication reports %s', async code => {
+  const repository = { provider: starterSelector.provider, nameWithOwner: 'alice/bakery', visibility: 'private',
+    webUrl: 'https://github.com/alice/bakery', cloneUrl: 'https://github.com/alice/bakery.git' };
+  let checkouts = 0;
+  let publications = 0;
+  let sourceWrites = 0;
+  const executor = createActionExecutor({
+    registryActionExecute,
+    scmActionExecute: async ({ actionId }) => {
+      if (actionId === 'scm.hostingRepository.resolveAddress') return resolvedStarterAddress;
+      if (actionId === 'scm.hostingRepository.describePublishTargets') return { success: true,
+        auth: { state: 'authenticated', profileKind: 'connected_account' }, defaultRepositoryName: 'bakery', targets: [] };
+      if (actionId === 'scm.repository.clone') {
+        if (++checkouts > 1) return { success: false, errorCode: 'INVALID_PATH' };
+        return { success: true, destinationPath: '/projects/bakery', cloneProtocol: 'https',
+          cloneUrl: starter.repository, repository: { ...repository, nameWithOwner: 'mdn/beginner-html-site-styled' }, snapshot };
+      }
+      expect(actionId).toBe('scm.hostingRepository.publish');
+      if (++publications === 1) return { success: false, errorCode: code, error: 'Could not publish the repository' };
+      return { success: true, pushed: true, remote: { name: 'origin' }, repository };
+    },
+    projectSourcesCreate: async value => {
+      sourceWrites++;
+      return { ok: true, canManage: true, source: { id: 'source', revision: 1, name: value.name,
+        repository: value.repository, defaultRef: 'main', audience: [],
+        createdByAccountId: 'alice', owner: { kind: 'account', accountId: 'alice' } } };
+    },
+    projectsOpen: async value => {
+      expect(value.source).toMatchObject({ kind: 'source', id: 'source', checkoutPath: '/projects/bakery' });
+      return { kind: 'opened', workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace',
+        rootPath: '/projects/bakery' }, directory: '/projects/bakery', setup: 'notRequired', facts: { projectKey: 'project' } };
+    },
+  });
+  const first = await startFromUi(executor, input);
+  expect(first).toMatchObject({ ok: true, result: { kind: 'partial', phase: 'publish', code } });
+  if (!first.ok) throw new Error('Expected partial result');
+  const partial = ProjectStarterCreateOutputV1Schema.parse(first.result);
+  if (partial.kind !== 'partial') throw new Error('Expected partial result');
+  const retry = await startFromUi(executor, { ...input, resume: partial.resume });
+  expect(retry).toMatchObject({ ok: true, result: { kind: 'created', sourceId: 'source', repositoryUrl: repository.webUrl,
+    sessionHandoff: { directory: '/projects/bakery', initialMessage: input.description, starterBuildGoal: starter.buildGoal } } });
+  expect({ checkouts, publications, sourceWrites }).toEqual({ checkouts: 1, publications: 2, sourceWrites: 1 });
+});

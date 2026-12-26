@@ -24,7 +24,7 @@ export type StarterCreateOutcome =
       handoff: StarterSessionHandoff;
     }>
   | Readonly<{ kind: 'needsScmAccount' }>
-  | Readonly<{ kind: 'outcomeUnknown'; repositoryUrl: string | null }>
+  | Readonly<{ kind: 'outcomeUnknown'; repositoryUrl: string | null; resume?: ProjectStarterCreateResumeV1 }>
   | Readonly<{
       kind: 'failed';
       phase: string | null;
@@ -149,17 +149,18 @@ export function readStarterCreateOutcome(
     const outcome = ScmOperationOutcomeSchema.safeParse(value.outcome);
     const outcomeUnknown = (outcome.success && outcome.data.kind === 'outcome_unknown')
       || isActionOutcomeUnknownErrorCodeV1(code) || code === SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN;
-    // Keep an uncertain publication visible even when the checkout and repo already exist.
+    // Keep an uncertain publication visible and carry the confirmed checkout into a retry.
     if (outcomeUnknown && (!resume || resume.publishPending || value.phase === 'publish'))
       return {
         kind: 'outcomeUnknown',
         repositoryUrl: text(value.repositoryUrl) ?? resume?.repositoryUrl ?? null,
+        ...(resume ? { resume } : {}),
       };
     return {
       kind: 'failed',
       phase: text(value.phase),
       code,
-      repositoryCreated: text(value.repositoryUrl) !== null || resume !== undefined,
+      repositoryCreated: text(value.repositoryUrl) !== null || resume?.repositoryUrl !== undefined,
       ...(resume ? { resume } : {}),
       // The SCM owner's remediation carries its own label (Choose another name, Connect GitHub…).
       remediation: (() => {
