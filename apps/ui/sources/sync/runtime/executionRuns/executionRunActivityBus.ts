@@ -25,6 +25,8 @@ export type ExecutionRunActivityNotification = Readonly<{
     state?: ExecutionRunSessionUpdateState;
     /** Only a validated Session socket update can prove terminal settlement. */
     terminal?: true;
+    /** A settled list found a known running occurrence had ended. The roster has already applied it. */
+    source?: 'roster';
 }>;
 
 type Listener = (notification: ExecutionRunActivityNotification) => void;
@@ -118,7 +120,8 @@ function applyRunState(roster: Roster, state: ExecutionRunPublicState): void {
         state.status !== 'running' ? [state, ...otherFinished] : otherFinished);
 }
 
-function refreshRoster(key: string, roster: Roster): void {
+function refreshRoster(address: SessionAddress, roster: Roster): void {
+    const key = sessionAddressKey(address);
     if (rostersBySessionAddress.get(key) !== roster) return;
     if (roster.request) {
         roster.invalidated = true;
@@ -140,10 +143,25 @@ function refreshRoster(key: string, roster: Roster): void {
             }
             // A failed/unavailable read cannot prove that the last-known runs
             // finished. Reconnect, activity or explicit refresh will catch up.
-            publishRoster(roster, { loading: false, failed: listed === null },
-                listed === null ? roster.snapshot.runs : listed.filter(run => run.status === 'running'),
-                listed === null ? roster.snapshot.hasRuns : listed.length > 0,
-                listed === null ? roster.snapshot.finishedRuns : listed.filter(run => run.status !== 'running'));
+            if (listed === null) {
+                publishRoster(roster, { loading: false, failed: true });
+                return;
+            }
+            const previouslyRunning = roster.snapshot.runs;
+            const finished = listed.filter(run => run.status !== 'running');
+            publishRoster(roster, { loading: false, failed: false }, listed.filter(run => run.status === 'running'),
+                listed.length > 0, finished);
+            // A detached host can end without a terminal socket update. Wake only
+            // exact readers of a Run the list just moved from running to terminal.
+            if (previouslyRunning.length > 0 && finished.length > 0) {
+                const previousById = new Map(previouslyRunning.map(run => [run.runId, run]));
+                for (const run of finished) {
+                    const previous = previousById.get(run.runId);
+                    if (previous?.startedAtMs === run.startedAtMs && previous.callId === run.callId) {
+                        notifyExecutionRunActivity(address, { runId: run.runId, source: 'roster' });
+                    }
+                }
+            }
         } catch {
             if (rostersBySessionAddress.get(key) === roster && roster.request === request && !wasSuperseded()) {
                 publishRoster(roster, { loading: false, failed: true });
@@ -151,7 +169,7 @@ function refreshRoster(key: string, roster: Roster): void {
         } finally {
             if (rostersBySessionAddress.get(key) === roster && roster.request === request) {
                 roster.request = null;
-                if (roster.invalidated) refreshRoster(key, roster);
+                if (roster.invalidated) refreshRoster(address, roster);
             }
         }
     })();
@@ -168,7 +186,7 @@ export function readRunningExecutionRunRosterSnapshot(address: SessionAddress | 
 export function refreshRunningExecutionRunRoster(address: SessionAddress): void {
     const key = sessionAddressKey(address);
     const roster = rostersBySessionAddress.get(key);
-    if (roster) refreshRoster(key, roster);
+    if (roster) refreshRoster(address, roster);
 }
 
 /** An exact read can find a Run finished whose last Session socket update never arrived. */
@@ -201,11 +219,12 @@ export function subscribeRunningExecutionRunRoster(
         };
         roster = created;
         rostersBySessionAddress.set(key, created);
-        const unsubscribeActivity = subscribeExecutionRunActivity(address, ({ state }) => {
+        const unsubscribeActivity = subscribeExecutionRunActivity(address, ({ state, source }) => {
+            if (source === 'roster') return;
             // An unsequenced frame cannot establish the ordering of an
             // outstanding List response. Catch up across that boundary.
             if (!state || created.request || created.snapshot.failed || created.snapshot.unreachable || receivesLiveRunActivity?.() !== true) {
-                refreshRoster(key, created);
+                refreshRoster(address, created);
                 return;
             }
             applyRunState(created, state);
@@ -222,7 +241,7 @@ export function subscribeRunningExecutionRunRoster(
             // their only signal that a Run became visible or changed.
             if (event.changeKinds?.length && event.changeKinds.every(kind => kind === 'session')
                 && receivesLiveRunActivity?.() === true) return;
-            if (areServerProfileIdentifiersEquivalent(event.serverId, address.serverId)) refreshRoster(key, created);
+            if (areServerProfileIdentifiersEquivalent(event.serverId, address.serverId)) refreshRoster(address, created);
         }, { reconnect: 'refresh' });
         const unsubscribeCredentials = subscribeHomeCredentialChange((event) => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, address.serverId)) return;
@@ -231,7 +250,7 @@ export function subscribeRunningExecutionRunRoster(
             created.request = null;
             created.invalidated = false;
             publishRoster(created, { loading: false, failed: true }, EMPTY_RUNNING_RUNS, false, EMPTY_RUNNING_RUNS);
-            if (event.kind === 'credentials_set') refreshRoster(key, created);
+            if (event.kind === 'credentials_set') refreshRoster(address, created);
         });
         created.dispose = () => {
             unsubscribeActivity();
@@ -241,7 +260,7 @@ export function subscribeRunningExecutionRunRoster(
     }
     const current = roster;
     current.listeners.add(listener);
-    if (current.listeners.size === 1) refreshRoster(key, current);
+    if (current.listeners.size === 1) refreshRoster(address, current);
     return () => {
         current.listeners.delete(listener);
         if (current.listeners.size > 0 || rostersBySessionAddress.get(key) !== current) return;

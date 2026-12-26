@@ -58,7 +58,8 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
-import { notifyExecutionRunActivity, notifyExecutionRunActivityFromUpdate } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { notifyExecutionRunActivity, notifyExecutionRunActivityFromUpdate, readRunningExecutionRunRosterSnapshot, refreshRunningExecutionRunRoster } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { subscribeSessionRunningExecutionRunRoster } from '@/hooks/session/useSessionRunningExecutionRuns';
 import { ensureSessionDraftRepositoryHydrated, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { SessionParticipantComposer } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { SessionMessageDetailsView } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
@@ -2163,6 +2164,37 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             .toBe(JSON.stringify(latestToolResult, null, 2));
         expect({ initiallyHidden, onFirstView, afterCompletePush, whileHidden: afterHints - beforeHints, onReturn: reads() - afterHints })
             .toEqual({ initiallyHidden: 0, onFirstView: 1, afterCompletePush: 0, whileHidden: 0, onReturn: 1 });
+    });
+
+    it('updates already-open details when the roster first discovers a kept Run lost its host', async () => {
+        runState = liveRun();
+        const address = { serverId, sessionId: 's1' };
+        const release = subscribeSessionRunningExecutionRunRoster(address, () => {});
+        try {
+            await mount();
+            await loaded();
+            await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).runs).toEqual([runState]));
+            expect(info().run.status).toBe('running');
+            const detailReads = calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+            const rosterReads = calls(SESSION_RPC_METHODS.EXECUTION_RUN_LIST).length;
+
+            runState = liveRun({ status: 'failed', finishedAtMs: 456, interaction: undefined,
+                lifecycle: { v: 1, state: 'recoverable' },
+                error: { code: 'execution_run_host_lost', message: 'host lost' },
+            });
+            await act(async () => refreshRunningExecutionRunRoster(address));
+            await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).finishedRuns)
+                .toMatchObject([{ runId: 'run_1', status: 'failed' }]));
+            await vi.waitFor(() => expect(info().run).toMatchObject({
+                status: 'failed', error: { code: 'execution_run_host_lost' },
+            }));
+
+            await act(async () => refreshRunningExecutionRunRoster(address));
+            expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)).toHaveLength(rosterReads + 2);
+            expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(detailReads + 1);
+        } finally {
+            release();
+        }
     });
 
     it('shows the message box on a page opened right after the start, once the task takes messages', async () => {
