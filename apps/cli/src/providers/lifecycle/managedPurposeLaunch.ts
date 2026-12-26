@@ -20,6 +20,7 @@ import { readBrokerExhaustedAccount, replayBrokerPoolRequest, type BrokerPoolReq
 import type { ProviderConnectionHttpTransport } from '@/providers/broker/providerConnectionHttpTransport';
 import { bindBackgroundTaskGeneration, bindManagedBackgroundTaskBrokerRequest, type GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
 import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestPolicyV1';
+import { ProviderBrokerApplicationFailureError } from '@/providers/broker/providerBrokerApplicationFailure';
 import { connectedAccountPoolUsageLimitResponse } from '@/providers/broker/connectedAccountPoolUsageLimitResponse';
 import type { resolveProviderAddresses } from '@/providers/registry/dnsEvidence';
 import { readLeasedAgentProviderBindingAdapter, prepareLeasedAgentProviderBinding, materializeLeasedAgentProviderBinding, readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
@@ -337,14 +338,16 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
   const refuse = (code: Parameters<typeof createProviderErrorV1>[0], cause?: unknown) => ({
     ok: false as const, error: createProviderErrorV1(code, { machineId }, cause),
   });
-  const resolvePoolSelection = async (target: Extract<typeof binding.target, { kind: 'group' }>) => {
-    const pick = pickConnectedPoolAccount({ modelId: model.id, onPoolExhausted: current => {
+  const pickPool = (target: Extract<typeof binding.target, { kind: 'group' }>, recoverIdleQuota?: true) =>
+    pickConnectedPoolAccount({ modelId: model.id, recoverIdleQuota, onPoolExhausted: current => {
       const refusal = readPoolUsageLimit(target.service, current);
       if (refusal) throw refusal;
     } });
+  const resolvePoolSelection = async (target: Extract<typeof binding.target, { kind: 'group' }>) => {
     return { ...(context.selection ?? await resolveSelection({
-      purpose: binding.purpose, target, serviceRefs: [target.service], signal, pickPoolAccount: pick,
-    })), pickPoolAccount: pick };
+      purpose: binding.purpose, target, serviceRefs: [target.service], signal,
+      pickPoolAccount: pickPool(target, provider.definition.managedRuntime ? true : undefined),
+    })), pickPoolAccount: pickPool(target) };
   };
   type Source = NonNullable<Awaited<ReturnType<ProviderConnectionHttpTransport['open']>>>;
   const withSource = async <T>(scope: ManagedPurposeScope,
@@ -466,12 +469,31 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
       const memberKey = readBrokerExhaustedAccount(result);
       return { result, ...(memberKey ? { refusal: { memberKey, discard: async () => { await result.body?.cancel(); } } } : {}) };
     };
-    return replayBrokerPoolRequest(await send(), async refused => {
+    const requestSignal = request.signal ?? signal;
+    const initial = await send().catch(async error => {
+      // The managed broker can refuse request-auth before there is an upstream
+      // attempt. Admit quota recovery once here, outside the member replay loop.
+      const refusedBeforeUpstream = error instanceof ProviderBrokerApplicationFailureError
+        && error.failure.reasonCode === 'broker_unavailable';
+      const poolExhausted = error instanceof ConnectedServiceSpawnNoEligibleMemberError
+        && error.failureCause?.code === 'usage_limit';
+      if (!refusedBeforeUpstream && !poolExhausted) throw error;
+      await resolveSelection({
+        purpose: binding.purpose, target, serviceRefs: [target.service], signal: requestSignal,
+        pickPoolAccount: pickPool(target, true),
+      }).catch(refusal => {
+        requestSignal.throwIfAborted();
+        if (refusal instanceof ConnectedServiceSpawnNoEligibleMemberError) throw refusal;
+        throw error;
+      });
+      return send();
+    });
+    return replayBrokerPoolRequest(initial, async refused => {
       const current = await resolveSelection({
-        purpose: binding.purpose, target, serviceRefs: [target.service], signal: request.signal ?? signal,
+        purpose: binding.purpose, target, serviceRefs: [target.service], signal: requestSignal,
         pickPoolAccount: context.selection?.pickPoolAccount ?? pickConnectedPoolAccount({ modelId: model.id }),
       }).catch(() => {
-        (request.signal ?? signal).throwIfAborted();
+        requestSignal.throwIfAborted();
         return null;
       });
       return current && !refused.has(current.resolved.account.accountId) ? send() : null;

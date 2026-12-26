@@ -1,10 +1,8 @@
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { projectProviderAccountUsageSnapshotToAuthGroupRuntimeState } from '@/daemon/connectedServices/accountGroups/quotas/projection';
-import { reconcileMemberRuntimeStateWithFreshQuotaEvidence } from '@/daemon/connectedServices/accountGroups/state/memberRuntimeState';
 import { createRunnerManagedProviderHttpBindingRequest } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
 import { createRunnerDaemonPluginServicesPreparationError } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { readProviderLimitFailure } from '@/providers/broker/providerLimitFailure';
@@ -13,9 +11,12 @@ import { connectedApiKey } from '../../../../../packages/plugins/openrouter/src/
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import type { PluginApi } from '@happier-dev/plugin-sdk';
+import { toManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceBindingsV2Schema, convertBackendTargetRefV2ToV1, ProviderContributionV1Schema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol';
-import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
@@ -35,6 +36,13 @@ import { createProviderConnectionHttpTransport } from '@/providers/broker/provid
 import { createTeamCredentialBrokerSourceOwner } from '@/providers/broker/teamCredentialBrokerSourceOwner';
 import { plainShare } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
+import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
+import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { ConnectedServiceQuotasCoordinator } from '@/daemon/connectedServices/quotas/ConnectedServiceQuotasCoordinator';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
@@ -43,7 +51,7 @@ import { createDaemonAccountConnectionManagedConsumerOpen } from '@/daemon/provi
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { TeamCredentialProviderModelCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
-import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from '@/providers/broker/providerBrokerPrivateProtocol';
+import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { openSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
@@ -71,7 +79,7 @@ function dailyRefusal(resetAtMs: number) {
 }
 
 /** The Home's saved pool. Only its persistence is substituted. */
-function createSavedPool(accountIds: readonly string[], firstMemberState: object = {}) {
+function createSavedPool(accountIds: readonly string[], firstMemberState: object = {}, authenticationModeId = 'manual') {
   let active = 'first';
   let borrowed = false;
   let generation = 1;
@@ -93,7 +101,7 @@ function createSavedPool(accountIds: readonly string[], firstMemberState: object
     makeOwnActive: () => { borrowed = false; generation += 1; },
     turnOff: (accountId: string) => { turnedOff.add(accountId); generation += 1; },
     listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-      accounts: accountIds.map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
+      accounts: accountIds.map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId,
         revisionSemantics: 'revisioned', credentialRevision: revisions[accountId], configurationReady: true,
         configurationRevision: null, scopes: [] })) }),
     updateRuntimeState: async ({ patch }: Readonly<{ patch: Readonly<{ runtimeState: Readonly<{
@@ -113,8 +121,68 @@ function createSavedPool(accountIds: readonly string[], firstMemberState: object
 
 const unused = async (): Promise<never> => { throw new Error('Unrelated Account operation'); };
 
+async function openPoolQuotaReader(pool: ReturnType<typeof createSavedPool>, spent: ReadonlySet<string>) {
+  const vendorQuotaReads: string[] = [];
+  const authentication = {
+    defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual' as const, outcomeReconciliation: 'none' as const,
+      fields: [{ id: 'token', title: 'Token', schema: { type: 'string' as const }, secret: true }] }],
+  };
+  const http = createPluginHttpFixture({ async request(input) {
+    expect(input).toMatchObject({ url: 'https://openrouter.ai/api/v1/key', method: 'GET' });
+    const authorization = input.headers?.authorization;
+    if (!authorization) throw new Error('Expected the OpenRouter API key');
+    vendorQuotaReads.push(authorization);
+    const remaining = spent.has(authorization) ? 0 : 9;
+    return { status: 200, headers: {},
+      body: new TextEncoder().encode(JSON.stringify({ data: { usage: 10 - remaining, limit: 10, limit_remaining: remaining } })) };
+  } });
+  const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
+    resolveContributes: async happyHomeDir => createResolvedContributionRegistry(await resolvePluginContributes({ happyHomeDir })),
+    plugins: [{
+      manifest: { schemaVersion: 2, id: service.pluginId, version: '1.0.0', displayName: 'Pool account',
+        engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+        hostAccess: { required: [], optional: [] },
+        contributes: { connectedAccountDescriptors: [{ id: service.localId, title: 'Pool account', authentication }] } },
+      files: { 'daemon.mjs': 'export function activate() {}' },
+      instantiateCommittedModule: () => ({ activate(api: PluginApi) {
+        api.connectedAccounts.register(service.localId, { ...connectedApiKey.runtime,
+          quota: (context, options) => connectedApiKey.runtime.quota({ ...context, services: { ...context.services, http } }, options),
+        });
+      } }),
+    }],
+  });
+  onTestFinished(() => runtime.dispose());
+  const credentials = { token: homeToken, encryption: null };
+  const establishedRuntimeOwner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+    reloadController: runtime.controller, credentials, getAccountEncryptionMode: async () => 'plain',
+    readCredential: async ({ ref }) => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref, authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision: revisions[ref.accountId],
+      configurationRevision: null, content: { t: 'plain', v: { v: 1, values: { token: `key-${ref.accountId}` } } }, metadata: { scopes: [] },
+    }),
+    readConfiguration: async () => null,
+    configuration: { read: unused, secrets: { admit: unused, has: unused, read: unused } },
+  });
+  const coordinator = new ConnectedServiceQuotasCoordinator({
+    credentials, now: Date.now, randomBytes, accountUsageStore: createProviderAccountUsageStore(),
+    api: { getAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture(),
+      getConnectedServiceQuotaSnapshotSealed: unused, getConnectedServiceCredentialSealed: unused },
+    qualifiedConnectedAccountRuntime: {
+      resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner,
+      listScheduledAccounts: async () => (await pool.listAccounts()).accounts,
+      listGroupQuotaTargets: async ({ accountIds }) => {
+        const { generation } = await pool.readGroup();
+        return (await pool.listAccounts()).accounts.filter(profile => accountIds?.includes(profile.ref.accountId))
+          .map(profile => ({ profile, groupGeneration: generation }));
+      },
+      readGroup: pool.readGroup, readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true }),
+      updateGroupRuntimeState: async ({ runtimeState }) => await pool.updateRuntimeState({ patch: { runtimeState } }),
+    },
+  });
+  return { authentication, coordinator, vendorQuotaReads };
+}
+
 /** The pool owner's Machine: real purpose, request-auth and switch owners around one vendor. */
-async function openPoolHost(homeDir: string, alternateModel = false, promoteBeforeRecording = false, anthropic = false, managedDailyResetAtMs?: number) {
+async function openPoolHost(homeDir: string, alternateModel = false, promoteBeforeRecording = false, anthropic = false, managedDailyResetAtMs?: number, readVendorQuota = false) {
   const vendorKeys: (string | undefined)[] = [];
   const spent = new Set([alternateModel ? 'Bearer key-second' : 'Bearer key-first']);
   const vendor = (authorization: string | undefined) => {
@@ -123,14 +191,22 @@ async function openPoolHost(homeDir: string, alternateModel = false, promoteBefo
       ? { status: 402, body: spentCredit } : { status: 200, body: 'answered' };
   };
   const pool = createSavedPool(alternateModel ? ['first', 'second', 'third'] : ['first', 'second'],
-    alternateModel ? { modelUnavailableUntilMsByModelId: { example: Date.now() + 60_000 } } : {});
+    alternateModel ? { modelUnavailableUntilMsByModelId: { example: Date.now() + 60_000 } } : {}, readVendorQuota ? 'token' : 'manual');
+  const quota = readVendorQuota ? await openPoolQuotaReader(pool, spent) : null;
   const owner = createConnectedAccountPurposeBindingOwner({
     store: { read: async () => ({ v: 1, bindings: [] }), update: unused, subscribe: () => ({ dispose() {} }) },
     selectTarget: unused, projectTargetAccounts: unused, assertTargetAccountMaterializable: unused,
     resolveTarget: createPurposeTargetResolver({ available: true, readGroup: pool.readGroup,
-      resolveService: async () => ({ service, authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual',
+      resolveService: async () => ({ service, authentication: quota?.authentication ?? { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual',
         outcomeReconciliation: 'none', fields: [{ id: 'key', title: 'Key', schema: { type: 'string' }, secret: true }] }] } }),
       listAccounts: async () => (await pool.listAccounts()).accounts }),
+    ...(quota ? { probeIdlePoolQuota: async ({ group, profileIds, signal }) => {
+      const result = await quota.coordinator.probeGroupQuotaSnapshots({
+        serviceId: buildQualifiedPluginContributionKey(group.service), groupId: group.groupId, profileIds,
+        reconcileMemberBlockers: true, signal,
+      });
+      return (result.readProfileCount ?? 0) > 0;
+    } } : {}),
     resolveCredentialRevision: async (account: QualifiedConnectedAccountRef) => revisions[account.accountId]!,
     materializeAccount: async request => {
       request.credentialRevisionBasis?.captureCredentialRevision(revisions[request.account.accountId]!);
@@ -172,7 +248,10 @@ async function openPoolHost(homeDir: string, alternateModel = false, promoteBefo
     const subject = fixture.gateway!.requestAuthRegistry.authenticate(request.headers['x-fixture-capability']);
     if (!subject) { response.writeHead(403).end(); return; }
     const material = await requestAuth.lookupRequestAuth({ subject, purpose }).catch(() => null);
-    if (!material) { response.writeHead(503).end(); return; }
+    if (!material) {
+      response.writeHead(503, { [PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER]: 'broker_unavailable' }).end();
+      return;
+    }
     if (body.includes('long answer')) {
       vendorKeys.push(material.headers.authorization);
       response.writeHead(200).write('begun ');
@@ -208,7 +287,7 @@ async function openPoolHost(homeDir: string, alternateModel = false, promoteBefo
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
       requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'home', hostAccountAgent: {
         accountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation' } }) } });
-  return { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture, quotaGroups, finishLongAnswer: () => finishLongAnswer(),
+  return { vendorKeys, vendorQuotaReads: quota?.vendorQuotaReads, vendor, spent, pool, owner, requestAuth, fixture, quotaGroups, finishLongAnswer: () => finishLongAnswer(),
     accountAuthority: { readCredentials: async () => ({ token: homeToken, encryption: null }), connectedAccountsOwner: owner,
       operationAuthority: fixture.gateway!.operationAuthority.forPurposeBindingOwner(owner) },
     async close() {
@@ -235,11 +314,15 @@ it.each([
     const { gateway: route, kind, alternate } = scenario;
     const promoteBeforeRecording = 'promoteBeforeRecording' in scenario;
     const dailyLimit = 'dailyLimit' in scenario ? scenario.dailyLimit : null;
+    if (dailyLimit === 'restored') {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => vi.useRealTimers());
+    }
     const resetAtMs = Date.now() + 60 * 60 * 1000;
     const answerMessage = { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'answered' }] };
-    const { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture, accountAuthority, quotaGroups, close } = await openPoolHost(
+    const { vendorKeys, vendorQuotaReads, vendor, spent, pool, owner, requestAuth, fixture, accountAuthority, quotaGroups, close } = await openPoolHost(
       homeDir, alternate, promoteBeforeRecording, route === 'direct' && dailyLimit !== null,
-      route === 'managed' && dailyLimit !== null ? resetAtMs : undefined);
+      route === 'managed' && dailyLimit !== null ? resetAtMs : undefined, dailyLimit === 'restored');
     if (dailyLimit === 'exhausted' || dailyLimit === 'restored') spent.add('Bearer key-second');
     let lease = fixture.lease;
     if (route === 'direct') {
@@ -302,19 +385,41 @@ it.each([
       });
       const launched = await launch();
       if (!launched.ok || launched.kind !== 'managedPurpose') throw new Error(`Launch refused: ${JSON.stringify(launched)}`);
-      const running = await launched.materialize(kind === 'session'
-        ? { kind, sessionId: 'pool-session' } : { kind, executionRunId: 'pool-run' });
-      if (!running.ok) throw new Error(JSON.stringify(running.error));
-      const send = (session = running) => {
-        const environment = (name: string) => session.environmentOverlay.find(entry => entry.name === name)!.value!;
-        return route === 'managed' || dailyLimit === null
-          ? fetch(environment('RUN_PROVIDER_URL') + '/responses', { method: 'POST',
-            headers: { authorization: 'Bearer ' + environment('RUN_PROVIDER_TOKEN'), 'content-type': 'application/json' },
-            body: JSON.stringify({ model: 'example', input: 'hello' }) })
-          : fetch(new URL('/v1/messages', environment('RUN_PROVIDER_URL')), { method: 'POST',
-            headers: { 'x-api-key': environment('RUN_PROVIDER_TOKEN'), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-            body: JSON.stringify({ model: 'example', max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] }) });
-      };
+      const scope = kind === 'session' ? { kind, sessionId: 'pool-session' } : { kind, executionRunId: 'pool-run' };
+      const running = await (async () => {
+        if (dailyLimit !== 'restored') {
+          const materialized = await launched.materialize(scope);
+          if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+          const environment = (name: string) => materialized.environmentOverlay.find(entry => entry.name === name)!.value!;
+          return { ...materialized, send: () => route === 'managed' || dailyLimit === null
+            ? fetch(environment('RUN_PROVIDER_URL') + '/responses', { method: 'POST',
+              headers: { authorization: 'Bearer ' + environment('RUN_PROVIDER_TOKEN'), 'content-type': 'application/json' },
+              body: JSON.stringify({ model: 'example', input: 'hello' }) })
+            : fetch(new URL('/v1/messages', environment('RUN_PROVIDER_URL')), { method: 'POST',
+              headers: { 'x-api-key': environment('RUN_PROVIDER_TOKEN'), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+              body: JSON.stringify({ model: 'example', max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] }) }) };
+        }
+        const admission = launched.sessionAdmission;
+        if (!admission) throw new Error('Expected the Session admission');
+        const reopened = reopenManagedPurposeSession({
+          lease, admission, agentId: fixture.agentId, machineId: fixture.machineId, happyHomeDir: homeDir,
+          signal: new AbortController().signal, purposeBindings: owner, connectedAccountRequestAuth: requestAuth, accountAuthority,
+          resolveManagedPurposeBindingIntentSelection: owner.resolveBindingIntentSelection,
+          resolveProviderAddresses: async () => ['1.1.1.1'],
+        });
+        if (!reopened) throw new Error('Expected the admitted gateway declaration');
+        const gateway = await reopened.openGateway(scope);
+        if (!gateway.ok) throw new Error(JSON.stringify(gateway.error));
+        const forward = createRunnerManagedProviderHttpBindingRequest(async () => gateway.access, undefined, admission.protocol);
+        const pathAndQuery = new URL(gateway.access.endpointUrl + '/responses').pathname;
+        return { cleanup: gateway.cleanup, async send() {
+          const result = await forward({ method: 'POST', pathAndQuery, headers: { 'content-type': 'application/json' },
+            body: new TextEncoder().encode(JSON.stringify({ model: 'example', input: 'hello' })) });
+          if (!result.ok) throw new Error(JSON.stringify(result));
+          return toManagedServiceResponse(result.response);
+        } };
+      })();
+      const { send } = running;
       try {
         const refused = await send();
         if (dailyLimit === 'replay') {
@@ -328,7 +433,9 @@ it.each([
             status: 429, body: { error: { code: 'usage_limit', reset_at_ms: resetAtMs, ...(route === 'direct' ? { message: expect.stringContaining(`| ${resetAtMs}.`) } : {}) } },
             vendorKeys: ['Bearer key-first', 'Bearer key-second'],
           });
-          expect(await launch()).toMatchObject({ ok: false, error: { code: 'provider_endpoint_rate_limited' } });
+          if (dailyLimit !== 'restored') {
+            expect(await launch()).toMatchObject({ ok: false, error: { code: 'provider_endpoint_rate_limited' } });
+          }
           if (route === 'direct') {
             const admission = launched.sessionAdmission;
             if (!admission) throw new Error('Expected the Session admission');
@@ -357,7 +464,7 @@ it.each([
             });
             expect(vendorKeys).toEqual(['Bearer key-first', 'Bearer key-second']);
           }
-          if (route === 'managed') {
+          if (route === 'managed' && dailyLimit === 'exhausted') {
             const pid = Number(await readFile(join(homeDir, 'fixture', 'gateway-started'), 'utf8'));
             expect(pid).toBeGreaterThan(0);
             process.kill(pid, 'SIGTERM');
@@ -365,44 +472,28 @@ it.each([
           }
           if (dailyLimit === 'restored') {
             const group = await pool.readGroup();
-            const first = group.members.find(member => 'connectedAccountId' in member && member.connectedAccountId === 'first')!;
-            const profile = (await pool.listAccounts()).accounts.find(account => account.ref.accountId === 'first')!;
-            const nowMs = first.state.lastObservedAtMs! + group.policy.cooldownMs + 1;
-            const account = profile.ref;
-            const http = createPluginHttpFixture({ async request(input) {
-              expect(input).toMatchObject({ url: 'https://openrouter.ai/api/v1/key', method: 'GET', headers: { authorization: 'Bearer key-first' } });
-              return { status: 200, headers: {},
-                body: new TextEncoder().encode(JSON.stringify({ data: { usage: 1, limit: 10, limit_remaining: 9 } })) };
-            } });
-            const quota = await connectedApiKey.runtime.quota({
-              plugin: { id: service.pluginId, version: '1.0.0' },
-              contribution: { id: service.localId, qualifiedId: `${service.pluginId}/${service.localId}` },
-              surface: 'background', invokedAtMs: nowMs, signal: new AbortController().signal, service, account, services: { http },
-              configuration: { target: { kind: 'account', account, modeId: 'token' }, revision: '1', values: {},
-                async getSecret() { return null; } },
-              credentials: { async get(key) { return key === 'token' ? 'key-first' : null; } },
+            vi.setSystemTime(Date.now() + group.policy.cooldownMs + 1);
+            const expectedReads = ['Bearer key-first', 'Bearer key-second'];
+            expect(vendorQuotaReads).toEqual([]);
+
+            const stillSpent = await send();
+            expect(stillSpent.headers.get('x-should-retry')).toBe('false');
+            expect({ status: stillSpent.status, body: await stillSpent.json(), vendorKeys }).toMatchObject({
+              status: 429, body: { error: { code: 'usage_limit', reset_at_ms: resetAtMs } },
+              vendorKeys: ['Bearer key-first', 'Bearer key-second'],
             });
-            const snapshot = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({ profile, staleAfterMs: 300_000, quota });
-            const state = reconcileMemberRuntimeStateWithFreshQuotaEvidence({
-              state: first.state, quotaSnapshot: projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(snapshot)?.quotaSnapshot ?? null,
-              policy: group.policy, nowMs,
-            });
-            await pool.updateRuntimeState({ patch: { runtimeState: { memberStates: [{ connectedAccountId: 'first', state }] } } });
+            expect(vendorQuotaReads?.slice().sort()).toEqual(expectedReads);
+
             spent.delete('Bearer key-first');
-            const reopened = await send();
-            expect({ status: reopened.status, body: await reopened.text(), vendorKeys }).toEqual({
+            const recovered = await send();
+            expect({ status: recovered.status, body: await recovered.text(), vendorKeys }).toEqual({
               status: 200, body: 'answered', vendorKeys: ['Bearer key-first', 'Bearer key-second', 'Bearer key-first'],
             });
-            const freshLaunch = await launch();
-            if (!freshLaunch.ok || freshLaunch.kind !== 'managedPurpose') throw new Error(`Launch refused: ${JSON.stringify(freshLaunch)}`);
-            const freshSession = await freshLaunch.materialize({ kind: 'session', sessionId: 'pool-new-session' });
-            if (!freshSession.ok) throw new Error(JSON.stringify(freshSession.error));
-            try {
-              const freshReply = await send(freshSession);
-              expect({ status: freshReply.status, body: await freshReply.text(), vendorKeys }).toEqual({
-                status: 200, body: 'answered', vendorKeys: ['Bearer key-first', 'Bearer key-second', 'Bearer key-first', 'Bearer key-first'],
-              });
-            } finally { await freshSession.cleanup(); }
+            expect(vendorQuotaReads?.slice(expectedReads.length).sort()).toEqual(expectedReads);
+
+            const healthy = await send();
+            expect({ status: healthy.status, body: await healthy.text() }).toEqual({ status: 200, body: 'answered' });
+            expect(vendorQuotaReads).toHaveLength(2 * expectedReads.length);
             return;
           }
           const next = await send();
@@ -434,6 +525,7 @@ it.each([
             state: expect.objectContaining({ lastFailureProviderLimitId: 'openrouter_credits' }) }));
           return;
         }
+        if (!('revalidateBeforeCommit' in running)) throw new Error('Expected the materialized provider binding');
         expect(await running.revalidateBeforeCommit()).toEqual({ ok: true });
 
         // A launch can't use the borrowed Account here, so this one keeps the Account it had.
@@ -452,7 +544,7 @@ it.each([
         const requests = vendorKeys.length;
         expect((await send()).ok).toBe(false);
         expect(vendorKeys).toHaveLength(requests);
-      } finally { await running.cleanup(); }
+      } finally { await running.cleanup?.(); }
     } finally {
       await close();
     }
