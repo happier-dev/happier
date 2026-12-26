@@ -44,7 +44,8 @@ vi.mock('@/components/sessions/model/useSessionMachineTarget', async (importOrig
     useSessionMachineDisplayTarget: () => ({ machineId: 'machine-b', basePath: '/repo' }),
 }));
 
-vi.mock('@/sync/store/hooks', () => ({
+vi.mock('@/sync/store/hooks', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/store/hooks')>(),
     useSession: () => state.session,
     useSessionServerId: () => 'server-b',
     useSettings: () => ({}),
