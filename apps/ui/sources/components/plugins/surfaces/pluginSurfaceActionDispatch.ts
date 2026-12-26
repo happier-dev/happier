@@ -3226,7 +3226,8 @@ async function executeContributedAction(
             const confirmedInvocation = confirmed && { input: confirmed,
                 inputDigest: fingerprintPluginAccountActionConfirmation({ input: confirmed, pluginId: identity.pluginId }) };
             const result = await executeContributedActionAtRuntimeHost({ accountScope, expectedContributorOccurrenceId,
-                action: identity, definition: projectedActionToDefinition(declaredAction, input.pluginUiProjection ?? null),
+                action: identity,
+                definition: declaredAction.unpinnedCarrier ? undefined : projectedActionToDefinition(declaredAction, input.pluginUiProjection ?? null),
                 execution: declaredAction.execution, useSelectedHost: true,
                 input: confirmedInvocation ? confirmedInvocation.input.input : selected.input,
                 ...(confirmedInvocation ? { confirmedInvocation } : {}),

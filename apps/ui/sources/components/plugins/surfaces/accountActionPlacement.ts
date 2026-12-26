@@ -66,8 +66,8 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
     confirmedInvocation?: Readonly<{ input: unknown; inputDigest: string }>;
     /** The serving Machine was chosen before Session admission. */
     useSelectedHost?: true;
-    /** This App's own reading of the Action, in the person's language, for a question the computer sends back. */
-    definition: ActionDefinitionSummaryV1;
+    /** This App's localized Action definition, when a declaration supplied the invocation. */
+    definition: ActionDefinitionSummaryV1 | undefined;
     executeLocal(): unknown;
 }>): unknown {
     // The managed owner already selected this host for the whole operation.
@@ -130,6 +130,7 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                     scope: params.accountScope });
             };
             const result = await dispatch(context);
+            const { definition } = params;
             // Present the receiver's exact review before projecting it into an author error.
             // A UI-local reconstruction can describe the same operation with a different digest.
             const settled = !result.ok && result.errorCode === 'action_interactive_review_required'
@@ -140,8 +141,8 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                         ? dispatch(bindPresentUserActionConfirmation(ACTION_INVOKE_ACTION_ID_V1, input,
                             reissueConfirmedActionRequest(context), reviewDigest))
                         : Promise.resolve(result),
-                    async ({ input: reviewed, defaultPreview }) => ({ ...defaultPreview,
-                        contributedAction: readContributedActionReview({ listContributedActionDefinitions: () => [params.definition] }, reviewed)?.presentation }))
+                    definition === undefined ? undefined : async ({ input: reviewed, defaultPreview }) => ({ ...defaultPreview,
+                        contributedAction: readContributedActionReview({ listContributedActionDefinitions: () => [definition] }, reviewed)?.presentation }))
                 : result;
             if (!settled.ok) {
                 const failure = settled;
