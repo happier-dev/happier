@@ -112,7 +112,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { applyRepositoryWorkflowCatalogConsentOnDevice, readProjectRequestRowsOnDevice, readStartProjectOnDevice, saveProjectRequestRowsOnDevice } from '@/sync/api/projects/projectRequestDevice';
-import { readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
+import { readWorkspaceSyncOpenCreationV1, readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
@@ -972,7 +972,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const settleSync = async (result: ActionExecuteResult) => preparedSync ? await preparedSync.settle(result) : result;
     /** The other computer opens none of this person's rows, so this device brings the ones of this link. */
     const prepareSyncRows = async (): Promise<Readonly<{ workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }>> => {
-        if (!foreignGuest || custody.accountMode !== 'e2ee' || !readsWorkspaceSyncRequestRowsV1(binding.actionId)) return {};
+        if (!foreignGuest || custody.accountMode !== 'e2ee' || !(readsWorkspaceSyncRequestRowsV1(binding.actionId)
+            || binding.actionId === 'projects.open' && readWorkspaceSyncOpenCreationV1(params.input))) return {};
         const { prepareWorkspaceSyncRequestOnDevice } = await import('@/sync/api/projects/workspaceSyncRequestDevice');
         preparedSync = await prepareWorkspaceSyncRequestOnDevice({ account, actionId: binding.actionId,
             actionInput: params.input, requestId: binding.requestId, signal: params.signal });
@@ -1830,16 +1831,18 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const credentials = await prepareRequesterAccountCredentials(account,
                         { machineId: executionAuthorization.binding.machineId, ownMachine: !foreignGuest }, params.signal);
                     params.signal?.throwIfAborted();
+                    const syncRows = await prepareSyncRows();
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
+                        ...syncRows,
+                        ...(syncRows.workspaceSyncRows ? { workspaceSyncOpenInput: params.input } : {}),
                         ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}),
                         ...(workflowReplaySourceKey ? { workflowReplaySourceKey } : {}),
                         ...(reviewRunKey ? { reviewRunKey } : {}),
                         ...(params.secretAnswer ? { secretAnswer: params.secretAnswer } : {}),
-                        ...await prepareSyncRows(),
                         ...recipient, randomBytes: getRandomBytes,
                         executorKeyPin: params.executorKeyPin ?? await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),
-                        ...(foreignGuest ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,
+                        ...(foreignGuest && !syncRows.workspaceSyncRows ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,
                             custody.accountMode === 'plain' && isEncryptedSessionHere(account, spawnInput?.sourceContext?.sourceSessionId)
                                 ? 'historical' : 'active') }),
                         ...(params.invocation ? { invocation: params.invocation } : {}) });

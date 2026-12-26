@@ -2,7 +2,7 @@ import { type ManagedWorkspaceSync, type WorkspaceSyncCopyOnceV1 } from './works
 import { validateWorkspaceSyncContentPolicy } from './workspaceSyncSettings';
 import type {
   HandoffTargetReplacementApprovalV1, HandoffWorkspaceActionV1,
-  WorkspaceSyncPrepareBetweenResultV1, WorkspaceSyncStatusV1, WorkspaceRefV1,
+  WorkspaceSyncPrepareBetweenResultV1, WorkspaceSyncRelationshipV1, WorkspaceSyncStatusV1, WorkspaceRefV1,
 } from '@happier-dev/protocol';
 import type { WorkspaceSyncLocalAgentStreamOpen } from './workspaceSyncController';
 import type { WorkspaceRootOwnershipHandle } from './workspaceSyncRootOwnership';
@@ -60,7 +60,7 @@ export type WorkspaceSyncPrivateExecution = Readonly<{
   /** Present when an encrypted guest's device supplies this link's rows: the snapshot above is then their only copy here. */
   deviceRows?: WorkspaceSyncDeviceRowsCustody;
   callTargetPhase?: (descriptor: WorkspaceSyncTargetPhaseDescriptor) => Promise<unknown>;
-  bindTargetPhaseContext?: (context: RpcHandlerContext) => void;
+  bindTargetPhaseContext?: (context: RpcHandlerContext, relationship?: WorkspaceSyncRelationshipV1) => void | Promise<void>;
   recoverConflictResolutionHere?: (request: Parameters<PrivateProjectNativeSync['recoverConflictResolutionHere']>[0],
     signal?: AbortSignal) => ReturnType<PrivateProjectNativeSync['recoverConflictResolutionHere']>;
   recoverConflictResolutionAtTarget?: (request: Parameters<PrivateProjectNativeSync['recoverConflictResolutionHere']>[0],

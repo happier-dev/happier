@@ -167,7 +167,13 @@ export async function preparePrivateWorkspaceSyncExecution(request: PrepareWorks
     ...(request.executionIdentity ? { executionIdentity: request.executionIdentity } : {}), nativeSync,
     getSnapshot: () => snapshot,
     ...(request.deviceRows ? { deviceRows: request.deviceRows } : {}),
-    bindTargetPhaseContext: context => { targetPhaseContext = context; },
+    bindTargetPhaseContext: async (context, relationship) => {
+      targetPhaseContext = context;
+      if (request.deviceRows && relationship) {
+        snapshot = { ...snapshot, relationships: [relationship] };
+        await nativeSync.replaceSnapshot(snapshot);
+      }
+    },
     replaceSnapshot: async next => { snapshot = projectSnapshot(next); await nativeSync.replaceSnapshot(snapshot); },
     assertTransferCurrent: request.assertTransferCurrent,
     ...(request.retainRelationship ? { retainRelationship: request.retainRelationship } : {}),

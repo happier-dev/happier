@@ -616,6 +616,17 @@ export function doesWorkspaceSyncTargetRoutingMatchWriterTarget(
   );
 }
 
+/** The signed SOURCE packet retains its recipient-only box. Later hops carry the opened root identity. */
+export function doesWorkspaceSyncProjectSourceExecutionMatchRoot(
+  execution: WorkspaceSyncSourceExecutionV1,
+  root: ExternalActionExecutionAuthorizationV1,
+): boolean {
+  const { requesterAccountContext: _sourceBox, ...packetRoot } = execution.externalActionExecution.authorization;
+  const { requesterAccountContext: _requestBox, ...requestRoot } = root;
+  return execution.externalActionExecution.installationId === root.binding.installationId
+    && sameStrictJsonValue(packetRoot, requestRoot);
+}
+
 /** Seed retains the admitted source writer and target; Project Open also retains its original SOURCE packet. */
 export function doesWorkspaceSyncSeedRootMatchRouting(
   authorization: ExternalActionExecutionAuthorizationV1,
@@ -651,12 +662,7 @@ export function doesWorkspaceSyncSeedRootMatchRouting(
     execution.method ===
       `${seed.sourceWriterTarget.sourceWriter.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}` &&
     isProjectWorkspaceSyncOpenActionV1(execution.externalActionExecution.effectActionId) &&
-    execution.externalActionExecution.installationId ===
-      authorization.binding.installationId &&
-    sameStrictJsonValue(
-      execution.externalActionExecution.authorization,
-      authorization,
-    )
+    doesWorkspaceSyncProjectSourceExecutionMatchRoot(execution, authorization)
   );
 }
 

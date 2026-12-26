@@ -58,6 +58,35 @@ describe("an encrypted person's device in a Sync Action on another person's comp
     expect(device.read()).toEqual(before);
   });
 
+  it('stages Add Machine before Open and withdraws a rejected destination', async () => {
+    const before = { workspaceRefs: [source, elsewhere], relationships: [link('private', elsewhere.id)] };
+    const device = account(before);
+    const input = {
+      serverId: source.serverId, machineId: target.machineId,
+      source: { kind: 'workspace', workspaceId: source.id, checkout: {
+        serverId: source.serverId, workspaceId: source.id, machineId: source.machineId, rootPath: source.rootPath,
+      } },
+      materialization: { kind: 'sync', targetPath: target.rootPath, workspaceAction: {
+        kind: 'create_relationship', mode: 'keep_both_in_sync', contentPolicy, flushBeforeCommit: true,
+      } },
+    };
+    const prepared = await device.prepare('projects.open', input, 'add-computer');
+    expect(prepared.rows.workspaceRefs.map(ref => ref.id)).toEqual([source.id, target.id]);
+    expect(prepared.rows.relationship).toBeUndefined();
+    expect(device.read().relationships).toHaveLength(2);
+    const refusal = { ok: true, result: { kind: 'refused', code: 'permission_denied', effectAttempted: false } } as const;
+    expect(await prepared.settle(refusal)).toEqual(refusal);
+    expect(device.read()).toEqual(before);
+
+    const retry = await device.prepare('projects.open', input, 'add-computer');
+    const opened = { ok: true, result: { kind: 'opened', setup: 'notRequired', workspace: { serverId: target.serverId, workspaceId: target.id,
+      machineId: target.machineId, rootPath: target.rootPath }, directory: target.rootPath } } as const;
+    expect(await retry.settle(opened)).toEqual(opened);
+    expect(device.read().relationships).toEqual([before.relationships[0], expect.objectContaining({
+      relationshipId: deriveWorkspaceSyncRelationshipId('add-computer'), enabled: true,
+    })]);
+  });
+
   it('settles an unknown outcome with the next press, never with a second link', async () => {
     const same = account({ workspaceRefs: [source, target], relationships: [] });
     await (await same.create('press')).settle(unknown);

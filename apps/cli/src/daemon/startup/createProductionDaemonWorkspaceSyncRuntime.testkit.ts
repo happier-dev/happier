@@ -1084,8 +1084,9 @@ export async function composeInstalledBindTargetTransport(
   if (!fixture.targetChild || !fixture.targetParent && fixture.targetRef.machineId !== fixture.targetChildRef.machineId) {
     throw new Error('Installed target transport requires each actual target runtime');
   }
+  const sourceCustodian = readAccountIdFromToken(fixture.credentials.token);
   const targetCustodian = readAccountIdFromToken(fixture.targetCredentials.token);
-  if (!targetCustodian) throw new Error('Installed target transport requires its own custodian credentials');
+  if (!sourceCustodian || !targetCustodian) throw new Error('Installed transport requires both custodian credentials');
   const ids = [...new Set([fixture.sourceRef.machineId, fixture.targetChildRef.machineId, fixture.targetRef.machineId])];
   const nativeTargetController = fixture.managedTargetChild.controller;
   if (!nativeTargetController) throw new Error('The native fixture requires its installed controller.');
@@ -1145,7 +1146,7 @@ export async function composeInstalledBindTargetTransport(
       observed.sourceAdmissionChecks += 1;
     }
     const signer = installedAt(signerMachineId);
-    const accountId = signerMachineId === fixture.sourceRef.machineId ? 'owner' : targetCustodian;
+    const accountId = signerMachineId === fixture.sourceRef.machineId ? sourceCustodian : targetCustodian;
     const seed = 'workspaceSyncSeedRouting' in raw ? socketSchemas.WorkspaceSyncSeedRoutingV1Schema.parse(raw.workspaceSyncSeedRouting) : undefined;
     const b = seed?.sourceWriterTarget ?? ('workspaceSyncSourceWriterTargetRouting' in raw
       ? socketSchemas.WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(raw.workspaceSyncSourceWriterTargetRouting) : undefined);
@@ -1168,6 +1169,7 @@ export async function composeInstalledBindTargetTransport(
     const admission = socketSchemas.SocketRpcMachineAdmissionContextV1Schema.parse(raw.context);
     const sourceExecution = 'workspaceSyncSourceExecution' in raw
       ? socketSchemas.WorkspaceSyncSourceExecutionV1Schema.parse(raw.workspaceSyncSourceExecution) : undefined;
+    if (sourceExecution && options.sourceExecution) expect(sourceExecution).toEqual(options.sourceExecution);
     const purpose = { context: admission, method: String(raw.method), ...(original ? { callerInputAuthorization: original } : {}),
       ...(sourceExecution ? { workspaceSyncSourceExecution: sourceExecution } : {}),
       ...(seed ? { workspaceSyncSeedRouting: seed } : b ? { workspaceSyncSourceWriterTargetRouting: b } : {}), ...(source ? { workspaceSyncSourceRouting: source } : {}),
@@ -1182,7 +1184,7 @@ export async function composeInstalledBindTargetTransport(
   };
   const managers = new Map(ids.map(machineId => {
     const own = installedAt(machineId);
-    const accountId = machineId === fixture.sourceRef.machineId ? 'owner' : targetCustodian;
+    const accountId = machineId === fixture.sourceRef.machineId ? sourceCustodian : targetCustodian;
     const credentials = machineId === fixture.sourceRef.machineId ? fixture.credentials : fixture.targetCredentials;
     const manager = new rpc.RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: (message, fields) => {
       // Observe the real ingress decision without intercepting handlers or
@@ -1229,7 +1231,7 @@ export async function composeInstalledBindTargetTransport(
         expect(signed).toMatchObject({ authorization: root, installationId: installedAt(machineId).installationId });
         expect(verifyExternalActionMachineRpcRequestV1({ authorizationToken: root.token, effectActionId: signed.effectActionId,
           target: signed.target, installationId: signed.installationId, event: socketSchemas.SOCKET_RPC_EVENTS.CALL,
-          method: raw.method, requestId: raw.requestId, params: raw.params,
+          method: raw.method, requestId: raw.requestId, params: raw.params, requesterAccountContext: signed.authorization.requesterAccountContext,
           ...(seed ? { workspaceSyncSeedRouting: seed } : { workspaceSyncSourceWriterTargetRouting: b }),
           publicKey: new Uint8Array(Buffer.from(installedAt(machineId).publicKey, 'base64url')),
           signature: signed.machineSignature })).toBe(true);
@@ -1243,7 +1245,7 @@ export async function composeInstalledBindTargetTransport(
       const release = b.target.phase === 'release';
       // Home keeps the temporary carrier key for its own grant; the receiver gets the signed route without it.
       const deliveredSeed = seed && (({ carrierPublicKey: _carrierPublicKey, ...delivered }) => delivered)(seed);
-      const admission = seed ? sourceRouting.sourceContext!.machineAdmission : release ? { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
+      const admission = seed ? sourceRouting.sourceContext!.machineAdmission : release ? { actorAccountId: sourceCustodian, custodianAccountId: sourceCustodian, machineId: fixture.sourceRef.machineId,
         installationId: fixture.controller.installationId, role: 'manage' as const, encryptionMode: 'plain' as const } : targetAdmission;
       const incoming = { ...raw, method: raw.method, params: raw.params,
         workspaceSyncSeedRouting: deliveredSeed, workspaceSyncSourceWriterTargetRouting: seed ? undefined : b,

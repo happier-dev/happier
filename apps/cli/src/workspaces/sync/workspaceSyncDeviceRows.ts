@@ -1,8 +1,9 @@
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { assertProjectAccountSnapshotTransition, parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import type { WorkspaceSyncRelationshipWriteActionInputV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncRelationshipIdentity';
-import { projectWorkspaceSyncRequestSnapshotV1, readsWorkspaceSyncRequestRowsV1, readWorkspaceSyncRequestRowsV1,
+import { readWorkspaceSyncOpenCreationV1, projectWorkspaceSyncRequestSnapshotV1, readsWorkspaceSyncRequestRowsV1, readWorkspaceSyncRequestRowsV1,
   WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1, WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1,
   type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
@@ -49,6 +50,25 @@ export function selectWorkspaceSyncRequesterRows(authorization?: ExternalActionE
 export function projectWorkspaceSyncDeviceSnapshot(rows: WorkspaceSyncRequestRowsV1, accountId: string): ActiveProjectAccountRowsSnapshot {
   return { ...projectWorkspaceSyncRequestSnapshotV1(rows), source: 'network', accountMode: 'e2ee', organizations: [], rows: [],
     graphRevision: 0, loadedAtMs: Date.now(), scopeKey: `workspace-sync-device:${accountId}` };
+}
+
+/** Add Machine reads the same two scoped rows on the chosen computer and its SOURCE continuation. */
+export function readWorkspaceSyncOpenDeviceSnapshot(
+  input: OpenProjectInputV1, authorization: ExternalActionExecutionAuthorizationV1 | undefined, serverId: string,
+): ActiveProjectAccountRowsSnapshot | undefined {
+  const binding = authorization?.binding;
+  const actionInput = readWorkspaceSyncOpenCreationV1(input);
+  const source = binding?.workspaceSyncAdmission?.source;
+  if (!binding || !actionInput || !source || binding.accountEncryptionMode !== 'e2ee'
+    || binding.accountId === binding.custodianAccountId && binding.accountId === source.custodianAccountId) return undefined;
+  const rows = readRequesterWorkspaceSyncRows(authorization);
+  if (!rows) throw Object.assign(failure(WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1, WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1), { effectAttempted: false });
+  if (binding.serverIdentityId !== serverId || rows.workspaceRefs.some(ref => ref.serverId !== serverId)) {
+    throw failure('workspace_ref_not_ready', 'The Sync folders do not match this Home');
+  }
+  const snapshot = projectWorkspaceSyncDeviceSnapshot(rows, binding.accountId);
+  assertWorkspaceSyncDeviceCreationRows(snapshot, { actionInput, operationId: binding.requestId, serverId, localMachineId: source.machineId });
+  return snapshot;
 }
 
 /** The rows serve only a link that this computer runs and that has a folder here. */

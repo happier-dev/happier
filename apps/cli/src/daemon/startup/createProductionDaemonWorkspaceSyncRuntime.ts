@@ -183,7 +183,7 @@ import {
   spawnWorkspaceSyncSidecar,
   stopRetainedWorkspaceSyncNativeProcesses,
 } from './workspaceSyncNativeProcessLaunchers';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterWorkspaceSyncRows } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 
@@ -1789,7 +1789,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       if (!isDeepStrictEqual(admitted.source, physicalSourceAuthority.machineAdmission)) {
         throw compositionError('workspace_sync_child_unavailable', 'Physical source admission is no longer current');
       }
-      const snapshot = await readHandoffProjectSnapshot(request.signal);
+      const deviceRows = readRequesterWorkspaceSyncRows(context?.callerInputAuthorization);
+      const snapshot = deviceRows ? admitWorkspaceSyncDeviceSnapshot(deviceRows, {
+        accountId: admitted.source.actorAccountId, serverId, localMachineId: logicalSource.machineId,
+      }) : await readHandoffProjectSnapshot(request.signal);
       const childMachines = await readHandoffChildMachines([logicalSource.machineId], request.signal, context);
       const logicalRef = resolveWorkspaceRefV1(snapshot.workspaceRefs, { serverId, ...logicalSource });
       const endpointInput = { workspaceRefs: snapshot.workspaceRefs, childMachines, purpose: 'admitted_mapping' as const };
@@ -1997,16 +2000,21 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       let relationshipId: string | undefined;
       let cleanupRelationshipCustody: (() => Promise<void>) | undefined;
       let snapshot = admittedSnapshot;
+      const deviceRows = readRequesterWorkspaceSyncRows(targetContext.callerInputAuthorization);
       executionRegistry()?.retain({ input: request, execution: {
         credentials: requester.credentials,
         accountRowsCustody: { serverId: semanticServerId, accountId,
           serverHttpBaseUrl: requester.serverHttpBaseUrl, isCurrent: custody.isCurrent },
         getSnapshot: () => snapshot,
         replaceSnapshot: async next => { snapshot = next; },
+        ...(deviceRows ? { deviceRows: createWorkspaceSyncDeviceRowsCustody({ happyHomeDir: input.happyHomeDir,
+          sessionId: deriveWorkspaceSyncRelationshipId(request.operationId), scope: 'workspace_sync_relationship',
+          endpointRole: 'source', attribution }) } : {}),
         ...(input.callWorkspaceTargetPhase ? { callTargetPhase: createRequesterTargetPhaseCaller(targetContext, sourceWriter) } : {}),
         assertTransferCurrent: async () => {
           // The person sees which step refused: the custody retained for this link, or Home's Machine admission.
-          const step = !relationshipId || !await custody.isCurrent() ? 'transfer'
+          const step = !await custody.isCurrent() ? 'transfer'
+            : !relationshipId ? deviceRows && !targetContext.signal.aborted ? null : 'transfer'
             : !await verifyWorkspaceSyncSourceMachineAdmissionCurrent({ credentials: requester.credentials, sessionId: relationshipId,
               attribution, serverHttpBaseUrl: requester.serverHttpBaseUrl, boundary }) ? 'machine_admission' : null;
           if (step) {
@@ -2016,10 +2024,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           }
         },
         retainRelationship: async id => {
+          const workspaceSyncRows = deviceRows ? readWorkspaceSyncRequestRowsV1(snapshot, id) : null;
           const relationshipCustody = await createWorkspaceSyncSourceCredentialCustody({ happyHomeDir: input.happyHomeDir,
             relationshipId: id, attribution, credentials: requester.credentials, homeServerIdentityId: semanticServerId,
             machineAdmission: { custodianAccountId: custodian.custodianAccountId, role: custodian.role },
-            sourceAdmission: projectRequesterStandingAdmission(targetContext) });
+            sourceAdmission: projectRequesterStandingAdmission(targetContext),
+            ...(workspaceSyncRows ? { workspaceSyncRows } : {}) });
           cleanupRelationshipCustody = relationshipCustody.cleanup;
           relationshipId = id;
         },

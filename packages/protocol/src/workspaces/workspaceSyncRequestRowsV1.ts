@@ -3,14 +3,15 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
 import { isWorkspaceSyncRelationshipControlActionId, isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
 import type { ActionExecuteResult } from '../actions/executor/types.js';
+import { OpenProjectInputV1Schema, OpenProjectResultV1Schema } from '../projects/openProjectV1.js';
 import { ProjectAccountSnapshotV1Schema, resolveProjectAccountWorkspaceRefRemovalV1, type ProjectAccountSnapshotV1 } from '../projects/projectAccountSnapshotV1.js';
 import {
   areWorkspaceSyncRelationshipDefinitionsEqual, areWorkspaceSyncWorkerCopyProvenancesEqual, getWorkspaceSyncWorkerCopyV1,
-  WorkspaceSyncRelationshipV1Schema, WorkspaceSyncRelationshipWriteActionInputV1Schema,
+  WorkspaceSyncRelationshipV1Schema, WorkspaceSyncRelationshipCreateActionInputV1Schema, WorkspaceSyncRelationshipWriteActionInputV1Schema,
   type WorkspaceSyncRelationshipV1, type WorkspaceSyncRelationshipWriteActionInputV1,
 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { materializeWorkspaceSyncEndpointsV1 } from './workspaceRefMaterializationV1.js';
-import { resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from './workspaceRefResolutionV1.js';
+import { resolveWorkspacePathBasenameV1, resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from './workspaceRefResolutionV1.js';
 import { isManagedWorkspaceRefV2, WorkspaceRefV1Schema, type WorkspaceRefV1 } from './workspaceRefV1.js';
 import { deriveWorkspaceSyncRelationshipId } from './workspaceSyncRelationshipIdentity.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from './workspaceSyncTopology.js';
@@ -48,6 +49,23 @@ export function readWorkspaceSyncRequestRowsV1(snapshot: ProjectAccountSnapshotV
 
 export function readsWorkspaceSyncRequestRowsV1(actionId: string): boolean {
   return isWorkspaceSyncRelationshipWriteActionId(actionId) || isWorkspaceSyncRelationshipControlActionId(actionId);
+}
+
+/** Add Machine can invoke the same creation through a destination Project Open. */
+export function readWorkspaceSyncOpenCreationV1(input: unknown) {
+  const parsed = OpenProjectInputV1Schema.safeParse(input);
+  if (!parsed.success) return null;
+  const { machineId, serverId, source, materialization } = parsed.data;
+  if (source.kind !== 'workspace' || !source.checkout || source.checkout.kind === 'managed'
+    || source.checkout.workspaceId !== source.workspaceId || source.checkout.serverId !== serverId
+    || materialization.kind !== 'sync' || materialization.targetManaged
+    || materialization.workspaceAction.kind !== 'create_relationship') return null;
+  const { mode, contentPolicy } = materialization.workspaceAction;
+  const action = WorkspaceSyncRelationshipCreateActionInputV1Schema.safeParse({
+    v: 1, sourceWorkspaceRefId: source.workspaceId, targetMachineId: machineId, targetPath: materialization.targetPath,
+    mode, contentPolicy, destinationIntent: 'materialize_from_source_workspace',
+  });
+  return action.success ? action.data : null;
 }
 
 function rowsError(code: string, message: string): Error & { code: string } {
@@ -123,9 +141,15 @@ export type PreparedWorkspaceSyncRequestV1 = Readonly<{
 export async function prepareWorkspaceSyncRequestV1(input: Readonly<{
   actionId: string; actionInput: unknown; requestId: string; device: WorkspaceSyncDeviceRowsV1;
 }>): Promise<PreparedWorkspaceSyncRequestV1> {
-  return isWorkspaceSyncRelationshipWriteActionId(input.actionId)
-    ? await prepareCreation(WorkspaceSyncRelationshipWriteActionInputV1Schema.parse(input.actionInput), input)
-    : await prepareControl(input);
+  if (isWorkspaceSyncRelationshipWriteActionId(input.actionId)) {
+    return await prepareCreation(WorkspaceSyncRelationshipWriteActionInputV1Schema.parse(input.actionInput), input);
+  }
+  if (input.actionId === 'projects.open') {
+    const action = readWorkspaceSyncOpenCreationV1(input.actionInput);
+    if (!action) throw rowsError('invalid_action_input', 'Project Open does not create a Sync link');
+    return await prepareCreation(action, input, true);
+  }
+  return await prepareControl(input);
 }
 
 /** The computer did its part. When the Account write fails, the person's list is behind, and the same press brings it up to date. */
@@ -151,7 +175,8 @@ function isDefiniteRefusal(result: ActionExecuteResult): boolean {
 }
 
 async function prepareCreation(action: WorkspaceSyncRelationshipWriteActionInputV1,
-  { requestId, device }: Readonly<{ requestId: string; device: WorkspaceSyncDeviceRowsV1 }>): Promise<PreparedWorkspaceSyncRequestV1> {
+  { requestId, device }: Readonly<{ requestId: string; device: WorkspaceSyncDeviceRowsV1 }>,
+  projectOpen = false): Promise<PreparedWorkspaceSyncRequestV1> {
   const relationshipId = deriveWorkspaceSyncRelationshipId(requestId);
   const replaceRelationshipId = 'replaceRelationshipId' in action ? action.replaceRelationshipId : undefined;
   let rows!: WorkspaceSyncRequestRowsV1;
@@ -168,7 +193,10 @@ async function prepareCreation(action: WorkspaceSyncRelationshipWriteActionInput
     const pair = materializeWorkspaceSyncEndpointsV1(snapshot.workspaceRefs, { serverId: sourceRef.serverId.trim(),
       sourceMachineId: controllerMachineId, sourceRootPath: sourceRef.rootPath, sourceWorkspaceRefId: sourceRef.id,
       targetMachineId: action.targetMachineId, targetRootPath: action.targetPath,
-      ...(action.purpose ? { purpose: action.purpose } : {}) }, device);
+      ...(action.purpose ? { purpose: action.purpose } : {}) }, {
+      nowMs: device.nowMs,
+      createId: projectOpen ? () => resolveWorkspacePathBasenameV1(action.targetPath) ?? device.createId() : device.createId,
+    });
     if (action.purpose === 'worker_clean_copy'
       && (pair.target.projectKey ?? pair.target.id) !== (pair.source.projectKey ?? pair.source.id)) {
       throw rowsError('project_workspace_changed', 'The chosen worker folder belongs to a different Project');
@@ -220,7 +248,9 @@ async function prepareCreation(action: WorkspaceSyncRelationshipWriteActionInput
       serverId: createdTarget.serverId, workspaceRefId: workspaceAddressFromRefV2(createdTarget).workspaceId }) };
   });
   return { rows, async settle(result) {
-    if (result.ok && !isDeferredReview(result)) {
+    const opened = projectOpen && result.ok ? OpenProjectResultV1Schema.safeParse(result.result) : null;
+    const projectResult = opened?.success ? opened.data : undefined;
+    if (result.ok && (projectOpen ? projectResult?.kind === 'opened' : !isDeferredReview(result))) {
       return await settleWrite(result, () => device.write(snapshot => {
         const own = snapshot.relationships.find(value => value.relationshipId === relationshipId);
         if (!own) throw rowsError('relationship_not_ready', 'Workspace relationship staging intent is unavailable');
@@ -230,7 +260,8 @@ async function prepareCreation(action: WorkspaceSyncRelationshipWriteActionInput
       }));
     }
     // A refusal or a review the person still has to answer leaves no link behind. The answer itself stays the result.
-    if (staged && (isDeferredReview(result) || isDefiniteRefusal(result))) await withdraw().catch(() => undefined);
+    const refused = projectResult?.kind === 'refused' && projectResult.effectAttempted !== true || projectResult?.kind === 'ambiguous';
+    if (staged && (refused || isDeferredReview(result) || isDefiniteRefusal(result))) await withdraw().catch(() => undefined);
     return result;
   } };
 }

@@ -22,7 +22,6 @@ import { apiTokenEncryptionAccessRequired, readApiTokenDeploymentContentAccess }
 import { isAcceptedWorkflowRunAuthorization } from './acceptedWorkflowRunAuthorization';
 import { createAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
@@ -69,7 +68,9 @@ import { admitAccountWritePolicy, type AccountScopedCryptoMaterial,
   type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { isReviewedChildRecipientPurposeV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isReviewedChildRecipientPurposeV1, isWorkspaceSyncPreparationRoot, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { readRequesterWorkspaceSyncRows } from './requesterAccountActionContext';
 import { isPlainDeploymentReadInvocationTransportV1, isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -649,6 +650,7 @@ export type RequesterAccountActionAuthorizationInput = Readonly<{
   bootstrap: RequesterAccountActionCustody;
   /** Admission's D1 decision: another person's installation holds no Account key, so private Account ports stay closed. */
   accountMaterialWithheld?: true;
+  workspaceSyncOpenProof?: ProvenRequesterRequestV1['proof'];
   signal?: AbortSignal;
 }>;
 
@@ -841,14 +843,19 @@ async function projectAdmittedAccountCustody(
           const { purpose, authorization: { binding } } = request;
           const recipient = purpose.kind === 'machine_rpc' ? purpose.recipient
             : purpose.kind === 'workspace_sync_prepare' ? purpose.controller : undefined;
-          const credentials = await prepareRequesterCredentials(bootstrap.credentials, {
+          const linkRows = purpose.kind === 'workspace_sync_prepare' && isProjectWorkspaceSyncOpenActionV1(binding.actionId)
+            ? readRequesterWorkspaceSyncRows(request.authorization) : undefined;
+          const credentials = await prepareRequesterCredentials(linkRows
+            ? { token: bootstrap.credentials.token, encryption: null } : bootstrap.credentials, {
             machineId: recipient?.machineId ?? binding.machineId,
             ownMachine: (readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, purpose)
               ?? request.destinationCustodianAccountId) === stamp.accountId,
             serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, signal: input.signal });
           const sealed = sealExternalActionRequesterAccountContextV1({ ...request, credentials,
-            accountProofKeys: resolveAccountProofKeys(bootstrap.credentials),
-            ...(input.invocation ? { invocation: input.invocation } : {}),
+            ...(linkRows ? { workspaceSyncRows: linkRows, forwardedWorkspaceSyncOpenProof: input.workspaceSyncOpenProof } : {
+              accountProofKeys: resolveAccountProofKeys(bootstrap.credentials),
+              ...(input.invocation ? { invocation: input.invocation } : {}),
+            }),
             randomBytes: length => new Uint8Array(randomBytes(length)) });
           return await isCurrent() ? sealed : null;
         } catch (error) {
@@ -1020,6 +1027,7 @@ type RequesterAccountActionAdmissionInput = Readonly<{
   purpose?: ExternalActionRequesterAccountContextPurposeV1;
   invocation?: ExternalActionRequesterInvocationV1;
   workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
+  workspaceSyncOpenProof?: ProvenRequesterRequestV1['proof'];
   runSignIns?: WorkflowRunSignInsV1;
   /** The person's Allow settled this stored Ask; its replay consumes that decision and carries no device policy. */
   approvedAskReplay?: true;
@@ -1393,6 +1401,7 @@ async function admitRequesterAccountActionContextForAccount(
     phase = 'requester_account_projection';
     const authorization = await trace('requester.account_projection', () => projectAdmittedAccountCustody({ authorization: wire,
       ...(input.invocation ? { invocation: input.invocation } : {}),
+      ...(input.workspaceSyncOpenProof ? { workspaceSyncOpenProof: input.workspaceSyncOpenProof } : {}),
       ...(accountMaterialWithheld ? { accountMaterialWithheld: true as const } : {}),
       serverIdentityId: input.serverIdentityId, bootstrap: {
       credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, isCurrent: isProjectionCurrent,
@@ -1776,8 +1785,7 @@ async function prepareRequesterAccountActionContextWithCustody(
       method: input.purpose.method, params: input.purpose.params }) : null;
     // The seal owner decides which reviewed child may take custody to another recipient.
     if (moveRecipient && !isReviewedChildRecipientPurposeV1(root.data, input.purpose)) return refused('requester_move_root');
-    if (preparation && (!isProjectWorkspaceSyncPreparationActionV1(root.data.binding.actionId)
-      || root.data.binding.target.kind !== 'machine' || root.data.binding.target.machineId !== root.data.binding.machineId)) return refused('requester_workspace_preparation_root');
+    if (preparation && !isWorkspaceSyncPreparationRoot(root.data, preparation.request, preparation.controller)) return refused('requester_workspace_preparation_root');
     if (input.purpose.kind === 'managed_finite_wake' && (!finiteWake
       || !sameStrictJsonValue(finiteWake.target, input.purpose.target))) return refused('requester_finite_wake_target');
     const recipient = moveRecipient ?? preparation?.controller ?? finiteWake?.target.controller ?? { machineId: root.data.binding.machineId,
@@ -1871,9 +1879,18 @@ async function prepareRequesterAccountActionContextWithCustody(
     const resolveAuthenticatedAccountId = !hasBox && sessionCustody
       ? async () => sessionCustody.attribution.accountId
       : credentials.token === input.ownCredentials?.token ? input.resolveAuthenticatedOwnAccountId : undefined;
-    const ownCustody = encoded && requesterIsOwner
+    const sourceLinkRows = preparation && isProjectWorkspaceSyncOpenActionV1(binding.actionId) && encoded?.workspaceSyncRows;
+    if (encoded && sourceLinkRows && (requesterIsOwner
+      || (targetOwnerAccountId ?? binding.workspaceSyncAdmission?.source.custodianAccountId) === binding.accountId)) {
+      const installed = input.ownCredentials && await readOwnSignInForEncryptedRequest(input.ownCredentials, input.serverHttpBaseUrl);
+      if (!installed) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+      requireOwnMachineAccountKeyProof(installed, encoded.provenRequest);
+    }
+    const workspaceSyncOpenProof = !preparation && encoded?.workspaceSyncRows && isProjectWorkspaceSyncOpenActionV1(binding.actionId)
+      ? encoded.provenRequest.proof : undefined;
+    const ownCustody = encoded && requesterIsOwner && !sourceLinkRows
       ? { ownCredentials: input.ownCredentials, provenRequest: encoded.provenRequest } : undefined;
-    const foreignReceiver = hasBox && !ownCustody && (input.purpose.kind === 'managed_finite_wake' || deploymentChild !== null);
+    const foreignReceiver = hasBox && !ownCustody && (input.purpose.kind === 'managed_finite_wake' || deploymentChild !== null || Boolean(sourceLinkRows));
     const admitted = retainedSessionAction
       ? sessionCustody && await sessionCustody.projectRetainedActionAccountContext?.(root.data, input.serverIdentityId, input.signal,
         () => sessionCustody.release())
@@ -1882,6 +1899,7 @@ async function prepareRequesterAccountActionContextWithCustody(
         ...(deploymentChild ? { deploymentChild } : {}),
         ...(custody ? { onRetire: () => custody.release() } : {}),
         ...(encoded?.workspaceSyncRows ? { workspaceSyncRows: encoded.workspaceSyncRows } : {}),
+        ...(workspaceSyncOpenProof ? { workspaceSyncOpenProof } : {}),
         ...(encoded?.runSignIns ? { runSignIns: encoded.runSignIns } : {}),
         ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) }, resolveAuthenticatedAccountId, ownCustody);
     if (!admitted) return refused('requester_account_admission');

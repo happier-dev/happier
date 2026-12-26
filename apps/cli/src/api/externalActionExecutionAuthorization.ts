@@ -173,7 +173,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { REVIEW_ARTIFACT_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { projectCarriedAskV1, type CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
-import { readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
+import { readWorkspaceSyncOpenCreationV1, readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, readManagedCreationControllerV1, ReviewRunKeyV1Schema, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
@@ -2196,7 +2196,8 @@ async function prepareOriginalAccountAction(
   let preparedSync: PreparedWorkspaceSyncRequestV1 | undefined;
   /** An encrypted person's Sync on another person's computer: this device opens the link's rows and writes the Account. */
   const prepareSyncRows = async (signal = input.signal): Promise<Readonly<{ workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }>> => {
-    if (mode.mode !== 'e2ee' || !readsWorkspaceSyncRequestRowsV1(actionId)) return {};
+    if (mode.mode !== 'e2ee' || !(readsWorkspaceSyncRequestRowsV1(actionId)
+      || actionId === 'projects.open' && readWorkspaceSyncOpenCreationV1(input.input))) return {};
     const { prepareWorkspaceSyncRequestOnDevice } = await import('@/workspaces/sync/workspaceSyncRequestDevice');
     preparedSync = await phase('workspace_sync_rows', () => prepareWorkspaceSyncRequestOnDevice({ credentials: input.credentials,
       serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, actionId, actionInput: input.input, requestId, ...(signal ? { signal } : {}) }));
@@ -2284,7 +2285,7 @@ async function prepareOriginalAccountAction(
           authorization = credentials
             ? sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin, credentials,
                 accountProofKeys: resolveAccountProofKeys(input.credentials),
-                ...(foreignLeaf ? await prepareSyncRows() : {}),
+                ...(foreignLeaf ? { ...await prepareSyncRows(), workspaceSyncOpenInput: input.input } : {}),
                 purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}), ...recipient, randomBytes })
             : sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: controllerMaterial!, executorKeyPin,
                 ...(foreignLeaf ? await prepareSyncRows() : {}),
@@ -2598,8 +2599,11 @@ async function prepareOriginalAccountAction(
               invocation = { ...invocation, selectedProviderConnection };
             }
             const executorKeyPin = signedForeign ? undefined : await readOwnSignInPin(root.machineId, installedPublication);
+            const syncRows = signedForeign ? await prepareSyncRows(signal) : undefined;
             authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
-              ...(signedForeign ? await prepareSyncRows(signal) : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
+              ...syncRows,
+              ...(syncRows?.workspaceSyncRows ? { workspaceSyncOpenInput: input.input } : {}),
+              ...(!signedForeign || syncRows?.workspaceSyncRows ? { accountProofKeys: resolveAccountProofKeys(input.credentials) } : {}),
               credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
               ...(runSignIns ? { runSignIns } : {}), ...(reviewRunKey ? { reviewRunKey } : {}),
               ...(invocation ? { invocation } : {}),

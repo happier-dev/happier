@@ -487,7 +487,9 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE, async (raw, context) => {
     const request = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(raw);
     const native = privateNativeTarget(context);
-    if (native && context) await context.workspaceSyncPrivateExecution?.execution.bindTargetPhaseContext?.(context);
+    if (native && context) {
+      await context.workspaceSyncPrivateExecution?.execution.bindTargetPhaseContext?.(context, request.transientRelationship);
+    }
     if (native && request.owner.kind === 'relationship') {
       const bind = context?.workspaceSyncPrivateExecution?.bindRelationship;
       if (!bind) throw new RpcError('Private workspace relationship custody is unavailable', 'agent_isolation_unavailable');

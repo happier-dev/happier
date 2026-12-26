@@ -68,13 +68,14 @@ import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machi
 import { doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterTargetRootMatchRouting,
     doesWorkspaceSyncTargetRoutingMatchWriterTarget, doesWorkspaceSyncProjectSourceRequestMatchRouting,
     doesWorkspaceSyncSeedRootMatchRouting, doesWorkspaceSyncFinitePrepareRequestMatchRouting,
+    doesWorkspaceSyncProjectSourceExecutionMatchRoot,
     doesWorkspaceSyncTargetPrepareMatchAdmittedAction, isOwnAccountProjectSourceRequest, markTrustedMachineRpcStruct } from '@/api/machine/machineRpcAuthorization';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { openInstalledRequesterAccountContext, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
-import { isRestrictedDeploymentCarrierCodecV1, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isRestrictedDeploymentCarrierCodecV1, isWorkspaceSyncPreparationRoot, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { readDeploymentChildRpcV1, doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -751,8 +752,7 @@ export class RpcHandlerManager {
             && workspaceSyncSourceWriterTargetRouting.data.target.phase !== 'release'
             && (!workspaceSyncSourceExecution?.success
                 || workspaceSyncSourceExecution.data.method !== `${workspaceSyncSourceWriterTargetRouting.data.sourceWriter.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`
-                || workspaceSyncSourceExecution.data.externalActionExecution.installationId !== parsedInputAuthorization.data.binding.installationId
-                || !isDeepStrictEqual(workspaceSyncSourceExecution.data.externalActionExecution.authorization, parsedInputAuthorization.data))) {
+                || !doesWorkspaceSyncProjectSourceExecutionMatchRoot(workspaceSyncSourceExecution.data, parsedInputAuthorization.data))) {
             return await deny('workspace_source_execution');
         }
         const referenceServiceExecution = workspaceSyncSourceExecution?.success ? workspaceSyncSourceExecution.data : null;
@@ -1329,14 +1329,16 @@ export class RpcHandlerManager {
                 if (!admitted || controller.signal.aborted) return await deny('requester_account_binding');
                 retainedCheckoutTeardown = admitted;
             } else if (callerInputAuthorization?.requesterAccountContext && !deploymentArchiveChild) {
-                const finitePreparation = isFiniteSource && sourceInputAuthorizationMatchesRequest;
-                if ((!serviceMoveChild && !machineInputAuthorizationMatchesRequest && !sessionInputAuthorizationMatchesRequest && !finitePreparation) || !this.prepareRequesterAccountContext
+                const sourcePreparation = sourceInputAuthorizationMatchesRequest && (isFiniteSource
+                    || targetMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN
+                    && isWorkspaceSyncPreparationRoot(callerInputAuthorization, decryptedParams));
+                if ((!serviceMoveChild && !machineInputAuthorizationMatchesRequest && !sessionInputAuthorizationMatchesRequest && !sourcePreparation) || !this.prepareRequesterAccountContext
                     || controller.signal.aborted) {
                     return await deny('requester_account_admission');
                 }
-                const installation = finitePreparation || serviceMoveChild ? readInstallationIdentityIfExistsSync() : null;
-                const preparationRequest = finitePreparation ? WorkspaceSyncPrepareBetweenRequestV1Schema.safeParse(decryptedParams) : null;
-                if (finitePreparation && (!installation || !preparationRequest?.success)) return await deny('requester_account_admission');
+                const installation = sourcePreparation || serviceMoveChild ? readInstallationIdentityIfExistsSync() : null;
+                const preparationRequest = sourcePreparation ? (isFiniteSource ? WorkspaceSyncPrepareBetweenRequestV1Schema : OpenProjectInputV1Schema).safeParse(decryptedParams) : null;
+                if (sourcePreparation && (!installation || !preparationRequest?.success)) return await deny('requester_account_admission');
                 const signedSessionRequest = source === 'authenticated_home_socket' && sessionInputAuthorizationMatchesRequest;
                 const retainSessionRunRequester = signedSessionRequest
                     && (targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_START || targetMethod === SESSION_RPC_METHODS.SIDE_QUESTION_START_V1);
@@ -1362,7 +1364,7 @@ export class RpcHandlerManager {
                 nextPhase('requester_preparation');
                 const prepared = await timeWebLatencyPhase('machineRpc.requesterPreparation', async () => protectedRequester
                     ? openProtectedInvocation() : this.prepareRequesterAccountContext!({ authorization: callerInputAuthorization!,
-                    purpose: finitePreparation && installation && preparationRequest?.success
+                    purpose: sourcePreparation && installation && preparationRequest?.success
                         ? { kind: 'workspace_sync_prepare', controller: { machineId: this.scopePrefix, installationId: installation.installationId },
                             request: preparationRequest.data }
                         : { kind: 'machine_rpc', method, params: decryptedParams,
@@ -1375,7 +1377,7 @@ export class RpcHandlerManager {
                     ...(workspaceSyncSourceExecution?.success && (decryptedDeploymentChild
                         || serviceMoveChild && childFamily === 'backup_receiver_setup' && targetMethod === BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.action)
                         ? { deploymentChildExecution: workspaceSyncSourceExecution.data } : {}),
-                    ...(finitePreparation ? { verifyWorkspaceSyncPrepareCurrent: async () => !controller.signal.aborted } : {}),
+                    ...(sourcePreparation ? { verifyWorkspaceSyncPrepareCurrent: async () => !controller.signal.aborted } : {}),
                     ...(machineAdmission?.success ? { receivingAdmission: machineAdmission.data } : {}),
                     signal: controller.signal }));
                 nextPhase('input_binding');

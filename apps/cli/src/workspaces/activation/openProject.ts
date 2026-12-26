@@ -12,7 +12,7 @@ import type { preparePrivateProjectOpenCheckout, PrivateProjectCheckoutOpenRunti
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { basename, posix } from 'node:path';
-import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { isManagedDevcontainerChildProjectionCurrentV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
@@ -40,8 +40,10 @@ import { registerManagedWorkspaceTarget } from '@/daemon/sessions/sessionTargetW
 import { openSessionHolderWorkspaceChannel } from '@/subprocess/supervision/sessionHolder';
 import { createHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
 import { mapHolderWorkspacePath } from '@/workspaces/source/holderWorkspaceCommand';
-import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
+import type { WorkspaceSyncHandoffAdapter, WorkspaceSyncPrivateExecution } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { materializeWorkspaceSyncForOpen } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
+import { createWorkspaceSyncDeviceRowsCustody, readWorkspaceSyncOpenDeviceSnapshot } from '@/workspaces/sync/workspaceSyncDeviceRows';
+import { readWorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { WorkspaceSyncPreparationRefusal } from '@/workspaces/sync/workspaceSyncRelationshipOwner';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -404,7 +406,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         selector = admitted.selector; ref = admitted.ref; subdir = admitted.subdir;
         sourceProvenance = { sourceId: input.source.id, revision: admitted.sourceRevision };
       }
-      let snapshot = await readProjectAccountRows({ ...requester.rows,
+      const deviceSnapshot = readWorkspaceSyncOpenDeviceSnapshot(input, requester.rows.authorization, runtime.serverId);
+      let snapshot = deviceSnapshot ?? await readProjectAccountRows({ ...requester.rows,
         selection: { kinds: input.materialization.kind === 'sync' ? ['workspace-ref', 'relationship-graph'] : ['workspace-ref'] } });
       let sourceDirectory: string | undefined;
       let sourceRootPath: string | undefined;
@@ -472,13 +475,17 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               source: { kind: 'workspace' as const, workspaceId: sourceWorkspaceRefId } }
             : input.materialization.kind === 'attach' && selectedFolder !== undefined
               ? { ...input, subdir, source: { kind: 'folder' as const, path: selectedFolder } } : input;
+        // The staged device row is provisional until the member approves its own destination.
+        const observedRefs = requester.rows.authorization?.requesterAccountProjection?.projectRequestRows?.sent.workspaceRefs;
+        const privateRefs = deviceSnapshot ? snapshot.workspaceRefs.filter(ref => ref.id === sourceWorkspaceRefId
+          || observedRefs?.some(observed => observed.id === ref.id)) : snapshot.workspaceRefs;
         privateCheckout = await preparePrivateProjectOpenCheckout({ runtime: runtime.privateCheckout!,
           ingress: context,
           admittedActionInput: input,
           requesterAccount, ...(retainedRequesterCustody ? { retainedRequesterCustody } : {}),
-          request: privateRequest, requesterIdentity: executionIdentity, workspaceRefs: snapshot.workspaceRefs,
+          request: privateRequest, requesterIdentity: executionIdentity, workspaceRefs: privateRefs,
           existingWorkspaceRefId: input.materialization.kind === 'sync'
-            ? resolveWorkspaceRefForMachineRoot(snapshot.workspaceRefs, { serverId: runtime.serverId,
+            ? resolveWorkspaceRefForMachineRoot(privateRefs, { serverId: runtime.serverId,
               machineId: runtime.machineId, rootPath: input.materialization.targetPath })?.id : sourceWorkspaceRefId,
           materializationKey, signal: context.signal,
           ...(agentCheckoutIdentity && input.materialization.kind === 'clone'
@@ -593,13 +600,23 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const checkout = privateCheckout;
         const custody = retainedRequesterCustody;
         const { retainPrivateSyncCapture } = await import('./privateProjectOpenCheckout');
-        await retainPrivateSyncCapture({ adapter: sync.adapter, checkout, context, snapshot, credentials, executionIdentity,
+        const relationshipId = requester.rows.authorization?.binding.workspaceSyncAdmission?.relationshipId;
+        const deviceRows = deviceSnapshot && relationshipId ? createWorkspaceSyncDeviceRowsCustody({
+          happyHomeDir: configuration.happyHomeDir, scope: 'workspace_sync_relationship', sessionId: relationshipId,
+          attribution: executionIdentity.requester,
+        }) : undefined;
+        const capture: WorkspaceSyncPrivateExecution = await retainPrivateSyncCapture({ adapter: sync.adapter, checkout, context, snapshot, credentials, executionIdentity,
           syncInput: { ...sync.request, action: input.materialization.workspaceAction,
-            targetRootPath: checkout.prepared.rootPath, signal: context.signal },
+            targetWorkspaceRefId: checkout.prepared.workspaceRefId, targetRootPath: checkout.prepared.rootPath, signal: context.signal },
+          ...(deviceRows ? { execution: { deviceRows } } : {}),
           accountRowsCustody: { serverId: runtime.serverId,
             accountId: admission.actorAccountId, serverHttpBaseUrl: runtime.serverHttpBaseUrl, isCurrent: custody.isCurrent },
           relationshipCustody: { happyHomeDir: configuration.happyHomeDir, homeServerIdentityId: runtime.serverId,
-            machineAdmission: { custodianAccountId: admission.custodianAccountId, role: admission.role } },
+            machineAdmission: { custodianAccountId: admission.custodianAccountId, role: admission.role },
+            ...(deviceRows ? { readDeviceRows: (id: string) => {
+              const current = capture.getSnapshot?.();
+              return current ? readWorkspaceSyncRequestRowsV1(current, id) : null;
+            } } : {}) },
           assertTransferCurrent: async () => {
             if (!await custody.isCurrent()) throw Object.assign(new Error('Requester Account custody is unavailable'),
               { code: 'requester_authority_unavailable' });
@@ -619,6 +636,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       const acceptDestination = async (rootPath: string, parentRootPath?: string, listProject = false) => {
         context.signal.throwIfAborted();
         const prepared = privateCheckout?.prepared;
+        const staged = deviceSnapshot && resolveWorkspaceRefForMachineRoot(deviceSnapshot.workspaceRefs,
+          { serverId: runtime.serverId, machineId: runtime.machineId, rootPath });
         let acceptedId: string | undefined;
         let created = false;
         // Once submitted, row transport ambiguity or cancellation cannot be described as no effect.
@@ -629,7 +648,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           const materialized = materializeWorkspaceRefForMachineRoot(current.workspaceRefs, {
             serverId: runtime.serverId, machineId: runtime.machineId, rootPath,
             ...facts, ...(parentWorkspace ? { parentWorkspace } : {}), ...(parentRootPath ? { parentRootPath } : {}),
-            nowMs: Date.now(), createId: prepared ? () => prepared.workspaceRefId : randomUUID,
+            nowMs: Date.now(), createId: prepared ? () => prepared.workspaceRefId : staged ? () => staged.id : randomUUID,
           });
           if (prepared && materialized.workspaceRef.id !== prepared.workspaceRefId)
             throw Object.assign(new Error('Private checkout identity changed'), { code: 'workspace_private_checkout_required',
@@ -708,6 +727,11 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           ...(sync ? { requestId: sync.request.operationId } : {}),
           requireCurrentMachine: true, timeoutMs: null, signal: context.signal,
         })).catch(async error => {
+          const refusal = parseActionExecuteFailure(error);
+          if (refusal?.effectAttempted === false) {
+            effectsIssued = effectsBeforeSource;
+            return { kind: 'refused' as const, code: refusal.errorCode, failureCause: refusal.failureCause };
+          }
           if (readRpcRequestDisposition(error) === 'notSent') {
             effectsIssued = effectsBeforeSource;
             await discardRefusedCopyTarget();
@@ -968,7 +992,8 @@ export async function materializeProjectSyncOnSource(input: OpenProjectInputV1, 
       }
       // The new computer has just published its folder; the later copy steps read this computer's own rows,
       // which only a read of both kinds brings up to date.
-      const snapshot = await readProjectAccountRows({ ...requester.rows, selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
+      const snapshot = readWorkspaceSyncOpenDeviceSnapshot(input, requester.rows.authorization, runtime.serverId)
+        ?? await readProjectAccountRows({ ...requester.rows, selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
       const selected = input.source.kind === 'workspace'
         ? input.source.checkout ?? { serverId: runtime.serverId, id: input.source.workspaceId }
         : input.source.kind === 'source' ? input.source.checkout : undefined;

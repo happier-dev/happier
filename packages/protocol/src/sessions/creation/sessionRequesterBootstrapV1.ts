@@ -63,7 +63,7 @@ import { ProjectAccountOrganizationKeyV1Schema, ProjectAccountOrganizationV1Sche
   ProjectRequestRowsV1Schema, type ProjectRequestRowsV1 } from '../../projects/projectAccountRowsV1.js';
 import { ProjectSetupContentV1Schema } from '../../projects/projectSetupV1.js';
 import { QualifiedProjectTrustProjectV1Schema } from '../../workspaces/projectSetup/projectTrustRowV1.js';
-import { isProjectWorkspaceSyncPreparationActionV1 } from '../../actions/projectActionIdsV1.js';
+import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '../../actions/projectActionIdsV1.js';
 import { DeploymentChildRpcV1Schema, readDeploymentChildRpcV1 } from '../../deployments/deploymentChildRpcV1.js';
 import { deploymentChildEffectActionIdForRootV1 } from '../../deployments/deploymentActionIdsV1.js';
 import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.js';
@@ -92,7 +92,8 @@ import { RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js'
 import { OpenedActionTriggerV1Schema } from '../../automations/automationActionTriggerV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { WorkflowRunSavedSourceV1Schema, type WorkflowRunSavedSourceV1 } from '../../workflows/workflowRunSourcesV1.js';
-import { readsWorkspaceSyncRequestRowsV1, WorkspaceSyncRequestRowsV1Schema, type WorkspaceSyncRequestRowsV1 } from '../../workspaces/workspaceSyncRequestRowsV1.js';
+import { readWorkspaceSyncOpenCreationV1, readsWorkspaceSyncRequestRowsV1, WorkspaceSyncRequestRowsV1Schema, type WorkspaceSyncRequestRowsV1 } from '../../workspaces/workspaceSyncRequestRowsV1.js';
+import { OpenProjectInputV1Schema, type OpenProjectInputV1 } from '../../projects/openProjectV1.js';
 export { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 
 /** A request in the person's own name, and its Account key proof. */
@@ -151,7 +152,7 @@ export type ExternalActionRequesterAccountContextPurposeV1 = Readonly<
     recipient?: Readonly<{ machineId: string; installationId: string }> }
   | { kind: 'managed_finite_wake'; target: ManagedWakeTargetV1 }
   | { kind: 'workspace_sync_prepare'; controller: Readonly<{ machineId: string; installationId: string }>;
-    request: WorkspaceSyncPrepareBetweenRequestV1 }
+    request: WorkspaceSyncPrepareBetweenRequestV1 | OpenProjectInputV1 }
 >;
 const RequesterAccountContextPurposeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('external_action') }),
@@ -163,7 +164,7 @@ const RequesterAccountContextPurposeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('managed_finite_wake'), target: ManagedWakeTargetV1Schema }).check(z.refine(value => value.target.origin.kind === 'finite-command')),
   z.strictObject({ kind: z.literal('workspace_sync_prepare'), controller: z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1)), installationId: z.string().check(z.trim(), z.minLength(1)),
-  }), request: WorkspaceSyncPrepareBetweenRequestV1Schema }),
+  }), request: z.union([WorkspaceSyncPrepareBetweenRequestV1Schema, OpenProjectInputV1Schema]) }),
 ]));
 // Name the extension's member schemas so declaration emit can reference them.
 import { MultiProviderPoolV1Schema } from '../../connect/multiProviderPoolV1.js';
@@ -557,8 +558,10 @@ export type RequestedSecretAnswerV1 = Readonly<z.infer<typeof RequestedSecretAns
 function admitsWorkspaceSyncRowsV1({ authorization: { binding }, workspaceSyncRows }: Readonly<{
   authorization: Pick<ExternalActionExecutionAuthorizationV1, 'binding'>; workspaceSyncRows?: WorkspaceSyncRequestRowsV1 | undefined;
 }>): boolean {
-  return !workspaceSyncRows || readsWorkspaceSyncRequestRowsV1(binding.actionId)
-    && binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId;
+  return !workspaceSyncRows || binding.accountEncryptionMode === 'e2ee'
+    && (readsWorkspaceSyncRequestRowsV1(binding.actionId) && binding.accountId !== binding.custodianAccountId
+      || isProjectWorkspaceSyncOpenActionV1(binding.actionId) && binding.workspaceSyncAdmission !== undefined
+      && (binding.accountId !== binding.custodianAccountId || binding.accountId !== binding.workspaceSyncAdmission.source.custodianAccountId));
 }
 const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
   ...installationContextRootShape(),
@@ -1278,6 +1281,8 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   workflowReplaySourceKey?: WorkflowReplaySourceKeyV1;
   workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
   workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
+  workspaceSyncOpenInput?: unknown;
+  forwardedWorkspaceSyncOpenProof?: RequesterAccountKeyProofV1;
   runSignIns?: WorkflowRunSignInsV1;
   reviewRunKey?: ReviewRunKeyV1;
   secretAnswer?: RequestedSecretAnswerV1;
@@ -1299,7 +1304,7 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   const preparation = input.purpose.kind === 'workspace_sync_prepare' ? input.purpose : undefined;
   const moveRecipient = input.purpose.kind === 'machine_rpc' ? input.purpose.recipient : undefined;
   if (moveRecipient && !isReviewedChildRecipientPurposeV1(authorization, input.purpose)) throw new Error('requester_account_move_root_mismatch');
-  if (preparation && !isWorkspaceSyncPreparationRoot(authorization)) throw new Error('requester_account_prepare_root_mismatch');
+  if (preparation && !isWorkspaceSyncPreparationRoot(authorization, preparation.request, preparation.controller)) throw new Error('requester_account_prepare_root_mismatch');
   const wake = input.purpose.kind === 'managed_finite_wake' ? authorization.managedFiniteWake : undefined;
   if (input.purpose.kind === 'managed_finite_wake' && (!wake?.target.controller
     || createCanonicalJsonSigningInput(wake.target) !== createCanonicalJsonSigningInput(input.purpose.target)
@@ -1309,7 +1314,11 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   }
   const destinationOwnerAccountId = readRequesterAccountContextTargetOwnerAccountIdV1(authorization, input.purpose);
   const ownDestination = destinationOwnerAccountId === authorization.binding.accountId;
-  const ownRequest = authorization.binding.accountEncryptionMode === 'e2ee' && ownDestination;
+  const projectSyncPreparation = preparation !== undefined && isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId);
+  if (projectSyncPreparation && !input.workspaceSyncRows) throw createActionExecuteFailureError({
+    ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
+  });
+  const ownRequest = authorization.binding.accountEncryptionMode === 'e2ee' && ownDestination && !projectSyncPreparation;
   const carried = wake && input.invocation ? withoutSelectedProviderConnection(input.invocation) : input.invocation;
   // The content of an own encrypted call travels with its input, under the Account key.
   const invocation = carried && ownRequest ? splitExternalActionInvocationContentV1(carried).invocation : carried;
@@ -1338,8 +1347,15 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   // Its receiving admission determines whether that installation can use the proof.
   const forwardedRequest = mode === 'e2ee' && destinationOwnerAccountId === undefined
     && (moveRecipient !== undefined || preparation !== undefined);
-  const accountKeyProof = (ownDestination || forwardedRequest) && input.accountProofKeys
-    ? createRequesterAccountKeyProofV1(plaintext, input.accountProofKeys) : undefined;
+  const syncOpenInput = input.workspaceSyncOpenInput;
+  const accountKeyProof = projectSyncPreparation ? input.forwardedWorkspaceSyncOpenProof
+    : (ownDestination || forwardedRequest) && input.accountProofKeys
+      ? createRequesterAccountKeyProofV1(plaintext, input.accountProofKeys)
+      : input.accountProofKeys && plaintext.workspaceSyncRows && isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId)
+        && authorization.binding.workspaceSyncAdmission?.source.custodianAccountId === authorization.binding.accountId
+        && isWorkspaceSyncPreparationRoot(authorization, syncOpenInput)
+        ? createRequesterAccountKeyProofV1(workspaceSyncOpenProofRequest(authorization.binding, syncOpenInput, plaintext.workspaceSyncRows), input.accountProofKeys)
+        : undefined;
   if (ownRequest && !accountKeyProof) throw createActionExecuteFailureError({
     ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
   });
@@ -1386,8 +1402,13 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     reviewRunKey?: ReviewRunKeyV1; secretAnswer?: RequestedSecretAnswerV1 }> | null {
   const plaintext = openInstallationContext(input);
   if (!plaintext || !('credentials' in plaintext)) return null;
+  const syncOpen = input.purpose.kind === 'workspace_sync_prepare'
+    && isProjectWorkspaceSyncOpenActionV1(plaintext.authorization.binding.actionId) ? input.purpose : undefined;
+  if (syncOpen && (!plaintext.workspaceSyncRows || plaintext.invocation)) return null;
   if (!input.includeInvocation) return plaintext.credentials;
-  const { accountKeyProof, ...request } = plaintext;
+  const { accountKeyProof, ...context } = plaintext;
+  const request = syncOpen && plaintext.workspaceSyncRows
+    ? workspaceSyncOpenProofRequest(plaintext.authorization.binding, syncOpen.request, plaintext.workspaceSyncRows) : context;
   return { credentials: plaintext.credentials, provenRequest: { request, ...(accountKeyProof ? { proof: accountKeyProof } : {}) },
     ...(plaintext.workflowRunBirth ? { workflowRunBirth: plaintext.workflowRunBirth } : {}),
     ...(plaintext.workflowReplaySourceKey ? { workflowReplaySourceKey: plaintext.workflowReplaySourceKey } : {}),
@@ -1548,7 +1569,7 @@ function openInstallationContext(input: OpenManagedControllerActionCodecInput & 
     const preparation = input.purpose.kind === 'workspace_sync_prepare' ? input.purpose : undefined;
     const moveRecipient = input.purpose.kind === 'machine_rpc' ? input.purpose.recipient : undefined;
     if (input.purpose.kind === 'machine_rpc' && moveRecipient && !isReviewedChildRecipientPurposeV1(authorization, input.purpose)) return null;
-    if (preparation && !isWorkspaceSyncPreparationRoot(authorization)) return null;
+    if (preparation && !isWorkspaceSyncPreparationRoot(authorization, preparation.request, preparation.controller)) return null;
     const wake = input.purpose.kind === 'managed_finite_wake' ? authorization.managedFiniteWake : undefined;
     if (input.purpose.kind === 'managed_finite_wake' && (!wake
       || createCanonicalJsonSigningInput(wake.target) !== createCanonicalJsonSigningInput(input.purpose.target))) return null;
@@ -1607,10 +1628,21 @@ export function isReviewedChildRecipientPurposeV1(authorization: ExternalActionE
   }
 }
 
-function isWorkspaceSyncPreparationRoot(authorization: ExternalActionExecutionAuthorizationV1): boolean {
+function workspaceSyncOpenProofRequest(binding: ExternalActionExecutionAuthorizationV1['binding'], input: unknown,
+  rows: WorkspaceSyncRequestRowsV1) {
+  return { kind: 'workspace_sync_project_open', binding, input: OpenProjectInputV1Schema.parse(input), rows };
+}
+
+export function isWorkspaceSyncPreparationRoot(authorization: ExternalActionExecutionAuthorizationV1, request: unknown,
+  controller?: Readonly<{ machineId: string; installationId: string }>): boolean {
   const binding = authorization.binding;
-  return isProjectWorkspaceSyncPreparationActionV1(binding.actionId)
-    && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId;
+  if (binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return false;
+  if (isProjectWorkspaceSyncPreparationActionV1(binding.actionId)) return WorkspaceSyncPrepareBetweenRequestV1Schema.safeParse(request).success;
+  const action = isProjectWorkspaceSyncOpenActionV1(binding.actionId) ? readWorkspaceSyncOpenCreationV1(request) : null;
+  const source = binding.workspaceSyncAdmission;
+  return action !== null && source !== undefined && binding.accountEncryptionMode === 'e2ee'
+    && action.targetMachineId === binding.machineId && action.sourceWorkspaceRefId === source.sourceWorkspaceRefId
+    && (!controller || source.source.machineId === controller.machineId && source.source.installationId === controller.installationId);
 }
 const SessionRequesterSessionBootstrapRpcRequestV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('requester_session_bootstrap_v1'),
