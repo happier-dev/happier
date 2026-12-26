@@ -217,6 +217,12 @@ describe('workflowProblemPresentation', () => {
             expect(describeWorkflowReplyHandoffProblem(code)).toBe('pluginRuntime.actionFailed');
         }
     });
+    it('shows that the person declined the Action when opening an interrupted Run', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'approval_rejected' })).toMatchObject({
+            message: 'approvals.status.rejected', repair: 'none',
+        });
+    });
+
     it('keeps the typed Agent reply timeout on an interrupted Run', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'session_reply_timeout' })).toMatchObject({
             message: 'workflows.problem.sessionReplyTimedOut', repair: 'none', accessibilitySemantics: 'alert',

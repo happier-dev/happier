@@ -677,7 +677,8 @@ export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: 
     if (code === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1) return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'errors.workflowTriggerTargetSaveRequired',
     });
-    const cause = describeMachinePoolRefusal(code) ?? presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message
+    const cause = formatApprovalDecisionFailureLabel(code) ?? describeMachinePoolRefusal(code)
+        ?? presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message
         ?? describeComputerNotReady(code);
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
 }
