@@ -28,6 +28,7 @@ import { startCliAuthLoginForTerminalConnect } from '../../src/testkit/uiE2e/cli
 import { approveTerminalConnect } from '../../src/testkit/uiE2e/approveTerminalConnect';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { gotoCommittedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
+import { openAccountSettingsFromHome } from '../../src/testkit/uiE2e/openAccountSettingsFromHome';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
@@ -590,15 +591,6 @@ async function readOriginalAccountId(homeUrl: string, token: string): Promise<st
     });
     if (!profile.ok) throw new Error('The disposable Account profile could not be read');
     return AccountProfileSchema.parse(await profile.json()).id;
-}
-
-async function openAccountSettingsFromHome(page: Page) {
-    await page.bringToFront();
-    await page.getByTestId('app-rail-account')
-        .or(page.getByTestId('main-header-account-avatar')).filter({ visible: true }).click();
-    await page.getByTestId('connection-popover-settings').click();
-    await page.getByTestId('settings-overview-account')
-        .or(page.getByTestId('settings-catalog-page-item.account')).filter({ visible: true }).click();
 }
 
 async function openAccountScannerFromSettings(page: Page) {

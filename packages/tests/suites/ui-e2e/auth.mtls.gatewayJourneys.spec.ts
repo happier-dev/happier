@@ -39,6 +39,7 @@ import { buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { createSessionFromNewSessionComposer } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
 import { gotoCommittedWithRetries, gotoDomContentLoadedWithRetries } from '../../src/testkit/uiE2e/pageNavigation';
+import { openAccountSettingsFromHome } from '../../src/testkit/uiE2e/openAccountSettingsFromHome';
 import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
@@ -786,7 +787,7 @@ test('Plan 2 F3 | same-origin automatic entry once, explicit sign-out survives r
       await expectSignedIn(page);
       expect(afterSignIn).toHaveLength(0);
 
-      await open(page, '/settings/account');
+      await openAccountSettingsFromHome(page);
       await page.getByTestId('settings-account-logout').click();
       await page.getByTestId('actions.confirmation-review.decision-approve').filter({ visible: true }).click();
       const choice = certificateChoice(page).or(page.getByTestId('welcome-mtls-provision').filter({ visible: true })).first();

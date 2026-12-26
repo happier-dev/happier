@@ -250,21 +250,16 @@ export async function createSessionFromNewSessionComposer(
   await page.getByTestId('new-session-composer-send').click();
   await params.confirmStart?.();
 
-  const sessionComposerTextarea = page.locator('textarea[data-testid="session-composer-input"]:visible');
-  const sessionComposer = page.getByTestId('session-composer-input');
-  // A docked composer stays open after Send and offers the started Session behind Open.
-  const openStartedSession = page.locator('[data-testid="new-session-docked-open"]:visible');
-  const composerDeadlineMs = Date.now() + 180_000;
-  while (Date.now() < composerDeadlineMs) {
-    if ((await sessionComposerTextarea.count()) > 0) break;
-    if ((await sessionComposer.count()) > 0) break;
-    if ((await openStartedSession.count()) > 0) await openStartedSession.first().click();
-    await page.waitForTimeout(250);
+  const sessionComposer = page.getByTestId('session-composer-input').filter({ visible: true });
+  const openStartedSession = page.getByTestId('new-session-docked-open').filter({ visible: true });
+  const composerTimeoutMs = 180_000;
+  const composerDeadlineMs = Date.now() + composerTimeoutMs;
+  await expect(sessionComposer.or(openStartedSession).first()).toBeVisible({ timeout: composerTimeoutMs });
+  if (!(await sessionComposer.first().isVisible())) {
+    // The dock can keep showing Open while navigation mounts the Session composer.
+    await openStartedSession.first().click();
   }
-
-  if ((await sessionComposerTextarea.count()) === 0 && (await sessionComposer.count()) === 0) {
-    await expect(sessionComposerTextarea).toHaveCount(1, { timeout: 1 });
-  }
+  await expect(sessionComposer.first()).toBeVisible({ timeout: Math.max(1, composerDeadlineMs - Date.now()) });
 
   const sessionHref = page.url();
   const pathname = new URL(sessionHref).pathname;
