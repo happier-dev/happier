@@ -1328,7 +1328,7 @@ const sessionHandoffTranslationExtensions = {
     },
     failure: {
       title: 'Trasferimento della sessione non riuscito',
-      message: 'Non e stato possibile completare il trasferimento. Puoi riprovare.',
+      message: 'Non è stato possibile completare il trasferimento. Puoi riprovare.',
       targetRequiresSandboxPreset: 'Questa macchina esegue le nuove sessioni in una sandbox. Trasferisci la sessione a una configurazione predefinita della sandbox.',
       targetAgentVersion: 'L’agente su questa macchina ha un’altra versione e non può aprire questa conversazione. Usa la stessa versione su entrambe le macchine.',
       guestAgent: 'Le sessioni di questo agente possono essere spostate solo da e verso la tua macchina.',
@@ -1349,7 +1349,7 @@ const sessionHandoffTranslationExtensions = {
       title: 'La sessione è stata fermata qui prima di completare il trasferimento',
       messageAfterSourceStop:
         'Happier ha già fermato questa sessione su questa macchina, ma non è riuscito a completarne l’avvio sulla macchina di destinazione. Riavviala qui oppure lasciala ferma mentre ripristini la macchina di destinazione.',
-      restartOnSource: 'Riavvia sull origine',
+      restartOnSource: 'Riavvia sulla macchina di origine',
       keepStopped: 'Lasciala arrestata',
     },
   },
@@ -1398,23 +1398,23 @@ const settingsSessionHandoffTranslationExtensions = {
       allFilesSubtitle: 'Includi l’intera cartella autorizzata, comprese le aree di lavoro senza Git.',
     },
     workspaceTransfer: {
-      groupTitle: 'Trasferimento dell area di lavoro',
-      groupFooter: 'Decidi se il trasferimento deve copiare l area di lavoro e come gestire i conflitti per impostazione predefinita.',
+      groupTitle: 'Trasferimento dell’area di lavoro',
+      groupFooter: 'Decidi se il trasferimento deve copiare l’area di lavoro e come gestire i conflitti per impostazione predefinita.',
       title: 'Trasferisci area di lavoro',
-      enabledSubtitle: 'Copia l area di lavoro sulla macchina di destinazione per impostazione predefinita.',
-      disabledSubtitle: 'Lascia invariata l area di lavoro di destinazione per impostazione predefinita.',
+      enabledSubtitle: 'Copia l’area di lavoro sulla macchina di destinazione per impostazione predefinita.',
+      disabledSubtitle: 'Lascia invariata l’area di lavoro di destinazione per impostazione predefinita.',
       strategy: {
-        title: 'Strategia di trasferimento dell area di lavoro',
+        title: 'Strategia di trasferimento dell’area di lavoro',
         subtitle: 'Scegli tra uno snapshot completo o la sincronizzazione delle sole modifiche.',
         transferSnapshotTitle: 'Trasferisci snapshot',
-        transferSnapshotSubtitle: 'Esporta e trasferisci uno snapshot completo dell area di lavoro.',
+        transferSnapshotSubtitle: 'Esporta e trasferisci uno snapshot completo dell’area di lavoro.',
         syncChangesTitle: 'Sincronizza modifiche',
         syncChangesSubtitle: 'Confronta origine e destinazione e applica solo le modifiche unidirezionali necessarie.',
       },
     },
     conflictPolicy: {
-      title: 'Criterio dei conflitti dell area di lavoro',
-      subtitle: 'Scegli cosa succede quando il percorso di destinazione esiste gia.',
+      title: 'Criterio dei conflitti dell’area di lavoro',
+      subtitle: 'Scegli cosa succede quando il percorso di destinazione esiste già.',
       createSiblingCopyTitle: 'Crea copia adiacente',
       createSiblingCopySubtitle: 'Mantieni il percorso di destinazione esistente e crea una copia adiacente per il trasferimento.',
       replaceExistingTitle: 'Sostituisci percorso esistente',
@@ -1422,7 +1422,7 @@ const settingsSessionHandoffTranslationExtensions = {
     },
     includeIgnoredMode: {
       title: 'File ignorati',
-      subtitle: 'Scegli come trattare i file ignorati da git durante il trasferimento dell area di lavoro.',
+      subtitle: 'Scegli come trattare i file ignorati da Git durante il trasferimento dell’area di lavoro.',
       excludeTitle: 'Escludi file ignorati',
       excludeSubtitle: 'Salta i file ignorati per impostazione predefinita.',
       includeSelectedTitle: 'Includi file ignorati selezionati',
@@ -1431,10 +1431,10 @@ const settingsSessionHandoffTranslationExtensions = {
       globsPlaceholder: 'dist/**, .env.local',
     },
     directTargetMode: {
-      title: 'Modalita di destinazione per sessione diretta',
+      title: 'Modalità di destinazione per la sessione diretta',
       subtitle: 'Scegli cosa deve succedere quando trasferisci una sessione diretta.',
       groupTitle: 'Trasferimento della sessione diretta',
-      groupFooter: 'Si applica solo quando la sessione di origine e attualmente diretta.',
+      groupFooter: 'Si applica solo quando la sessione di origine è attualmente diretta.',
       keepDirectTitle: 'Mantieni diretta',
       keepDirectSubtitle: 'Riprendi la destinazione come sessione diretta quando il provider lo supporta.',
       convertToPersistedTitle: 'Converti in Happier',
@@ -6186,8 +6186,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     },
     reconnect: {
       identityMismatchTitle: 'Rilevato un account provider diverso',
-      identityMismatchBody: 'Queste credenziali sembrano appartenere a un altro account del provider. Continua solo se vuoi sostituire l identita salvata per questo profilo.',
-      identityMismatchConfirm: 'Sostituisci identita',
+      identityMismatchBody: 'Queste credenziali sembrano appartenere a un altro account del provider. Continua solo se vuoi sostituire l’identità salvata per questo profilo.',
+      identityMismatchConfirm: 'Sostituisci identità',
       targetMismatch: 'Questa riconnessione ha restituito credenziali per un altro profilo connesso. Avvia di nuovo la riconnessione dal profilo di destinazione.',
     },
     defaultAuth: {
@@ -6550,7 +6550,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         usePriorityStrategy: "Usa ordine di priorità",
         activeMember: "Membro attivo",
         manualApplyFailedTitle: "Account cambiato, aggiornamento del daemon incompleto",
-        manualApplyFailedBody: "L'account attivo e cambiato sul Home, ma una o piu sessioni locali in esecuzione non sono state aggiornate. Riavvia o riprendi quelle sessioni se continuano a usare l'account precedente.",
+        manualApplyFailedBody: "L'account attivo è cambiato sull’Home, ma una o più sessioni locali in esecuzione non sono state aggiornate. Riavvia o riprendi quelle sessioni se continuano a usare l'account precedente.",
         enableMember: "Abilita membro",
         disableMember: "Disabilita membro",
         editPriority: "Modifica priorità",
@@ -6851,8 +6851,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     trackAgentEdits: 'Segui le modifiche dell’agente',
     trackAgentEditsDescription: 'Segui il file e la parte che l’agente sta modificando su questo dispositivo.',
     markdownEditMode: {
-      title: 'Modalita di modifica Markdown predefinita',
-      footer: 'Scegli come si aprono i file Markdown per la modifica. La modalita avanzata offre un editor WYSIWYG; la modalita grezza modifica direttamente il sorgente Markdown. I file che non possono essere convertiti in modo sicuro in entrambe le direzioni si aprono sempre come grezzi.',
+      title: 'Modalità di modifica Markdown predefinita',
+      footer: 'Scegli come si aprono i file Markdown per la modifica. La modalità avanzata offre un editor WYSIWYG; la modalità grezza modifica direttamente il sorgente Markdown. I file che non possono essere convertiti in modo sicuro in entrambe le direzioni si aprono sempre come testo grezzo.',
       options: {
         rich: {
           title: 'Avanzata (WYSIWYG)',
@@ -6864,11 +6864,11 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         },
       },
       disabledReason: {
-        mdx: 'Modifica come testo grezzo perche questo e un file MDX.',
-        tooLarge: "Modifica come testo grezzo perche questo file e troppo grande per l'editor avanzato.",
-        referenceLinks: 'Modifica come testo grezzo perche questo file contiene link in stile riferimento.',
-        footnotes: 'Modifica come testo grezzo perche questo file contiene note a pie di pagina.',
-        htmlOrJsx: 'Modifica come testo grezzo perche questo file contiene HTML o JSX.',
+        mdx: 'Modifica come testo grezzo perché questo è un file MDX.',
+        tooLarge: "Modifica come testo grezzo perché questo file è troppo grande per l'editor avanzato.",
+        referenceLinks: 'Modifica come testo grezzo perché questo file contiene link in stile riferimento.',
+        footnotes: 'Modifica come testo grezzo perché questo file contiene note a piè di pagina.',
+        htmlOrJsx: 'Modifica come testo grezzo perché questo file contiene HTML o JSX.',
       },
     },
     commitStrategy: {
@@ -8210,8 +8210,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                       footer: "Il prossimo prompt riprende la stessa sessione Claude e potrebbe richiedere un po’ più di tempo. Lo stato in memoria viene liberato. Attività in background, lavoro pianificato, obiettivi e team la mantengono attiva. Le sessioni del terminale unificato restano attive.",
                     },
                     claudeRemoteSdk: {
-                        title: "Claude Agent SDK (modalita remota)",
-                        footer: "La modalita remota esegue Claude sulla tua macchina, ma controllato dall’interfaccia di Happier. La modalita locale e la TUI di Claude Code nel terminale. Queste impostazioni influenzano solo la modalita remota."
+                        title: "Claude Agent SDK (modalità remota)",
+                        footer: "La modalità remota esegue Claude sulla tua macchina, ma lo controlli dall’interfaccia di Happier. La modalità locale è la TUI di Claude Code nel terminale. Queste impostazioni influenzano solo la modalità remota."
                     }
                 },
                 fields: {
@@ -8224,7 +8224,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                       subtitle: "Claude scrive uno script che chiama più strumenti, e vedi ogni chiamata al suo interno. Funziona nel terminale unificato con i servizi di modelli di Claude; una sessione mantiene la modalità con cui è iniziata.",
                     },
                     claudeUnifiedTerminalEnabled: {
-                        title: "Usa la modalita terminale unificata",
+                        title: "Usa la modalità terminale unificata",
                         subtitle: "Mantiene Claude Code come sessione terminale canonica e invia i prompt Happier supportati in quella sessione."
                     },
                     claudeUnifiedTerminalHost: {
@@ -8237,11 +8237,11 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                             },
                             tmux: {
                                 title: "tmux",
-                                subtitle: "Usa tmux quando e disponibile."
+                                subtitle: "Usa tmux quando è disponibile."
                             },
                             zellij: {
                                 title: 'zellij',
-                                subtitle: "Usa Zellij quando e disponibile e supportato."
+                                subtitle: "Usa Zellij quando è disponibile e supportato."
                             }
                         }
                     },
@@ -8255,7 +8255,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                             },
                             resume_from_summary: {
                                 title: "Riprendi dal riepilogo",
-                                subtitle: "Usa il riepilogo di Claude per riprendere piu rapidamente le sessioni grandi."
+                                subtitle: "Usa il riepilogo di Claude per riprendere più rapidamente le sessioni grandi."
                             },
                             resume_full_session: {
                                 title: "Riprendi sessione completa",
@@ -8282,7 +8282,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                         }
                     },
                     claudeRemoteDebugEnabled: {
-                        title: "Modalita debug",
+                        title: "Modalità debug",
                         subtitle: "Abilita i log di debug di Claude Code (equivalente a --debug)."
                     },
                     claudeRemoteVerboseEnabled: {
@@ -8335,15 +8335,15 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                     },
                     claudeLocalPermissionBridgeEnabled: {
                         title: "Sperimentale: bridge permessi locale",
-                        subtitle: "Inoltra le richieste di permesso della modalita locale di Claude a Happier per approvarle o rifiutarle dall’interfaccia."
+                        subtitle: "Inoltra le richieste di permesso della modalità locale di Claude a Happier per approvarle o rifiutarle dall’interfaccia."
                     },
                     claudeLocalPermissionBridgeWaitIndefinitely: {
-                        title: "Mantieni aperte le richieste finche non rispondi",
-                        subtitle: "Quando abilitato, Happier mantiene in sospeso le richieste di permesso locali di Claude finche non le approvi o rifiuti dall’interfaccia."
+                        title: "Mantieni aperte le richieste finché non rispondi",
+                        subtitle: "Quando abilitato, Happier mantiene in sospeso le richieste di permesso locali di Claude finché non le approvi o rifiuti dall’interfaccia."
                     },
                     claudeLocalPermissionBridgeTimeoutSeconds: {
                         title: "Timeout permessi opzionale (secondi)",
-                        subtitle: "Usato solo quando l’attesa indefinita e disattivata. Dopo questo ritardo, Happier torna al prompt del terminale di Claude."
+                        subtitle: "Usato solo quando l’attesa indefinita è disattivata. Dopo questo ritardo, Happier torna al prompt del terminale di Claude."
                     },
                     claudeRemoteEnableFileCheckpointing: {
                         title: "Checkpoint file + /rewind",
@@ -8363,11 +8363,11 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                     },
                     claudeRemoteDisableTodos: {
                         title: "Disabilita TODO",
-                        subtitle: "Impedisce a Claude di creare elementi TODO in modalita remota."
+                        subtitle: "Impedisce a Claude di creare elementi TODO in modalità remota."
                     },
                     claudeRemoteStrictMcpServerConfig: {
                         title: "Configurazione server MCP rigorosa",
-                        subtitle: "Fallisce se una qualsiasi configurazione del server MCP non e valida."
+                        subtitle: "Fallisce se una qualsiasi configurazione del server MCP non è valida."
                     },
                     claudeRemoteAdvancedOptionsJson: {
                         title: "Opzioni avanzate (JSON)",
@@ -8379,8 +8379,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                 title: "OpenCode",
                 sections: {
                     backendMode: {
-                        title: "Modalita backend",
-                        footer: "La modalita server sblocca domande e fork nativo. La modalita ACP e un fallback legacy."
+                        title: "Modalità backend",
+                        footer: "La modalità server sblocca le domande e il fork nativo. La modalità ACP è un fallback legacy."
                     },
                     server: {
                         title: "Connessione server",
@@ -8389,16 +8389,16 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                 },
                 fields: {
                     opencodeBackendMode: {
-                        title: "Modalita backend OpenCode",
+                        title: "Modalità backend OpenCode",
                         subtitle: "Scegli il backend di integrazione.",
                         options: {
                             server: {
                                 title: "Server (consigliato)",
-                                subtitle: "Usa le API server di OpenCode per funzioni piu ricche e maggiore affidabilita."
+                                subtitle: "Usa le API server di OpenCode per funzioni più ricche e maggiore affidabilità."
                             },
                             acp: {
                                 title: "ACP (precedente)",
-                                subtitle: "Instrada OpenCode tramite ACP; meno funzionalita."
+                                subtitle: "Instrada OpenCode tramite ACP; meno funzionalità."
                             }
                         }
                     },
@@ -10733,8 +10733,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
 	      beforeUserMessageA11y: 'Ripristina fino a prima di questo messaggio',
 
 	      checkpointCode: {
-	        conversationUnavailable: 'Il rollback della conversazione non e disponibile per questa sessione.',
-	        codeOnlyConfirmation: 'Capisco che la conversazione rimarra invariata.',
+	        conversationUnavailable: 'Il rollback della conversazione non è disponibile per questa sessione.',
+	        codeOnlyConfirmation: 'Capisco che la conversazione rimarrà invariata.',
 	        showAdvanced: 'Mostra opzioni avanzate solo codice',
 	        choices: {
 	          conversation_only: {
@@ -11574,7 +11574,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     conversationalTranscriptUnavailable: "La trascrizione della conversazione non è disponibile per questa sessione vocale",
     orbLabel: "Voce",
     orbStartHint: "Avvia una conversazione parlata. Scorri verso l'alto per aprire la conversazione.",
-    orbEndHint: "Termina la conversazione parlata. Il lavoro di codice gia avviato continua. Scorri verso l'alto per aprire la conversazione.",
+    orbEndHint: "Termina la conversazione parlata. Il lavoro di codice già avviato continua. Scorri verso l'alto per aprire la conversazione.",
     orbMinimiseHint: "Riduce la voce",
     orbExpand: "Espandi voce",
     orbCollapse: "Riduci voce",
@@ -14704,7 +14704,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
       },
       activeFlows: ({ count }: { count: string }) => `${count} flussi attivi`,
       attributionAllViews: 'Traffico per questa anteprima, tutte le viste',
-      staleNotice: 'La diagnostica e obsoleta; riconnettiti per richiedere una nuova istantanea.',
+      staleNotice: 'La diagnostica è obsoleta; riconnettiti per richiedere una nuova istantanea.',
       unavailableReason: ({ reasonCode }: { reasonCode: string }) => `Diagnostica non disponibile: ${reasonCode}`,
       networkEmpty: 'Nessun traffico anteprima catturato.',
       familyAvailable: ({ family }: { family: string }) => `${family}: disponibile`,
@@ -14717,7 +14717,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
     host: {
       title: 'Diagnostica browser',
       eventCount: ({ count }: { count: string }) => `${count} eventi diagnostici`,
-      untrustedNotice: 'La diagnostica iniettata puo essere alterata dalla pagina e ha fedelta inferiore.',
+      untrustedNotice: 'La diagnostica iniettata può essere alterata dalla pagina e ha una fedeltà inferiore.',
       untrustedEvent: 'Evento iniettato non attendibile',
       // Diagnostics drawer (DESIGN-DIAG-UI). Machine translation, not native-reviewed.
       devtools: {
@@ -14916,7 +14916,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
           policy: `Gli strumenti interattivi non sono consentiti qui.`,
           generic: `Gli strumenti interattivi non sono disponibili al momento.`,
         },
-        ownerOnly: 'Solo il proprietario della sessione puo attivare la diagnostica interattiva.',
+        ownerOnly: 'Solo il proprietario della sessione può attivare la diagnostica interattiva.',
         enable: 'Consenti',
         disable: 'Disattiva',
         startPicker: 'Seleziona elemento',
@@ -15975,7 +15975,7 @@ settingsSession: {
       sessionCreation: {
         title: "Modale nuova sessione",
         footer: "Scegli come si apre il modale della nuova sessione e come lo preparano le scorciatoie di progetto.",
-        modalModeTitle: "Modalita del modale nuova sessione",
+        modalModeTitle: "Modalità del modale della nuova sessione",
         modalModeSimpleTitle: "Semplice",
         modalModeSimpleSubtitle: "Apre il modale compatto centrato sul compositore.",
         modalModeWizardTitle: "Procedura guidata",
@@ -17283,7 +17283,7 @@ settingsSession: {
       shareDeviceInventorySubtitle:
         "Consenti alla voce di elencare workspace, macchine e server recenti",
       shareToolArgs: "Condividi argomenti strumenti",
-      shareToolArgsSubtitle: "Includi argomenti strumenti (puo' includere percorsi o segreti)",
+      shareToolArgsSubtitle: "Includi gli argomenti degli strumenti (possono includere percorsi o segreti)",
       sharePermissionRequests: "Condividi richieste di permesso",
       sharePermissionRequestsSubtitle: "Inoltra richieste di permesso alla voce",
       shareFilePaths: "Condividi percorsi locali",
@@ -19309,7 +19309,7 @@ settingsSession: {
       heading3: "Titolo 3",
       bulletList: "Elenco puntato",
       orderedList: "Elenco numerato",
-      taskList: "Elenco attivita",
+      taskList: "Elenco attività",
       blockquote: "Citazione",
       codeBlock: "Blocco di codice",
       horizontalRule: "Separatore",
