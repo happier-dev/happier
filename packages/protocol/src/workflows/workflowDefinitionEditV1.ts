@@ -522,7 +522,7 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
     case 'step': return {
       ...block, ...guarded, ...failure, ...execution,
       input: block.input.map(reference),
-      ...(block.imageInputs ? { imageInputs: block.imageInputs.map(image => ({ ...image, producer: producer(image.producer) })) } : {}),
+      ...(block.imageInputs ? { imageInputs: block.imageInputs.map(image => reference(image) as typeof image) } : {}),
       ...(block.discussionReplyTo ? { discussionReplyTo: producer(block.discussionReplyTo) } : {}),
     };
     case 'action': return {

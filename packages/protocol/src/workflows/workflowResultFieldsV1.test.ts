@@ -322,6 +322,29 @@ describe('result field consumers and rename-with-consumers', () => {
     },
   );
 
+  it('renames an image result in both a later Agent step and the final report', () => {
+    const reference = { kind: 'result' as const, producer: { blockId: 'check', scope: { kind: 'current' as const } }, path: ['images'] };
+    const draft: WorkflowDefinitionDraftV1 = {
+      name: 'Release screenshots', defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        executionTarget: { kind: 'detached_run' },
+      }, inputs: [],
+      blocks: [{ ...check, result: buildWorkflowResultFieldsContract([{ name: 'images', type: 'list', itemType: 'text', required: true }]) }, {
+        kind: 'step', id: 'compare', document: { text: 'Compare the screenshots', references: [], attachments: [] },
+        input: [], imageInputs: [reference], result: { kind: 'text' },
+      }], finalOutput: reference,
+    };
+    expect(validateDraft(draft).issues).toEqual([]);
+    expect(listWorkflowResultFieldConsumers(draft, 'check', 'images')).toEqual([{ blockId: 'compare' }, { finalOutput: true }]);
+    const applied = applyWorkflowDefinitionEditsV1(draft, [{ kind: 'rename_result_field', blockId: 'check', from: 'images', to: 'screenshots' }]);
+    if (!applied.ok) throw new Error('expected rename');
+    const reopened = JSON.parse(JSON.stringify(applied.draft)) as WorkflowDefinitionDraftV1;
+    const repaired = { ...reference, path: ['screenshots'] };
+    expect(reopened.blocks[1]).toMatchObject({ imageInputs: [repaired] });
+    expect(reopened.finalOutput).toEqual(repaired);
+    expect(validateDraft(reopened).issues).toEqual([]);
+  });
+
   it('refuses the unsupported result name before parsing or applying a rename', () => {
     const draft = releaseDraft();
     const before = JSON.stringify(draft);
