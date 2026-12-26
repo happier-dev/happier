@@ -26,6 +26,21 @@ test('workspace sync has a GitHub-hosted CI job', () => {
   assert.equal(tests.jobs['ui-e2e-wsrepl-lima'], undefined, 'retired WSREPL must not retain a CI owner');
 });
 
+test('Stack CI runs every part and collects its integration results after a unit failure', () => {
+  const { strategy, steps } = loadWorkflow('tests.yml').jobs.stack;
+  assert.equal(strategy['fail-fast'], false);
+  const parts = strategy.matrix.part;
+  assert.ok(parts.length > 1);
+  assert.deepEqual(parts, Array.from({ length: parts.length }, (_, index) => index + 1));
+  const unit = steps.find(step => step.name === 'Run unit tests');
+  const integration = steps.find(step => step.name === 'Run integration tests');
+  const shard = `--shard=\${{ matrix.part }}/${parts.length}`;
+  assert.ok(unit.run.includes(`run test:unit ${shard}`));
+  assert.ok(integration.run.includes(`run test:integration ${shard}`));
+  assert.equal(integration.if, '${{ !cancelled() }}');
+  assert.equal(Boolean(unit['continue-on-error'] || integration['continue-on-error']), false);
+});
+
 test('the server DB contract checks schema synchronization before running against its disposable Postgres database', () => {
   const serverDbSteps = loadWorkflow('tests.yml').jobs['server-db-contract'].steps;
   const schemaSyncIndex = serverDbSteps.findIndex((step) => step.name === 'Check provider schema synchronization');

@@ -9,7 +9,7 @@ import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 async function main() {
   const { packageRoot, scriptsDir, testsDir, testFiles } = await collectStackUnitTestFiles(import.meta.url, {
     collect: collectTestFiles,
-    files: process.argv.slice(2),
+    args: process.argv.slice(2),
   });
 
   const { monorepoRoot } = await prepareStackTestRuntime(packageRoot);

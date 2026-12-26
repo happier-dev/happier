@@ -13,6 +13,7 @@ import { resolveSignalExitCode } from '../../../scripts/testing/process/managedC
 async function main() {
   const { packageRoot, scriptsDir, testsDir, testFiles } = await collectStackIntegrationTestFiles(import.meta.url, {
     collect: collectTestFiles,
+    args: process.argv.slice(2),
   });
 
   if (testFiles.length === 0) {

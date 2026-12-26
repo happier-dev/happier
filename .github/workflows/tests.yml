@@ -2638,11 +2638,15 @@ jobs:
 
   stack:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_stack) }}
-    name: Stack Tests (unit + integration)
+    name: Stack Tests (part ${{ matrix.part }})
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -2661,11 +2665,17 @@ jobs:
           args: --frozen-lockfile
 
       - name: Run unit tests
-        run: pnpm --dir apps/stack run test:unit
+        run: |
+          (while sleep 20; do free -m | awk 'NR==2{printf "[memory] %d MB available, ", $7} NR==3{print $3 " MB swapped"}'; ps -eo rss=,etimes=,comm= --sort=-rss | head -3; done) &
+          trap "kill $!" EXIT
+          pnpm --dir apps/stack run test:unit --shard=${{ matrix.part }}/4
 
       - name: Run integration tests
         if: ${{ !cancelled() }}
-        run: pnpm --dir apps/stack run test:integration
+        run: |
+          (while sleep 20; do free -m | awk 'NR==2{printf "[memory] %d MB available, ", $7} NR==3{print $3 " MB swapped"}'; ps -eo rss=,etimes=,comm= --sort=-rss | head -3; done) &
+          trap "kill $!" EXIT
+          pnpm --dir apps/stack run test:integration --shard=${{ matrix.part }}/4
 
   release-contracts:
     needs: [gate-prepare]
