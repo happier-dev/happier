@@ -1625,8 +1625,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         checkoutPendingNote: "完成後此視窗會自動更新",
         thenMonthly: "之後每月",
         teamFreeTierValue: ({ count }: { count: number }) => `最多 ${count} 人`,
-        factSeat: "席位",
-        seatLimitsOf: ({ plan }: { plan: string }) => `${plan} 限額`,
         referrals: {
             title: "好友推薦",
             copy: "複製推薦連結",

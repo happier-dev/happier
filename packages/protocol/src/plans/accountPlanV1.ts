@@ -628,7 +628,9 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
       freeSeats: z.int().check(z.minimum(0)),
       seatPrices: z.array(PlanPriceV1Schema),
       full: z.optional(z.boolean()),
-      /** The plan whose limits a paid seat has, and the analytics the Team pools instead of that plan's own. */
+      /** Paid Team allowances, with analytics pooled across the Team. Older Homes omit this. */
+      paidSeatLimits: z.optional(AccountLimitsV1Schema),
+      /** Legacy offer fields retained for older clients. */
       limitsFromPlanId: z.optional(z.string()),
       hostedAnalyticsEventsPerMonthPooled: z.optional(z.int().check(z.minimum(0))),
     })),

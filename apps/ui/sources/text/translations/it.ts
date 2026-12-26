@@ -1688,8 +1688,6 @@ export const it: TranslationStructure = {
         teamAllSeatsBilled: "Ogni membro viene fatturato",
         teamFreeTier: "Team gratuito",
         teamFreeTierValue: ({ count }: { count: number }) => `fino a ${count}`,
-        factSeat: "posto",
-        seatLimitsOf: ({ plan }: { plan: string }) => `limiti ${plan}`,
         currentPlan: "Piano attuale",
         resubscribe: "Riabbonati",
         upgradeToPlan: ({ plan }: { plan: string }) => `Passa a ${plan}`,

@@ -43,6 +43,7 @@ import {
 export type PlanLadderProps = Readonly<{
   columns: readonly PlanLadderColumn[];
   team: PlanLadderTeam | null;
+  showSupporter: boolean;
   /** Phone composition: the plans stack, each with its action under its facts. */
   compact: boolean;
   /** The prices on show; a plan without a yearly price keeps its monthly one. */
@@ -272,11 +273,7 @@ export const PlanLadder = React.memo(function PlanLadder(
                       count: props.team.freeSeats,
                     }),
                   },
-                  ...(props.team.seat && props.team.seatPlanName ? [
-                    {
-                      label: t('planSurface.factSeat'),
-                      value: t('planSurface.seatLimitsOf', { plan: props.team.seatPlanName }),
-                    },
+                  ...(props.team.seat ? [
                     // A seat brings its own hours, beside those of the member's own plan.
                     ...(props.team.seat.limits.cloudComputerHoursPerMonth ? [{
                       label: t('cloudComputers.factKey'),
@@ -324,7 +321,9 @@ export const PlanLadder = React.memo(function PlanLadder(
       {compareOpen ? (
         <CompareTable
           labels={props.compact ? 'above' : 'beside'}
-          columns={!props.compact && props.team?.seat ? [...props.columns, props.team.seat] : props.columns}
+          personalColumns={props.columns}
+          teamSeat={props.team?.seat ?? null}
+          showSupporter={props.showSupporter}
         />
       ) : null}
     </View>
@@ -418,15 +417,21 @@ function sentenceStart(value: string): string {
  * phone the name stands above its values, so every plan keeps a readable column.
  */
 function CompareTable(
-  props: Readonly<{ columns: readonly PlanLadderColumn[]; labels: PlanLimitMatrixLabels }>,
+  props: Readonly<{
+    personalColumns: readonly PlanLadderColumn[];
+    teamSeat: PlanLadderColumn | null;
+    labels: PlanLimitMatrixLabels;
+    showSupporter: boolean;
+  }>,
 ) {
-  const rows = planCompareRows(props.columns);
-  const columns = props.columns.map((column) => ({
+  const compared = props.teamSeat ? [...props.personalColumns, props.teamSeat] : props.personalColumns;
+  const rows = planCompareRows(compared);
+  const columns = compared.map((column) => ({
     id: column.id,
     name: planShortName(column.name),
   }));
-  const limits = new Map(props.columns.map((column) => [column.id, column.limits]));
-  const paid = new Set(props.columns.filter((column) => column.price).map((column) => column.id));
+  const limits = new Map(compared.map((column) => [column.id, column.limits]));
+  const paid = new Set(props.personalColumns.filter((column) => column.price).map((column) => column.id));
   return (
     <View style={styles.table} testID="plan-ladder-compare">
       <PlanLimitMatrixHead columns={columns} labels={props.labels} />
@@ -444,8 +449,7 @@ function CompareTable(
           )}
         />
       ))}
-      {/* Every paid plan brings the Supporter Pack (PlanAddOns shows it as included). */}
-      <PlanLimitMatrixRow
+      {props.showSupporter ? <PlanLimitMatrixRow
         testID="plan-ladder-compare-supporter"
         title={t('planSurface.addOnSupporterTitle')}
         columns={columns}
@@ -455,7 +459,7 @@ function CompareTable(
             {paid.has(column.id) ? t('planSurface.included') : '—'}
           </PlanLimitMatrixValue>
         )}
-      />
+      /> : null}
     </View>
   );
 }

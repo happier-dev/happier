@@ -64,6 +64,7 @@ describe('PlanLadder', () => {
     const columns = ladder('plus').map((column) => (column.id === 'pro' || column.id === 'plus' ? { ...column, full: true } : column));
     const screen = await renderScreen(
       <PlanLadder
+        showSupporter
         columns={columns}
         team={null}
         compact={false}
@@ -86,6 +87,7 @@ describe('PlanLadder', () => {
     const { PlanLadder } = await import('./PlanLadder');
     const screen = await renderScreen(
       <PlanLadder
+        showSupporter
         columns={ladder(null)}
         team={null}
         compact={false}
@@ -118,6 +120,7 @@ describe('PlanLadder', () => {
     const { PlanLadder } = await import('./PlanLadder');
     const screen = await renderScreen(
       <PlanLadder
+        showSupporter
         columns={ladder(null)}
         team={null}
         compact={false}
@@ -138,6 +141,7 @@ describe('PlanLadder', () => {
     const { PlanLadder } = await import('./PlanLadder');
     const screen = await renderScreen(
       <PlanLadder
+        showSupporter
         columns={[
           ...ladder(null),
           ...buildPlanLadder({ baseLimits: null, plans: [plan('studio', 'Studio', 4900, {})], currentPlanId: null }),
@@ -169,13 +173,13 @@ describe('PlanLadder', () => {
     const move = vi.fn();
     const screen = await renderScreen(
       <PlanLadder
+        showSupporter
         columns={ladder('plus')}
         team={{
           freeSeats: 3,
           seatPrice: { interval: 'month', amountMinor: 2400, currency: 'usd' },
           full: false,
           seat: null,
-          seatPlanName: null,
         }}
         compact={false}
         purchasable
@@ -197,6 +201,7 @@ describe('PlanLadder', () => {
     const { PlanLadder } = await import('./PlanLadder');
     const screen = await renderScreen(
       <PlanLadder
+        showSupporter
         columns={ladder(null)}
         team={null}
         compact
@@ -217,8 +222,9 @@ describe('PlanLadder', () => {
     const { PlanLadder } = await import('./PlanLadder');
     const screen = await renderScreen(
       <PlanLadder
+        showSupporter
         columns={ladder(null)}
-        team={{ freeSeats: 3, seatPrice: { interval: 'month', amountMinor: 2400, currency: 'usd' }, full: true, seat: null, seatPlanName: null }}
+        team={{ freeSeats: 3, seatPrice: { interval: 'month', amountMinor: 2400, currency: 'usd' }, full: true, seat: null }}
         compact={false}
         purchasable
         busyPlanId={null}
@@ -237,8 +243,9 @@ describe('PlanLadder', () => {
     const { PlanLadder } = await import('./PlanLadder');
     const render = (seatPrice: { interval: 'month'; amountMinor: number; currency: string } | null) => renderScreen(
       <PlanLadder
+        showSupporter
         columns={ladder(null)}
-        team={{ freeSeats: 3, seatPrice, full: false, seat: null, seatPlanName: null }}
+        team={{ freeSeats: 3, seatPrice, full: false, seat: null }}
         compact={false}
         purchasable
         busyPlanId={null}
@@ -261,15 +268,29 @@ describe('PlanLadder', () => {
     expect(free).not.toContain('Every member is billed');
   });
 
-  it('compares the Team beside the plans with its seat plan limits and pooled analytics, and names what each plan leaves to you', async () => {
+  it.each([false, true])('compares the paid Team offer without promising Pro allowances or a Supporter Pack (compact=%s)', async (compact) => {
     const { PlanLadder } = await import('./PlanLadder');
-    const pro = plan('pro', 'Pro · Always-On', 1900, { pinnedSessions: 500, includedManagedServers: 3, hostedAnalyticsEventsPerMonth: 250_000 });
-    const teams = { freeSeats: 3, seatPrices: [{ interval: 'month' as const, amountMinor: 2400, currency: 'usd' }] };
-    const render = (team: ReturnType<typeof buildPlanLadderTeam>) => renderScreen(
+    const pro = plan('pro', 'Pro · Always-On', 1900, {
+      registeredPersistentMachinesMax: 50, hostedIngressEventsPerMonth: 25_000, hostedAnalyticsEventsPerMonth: 350_000,
+    });
+    const legacy = {
+      freeSeats: 3,
+      seatPrices: [{ interval: 'month' as const, amountMinor: 2400, currency: 'usd' }],
+      limitsFromPlanId: 'pro',
+      hostedAnalyticsEventsPerMonthPooled: 500_000,
+    };
+    const teams = {
+      ...legacy,
+      paidSeatLimits: limits({
+        registeredPersistentMachinesMax: 25, hostedIngressEventsPerMonth: 10_000, hostedAnalyticsEventsPerMonth: 500_000,
+      }),
+    };
+    const render = (teamOffer: typeof legacy) => renderScreen(
       <PlanLadder
+        showSupporter
         columns={buildPlanLadder({ baseLimits: limits({}), plans: [pro], currentPlanId: null })}
-        team={team}
-        compact={false}
+        team={buildPlanLadderTeam({ teams: teamOffer })}
+        compact={compact}
         purchasable
         busyPlanId={null}
         onChoosePlan={() => {}}
@@ -277,20 +298,19 @@ describe('PlanLadder', () => {
         onSetUpTeam={() => {}}
       />,
     );
-    const screen = await render(buildPlanLadderTeam({ plans: [pro], teams: { ...teams, limitsFromPlanId: 'pro', hostedAnalyticsEventsPerMonthPooled: 500_000 } }));
-    expect(screen.getTextContent()).toContain('Pro limits');
+    const screen = await render(teams);
     await screen.pressByTestIdAsync('plan-ladder-compare-toggle');
-    const row = (id: string) => rowText(screen, id);
-    expect(row('servers')).toBe('Managed servers | Self-host | 3 | 3');
-    expect(row('analytics')).toBe('Hosted analytics | Self-host | 250,000/mo | 500,000/mo');
-    expect(row('supporter')).toBe('Supporter Pack | — | Included | Included');
+    expect.soft(rowText(screen, 'machines')).toMatch(/\| 50 \| 25$/);
+    expect.soft(rowText(screen, 'alwaysOnEvents')).toMatch(/\| 25,000\/mo \| 10,000\/mo$/);
+    expect.soft(rowText(screen, 'analytics')).toMatch(/\| 350,000\/mo \| 500,000\/mo$/);
+    expect.soft(rowText(screen, 'supporter')).toBe('Supporter Pack | — | Included | —');
+    expect.soft(screen.getTextContent()).not.toContain('Pro limits');
     await screen.unmount();
 
-    // A server that does not name the seat's plan still sells the Team; its limits are not guessed.
-    const older = await render(buildPlanLadderTeam({ plans: [pro], teams }));
-    expect(older.getTextContent()).not.toContain('Pro limits');
+    const older = await render(legacy);
+    expect(older.findByTestId('plan-ladder-team')).toBeTruthy();
     await older.pressByTestIdAsync('plan-ladder-compare-toggle');
-    expect(rowText(older, 'supporter')).toBe('Supporter Pack | — | Included');
+    expect(rowText(older, 'machines')).toMatch(/\| 50$/);
     await older.unmount();
   });
 });
@@ -307,7 +327,7 @@ describe('PlanLadder with a yearly price', () => {
   const render = async (props: Partial<React.ComponentProps<Ladder>>) => {
     const { PlanLadder } = await import('./PlanLadder');
     return renderScreen(
-      <PlanLadder columns={withYearly(null)} team={null} compact={false} purchasable busyPlanId={null}
+      <PlanLadder showSupporter columns={withYearly(null)} team={null} compact={false} purchasable busyPlanId={null}
         onChoosePlan={() => {}} onMovePlan={() => {}} onSetUpTeam={null} {...props} />,
     );
   };

@@ -26795,8 +26795,6 @@ const enPlanSurface = {
         teamAllSeatsBilled: "Every member is billed",
         teamFreeTier: "Team Free",
         teamFreeTierValue: ({ count }: { count: number }) => `up to ${count}`,
-        factSeat: "seat",
-        seatLimitsOf: ({ plan }: { plan: string }) => `${plan} limits`,
         currentPlan: "Current plan",
         resubscribe: "Resubscribe",
         upgradeToPlan: ({ plan }: { plan: string }) => `Upgrade to ${plan}`,

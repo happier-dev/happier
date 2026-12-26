@@ -20,7 +20,7 @@ import type { Tx } from "@/storage/inTx";
 import { resolveHostedVoicePackOffers } from "@/app/voice/hostedVoiceQuota";
 import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 
-import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
+import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS, withTeamAnalyticsPoolLimit } from "./accountLimits";
 import { backupVaultCheckoutOfferId, readBackupVaultCheckoutCatalog } from "./backupVaultConfig";
 import { DEFAULT_SUPPORTER_PORTAL_URL, defaultSupporterOffer } from "./plansConfig";
 import { selectHostedTeamSeatPrice } from "./teamSeatPrice";
@@ -224,6 +224,9 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                     limitsFromPlanId: config.teams.limitsFromPlanId,
                     hostedAnalyticsEventsPerMonthPooled: config.teams.hostedAnalyticsEventsPerMonthPooled,
                     seatPrices: teamSeatPrice ? [withoutStorePrice(teamSeatPrice)] : [],
+                    ...(teamSeatPrice && table.ok && table.teamPlan && {
+                        paidSeatLimits: withTeamAnalyticsPoolLimit(table, table.teamPlan.limits, false),
+                    }),
                 } : null,
             supporter: supporter && {
                 ...(revenueCat || billingReference === "supporter_code" ? supporter : withoutStoreSupporter(supporter)),

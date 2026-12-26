@@ -1459,8 +1459,6 @@ export const de: TranslationStructure = {
         teamAllSeatsBilled: "Jedes Mitglied wird berechnet",
         teamFreeTier: "Team kostenlos",
         teamFreeTierValue: ({ count }: { count: number }) => `bis zu ${count}`,
-        factSeat: "Platz",
-        seatLimitsOf: ({ plan }: { plan: string }) => `${plan}-Limits`,
         currentPlan: "Aktueller Plan",
         resubscribe: "Erneut abonnieren",
         upgradeToPlan: ({ plan }: { plan: string }) => `Auf ${plan} upgraden`,

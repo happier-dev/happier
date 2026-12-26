@@ -1284,6 +1284,44 @@ describe('PlanSupporterScreen', () => {
         expect(shown).toContain('4 leave on');
     });
 
+    it.each(['web', 'ios'] as const)('hides Supporter promotions while keeping an existing pass when Supporter is off on %s', async (os) => {
+        Platform.OS = os;
+        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
+        const cloud = freeOnCloud([plus]);
+        const supporter = { active: true, since: 1, number: 42, recurringSince: 1 };
+        respond = () => Response.json({
+            ...cloud,
+            supporter,
+            offers: { ...cloud.offers!, billingReference: 'account' },
+        });
+        const enabled = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await vi.waitFor(() => expect(enabled.findByTestId('plan-add-on-supporter')).toBeTruthy());
+        expect(Boolean(enabled.findByTestId('plan-add-on-sponsors'))).toBe(os === 'web');
+        await enabled.pressByTestIdAsync('plan-ladder-compare-toggle');
+        expect(enabled.findByTestId('plan-ladder-compare-supporter')).toBeTruthy();
+        await enabled.unmount();
+
+        resetAccountPlanResourceForTests();
+        publishPlansFeatures(getActiveServerSnapshot().serverId, true, false);
+        respond = () => Response.json({
+            ...cloud,
+            supporter,
+            offers: { ...cloud.offers!, supporter: null, billingReference: 'account' },
+        });
+        const disabled = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        try {
+            await vi.waitFor(() => expect(disabled.findByTestId('plan-add-on-server')).toBeTruthy());
+            expect(disabled.findByTestId('plan-supporter-block')).toBeTruthy();
+            if (os === 'web') expect(disabled.findByTestId('plan-manage-billing')).toBeTruthy();
+            await disabled.pressByTestIdAsync('plan-ladder-compare-toggle');
+            expect.soft(disabled.findByTestId('plan-add-on-supporter')).toBeNull();
+            expect.soft(disabled.findByTestId('plan-add-on-sponsors')).toBeNull();
+            expect.soft(disabled.findByTestId('plan-ladder-compare-supporter')).toBeNull();
+        } finally {
+            await disabled.unmount();
+        }
+    });
+
     it('says a Team pays for the plan, promises no Supporter Pack with it, and keeps a personal pack and its billing', async () => {
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         const seat: AccountPlanResponseV1 = {

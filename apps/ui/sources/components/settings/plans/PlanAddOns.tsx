@@ -36,6 +36,7 @@ type AddOnRow = Readonly<{
  * Backup Vault, the Company Supporter Pass, company sponsorships; Guideline 3.1.1). Hosted Homes are not offered.
  */
 export function PlanAddOns(props: Readonly<{
+    showSupporter: boolean;
     /** The person already has the Supporter Pack, through a plan or their own support. */
     supporterIncluded: boolean;
     /** The Supporter offer's minimum, formatted; null when the server sends no offer or this app shows no web prices. */
@@ -61,16 +62,16 @@ export function PlanAddOns(props: Readonly<{
         ? t('planSurface.vaultRenewedNotice')
         : replacement ? t('planSurface.vaultRenewalNotice', { date: formatPlanDate(Date.parse(replacement.previousDeletedAt)) }) : null;
     const rows: AddOnRow[] = [
-        {
+        ...(props.showSupporter ? [{
             id: 'supporter',
-            icon: 'heart',
+            icon: 'heart' as const,
             title: t('planSurface.addOnSupporterTitle'),
             subtitle: t('planSurface.addOnSupporterBody'),
             ...(props.supporterIncluded
                 ? { detail: t('planSurface.included') }
                 : props.supporterFrom ? { detail: t('planSurface.fromAmountShort', { amount: props.supporterFrom }) } : {}),
             onPress: props.supporterIncluded ? null : props.onSupporter,
-        },
+        }] : []),
         { id: 'server', icon: 'hard-drives', title: t('planSurface.addOnServerTitle'), subtitle: t('planSurface.addOnServerBody'), ...(props.extraServerPrice ? { detail: props.extraServerPrice } : {}), onPress: () => router.push(SETTINGS_ROUTES.deployments) },
         ...(voicePack ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), detail: formatMinorAmount(voicePack.amountMinor, voicePack.currency), onPress: () => showHappierVoiceMinutesSheet() }] : []),
         ...(web ? [{
@@ -88,7 +89,7 @@ export function PlanAddOns(props: Readonly<{
             external: true,
         })) ?? [] : []),
         ...companyPassRows(props.companyPass),
-        ...(web ? [{ id: 'sponsors', icon: 'github-logo' as const, title: t('planSurface.addOnSponsorsTitle'), subtitle: t('planSurface.addOnSponsorsBody'), onPress: () => void requestOpenExternalUrl(GITHUB_SPONSORS_URL), external: true }] : []),
+        ...(web && props.showSupporter ? [{ id: 'sponsors', icon: 'github-logo' as const, title: t('planSurface.addOnSponsorsTitle'), subtitle: t('planSurface.addOnSponsorsBody'), onPress: () => void requestOpenExternalUrl(GITHUB_SPONSORS_URL), external: true }] : []),
     ];
     return (
         <ItemGroup title={t('planSurface.addOnsTitle')} testID="plan-add-ons">

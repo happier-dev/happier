@@ -1673,8 +1673,6 @@ export const ja: TranslationStructure = {
         teamAllSeatsBilled: "メンバー全員が課金対象",
         teamFreeTier: "無料の Team",
         teamFreeTierValue: ({ count }: { count: number }) => `${count}人まで`,
-        factSeat: "シート",
-        seatLimitsOf: ({ plan }: { plan: string }) => `${plan} の上限`,
         currentPlan: "現在のプラン",
         resubscribe: "再登録",
         upgradeToPlan: ({ plan }: { plan: string }) => `${plan}にアップグレード`,

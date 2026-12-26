@@ -1689,8 +1689,6 @@ export const zhHans: TranslationStructure = {
         teamAllSeatsBilled: "每位成员都计费",
         teamFreeTier: "免费 Team",
         teamFreeTierValue: ({ count }: { count: number }) => `最多 ${count} 人`,
-        factSeat: "席位",
-        seatLimitsOf: ({ plan }: { plan: string }) => `${plan} 限额`,
         currentPlan: "当前方案",
         resubscribe: "重新订阅",
         upgradeToPlan: ({ plan }: { plan: string }) => `升级到 ${plan}`,

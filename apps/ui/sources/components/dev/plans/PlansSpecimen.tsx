@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { HAPPIER_CLOUD_PLANS_CATALOG_V1, HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { CLOUD_TEAM_MEMBER_LIMITS, HAPPIER_CLOUD_PLANS_CATALOG_V1, HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type {
     AccountLimitsV1,
     AccountPlanResponseV1,
@@ -188,6 +188,11 @@ function response(state: PlansSpecimenState, nowMs: number): AccountPlanResponse
             teams: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams
                 ? {
                     freeSeats: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams.freeSeats,
+                    paidSeatLimits: {
+                        ...CLOUD_PLANS.find((plan) => plan.id === 'pro')!.limits,
+                        ...CLOUD_TEAM_MEMBER_LIMITS,
+                        hostedAnalyticsEventsPerMonth: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams.hostedAnalyticsEventsPerMonthPooled,
+                    },
                     limitsFromPlanId: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams.limitsFromPlanId,
                     hostedAnalyticsEventsPerMonthPooled: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams.hostedAnalyticsEventsPerMonthPooled,
                     seatPrices: [...HAPPIER_CLOUD_PLANS_CATALOG_V1.config.teams.seatPrices],

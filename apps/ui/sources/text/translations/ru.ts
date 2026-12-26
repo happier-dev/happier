@@ -1703,8 +1703,6 @@ export const ru: TranslationStructure = {
         teamAllSeatsBilled: "Оплачивается каждый участник",
         teamFreeTier: "Бесплатный Team",
         teamFreeTierValue: ({ count }: { count: number }) => `до ${count}`,
-        factSeat: "место",
-        seatLimitsOf: ({ plan }: { plan: string }) => `лимиты ${plan}`,
         currentPlan: "Текущий план",
         resubscribe: "Подписаться снова",
         upgradeToPlan: ({ plan }: { plan: string }) => `Перейти на ${plan}`,

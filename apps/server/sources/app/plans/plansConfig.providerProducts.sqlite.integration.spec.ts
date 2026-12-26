@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { BILLING_PLAN_CHANGE_PATH_V1 } from "@happier-dev/protocol";
+import { AccountPlanResponseV1Schema, BILLING_PLAN_CHANGE_PATH_V1 } from "@happier-dev/protocol";
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -8,6 +8,9 @@ import { createPolarClient } from "@/app/billing/polarClient";
 import { reconcileBillingForRef } from "@/app/billing/reconcileBilling";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+
+import { admitHostedIngressEventInTx, admitRegisteredPersistentMachineInTx } from "./accountPlanEntitlement";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { assertCloudBillingStartup, verifyCloudPolarPrices } from "./assertCloudBillingStartup";
@@ -246,6 +249,48 @@ describe("Cloud deployment product mappings at checkout", () => {
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it("quotes the allowances a paid Team seat actually admits on Cloud", async () => {
+        const env = {
+            ...validCloudEnv,
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__MACHINES_ROLLOUT_MODE: "enforce",
+        };
+        Object.assign(process.env, env);
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const now = new Date();
+        const team = await db.team.create({
+            data: { name: "One paid seat", paidSeats: 1, planEndsAt: new Date(now.getTime() + 86_400_000) },
+        });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "owner" } });
+
+        const admitted = await inTx(async tx => ({
+            machines: await admitRegisteredPersistentMachineInTx(tx, { accountId: account.id, env, now }),
+            ingress: await admitHostedIngressEventInTx(tx, { accountId: account.id, env, now, requestedEvents: 10_000 }),
+            overIngress: await admitHostedIngressEventInTx(tx, { accountId: account.id, env, now }),
+        }));
+        expect(admitted.machines).toEqual({ ok: true, allowance: { kind: "limited", value: 25 } });
+        expect(admitted.ingress).toEqual({ ok: true, allowance: { kind: "limited", value: 10_000 } });
+        expect(admitted.overIngress).toMatchObject({ ok: false, error: "hosted_ingress_events_limit", limit: 10_000 });
+
+        await withAuthenticatedTestApp(registerAccountPlanRoute, async app => {
+            const response = await app.inject({
+                method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": account.id },
+            });
+            expect(response.statusCode).toBe(200);
+            const plan = AccountPlanResponseV1Schema.parse(response.json());
+            expect(plan.plan?.via).toBe("team");
+            expect(plan.supporter.active).toBe(false);
+            expect(plan.offers?.teams?.seatPrices).toHaveLength(1);
+            expect(plan.offers?.teams).toMatchObject({
+                paidSeatLimits: {
+                    registeredPersistentMachinesMax: 25,
+                    hostedIngressEventsPerMonth: 10_000,
+                    hostedAnalyticsEventsPerMonth: 500_000,
+                },
+            });
+        });
+    });
 
     it("projects reconciled payer occupancy and refuses only new intake when full", async () => {
         harness.resetEnv();

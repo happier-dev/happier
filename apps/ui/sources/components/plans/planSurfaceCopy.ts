@@ -138,32 +138,28 @@ export type PlanLadderTeam = Readonly<{
     seatPrice: PlanPriceV1 | null;
     /** The Home takes no new paid Teams ("Beta full"); Team Free and existing Teams are unaffected. */
     full: boolean;
-    /** The plan whose limits each paid seat has, with the Team's pooled analytics; null from a server that does not name it. */
+    /** What a paid seat brings, with the Team's pooled analytics; null from a Home that does not send it. */
     seat: PlanLadderColumn | null;
-    /** The name of that plan ("Pro"). */
-    seatPlanName: string | null;
 }>;
 
 /** The Team column of the plans: its price and free tier, and the limits a paid seat brings. */
-export function buildPlanLadderTeam(offers: Pick<NonNullable<AccountPlanResponseV1['offers']>, 'plans' | 'teams'>): PlanLadderTeam | null {
+export function buildPlanLadderTeam(offers: Pick<NonNullable<AccountPlanResponseV1['offers']>, 'teams'>): PlanLadderTeam | null {
     const teams = offers.teams;
     if (!teams) return null;
     const seatPrice = monthlyPrice({ prices: teams.seatPrices });
-    const plan = seatPrice ? offers.plans.find((entry) => entry.id === teams.limitsFromPlanId) : undefined;
-    const pooled = teams.hostedAnalyticsEventsPerMonthPooled;
+    const limits = teams.paidSeatLimits;
     return {
         freeSeats: teams.freeSeats,
         seatPrice,
         full: teams.full === true,
-        seat: plan ? {
+        seat: seatPrice && limits ? {
             id: 'team',
             name: t('planSurface.teamTitle'),
             price: seatPrice,
-            limits: pooled === undefined ? plan.limits : { ...plan.limits, hostedAnalyticsEventsPerMonth: pooled },
+            limits,
             current: false,
             full: teams.full === true,
         } : null,
-        seatPlanName: plan ? planShortName(plan.name) : null,
     };
 }
 

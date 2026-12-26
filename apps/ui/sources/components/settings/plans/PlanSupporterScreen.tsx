@@ -662,6 +662,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     <PlanLadder
                         columns={ladder}
                         team={buildPlanLadderTeam(offers)}
+                        showSupporter={props.supporter}
                         compact={compact}
                         purchasable={purchasable}
                         busyPlanId={busyPlanId}
@@ -690,6 +691,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
             {paidPlans ? (
                 <PlanAddOns
+                    showSupporter={props.supporter}
                     supporterIncluded={hasPack}
                     supporterFrom={supporterFrom}
                     onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !hasPack ? () => openSupporterSheet(null) : null}
