@@ -1398,6 +1398,50 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
 
 
+    it('explains why detached Review Start waits for the selected machine’s reviewer inventory', async () => {
+        const requestInput = { sessionId: null, machineId: 'machine_1', includeDisabled: true, scope: 'worktree' };
+        const inventory = Promise.withResolvers<void>();
+        reviewInventoryBoundary = async request => {
+            await inventory.promise;
+            return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId,
+                execution: { ok: true, result: { sessionId: null, items: [ReviewEngineListItemSchema.parse({
+                    engineId: 'claude', label: 'Claude', enabled: true, available: true, capabilities: { structuredNarration: true },
+                })] } },
+            }));
+        };
+        let footer: React.ReactNode = null;
+        try {
+            await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+                sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+                initialActionInput: { target: { kind: 'detached' }, instructions: 'Review this folder', reviewers: [{
+                    kind: 'agent', choice: { kind: 'preset', presetId: 'release-review', presetName: 'Release reviewer' },
+                    placement: { executionTarget: { serverId, machineId: 'machine_1' }, directory: { kind: 'path', path: '/repo' } },
+                }] },
+            });
+            await waitFor(() => expect(home.requests.filter(request => request.path === '/v1/actions/review.engines.list')
+                .map(request => record(record(request.body).input))).toContainEqual(requestInput));
+            await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked')).toBeNull());
+            const pendingFooter = await renderScreen(<>{footer}</>);
+            try {
+                expect(pendingFooter.findByTestId('review-start-footer-start')?.props.disabled).toBe(true);
+                expect(pendingFooter.findByTestId('review-start-footer-status')).not.toBeNull();
+            } finally {
+                await pendingFooter.unmount();
+            }
+        } finally {
+            inventory.resolve();
+        }
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        const readyFooter = await renderScreen(<>{footer}</>);
+        try {
+            expect(readyFooter.findByTestId('review-start-footer-start')?.props.disabled).toBe(false);
+            expect(readyFooter.findByTestId('review-start-footer-status')).toBeNull();
+        } finally {
+            await readyFooter.unmount();
+        }
+    });
+
     it('gates standalone Start while the addressed Profile cost is unresolved', async () => {
         const { ReviewStartBody } = await import('./ReviewStartBody');
         const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;

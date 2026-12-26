@@ -236,6 +236,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The footer's Machine chip with its state word (lab `start-unavailable`: "MacBook Pro · Offline").
     footerWhere: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flexShrink: 1 },
     footerState: { color: theme.colors.text.tertiary },
+    sheetFooter: { gap: theme.space.s8 },
     root: {
         flexGrow: 1,
         gap: theme.space.s12,
@@ -562,12 +563,16 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         ? { ...(reviewSessionRoute ?? { selection: null, label: null }), rolesStartApart: reviewLauncherRolesStartApart(actionInput), inventory: reviewEngineInventory,
             engineRoles: new Map(roles.flatMap(role => role.agentTargetKey ? [[role.roleId, role.engineLabel] as const] : [])) } : undefined,
     [actionInput, intent, reviewEngineInventory, reviewSessionRoute, roles]);
-    const reviewStartBlocked = intent === 'review' && !selectingReviewInput && (
-        (startsRun && reviewInventory.status !== 'ready')
-        || reviewProfileRefusal?.noneCanRun === true
-        || reviewCostConsents.some(cost => !cost.accepted)
-        || (props.comparisonReview != null && !comparisonReview.plan.canStart)
-    );
+    const reviewFailure = reviewProfileRefusal?.failure ?? comparisonReview.fields.failure;
+    const reviewError = reviewProfileRefusal?.error ?? comparisonReview.fields.error;
+    const reviewStartBlock = intent !== 'review' || selectingReviewInput ? null
+        : startsRun && reviewInventory.status !== 'ready' && reviewInventory.status !== 'error'
+            ? t('runPage.launcher.checking')
+            : (startsRun && reviewInventory.status === 'error') || reviewProfileRefusal?.noneCanRun
+                ? (reviewFailure ? presentActionExecutionFailure(reviewFailure).reason : reviewError) ?? t('common.requestFailed')
+                : reviewCostConsents.find(cost => !cost.accepted)?.consent.title
+                    ?? (props.comparisonReview != null && !comparisonReview.plan.canStart ? t('agentStart.chips.reviewerNeeded') : null);
+    const reviewStartBlocked = reviewStartBlock !== null;
     /**
      * A review, plan or delegated task: the first message is its instructions, started through the
      * canonical Action (several reviewers fan out there). The captured message is accepted only once
@@ -914,18 +919,30 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const editable = phase === 'idle';
     const canSendMessages = props.sessionId === null ? accountLifetime?.isCurrent() === true
         : session !== null && deriveTranscriptInteractionFromSession(session).canSendMessages;
-    const unavailable = exactSettings === null
-        || !profileCatalogReady
-        || (props.sessionId !== null && !session)
-        || !canSendMessages
-        || canLaunchExecutionRuns !== true
-        || reviewStartBlocked
-        || options.targetRequirement !== null
-        || !secretOverlayState.readiness.ok
-        || !teamCredential.available
-        || (options.selectedProfileId !== '' && (
-            options.selectedProfileChoice?.disabled !== false || !options.selectedProfileMatchesSelectedBackend
-        ));
+    const capabilityRead = launchUnavailableReason !== null || canLaunchExecutionRuns === true ? 'answered'
+        : runtimeSessionId === null && machineReachable && detachedProtocol === null ? 'reading'
+        : executionRunsBackends && Object.keys(executionRunsBackends).length > 0 ? 'answered'
+        : resolveExecutionRunsCapabilityRead(machineCapabilitiesState);
+    const machineOffline = launchUnavailableReason === 'machineOffline' || (capabilityRead !== 'answered' && machineReachability === 'unreachable');
+    const sleeping = machineOffline ? sleepingMachine : null;
+    const checkingCapabilities = !machineOffline && capabilityRead === 'reading';
+    const blockedReason = machineOffline
+        ? sleeping?.title ?? t('agentStart.offline', { machine: machine.name })
+        : launchUnavailableReason !== null ? t(UNAVAILABLE_REASON_KEYS[launchUnavailableReason])
+        : checkingCapabilities ? t('runPage.launcher.checking')
+        : capabilityRead === 'unreadable' ? t('machineAgents.unknown')
+        : canLaunchExecutionRuns !== true ? t('runPage.launcher.unavailableReason')
+        : null;
+    const reviewerNeeded = options.targetRequirement !== null ? t('agentStart.chips.reviewerNeeded') : null;
+    const unavailableReason = exactSettings === null || !profileCatalogReady || (props.sessionId !== null && !session) ? t('common.loading')
+        : !canSendMessages ? t('errors.permissionDenied')
+        : canLaunchExecutionRuns !== true ? blockedReason ?? t('runPage.launcher.unavailableReason')
+        : reviewerNeeded ?? reviewStartBlock
+            ?? (!secretOverlayState.readiness.ok ? t('secrets.catalog.operationFailed')
+                : !teamCredential.available ? t('newSession.temporaryComputer.blocked.modelUnavailable')
+                : options.selectedProfileId !== '' && (options.selectedProfileChoice?.disabled !== false || !options.selectedProfileMatchesSelectedBackend)
+                    ? t('common.unavailable') : null);
+    const unavailable = unavailableReason !== null;
     React.useEffect(() => {
         if (!props.autoFocusComposer || !mountedComposerRef || unavailable || !editable || initialComposerFocusApplied.current) return;
         initialComposerFocusApplied.current = requestRegisteredComposerFocus(mountedComposerRef);
@@ -1188,28 +1205,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         return chips;
     }, [reviewForm, props.sessionId, chipRevision, editable, routeChoice, routeFollowed, routeInFoot, intent, onPatch, onSelectBackend, roleItem?.name, roleValue, rolesRail, rolesStatus, options.backendChoices, options.fields, options.profileChoices.length, options.selectedBackendTargetKeys, options.selectedPermissionMode, options.targetMatchesParent, options.targetRequirement, options.visiblePermissionModeOptions, renderOptions, reportToSession, teamCredential.picker, exactModelSubtitle, exactModelPresentation.accessibilityLabel, demandRouteModel, chooseDraftModel]);
 
-    // Why it can't start yet, said above the kept draft (lab `convo-ST` "Machine offline"): still
-    // reading what the machine offers, or the reason agents can't start in this Session.
-    const capabilityRead = launchUnavailableReason === null
-        && canLaunchExecutionRuns !== true
-        && !(executionRunsBackends && Object.keys(executionRunsBackends).length > 0)
-        ? resolveExecutionRunsCapabilityRead(machineCapabilitiesState)
-        : 'answered';
-    // A Machine its Home reports gone answers no capability read, so the sheet says it is offline, not that it is checking.
-    const machineOffline = launchUnavailableReason === 'machineOffline' || (capabilityRead !== 'answered' && machineReachability === 'unreachable');
-    const sleeping = machineOffline ? sleepingMachine : null;
-    const checkingCapabilities = !machineOffline && capabilityRead === 'reading';
-    const blockedReason = machineOffline
-        ? sleeping?.title ?? t('agentStart.offline', { machine: machine.name })
-        : launchUnavailableReason !== null
-            ? t(UNAVAILABLE_REASON_KEYS[launchUnavailableReason])
-            : checkingCapabilities
-                ? t('runPage.launcher.checking')
-                : capabilityRead === 'unreadable'
-                    ? t('machineAgents.unknown')
-                    : canLaunchExecutionRuns !== true
-                        ? t('runPage.launcher.unavailableReason')
-                        : null;
     const leadAgentIds = intent === 'review'
         ? options.backendChoices.filter((choice) => options.selectedBackendTargetKeys.includes(choice.targetKey)).map((choice) => choice.agentId)
         : selectedChoice ? [selectedChoice.agentId] : [];
@@ -1224,9 +1219,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         ? getPermissionModeLabel(executionRunPermissionIntentV1(options.selectedPermissionMode)) : null;
     // A Review's button says what it does, so its line only names the first thing still missing for it. A selection
     // starts nothing, so nobody has to accept charges for it.
-    const reviewStartNeeds = blockedReason ? null
-        : options.targetRequirement ? t('agentStart.chips.reviewerNeeded')
-        : selectingReviewInput ? null : reviewCostConsents.find(cost => !cost.accepted)?.consent.title ?? null;
+    const reviewStartNeeds = blockedReason ? null : reviewerNeeded ?? reviewStartBlock;
     const startFoot = intent === 'review' ? reviewStartNeeds
         ?? (reviewFileChangers && !blockedReason ? t('agentStart.changesFiles', { agent: reviewFileChangers }) : null) : [
         routeInFoot ? routeChoice?.label : null,
@@ -1476,18 +1469,23 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     React.useLayoutEffect(() => {
         if (!sheetFooterChange || !sheetCancel) return;
         // A phone keeps the chip and Start on one row (lab `start-sheet` 390); Save as workflow waits in Advanced there.
-        sheetFooterChange(<ModalCardFooterActions lead={footerMachine} leadBeside
-            cancel={phoneSheet ? undefined : { onPress: sheetCancel, testID: 'review-execution-run-launch-cancel' }}>
-            {/* The link holds its own start alignment; its wrapper takes the footer's centre line. */}
-            {selectingReviewInput || phoneSheet ? null : <View><TextLinkButton testID="review-start-footer-save-as-workflow" size="meta"
-                label={t('workflows.run.saveAsWorkflow')} disabled={!editable} onPress={saveMountedReviewAsWorkflow} /></View>}
-            {/* A host selection settles through the same composer submission; it returns the input and starts nothing. */}
-            <RoundButton testID={selectingReviewInput ? 'review-start-footer-use-selection' : 'review-start-footer-start'}
-                title={submitLabel}
-                disabled={footerStartDisabled} loading={phase === 'starting'} onPress={startFromFooter} />
-        </ModalCardFooterActions>);
+        sheetFooterChange(<View style={styles.sheetFooter}>
+            {editable && footerStartDisabled ? <Text testID="review-start-footer-status" variant="meta" accessibilityLiveRegion="polite">
+                {unavailableReason ?? t('common.loading')}
+            </Text> : null}
+            <ModalCardFooterActions lead={footerMachine} leadBeside
+                cancel={phoneSheet ? undefined : { onPress: sheetCancel, testID: 'review-execution-run-launch-cancel' }}>
+                {/* The link holds its own start alignment; its wrapper takes the footer's centre line. */}
+                {selectingReviewInput || phoneSheet ? null : <View><TextLinkButton testID="review-start-footer-save-as-workflow" size="meta"
+                    label={t('workflows.run.saveAsWorkflow')} disabled={!editable} onPress={saveMountedReviewAsWorkflow} /></View>}
+                {/* A host selection settles through the same composer submission; it returns the input and starts nothing. */}
+                <RoundButton testID={selectingReviewInput ? 'review-start-footer-use-selection' : 'review-start-footer-start'}
+                    title={submitLabel}
+                    disabled={footerStartDisabled} loading={phase === 'starting'} onPress={startFromFooter} />
+            </ModalCardFooterActions>
+        </View>);
     }, [sheetFooterChange, sheetCancel, footerMachine, phoneSheet, selectingReviewInput, editable,
-        saveMountedReviewAsWorkflow, footerStartDisabled, phase, submitLabel, startFromFooter]);
+        saveMountedReviewAsWorkflow, footerStartDisabled, phase, submitLabel, startFromFooter, unavailableReason, styles.sheetFooter]);
     React.useEffect(() => () => sheetFooterChange?.(null), [sheetFooterChange]);
 
     const startQuestion = <View style={sheetHosted ? undefined : styles.composerHang}><SessionParticipantComposer
@@ -1628,8 +1626,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             {(choosingReviewWorkspace || sheetHosted) && !(machineInFooter && folderFixed)
                 ? <ContextualStartWhere model={contextualComposer} part={machineInFooter ? 'folder' : undefined} /> : null}
             {intent === 'review' ? <ComparisonReviewFailure
-                error={reviewProfileRefusal?.error ?? comparisonReview.fields.error}
-                failure={reviewProfileRefusal?.failure ?? comparisonReview.fields.failure}
+                error={reviewError}
+                failure={reviewFailure}
                 onRetry={reviewProfileRefusal ? reviewInventory.refresh : comparisonReview.fields.onRetry} /> : null}
             {intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices} costConsents={reviewCostConsents}
