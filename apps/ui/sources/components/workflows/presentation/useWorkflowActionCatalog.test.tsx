@@ -519,7 +519,9 @@ describe('useWorkflowActionCatalog', () => {
         const source = () => screen.findByTestId('saved-event-trigger:saved:release-configure-event')?.props.accessibilityLabel;
         const sourceLabel = (value: string) => `${t('workflows.triggers.card.source')}: ${value}`;
         const uninstalled = t('pluginSurfaces.originReason.no_materialization');
-        const unavailable = t('automations.form.trigger.sourceUnavailable');
+        // The row and the Source field stay short; the reason is written out under the field.
+        const unavailable = t('workflows.triggers.activity.history.sourceUnavailable');
+        const reason = t('automations.form.trigger.sourceUnavailable');
         const publish = async (answer: typeof deferred) => {
             deferred = answer;
             await act(async () => publishMachineContributionRegistryProjectionInvalidation({ machineId, serverId }, 'authority'));
@@ -534,7 +536,7 @@ describe('useWorkflowActionCatalog', () => {
                 projectionDigest: 'a'.repeat(64), automationEligibleEvents: [],
             })));
             await vi.waitFor(() => {
-                expect(detail()).toBe(uninstalled);
+                expect(detail()).toBe(unavailable);
                 expect(source()).toBe(sourceLabel(unavailable));
                 expect(screen.getTextContent()).toContain(uninstalled);
             });
@@ -542,6 +544,7 @@ describe('useWorkflowActionCatalog', () => {
             await vi.waitFor(() => {
                 expect(detail()).toBe(unavailable);
                 expect(source()).toBe(sourceLabel(unavailable));
+                expect(screen.getTextContent()).toContain(reason);
             });
             await publish(releaseEventProjection(false, false, { materializationId: 'materialization', generation: 6 }));
             await vi.waitFor(() => {

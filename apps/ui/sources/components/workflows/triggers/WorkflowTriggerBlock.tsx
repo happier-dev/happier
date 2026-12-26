@@ -308,13 +308,13 @@ export function WorkflowTriggerBlock(
             <FieldButton
               testID={`${props.testID}-configure-event`}
               label={t('workflows.triggers.card.source')}
-              value={props.eventSourceIssue ? t('automations.form.trigger.sourceUnavailable')
+              value={props.eventSourceIssue ? t('workflows.triggers.activity.history.sourceUnavailable')
                 : entry.detail ?? t(props.folderSetup ? 'session.composerBanners.promptLink.chooseFolder' : 'workflows.triggers.card.setUp')}
               onPress={entry.onPress}
             />
           </View>
         </TrackRow>
-        {props.eventSourceIssue && props.eventSourceIssue !== t('automations.form.trigger.sourceUnavailable')
+        {props.eventSourceIssue
           ? <PluginTriggerSourceLine testID={`${props.testID}-source-issue`} tone="warning" reason={props.eventSourceIssue} />
           : null}
       </>)}

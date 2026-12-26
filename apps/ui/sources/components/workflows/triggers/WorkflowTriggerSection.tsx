@@ -677,7 +677,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 const edited = edits[row.key];
                 const when = rowWhens[index] ?? null;
                 const startId = when === null ? null : readWorkflowTriggerStartId(when);
-                const outcome = eventSourceIssues[index] ?? (row.kind === 'saved' && !row.changed && edited === undefined
+                const outcome = eventSourceIssues[index] ? t('workflows.triggers.activity.history.sourceUnavailable') : (row.kind === 'saved' && !row.changed && edited === undefined
                     ? presentSpentOnceSchedule(row.trigger)?.line : undefined);
                 const summary = formatTriggerSummary(row.trigger);
                 const title = edited !== undefined ? startTitle(edited) : startId === null ? summary : startTitle(when!) || summary;
