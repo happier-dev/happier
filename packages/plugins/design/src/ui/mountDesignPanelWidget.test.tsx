@@ -1352,6 +1352,36 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(native.sends).toHaveLength(0);
     });
 
+    it('opens the exact Session when Explore cannot reach its composer and keeps the selected parts', async () => {
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        const first = pinned('destination');
+        const openSideChat = vi.fn(async (_request: unknown) => {});
+        const applyComposer = vi.fn<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['applyComposer']>();
+        const card = await mountJourney(runId, {
+            openSideChat, applyComposer,
+            readComposer: async () => ({ status: 'unavailable', reason: 'notFound' }),
+            executeAction: (async (id: string, value: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants: [{
+                    index: 0, status: 'completed', results: { variant: {
+                        variant: { ...first.ref, revision: first.revision }, frameIds: [frameId],
+                    } },
+                }] } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                return native.executeNative(id, value);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        });
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Explore again');
+        expect(openSideChat).not.toHaveBeenCalled();
+        await card.click('Open Session');
+        expect(openSideChat).toHaveBeenCalledWith({ kind: 'existing', ...targetSession }, expect.anything());
+        expect(findVariantTab(card.element, 1)?.getAttribute('aria-label')).toContain('1 selected');
+        expect(applyComposer).not.toHaveBeenCalled();
+        expect(native.sends).toHaveLength(0);
+    });
+
     it('marks only parts from the displayed Work version and lets me replace an older pick', async () => {
         const native = await createDesignMixFixture({ targetSession });
         onTestFinished(native.dispose);

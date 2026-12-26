@@ -32,7 +32,7 @@ export function createDesignExploreComposer(
         },
         async write(next: DesignExploreAttachmentValue, recovery?: { note: string; restore?: boolean }) {
             const current = await read();
-            if (!current?.snapshot.state.editable) throw new Error(say('plugins.design.ui.openTheSessionComposerTo', 'Open the Session composer to explore again.'));
+            if (!current?.snapshot.state.editable) return undefined;
             const existing = recovery?.restore ? undefined : current.explore;
             const parts = new Map((existing?.parts ?? []).map(part => [designExplorePartKey(part), part]));
             for (const part of next.parts) parts.set(designExplorePartKey(part), part);

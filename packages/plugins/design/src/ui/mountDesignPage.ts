@@ -934,10 +934,17 @@ export async function mountDesignPage(context: RenderContext) {
                 onPanelActive = onActive;
                 return () => { if (onPanelActive === onActive) onPanelActive = undefined; };
             },
+            ...(typeof hostApi.openSideChat === 'function' ? {
+                onOpenSession: () => hostApi.openSideChat({ kind: 'existing', serverId, sessionId: id }, options),
+            } : {}),
             ...(composer ? { explore: {
                 active: composer.active,
                 open: composer.write,
-                async restore(value, note) { await composer.write(value, { note, restore: true }); },
+                async restore(value, note) {
+                    if (!await composer.write(value, { note, restore: true })) {
+                        throw new Error(say('plugins.design.ui.openTheSessionComposerTo', 'Open the Session composer to explore again.'));
+                    }
+                },
             } } : {}),
             async prepareMix(parts, candidates, controls) {
                 const sources = parts.flatMap(part => part.source ? [part.source] : []);

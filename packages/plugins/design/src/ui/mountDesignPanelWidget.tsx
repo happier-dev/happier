@@ -89,9 +89,10 @@ type MountInput = Readonly<{
     onRestoreTurn?: (candidate: DesignPanelCandidateSelection) => Promise<ArtifactRevisionV1 | undefined>;
     /** Shows the exploration this round grew from, on the same Session's Board. */
     onOpenPrevious?: (boardItemId: string) => Promise<void>;
+    onOpenSession?: () => Promise<void>;
     explore?: {
         active: (previous: DesignPanelPrevious) => Promise<boolean>;
-        open: (value: DesignExploreAttachmentValue) => Promise<DesignExploreAttachmentValue>;
+        open: (value: DesignExploreAttachmentValue) => Promise<DesignExploreAttachmentValue | undefined>;
         restore: (value: DesignExploreAttachmentValue, note: string) => Promise<void>;
     };
 }>;
@@ -408,7 +409,20 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     }
 
     async function explore(parts: DesignExploreAttachmentValue['parts']) {
-        const value = await input.explore!.open({ intent: 'explore', previous: current, mode, parts });
+        setNotice(undefined);
+        const value = await input.explore?.open({ intent: 'explore', previous: current, mode, parts });
+        if (signal.aborted) return;
+        if (!value) {
+            const openSession = input.onOpenSession;
+            setNotice({
+                tone: 'failed',
+                text: say('plugins.design.ui.openTheSessionComposerTo', 'Open the Session composer to explore again.'),
+                ...(openSession ? { action: { label: say('plugins.design.ui.openSession', 'Open Session'),
+                    onPress: () => { void runControl(openSession); },
+                } } : {}),
+            });
+            return;
+        }
         setActiveExplore(value.previous.runId === current.runId);
         if (parts.length) cancelSelection();
     }
@@ -495,7 +509,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                     try { await input.onOpenPrevious!(previousBoardItemId); }
                     catch { throw new Error(say('plugins.design.ui.thePreviousExplorationCouldNot', 'The previous exploration could not be shown. It may no longer be on this Board.')); }
                 }); } } : {}) }}
-            explore={input.explore ? { active: activeExplore, onOpen: () => { void runControl(() => explore([])); } } : undefined}
+            explore={input.explore || input.onOpenSession ? { active: activeExplore, onOpen: () => { void runControl(() => explore([])); } } : undefined}
             tooLarge={tooLarge && input.explore ? { onChangeParts: () => { void runControl(async () => {
                 await input.explore!.restore(tooLarge.value, tooLarge.note);
                 setActiveExplore(tooLarge.value.previous.runId === current.runId);
@@ -528,7 +542,6 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                 onCancel: cancelSelection,
                 onMix: () => { void previewMix(); },
                 onExplore() {
-                    if (!input.explore) return;
                     void runControl(() => explore(mixParts.map(part => {
                         if (!part.source) throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable2', 'This Design part is unavailable.'));
                         const candidate = results.candidates.find(row => row.index + 1 === part.variantIndex);
