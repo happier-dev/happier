@@ -23,7 +23,7 @@ import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connected
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { ExecutionRunGetResponseSchema } from '../../execution/runs/responseSchemas.js';
 import { ExecutionRunTurnStreamReadRequestSchema } from '../../execution/runs/runPrimitives.js';
-import { EXECUTION_RUN_KIND_BY_INTENT, ExecutionRunStartRequestBaseSchema, ExecutionRunStartRequestSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema, readExecutionRunBackgroundTaskIdV1, joinProviderToModelSelection, refineExecutionRunStartRequest, refuseUnjoinedProvider } from '../../execution/runs/startRequest.js';
+import { EXECUTION_RUN_KIND_BY_INTENT, ExecutionRunStartAdmissionRequestSchema, ExecutionRunStartRequestBaseSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema, readExecutionRunBackgroundTaskIdV1, joinProviderToModelSelection, refineExecutionRunStartRequest, refuseUnjoinedProvider } from '../../execution/runs/startRequest.js';
 import { readNonEmptyString, readRecord } from '../../inputs/inputRecords.js';
 import { ExecutionRunResultContractV1Schema } from '../../execution/runs/resultContractV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../../sessions/metadata/metadataOverridesV1.js';
@@ -284,7 +284,7 @@ export const ExecutionRunEnsureInputSchema = lazyZodSchema(() => (<T extends z.Z
 export const ExecutionRunEnsureOrStartInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: ExecutionRunScopeSessionIdSchema,
   runId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
-  start: z.optional(ExecutionRunStartRequestSchema),
+  start: z.optional(ExecutionRunStartAdmissionRequestSchema),
   resume: z.optional(z.boolean()),
 }).check(z.superRefine((value, ctx) => {
   const runId = typeof value.runId === 'string' ? value.runId.trim() : '';

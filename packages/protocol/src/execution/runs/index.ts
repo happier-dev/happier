@@ -61,6 +61,7 @@ import {
   type ExecutionRunScmDiffSummaryInputV1,
   ExecutionRunScmDiffSummaryResultV1Schema,
   type ExecutionRunScmDiffSummaryResultV1,
+  ExecutionRunStartAdmissionRequestSchema,
   ExecutionRunStartRequestSchema,
   type ExecutionRunStartRequest,
   ExecutionRunDetachedStartRequestV1Schema,
@@ -273,7 +274,7 @@ export {
 
 export const ExecutionRunEnsureOrStartRequestSchema = lazyZodSchema(() => z.looseObject({
   runId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
-  start: z.optional(ExecutionRunStartRequestSchema),
+  start: z.optional(ExecutionRunStartAdmissionRequestSchema),
   resume: z.optional(z.boolean()),
 }).check(z.superRefine((value, ctx) => {
   const runId = typeof value.runId === 'string' ? value.runId.trim() : '';

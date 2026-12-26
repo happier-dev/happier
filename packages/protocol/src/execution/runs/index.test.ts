@@ -15,6 +15,7 @@ import {
   ExecutionRunCancelTurnRequestSchema,
   ExecutionRunCancelTurnResponseSchema,
   ExecutionRunStartRequestSchema,
+  ExecutionRunEnsureOrStartRequestSchema,
   ExecutionRunStartResponseSchema,
   ExecutionRunDetachedStartRequestV1Schema,
   ExecutionRunStartFailureDetailsV1Schema,
@@ -26,8 +27,8 @@ import {
   withExecutionRunStartFailureDetails,
   projectExecutionRunResolvedSelection,
 } from './index.js';
-import { ExecutionRunStartInputSchema } from '../../actions/specs/executionRuns.js';
-import { executionRunKindForIntent } from './startRequest.js';
+import { ExecutionRunEnsureOrStartInputSchema, ExecutionRunStartInputSchema } from '../../actions/specs/executionRuns.js';
+import { ExecutionRunStartAdmissionRequestSchema, executionRunKindForIntent } from './startRequest.js';
 import { ReviewFindingSchema } from '../../reviews/ReviewFinding.js';
 import { ReviewFollowUpInputSchema } from '../../reviews/reviewFollowUp.js';
 import { ReviewFindingsV1Schema } from '../../messages/structured/reviewFindingsV1.js';
@@ -68,6 +69,24 @@ describe('executionRuns protocol', () => {
       kind: executionRunKindForIntent('scm_commit_message'), intentInput: input });
     expect(generic).toEqual(released);
     expect(generic.intentInput).toEqual(input);
+  });
+
+  it('accepts the Session Git task through both ensure-or-start readers without making a stored backend optional', () => {
+    const sessionId = 'session';
+    const start = {
+      intent: 'task',
+      permissionMode: 'read_only',
+      retentionPolicy: 'ephemeral',
+      runClass: 'bounded',
+      ioMode: 'request_response',
+      intentInput: { taskId: 'scm_commit_message', input: { scope: { kind: 'paths', include: ['changed.txt'] } } },
+    };
+
+    const { sessionId: _sessionId, ...actionStart } = ExecutionRunStartInputSchema.parse({ sessionId, ...start });
+    const admitted = ExecutionRunStartAdmissionRequestSchema.parse(actionStart);
+    expect(ExecutionRunStartRequestSchema.safeParse(admitted).success).toBe(false);
+    const action = ExecutionRunEnsureOrStartInputSchema.parse({ sessionId, start: admitted });
+    expect(ExecutionRunEnsureOrStartRequestSchema.parse({ start: action.start }).start).toEqual(admitted);
   });
 
   it.each([ExecutionRunStartInputSchema, ExecutionRunStartRequestSchema])(
