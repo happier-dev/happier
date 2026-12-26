@@ -51,13 +51,13 @@ it('preserves a published subset and an absent Team offer', () => {
     graceDays: 30, plans: [{ id: 'plus', limits: { ...plus.limits, pinnedSessions: 17 } }], teams: null });
   expect(live.config.plans.map(plan => plan.id)).toEqual(['plus']);
   expect(live.config.plans[0]?.limits.pinnedSessions).toBe(17);
-  expect(live.config.plans[0]?.prices).toEqual(plus.prices);
+  expect(live.config.plans[0]?.prices).toEqual([]);
   expect(live.config.teams).toBeNull();
   expect(live.team).toBeNull();
   expect(live.analytics.team).toBeNull();
 });
 
-it('retains the USD monthly fallback when a published tier has no usable monthly USD price', () => {
+it('omits the price when a published tier has no usable monthly USD price', () => {
   const plus = catalog.config.plans.find(plan => plan.id === 'plus')!;
   const live = catalogWithPublicLimits({
     v: 1, baseLimits: catalog.free.limits, graceDays: 30, teams: null,
@@ -67,5 +67,5 @@ it('retains the USD monthly fallback when a published tier has no usable monthly
       { interval: 'month', amountMinor: 100, currency: 'chf' },
     ] }],
   });
-  expect(live.config.plans[0]?.prices).toEqual(plus.prices);
+  expect(live.config.plans[0]?.prices).toEqual([]);
 });
