@@ -305,6 +305,10 @@ one-shot tmux continuation. A compound credential is refused before a
 child-session continuation, so its local wrapping secret is never copied into
 that child environment.
 
+Grant `action.operations.get` to follow an Action that returns an operation ID,
+and grant approval access to look up a Session start's approval ID with
+`approval.request.get`.
+
 ## Choose what automation and plugins may do
 
 In **Settings → Actions**, open an Action and find its **External API & SDK**
