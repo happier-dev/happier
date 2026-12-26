@@ -1309,8 +1309,25 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'open
     expect(reopenedFrame?.querySelector('[data-sc-layer="subtitle"]')).toBeNull();
     return;
   }
+  const sharePreview = async () => {
+    const trigger = button(studio.root, 'Share');
+    trigger.getBoundingClientRect = () => ({ x: 900, y: 12, width: 72, height: 32 }) as DOMRect;
+    await act(async () => trigger.click());
+    await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
+      .find(candidate => candidate.textContent?.includes('Publish frozen preview'))!.click());
+  };
+  await sharePreview();
+  expect(studio.openResource.mock.calls.some(([resource]) => resource.kind === 'design_repo_work' && resource.presentation === 'share')).toBe(false);
+  expect(await readFile(framePath, 'utf8')).toBe(external);
   await act(async () => button(studio.root, 'Save draft').click());
   await act(async () => { await expect(pending).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
+  const saved = await pending;
+  await sharePreview();
+  expect(studio.openResource).toHaveBeenCalledWith(
+    { kind: 'design_repo_work', presentation: 'share', ref: REPO,
+      name: expect.any(String), repoSaveBasis: (saved as { repoSaveBasis: JsonValue }).repoSaveBasis },
+    expect.anything(),
+  );
   const restored = external.replace('External edit', 'Unsaved draft');
   expect(await readFile(framePath, 'utf8')).toBe(restored);
   expect(await readFile(manifestPath)).toEqual(manifestBytes);

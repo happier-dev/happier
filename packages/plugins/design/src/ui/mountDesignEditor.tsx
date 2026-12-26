@@ -1335,9 +1335,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
+  function offerSaveRestoredDraft() {
+    input.onStatus(say('plugins.design.ui.draftRestored', 'Draft restored.'), {
+      label: say('plugins.design.ui.saveDraft', 'Save draft'),
+      run: async () => { await enqueue(); },
+    });
+  }
+
   async function openRepoShare(anchor?: PluginUiOpenResourceAnchorV1) {
     await pending;
     if (!repo || repo.failure || !root || input.signal.aborted) return;
+    if (restoredCheckoutDraft()) {
+      offerSaveRestoredDraft();
+      return;
+    }
     await input.openRepoShare?.({ ref: repo.ref, name: title, repoSaveBasis: repo.basis }, anchor);
   }
 
@@ -3223,11 +3234,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       resolveAsset.clear();
       fonts = readFonts();
       observeLibraries();
-      const pendingDraft = restoredCheckoutDraft();
-      input.onStatus(pendingDraft ? say('plugins.design.ui.draftRestored', 'Draft restored.') : '', pendingDraft ? {
-        label: say('plugins.design.ui.saveDraft', 'Save draft'),
-        run: async () => { await enqueue(); },
-      } : undefined);
+      if (restoredCheckoutDraft()) offerSaveRestoredDraft();
+      else input.onStatus('');
       render();
       return;
     }
