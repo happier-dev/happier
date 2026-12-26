@@ -4305,7 +4305,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.onExtract": "à l’extraction",
   "plugins.design.ui.onlineIconSearchIsOff": "La recherche d’icônes en ligne est désactivée sur ce Home. Ces icônes fonctionnent hors ligne.",
   "plugins.design.ui.onlyPeopleWhoCanEdit": "Seules les personnes qui peuvent modifier ce design décident des propositions.",
-  "plugins.design.ui.onlyYou": "Vous uniquement",
+  "plugins.design.ui.onlyYou": "Toi uniquement",
   "plugins.design.ui.onlyYouSeeHowYou": "Toi seul vois ton classement. Partager un design ne partage jamais tes dossiers.",
   "plugins.design.ui.onThisHome": "sur ce Home",
   "plugins.design.ui.opacity": "Opacité",

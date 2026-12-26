@@ -127,7 +127,7 @@
   "agents.AGENTS.kimi.faq.3.q": "Can I add my own MCP servers?",
   "agents.AGENTS.kimi.faq.3.a": "Yes. MCP servers are defined once in Happier and reused across agents, machines and sessions, with a preview of the effective tool surface before a session starts.",
   "agents.AGENTS.kimi.faq.4.q": "Is any of this behind a paywall?",
-  "agents.AGENTS.kimi.faq.4.a": "Every Happier client and the server are free. Moonshot bills you for Kimi.",
+  "agents.AGENTS.kimi.faq.4.a": "You can use the Happier apps and run your own Home for free. Happier Cloud has optional paid plans. Moonshot handles Kimi access and bills your Kimi usage separately.",
   "agents.AGENTS.kilo.h1": "Kilo CLI on your phone, laptop and browser",
   "agents.AGENTS.kilo.standfirst": "One open-source app for Kilo and 18 other command-line coding agents.",
   "agents.AGENTS.kilo.lead.0": "Kilo is an experimental provider in Happier, and this page says so up front rather than at the bottom. What that means in practice is narrow: the install is an ordinary npm package, the session is an ordinary subprocess, and the parts people install Happier for — transcript, diffs, approvals on every device — are the ordinary ones. It does mean the provider sits behind the experimental rollout in the app’s provider settings, so it is a switch you turn on rather than a row that is already there.",
