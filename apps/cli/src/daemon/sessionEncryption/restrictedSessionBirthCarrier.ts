@@ -14,37 +14,37 @@ type OpenedRestrictedSessionStart = Readonly<{
   workflowStep?: Readonly<{ runId: string; workDepth: number; recipientFingerprint: string; publishKey(sessionId: string): Promise<void> }> | undefined;
 }>;
 
-const admittedStarts = new WeakMap<ExternalActionExecutionAuthorizationV1, OpenedRestrictedSessionStart & { birthRequest?: Readonly<Record<string, unknown>> }>();
+type ReadableRestrictedSessionStart = Readonly<{ birth?: undefined; startValues: RestrictedSessionStartValuesV1 }>;
+type AdmittedSessionStart = (OpenedRestrictedSessionStart & { birthRequest?: Readonly<Record<string, unknown>> }) | ReadableRestrictedSessionStart;
 
-/** The Session-only capsule belongs to this admitted in-process Action. */
+const admittedStarts = new WeakMap<ExternalActionExecutionAuthorizationV1, AdmittedSessionStart>();
+
+/** The Session's start values belong to this admitted in-process Action. */
 export function retainRestrictedSessionBirthCarrier(
   authorization: ExternalActionExecutionAuthorizationV1,
-  opened: OpenedRestrictedSessionStart,
+  start: OpenedRestrictedSessionStart | ReadableRestrictedSessionStart,
 ): void {
-  admittedStarts.set(authorization, { ...opened });
+  admittedStarts.set(authorization, { ...start });
 }
 
 export function readRestrictedSessionBirthCarrier(authorization: ExternalActionExecutionAuthorizationV1) {
-  return admittedStarts.get(authorization);
+  const start = admittedStarts.get(authorization);
+  return start?.birth === undefined ? undefined : start;
 }
 
-const plainStartingRoles = new WeakMap<ExternalActionExecutionAuthorizationV1, RequesterRolesV1>();
-
-/** An Account without encryption sends the Role of its start readable, beside the Action's input. */
-export function retainPlainStartingRole(authorization: ExternalActionExecutionAuthorizationV1, role: RequesterRolesV1): void {
-  plainStartingRoles.set(authorization, role);
+export function readAdmittedSessionStartValues(authorization: ExternalActionExecutionAuthorizationV1): RestrictedSessionStartValuesV1 | undefined {
+  return admittedStarts.get(authorization)?.startValues;
 }
 
 /** The same admitted start, handed on under another authorization object. */
 export function copyAdmittedStart(from: ExternalActionExecutionAuthorizationV1, to: ExternalActionExecutionAuthorizationV1): void {
-  const [opened, role] = [admittedStarts.get(from), plainStartingRoles.get(from)];
-  if (opened) admittedStarts.set(to, { ...opened });
-  if (role) plainStartingRoles.set(to, role);
+  const start = admittedStarts.get(from);
+  if (start) admittedStarts.set(to, { ...start });
 }
 
 /** The Roles this start brings, sealed or readable. */
 export function readStartRoles(authorization: ExternalActionExecutionAuthorizationV1): RequesterRolesV1 | undefined {
-  return admittedStarts.get(authorization)?.startValues?.roles ?? plainStartingRoles.get(authorization);
+  return readAdmittedSessionStartValues(authorization)?.roles;
 }
 
 /** The key the person's device sealed into this start. Only a Session under that key is theirs. */
@@ -62,7 +62,7 @@ export function retainRestrictedSessionBirthRequest(
   authorization: ExternalActionExecutionAuthorizationV1,
   prepare: () => Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> | undefined {
-  const start = admittedStarts.get(authorization);
+  const start = readRestrictedSessionBirthCarrier(authorization);
   if (!start) return undefined;
   return start.birthRequest ??= prepare();
 }

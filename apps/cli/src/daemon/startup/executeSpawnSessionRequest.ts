@@ -202,7 +202,7 @@ import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
 import { addScopedSessionHomeCallProof } from '../spawn/scopedSessionHomeCalls';
 import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, resolveScopedSessionCredentialRefusal, type ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
-import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readProfileSettingsFromAccountSnapshot,
     readAccountLaunchProfiles, ProfileCatalogUnavailableError } from '@/settings/profiles/readProfilesFromAccountSettings';
 import {
@@ -416,7 +416,7 @@ export async function executeSpawnSessionRequest(
     const scopedStartAuthorization = scopedSession ? options.spawnActionContext?.externalActionExecutionAuthorization : undefined;
     const scopedSessionRequester = scopedSession ? readScopedSessionRequester({ token: params.credentials.token, options }) : undefined;
     const suppliedStart = scopedSessionRequester?.startValues
-        ?? (scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.startValues);
+        ?? (scopedStartAuthorization && readAdmittedSessionStartValues(scopedStartAuthorization));
     const suppliedProfile = suppliedStart && suppliedStart.launchProfile;
     const suppliedAcpDefinition = suppliedStart?.agent && scopedStartAuthorization
         ? { definition: suppliedStart.agent, accountId: scopedStartAuthorization.binding.accountId } : undefined;

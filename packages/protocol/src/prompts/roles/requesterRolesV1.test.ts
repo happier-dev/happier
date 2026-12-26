@@ -102,7 +102,7 @@ describe("a guest's Roles for one start on another person's computer", () => {
   it('refuses a readable start that brings a second Role', () => {
     const person = { overrides: changes, inventory: inventory([entry('guest-scout', role('Scout')), entry('other', role('Other'))]) };
     const envelope = (roleIds?: string) => ExternalActionRequestEnvelopeV1Schema.safeParse({ v: 1, input: {},
-      startingRole: projectRequesterRolesV1({ ...person, ...(roleIds ? { roleIds } : {}) }) });
+      startValues: { roles: projectRequesterRolesV1({ ...person, ...(roleIds ? { roleIds } : {}) }) } });
     expect(envelope('guest-scout').success).toBe(true);
     expect(envelope().success).toBe(false);
   });

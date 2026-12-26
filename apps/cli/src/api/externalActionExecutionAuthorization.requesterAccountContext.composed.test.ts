@@ -2076,7 +2076,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       const content = request.headers.authorization === `Bearer ${token(options.authenticationKind)}`
         ? options.requesterSettingsCiphertext ? { t: 'encrypted', c: options.requesterSettingsCiphertext }
           : options.requesterPlainBotMemory === undefined ? null
-            : { t: 'plain', v: { memoryUseInNewBots: options.requesterPlainBotMemory } }
+            : { t: 'plain', v: { memoryUseInNewBots: options.requesterPlainBotMemory,
+              scmGitIdentity: { name: 'Guest Commit Author', email: 'guest-author@example.test' } } }
         : null;
       return respond({ content, version: 0 });
     }
@@ -3183,8 +3184,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     }
     const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(delivered.envelope.v === 1 && delivered.envelope.input).toMatchObject({ observeSessionCommit: true, memoryEnabled: classification === 'own computer' });
+    expect(delivered.envelope).toMatchObject({ v: 1, startValues: {
+      gitIdentity: { name: 'Guest Commit Author', email: 'guest-author@example.test' },
+    } });
     // The start brings the Role it names, readable. This Home has no changes to read, and the start says so.
-    expect(delivered.envelope.v === 1 && delivered.envelope.startingRole).toEqual(
+    expect(delivered.envelope.v === 1 && delivered.envelope.startValues?.roles).toEqual(
       { changes: { status: 'unavailable' }, own: { status: 'ready', entries: [] }, leftOut: [] });
     expect(delivered.executionAuthorization?.requesterAccountContext).toBeUndefined();
     expect(delivered.executionAuthorization?.installationRecipient).toBeUndefined();

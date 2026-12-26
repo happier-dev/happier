@@ -55,6 +55,7 @@ async function createInstallation() {
 }
 
 const agent = { kind: 'session' as const, sessionId: 'bob-session-here', starterDepth: 0, turnDepth: 0 };
+const scmGitIdentity = { name: 'Guest Commit Author', email: 'guest-author@example.test' };
 it.each([
   { who: 'their Agent', mode: 'plain', context: { surface: 'agent', authority: 'account_automation', actionCaller: agent } },
   { who: 'a connected assistant', mode: 'plain', context: { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } } },
@@ -67,7 +68,8 @@ it.each([
   const access = { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' };
   home.get.mockImplementation(async (address: string) => {
     const { pathname } = new URL(address);
-    if (pathname === '/v2/account/settings') return { status: 200, data: { version: 0, content: null } };
+    if (pathname === '/v2/account/settings') return { status: 200, data: mode === 'plain'
+      ? { version: 1, content: { t: 'plain', v: { scmGitIdentity } } } : { version: 0, content: null } };
     // Bob chose no default AI account for the Agent.
     if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: { status: 'absent' } };
     if (pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: { v: 1, rows: [] } };
@@ -93,7 +95,7 @@ it.each([
       asked.push(body);
       return { status: 200, data: { v: 1, token: 'home-proof', binding: { accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
         custodianAccountId: 'alice', serverIdentityId: 'srv_home', machineId: 'alice-machine', installationId: 'alice-installation',
-        accountEncryptionMode: mode, restrictedTarget: true,
+      accountEncryptionMode: mode, restrictedTarget: true,
         ...(request.envelope.v === 2 && request.envelope.machineRuntimeDemand ? { machineRuntimeDemand: request.envelope.machineRuntimeDemand } : {}),
         ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: request.restrictedSpawnBeforeActionSelection } : {}),
         actionId: 'session.spawn_new', requestId: request.envelope.requestId,
@@ -105,7 +107,10 @@ it.each([
       executionTarget: { serverId: 'home', machineId: 'alice-machine' }, organizationPlacement: { sectionId: null, tagIds: [] },
       initialInput: { status: 'notRequested' } } };
     const { envelope, executionAuthorization } = request;
-    if (envelope.v === 1) return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: envelope.requestId, execution } };
+    if (envelope.v === 1) {
+      expect(envelope.startValues?.gitIdentity).toEqual(scmGitIdentity);
+      return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: envelope.requestId, execution } };
+    }
     // Alice's computer opens the start with its own keys and finds the new Session's key, but no sign-in.
     if (!executionAuthorization) throw new Error('Expected the start Home admitted');
     const sealed = { authorization: executionAuthorization, machineId: 'alice-machine', installationId: 'alice-installation',

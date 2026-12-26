@@ -8,7 +8,7 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
 import { readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { readRestrictedSessionBirthCarrier, readRestrictedSessionKeyDigest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier, readRestrictedSessionKeyDigest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -70,9 +70,9 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
   if (options.scopedSessionReopen) return options.scopedSessionReopen.requester;
   const { v, token, binding } = authorization;
   const { serverIdentityId, accountId, machineId, installationId } = binding;
-  const opened = readRestrictedSessionBirthCarrier(authorization);
+  const supplied = readAdmittedSessionStartValues(authorization);
   // Without that person's sign-in the start brings only the Role it runs as, which is kept below.
-  const startValues = opened?.startValues && (opened.birth.credentials ? opened.startValues : { ...opened.startValues, roles: undefined });
+  const startValues = supplied && (readRestrictedSessionBirthCarrier(authorization)?.birth.credentials ? supplied : { ...supplied, roles: undefined });
   const sessionKeyDigest = readRestrictedSessionKeyDigest(authorization);
   const { secretReferenceOverlay, teamCredentialBindings, allowedTools, unlistedTools, nativeSandbox, approvalProfileId, approvalProfileTeamOrGroupDerived } = options;
   // A Role that may not write stays that way.

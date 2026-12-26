@@ -13,12 +13,18 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
   ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineProcessesAnswerV1Schema, type MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
+import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
+import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -27,6 +33,7 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
+import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2, upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { asRecord } from '../../src/testkit/connectedServicesRecovery';
 import { enrollAtAppSignIn } from '../../src/testkit/enrollAtAppSignIn';
 import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
@@ -84,6 +91,7 @@ async function isOperationReadTransportKey(message: string, machines: readonly E
 async function shareMachineWithMember(onStartMint: () => void = () => {}, options: Readonly<{
   plain?: boolean;
   permissionPrompt?: boolean;
+  selectAgentKey?: boolean;
 }> = {}) {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`restricted-app-start-${randomUUID()}`);
   const workspace = await createTempDirHandle({ prefix: 'restricted-app-start-' });
@@ -124,12 +132,13 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path,
     env: { ...AUTOMATIONS, HAPPIER_CLAUDE_PATH: vendor.executablePath } });
 
-  const grantFull = async () => {
+  const grantMachine = async (accessClass: 'full' | 'restricted') => {
     // A refused share comes back as a successful Action result.
     expect(MachineAccessMutationResultV1Schema.parse(await accept(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
-      principal: { kind: 'account', accountId: accountIdOf(member) }, level: 'view', accessClass: 'full' }), 'Share'))).toMatchObject({ kind: 'saved' });
+      principal: { kind: 'account', accountId: accountIdOf(member) }, level: 'view', accessClass }), 'Share'))).toMatchObject({ kind: 'saved' });
     if (!options.plain) await accept(owner.executeAsPerson('machines.access.prepareKeys', machine.target), 'Machine key delivery');
   };
+  const grantFull = () => grantMachine('full');
   const shareFull = async () => {
     await grantFull();
     expect(MachineAccessGrantsListResponseV1Schema.parse(
@@ -138,13 +147,13 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   };
   // That Machine never lends its own sign-in, so the member selects a key of theirs.
   let ownKey: ReturnType<typeof selectOwnAgentKey> | undefined;
-  const start = async (transport: 'app' | 'cli' = 'app') => {
-    const selectedKey = options.plain ? undefined : await (ownKey ??= selectOwnAgentKey(member, `${SYNTHETIC_CREDENTIAL_MARKER}member`));
+  const startInput = async () => {
+    const selectedKey = !options.plain || options.selectAgentKey
+      ? await (ownKey ??= selectOwnAgentKey(member, `${SYNTHETIC_CREDENTIAL_MARKER}member`))
+      : undefined;
     const permissionMode = options.permissionPrompt ? 'default' : 'read-only';
     const updatedAtMs = Date.now();
-    // The person's app, or a CLI signed in with their own Account.
-    const execute = transport === 'cli' ? (await member.actionsFromAccountCli()).execute : member.executeAsPerson;
-    const started = await execute('session.spawn_new', {
+    return {
       ...selectedKey,
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -152,7 +161,12 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
       configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
         permissionIntent: { value: permissionMode, updatedAtMs }, options: {} },
       connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
-    });
+    };
+  };
+  const start = async (transport: 'app' | 'cli' = 'app', choices: Readonly<Record<string, unknown>> = {}) => {
+    // The person's app, or a CLI signed in with their own Account.
+    const execute = transport === 'cli' ? (await member.actionsFromAccountCli()).execute : member.executeAsPerson;
+    const started = await execute('session.spawn_new', { ...await startInput(), ...choices });
     return joinSessionStart(member, machine.target.serverId, started);
   };
 
@@ -175,9 +189,79 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   };
   /** Every socket message the Home delivered to a Machine or an app so far. */
   const socketMessages = () => fixture.requestProxy!.upgradedMessages();
-  return { fixture, owner, member, machine, accept, grantFull, shareFull, start, takeSentActions, socketMessages, carriesSignIn, accountIdOf, workspace, testDir,
+  return { fixture, owner, member, machine, accept, grantMachine, grantFull, shareFull, start, takeSentActions, socketMessages, carriesSignIn, accountIdOf, workspace, testDir,
     vendor, permissionPath, operationReads: () => operationReads };
 }
+
+it.each([
+  { mode: 'encrypted', transport: 'app' },
+  { mode: 'plain', transport: 'app' },
+  { mode: 'plain', transport: 'cli' },
+] as const)('brings a $mode scoped Session’s selected values from the $transport to the daemon', async ({ mode, transport }) => {
+  const { accept, fixture, grantMachine, machine, member, owner, start } =
+    await shareMachineWithMember(undefined, { plain: mode === 'plain', selectAgentKey: true });
+  const scmGitIdentity = { name: 'Guest Commit Author', email: 'guest-author@example.test' };
+  const baseUrl = fixture.server.baseUrl;
+  if (mode === 'plain') {
+    await upsertPlainAccountSettingsV2({ baseUrl, token: owner.auth.token,
+      settings: { scmGitIdentity: { name: 'Machine Owner', email: 'owner-author@example.test' } } });
+    await upsertPlainAccountSettingsV2({ baseUrl, token: member.auth.token, settings: { scmGitIdentity } });
+  } else {
+    const token = member.auth.token;
+    await upsertEncryptedAccountSettingsV2({ baseUrl, token, settings: { scmGitIdentity },
+      material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(member.auth.accountSigningSeed) },
+      writePolicy: await readEncryptedAccountWritePolicy({ baseUrl, token }) });
+  }
+  const choose = (actionId: ActionId, input: unknown) => accept(member.executeAsPerson(actionId, input), actionId);
+  const skillName = 'scoped-guest-skill';
+  const { skillId } = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(await choose('skills.create', {
+    name: skillName, files: [{ path: 'SKILL.md', contentKind: 'utf8',
+      contentBase64: Buffer.from(`---\nname: ${skillName}\ndescription: A member-owned skill\n---\nMember skill instructions.\n`).toString('base64') }],
+  }));
+  const artifactId = randomUUID();
+  const markdown = 'Review the guest’s code before merging.';
+  await choose('artifact.create', { artifactId,
+    header: PromptDocArtifactHeaderV1Schema.parse({ v: 1, kind: 'prompt_doc.v2', title: 'Guest instructions' }),
+    body: JSON.stringify(PromptDocBodyV1Schema.parse({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 })),
+  });
+  const catalog = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.list'].parse(await choose('mcp.servers.list', {}));
+  if (catalog.status !== 'ready') throw new Error(`The guest’s tool servers are ${catalog.status}`);
+  const tool = { id: randomUUID(), name: 'guest_tools' };
+  expect(await choose('mcp.servers.create', { expectedRevision: catalog.revision,
+    where: { kind: 'replace', rules: [{ target: { t: 'allMachines' }, enabled: true }] },
+    entry: McpServerCatalogEntryV1Schema.parse({ ...tool, title: tool.name, transport: 'stdio',
+      stdio: { command: 'guest-tool-server', args: [] }, env: {}, tools: { overrides: {} },
+      createdAt: Date.now(), updatedAt: Date.now() }),
+  })).toMatchObject({ status: 'updated' });
+  await grantMachine('restricted');
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(transport, {
+    capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: [skillId], forceExcludeSkillIds: [], excludeNativeSkillNames: [] } },
+    promptStack: [{ id: 'guest-prompt', ref: { kind: 'doc', artifactId }, enabled: true, placement: 'system_append' }],
+  }), 'Scoped Session start'));
+  if (started.type !== 'success') throw new Error(`Restricted Session start failed: ${started.type}`);
+
+  const directory = join(machine.homeDir, 'tmp');
+  let received: unknown;
+  await waitFor(async () => {
+    for (const name of await readdir(directory, { recursive: true })) {
+      if (!/daemon-sessions[^/\\]*[/\\][^/\\]+\.json$/u.test(name)) continue;
+      const marker = JSON.parse(await readFile(join(directory, name), 'utf8')) as {
+        happySessionId?: string;
+        scopedSessionRequester?: { startValues?: unknown };
+      };
+      if (marker.happySessionId !== started.sessionId || !marker.scopedSessionRequester) continue;
+      received = marker.scopedSessionRequester.startValues;
+      return true;
+    }
+    return false;
+  }, { context: 'the receiving daemon’s scoped Session marker' });
+  expect(RestrictedSessionStartValuesV1Schema.parse(received)).toMatchObject({
+    gitIdentity: scmGitIdentity,
+    skills: expect.arrayContaining([expect.objectContaining({ skillId, name: skillName, digest: expect.any(String) })]),
+    prompts: { sessionBlocks: expect.arrayContaining([expect.stringContaining(markdown)]) },
+    mcp: { servers: [tool] },
+  });
+});
 
 it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Session as its guest (%s)', async (mode) => {
   const { accept, fixture, machine, member, owner, permissionPath, shareFull, start, vendor } =
@@ -733,15 +817,15 @@ it('runs the member\'s own Before check once, before the start reaches the Home,
   ] }]);
 });
 
-it('starts a member\'s own Agent and launch profile on that Machine after the member replaced their recovery key', async () => {
-  const { fixture, workspace, member, machine, accept, grantFull, accountIdOf } = await shareMachineWithMember();
-  const memberAccountId = accountIdOf(member);
-  const rotated = await rotateTestAccountRecoveryKey({ serverUrl: fixture.server.baseUrl, serverId: fixture.serverId,
-    accountId: memberAccountId, token: member.auth.token, recoverySecret: member.auth.accountSigningSeed });
-  await grantFull();
+it.each(['encrypted after recovery-key replacement', 'encrypted Restricted', 'plain Restricted'] as const)('starts a member’s own Agent and launch profile on that Machine (%s)', async mode => {
+  const plain = mode === 'plain Restricted';
+  const { fixture, workspace, member, machine, accept, grantMachine, accountIdOf } = await shareMachineWithMember(undefined, { plain });
+  const rotated = plain ? undefined : await rotateTestAccountRecoveryKey({ serverUrl: fixture.server.baseUrl, serverId: fixture.serverId,
+    accountId: accountIdOf(member), token: member.auth.token, recoverySecret: member.auth.accountSigningSeed });
+  await grantMachine(mode === 'encrypted after recovery-key replacement' ? 'full' : 'restricted');
 
   const ui = await connectUiActionClient({ serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: fixture.server.baseUrl,
-    credentials: rotated.credentials });
+    credentials: rotated?.credentials ?? member.uiCredentials });
   onTestFinished(() => ui.close());
   await waitFor(() => ui.isAccountReady() && ui.isMachineActive(machine.target.machineId), { context: 'rotated member sign-in' });
   const executeAsPerson = (actionId: ActionId, input: unknown) => ui.executeConfirmed(actionId, input, { surface: 'ui', authority: 'present_user',
@@ -786,8 +870,17 @@ await import(${JSON.stringify(pathToFileURL(stubPath).href)});
   // The packet this start sent through the Home opens only with the installation's post-quantum key.
   const sent = fixture.requestProxy?.entries().find(entry => entry.path === START_PATH && entry.body?.complete);
   if (!sent?.body) throw new Error('The app did not send its start through the Home');
-  const { executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(sent.body.text));
+  const { envelope, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(sent.body.text));
   if (!authorization) throw new Error('The start omitted its signed authorization');
+  if (!rotated) {
+    if (envelope.v !== 1) throw new Error('The plain start did not send readable input');
+    expect(envelope.startValues).toMatchObject({ agent: { id: agent.id }, launchProfile: { id: profile.id } });
+    expect(JSON.stringify(envelope.startValues).includes('selected-secret-value')).toBe(false);
+    expect(JSON.stringify(envelope.startValues).includes('unselected-secret-value')).toBe(false);
+    expect(JSON.stringify(envelope.startValues).includes(selected.secretRef)).toBe(false);
+    expect(authorization.requesterAccountContext).toBeUndefined();
+    return;
+  }
   const stored = JSON.parse(await readFile(join(machine.homeDir, 'installation-identity.json'), 'utf8')) as { xWingSeed: string };
   const { xWingSeed, ...identity } = stored;
   const installation = MachineInstallationIdentityV1Schema.parse(identity);

@@ -31,7 +31,7 @@ import { configuration } from '@/configuration';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { updateSettings } from '@/persistence';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
@@ -94,12 +94,14 @@ it.each([
   const byTerminal = byApiToken || 'terminal' in row;
   const received: unknown[] = [];
   const broughtRoles: unknown[] = [];
+  const broughtValues: unknown[] = [];
   const launches: unknown[] = [];
   const launch: SessionLifecycleActionHandler = async (request, context) => {
     launches.push(request);
     const authorization = context?.localActionContext?.externalActionExecutionAuthorization;
     received.push(authorization ? readRestrictedSessionBirthCarrier(authorization) ?? 'no sealed part' : 'no admitted start');
     broughtRoles.push(authorization && readStartRoles(authorization));
+    broughtValues.push(authorization && readAdmittedSessionStartValues(authorization));
     if (byApiToken) return { type: 'success', sessionId: 'member-session', sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
     return { type: 'error', errorCode: launchBoundary, errorMessage: launchBoundary };
   };
@@ -222,10 +224,11 @@ it.each([
     ...(starter === 'member' ? { requesterPolicy: { actionId: 'session.spawn_new' as const, requestId, approvalRequired: true,
       actionChoices: { settingsVersion: 4, settings: normalizeActionsSettingsV1({ v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
         'session.spawn_new': { approvalRequiredSurfaces: ['ui', 'cli', 'agent'] } } }) } } } : {}) };
-  // Without encryption the Role of a start goes along readable, beside the input Home signed.
+  // Without encryption the start values go along readable, beside the input Home signed.
   const startingRole = projectRequesterRolesV1({ roleIds: 'reviewer', overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer',
     instructionsOverride: [{ kind: 'inline', id: 'own', scope: 'session', text: 'My review rules' }] } } }, inventory: { status: 'ready', diagnostics: [], entries: [] } });
-  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, startingRole,
+  const startValues = { roles: startingRole, gitIdentity: { name: 'Guest Commit Author', email: 'guest-author@example.test' } };
+  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, startValues,
     // A key names the Machine only as the target Home signed.
     input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget, initialInput: { text: 'Start here' }, secretReferenceOverlay: { v: 1, bindings: {
       API_KEY: { ref: 'happier:shared-secret:v1:member-secret', revision: 2 } } } } : input });
@@ -291,6 +294,7 @@ it.each([
   if (parsed?.kind !== 'response') throw new Error(JSON.stringify(response));
   const outcome = plain ? parsed.prepared.response : openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
   expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: undefined }], ownerRuleReads: [] });
+  expect(broughtValues).toEqual([plain ? startValues : undefined]);
   expect(broughtRoles).toEqual([plain ? startingRole : undefined]);
   if (!byApiToken) {
     expect(JSON.stringify(outcome)).toContain(launchBoundary);

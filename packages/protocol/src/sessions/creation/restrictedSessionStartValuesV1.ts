@@ -18,7 +18,7 @@ import { listSecretReferenceOverlayV1BindingNames, readLaunchValuesPresetIdV1, r
 import { HappierReplayWritableMaxSeedCharsSchema } from '../replaySeedBudget.js';
 import { SessionRollbackRangesV1Schema } from '../metadata/sessionRollbackRangesV1.js';
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environmentVariables.js';
-import { RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js';
+import { listRequesterRoleIdsV1, RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../../workspaces/workspaceSyncTopology.js';
@@ -196,6 +196,13 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
     credentialKind: z.optional(ConnectedServiceCredentialKindSchema) })),
 }));
 export type RestrictedSessionStartValuesV1 = Readonly<z.infer<typeof RestrictedSessionStartValuesV1Schema>>;
+
+/** A readable start carries one Role and tool-server names, with no sealed handoff data. */
+export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => RestrictedSessionStartValuesV1Schema.check(
+  z.refine(values => values.recap === undefined, 'A readable start carries no handoff recap'),
+  z.refine(values => !values.mcp?.servers.some(server => server.entry !== undefined), 'A readable start carries only tool-server names'),
+  z.refine(values => !values.roles || listRequesterRoleIdsV1(values.roles).length <= 1, 'Such a start brings only the Role it starts with'),
+));
 
 export type PreparedRestrictedSessionStartV1 = Readonly<{
   ok: true;

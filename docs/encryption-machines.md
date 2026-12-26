@@ -1117,6 +1117,27 @@ V0 AES-GCM framing, and then to the installation. The Machine opens them with th
 uses for that Session's messages. A grant that does not open with it refuses the start.
 A plain Session's grant is sealed to the installation only.
 
+For a scoped Session from a plain Account, the Home can read the start values beside the
+input it signs for the receiving Machine. For an encrypted Account, those values travel
+inside the installation-sealed start. On the receiving Machine, the daemon keeps the
+start values it needs in the Session registry, including the stopped-Session record.
+Anyone who controls that Machine can read the values it receives and retains.
+
+| What the start names | What the Machine receives |
+| --- | --- |
+| Custom ACP Agent or Preset | The chosen launch definition or values. Saved-secret references are handled by the Session's secret selections. Selected literal credentials travel in the Session's environment grant. |
+| Provider connection or connected-account model | The chosen connection without its credentials, or the chosen model descriptor and credential kind. Credentials use their own grants. |
+| Starting Role | The selected Role and its usable instructions, or the existing reason its instructions could not travel. |
+| Skills | Names and version digests for the selected or rule-added Skills. Selected library files travel in the Session's Skills grant. |
+| Prompts | The rendered prompts used for the start and an incomplete indicator when a source could not be read. |
+| Tool servers | For a plain scoped start, only the names and IDs of the selected servers, so the Session can report them as unavailable. |
+| Project | An indicator for a matching Project. The rows, variables and approved setup steps travel in the Session's Project grant. |
+| Commit identity | The requester's configured Git name and email. |
+
+These are launch inputs. Prompt text, instructions, command arguments and other
+ordinary launch input are readable by the receiving Machine. Keep credentials in
+Saved Secrets so their values go through the grant for the resource that uses them.
+
 The Session owner issues selected Saved Secret revisions and connected credentials
 through the Session grant endpoint using a signed-in app credential. Home checks
 the current Session placement and the Account-signed recipient binding of its

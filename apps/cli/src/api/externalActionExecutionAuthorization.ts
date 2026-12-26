@@ -15,7 +15,6 @@ import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWo
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
-import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -1879,7 +1878,6 @@ async function prepareOriginalAccountAction(
   }
   const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
   let restrictedStart: Extract<Awaited<ReturnType<typeof import('@/session/creation/restrictedSessionStart').prepareRestrictedSessionStart>>, { ok: true }> | undefined;
-  let startingRole: RequesterRolesV1 | undefined;
   let requesterBotMemory: boolean | undefined;
   // A Pool goes to the other Machine as the account it uses now; without a pick, the person's default for the Agent goes.
   let startConnectedServices = sessionInput?.success ? sessionInput.data.connectedServices : undefined;
@@ -1890,15 +1888,18 @@ async function prepareOriginalAccountAction(
         serverHttpBaseUrl: homeUrl, serverIdentityId: input.serverIdentityId!, machineId: receiverMachineId,
         custodianAccountId: spawnInstallation?.access?.custodian.accountId, spawnInput: sessionInput.data,
         admittedPreset: input.invocation?.admittedPresetSecretBindingsV1, isCurrent,
-        ...(encryptedRestrictedSpawn ? { toolServersServerId: input.serverIdentityId,
-          bringsSignIn: foreign && spawnInstallation?.accessClass === 'full' && !input.startsWithoutSignIn } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
+        toolServersServerId: input.serverIdentityId,
+        bringsSignIn: encryptedRestrictedSpawn && foreign && spawnInstallation?.accessClass === 'full' && !input.startsWithoutSignIn,
+        ...(input.signal ? { signal: input.signal } : {}) }));
       if (!prepared.ok) return prepared;
       restrictedStart = prepared;
       if (sessionInput.data.identity?.bot?.kind === 'bot' && sessionInput.data.memoryEnabled === undefined) {
         requesterBotMemory = (await prepared.readRequesterAccountSettings())?.memoryUseInNewBots;
       }
       // That Machine can't open this Account. An encrypted start seals its Roles further below.
-      if (!encryptedRestrictedSpawn && sessionInput.data.roleId) startingRole = await prepared.readRequesterRoles(sessionInput.data.roleId);
+      if (!encryptedRestrictedSpawn && sessionInput.data.roleId) {
+        restrictedStart = { ...prepared, startValues: { ...prepared.startValues, roles: await prepared.readRequesterRoles(sessionInput.data.roleId) } };
+      }
       startConnectedServices = prepared.connectedServices ?? startConnectedServices;
     } catch (error) {
       input.signal?.throwIfAborted();
@@ -2116,7 +2117,7 @@ async function prepareOriginalAccountAction(
           ...(sessionSpawnAdmission && (sessionSpawnAdmission.machineSetupRequested || sessionPresetAcquisition)
             ? { sessionSpawnAdmission } : {}) })
       : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target: input.target, input: envelopeInput,
-          ...(startingRole ? { startingRole } : {}),
+          ...(!encryptedRestrictedSpawn && restrictedStart?.startValues ? { startValues: restrictedStart.startValues } : {}),
           ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
           ...(workflowPreparation ? { workflowPreparation } : {}),
           ...(sessionPresetAcquisition ? { sessionSpawnAdmission } : {}) });

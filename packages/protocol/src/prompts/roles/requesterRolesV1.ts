@@ -92,10 +92,6 @@ export function projectRequesterRolesV1(input: Readonly<{
   });
 }
 
-/** The one Role a Session starts with, for a start that carries no sign-in of its person. */
-export const StartingRoleV1Schema = lazyZodSchema(() => RequesterRolesV1Schema.check(z.refine(
-  roles => listRequesterRoleIdsV1(roles).length <= 1, 'Such a start brings only the Role it starts with')));
-
 /** Every Role these say something about: what the person has, or why it stayed behind. */
 export function listRequesterRoleIdsV1({ changes, own, leftOut }: RequesterRolesV1): readonly string[] {
   return [...new Set([...(changes.status === 'ready' ? Object.keys(changes.overrides) : []),

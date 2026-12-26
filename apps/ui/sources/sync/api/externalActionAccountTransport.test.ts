@@ -1452,7 +1452,8 @@ describe('captured Account Action response decoding', () => {
             expect(rolesInBox).toEqual(teamPick || fullAccess || caller === 'own connected account' || startRole ? { own: { status: 'ready', entries: [] }, leftOut: [],
                 changes: ownAccount ? { status: 'ready', overrides: startRole === 'planner' ? {} : { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);
             // A brokered model is reached with the person's sign-in: no Team key is opened or sent for it.
-            expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : caller === 'Team pick' || caller === 'Team model' ? ['pick', 'open', 'set']
+            expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : unopenedModel ? ['pick', 'open']
+                : caller === 'Team pick' || teamModel === 'direct' ? ['pick', 'open', 'set']
                 : caller === 'brokered Team model' ? ['pick', 'set']
                 : teamPick ? ['pick'] : ['set']);
         } finally { installHomeGovernanceBoundaries(homes); }
@@ -1461,8 +1462,9 @@ describe('captured Account Action response decoding', () => {
     it.each(['another person\'s', 'their own'] as const)('lends a plain Account\'s picked sign-in, and no other, to its Session on %s Restricted Machine', async whose => {
         if (!account) throw new Error('Expected captured Account');
         const guest = account;
+        const gitIdentity = { name: 'Guest Commit Author', email: 'guest-author@example.test' };
         homes.answer(serverId, '/v2/account/settings', { body: { version: 7,
-            content: { t: 'plain', v: { memoryUseInNewBots: false } } } });
+            content: { t: 'plain', v: { memoryUseInNewBots: false, scmGitIdentity: gitIdentity } } } });
         await installOwnCodexAccount(guest, 'plain');
         const target = { machineId: 'machine-1', installationId: 'installation-1' };
         const sessionId = 'plain-restricted-session';
@@ -1539,7 +1541,7 @@ describe('captured Account Action response decoding', () => {
         await answerChangedReviewer();
         await expect(run('own-role-picked', ownCodex.selection, 'reviewer')).resolves.toMatchObject({ ok: true, result: { sessionId } });
         const roles = homes.requestsFor(actionPath).map(({ input }) => ExternalActionExecutionAuthorizationRequestV1Schema.parse(input).envelope)
-            .map(envelope => envelope.v === 1 ? envelope.startingRole : 'sealed');
+            .map(envelope => envelope.v === 1 ? envelope.startValues?.roles : 'sealed');
         expect(roles).toEqual([undefined, undefined, { changes: { status: 'ready', overrides: { reviewer: changedReviewer } }, own: { status: 'ready', entries: [] }, leftOut: [] }]);
 
         // Their own Project in that folder comes along with the secrets it names, and only in the sealed grant.
@@ -1550,6 +1552,8 @@ describe('captured Account Action response decoding', () => {
         const hearsOfChange = () => createUiProjectAccountRowsClient(guest).readProjectReference({ serverId: binding.serverIdentityId, projectKey: 'own-project' });
         await hearsOfChange();
         await expect(run('own-project')).resolves.toMatchObject({ ok: true, result: { sessionId } });
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor(actionPath).at(-1)?.input);
+        expect(envelope).toMatchObject({ v: 1, startValues: { gitIdentity, project: true } });
         expect(await lastGrants()).toEqual([[projectSubject.credential, { kind: 'startProject', project }]]);
         expect(JSON.stringify(homes.requests)).not.toMatch(/own-project-value|old-project-value/u);
         // When the stopped Session continues, what they removed since is gone.

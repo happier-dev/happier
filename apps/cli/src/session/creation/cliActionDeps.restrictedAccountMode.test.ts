@@ -14,7 +14,7 @@ import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { retainPlainStartingRole, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -269,9 +269,9 @@ describe("another person's Restricted start on this Machine", () => {
       requestId: 'plain-role-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
       ...(restricted ? { restrictedTarget: true } : {}),
     } });
-    if (brings) retainPlainStartingRole(authorization, projectRequesterRolesV1({ roleIds: startsAs, overrides: { status: 'ready', overrides: {} },
+    if (brings) retainRestrictedSessionBirthCarrier(authorization, { startValues: { roles: projectRequesterRolesV1({ roleIds: startsAs, overrides: { status: 'ready', overrides: {} },
       inventory: { status: 'ready', diagnostics: [], entries: [{ roleId: startsAs, shared: false, viewOnly: false, migratedFromV0_2: false,
-        role: { ...BUILT_IN_ROLES_V1.builder, name: 'Of the guest' } }] } }));
+        role: { ...BUILT_IN_ROLES_V1.builder, name: 'Of the guest' } }] } }) } });
     const creationKey = SessionCreationKeyV1Schema.parse(`plain-role-${restricted}-${startsAs}-${brings}`);
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId }, roleId: startsAs,
       directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },

@@ -14,7 +14,7 @@ import type { ScmGitIdentity } from '../../scm/gitIdentity.js';
 import type { RestrictedStartProjectFolderV1, RestrictedStartProjectPromptsV1 } from './restrictedStartPromptsV1.js';
 import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
-import { prepareRestrictedSessionStartV1, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
+import { prepareRestrictedSessionStartV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
 const shared = formatSharedSavedSecretRefV1('resource-1');
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent' };
@@ -166,6 +166,12 @@ describe('the tool servers of a start on another person\'s Machine', () => {
     const servers = [stdio('clock', {}), stdio('journal', { TOKEN: savedSecret(first) })];
     const result = await startWith(servers, {}, false);
     expect(result).toEqual({ ok: true, startValues: { mcp: { servers: servers.map(({ id, name }) => ({ id, name })) } } });
+    if (!result.ok) throw new Error('Named tool servers could not be prepared');
+    expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse(result.startValues).success).toBe(true);
+
+    const full = await startWith([servers[0]!]);
+    if (!full.ok || !full.startValues?.mcp?.servers[0]?.entry) throw new Error('Full start did not prepare a tool-server definition');
+    expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse(full.startValues).success).toBe(false);
   });
 
   it("follows the rules for the Project in the start's folder", async () => {

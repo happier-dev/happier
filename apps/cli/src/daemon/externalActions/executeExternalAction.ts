@@ -7,7 +7,7 @@ import { openInstalledControllerCodec, withInstallationXWing } from '@/daemon/ex
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readReviewRunKeyRefusal } from './reviewRunKeyRefusal';
-import { retainPlainStartingRole, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1419,8 +1419,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   });
   // The executor reads the opened start from the authorization object it is handed, so store it on the final one.
   if (admittedAuthorization && restrictedSessionStart) retainRestrictedSessionBirthCarrier(admittedAuthorization, restrictedSessionStart);
-  if (admittedAuthorization?.binding.restrictedTarget === true && envelope.data.v === 1 && envelope.data.startingRole)
-    retainPlainStartingRole(admittedAuthorization, envelope.data.startingRole);
+  // Their Before rules and Action settings were applied where they started, or by Home for their API key.
+  const scopedStart = admittedAuthorization !== undefined && (restrictedSessionStart !== undefined || restrictedReviewBirth !== undefined
+    || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
+  if (admittedAuthorization?.binding.accountEncryptionMode === 'plain' && scopedStart
+    && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && envelope.data.v === 1 && envelope.data.startValues) {
+    retainRestrictedSessionBirthCarrier(admittedAuthorization, { startValues: envelope.data.startValues });
+  }
   if (admittedAuthorization && workspaceSyncRows) retainRequesterWorkspaceSyncRows(admittedAuthorization, workspaceSyncRows);
   if (admittedAuthorization && restrictedReviewBirth) retainRequesterReviewKey(admittedAuthorization, {
     dataKey: decodeBase64(restrictedReviewBirth.reviewDataKey), dataEncryptionKey: restrictedReviewBirth.dataEncryptionKey,
@@ -1503,10 +1508,6 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       }));
     },
   } : input.operationOwnerUpdate;
-  // Somebody else's start without their sign-in. Their Before rules and Action settings were applied where they
-  // started it, or by Home for their API key; this Machine's owner supplies neither.
-  const scopedStart = admittedAuthorization !== undefined && (restrictedSessionStart !== undefined || restrictedReviewBirth !== undefined
-    || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
   const delegatedPresetStart = admittedAuthorization !== undefined && isDelegatedPresetStartV1(admittedAuthorization.binding);
   const admittedBinding = admittedAuthorization?.binding;
   const guestDeploymentRead = actionId.data === ACTION_INVOKE_ACTION_ID_V1 && admittedBinding

@@ -136,7 +136,6 @@ import { hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { prepareRequesterAccountCredentials, resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
-import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -1019,21 +1018,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let startSecrets: Readonly<Record<string, string>> | undefined;
     let startSkills: PreparedRestrictedSessionStartV1['startSkills'];
     let startProject: PreparedRestrictedSessionStartV1['startProject'];
-    let startingRole: RequesterRolesV1 | undefined;
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
         const agentId = spawnInput.agentTarget ? resolveBundledAgentIdFromContributionIdentity(spawnInput.agentTarget.identity) : null;
         const computer = createSavedSecretComputerInContext(account, custody.custodian.accountId, params.signal);
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
             admittedPreset: params.invocation?.admittedPresetSecretBindingsV1,
-            ...(encryptedRestrictedSpawn ? { toolServers: { machineId: spawnMachineId, agentId,
+            toolServers: { machineId: spawnMachineId, agentId,
                 // The Session gets the person's sign-in there, and with it their tool servers can start.
-                canStart: foreignGuest && custody.accessClass === 'full',
+                canStart: encryptedRestrictedSpawn && foreignGuest && custody.accessClass === 'full',
                 agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
                 readCatalog: async () => {
                     const snapshot = await readMcpServerCatalogInContext(account, params.signal);
                     return snapshot.status === 'ready' ? { ...snapshot.catalog, strictMode: false } : null;
-                } } } : {}),
+                } },
             readAgentDefinition: async definitionId => {
                 const { catalog } = await readAcpCatalogInContext(account, params.signal);
                 return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;
@@ -1062,13 +1060,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         account.assertCurrent();
         params.signal?.throwIfAborted();
         if (!prepared.ok) return prepared;
-        const recap = (params.movesSession ?? params.copiesSession)?.recap;
+        const recap = encryptedRestrictedSpawn ? (params.movesSession ?? params.copiesSession)?.recap : undefined;
         restrictedStartValues = recap ? { ...prepared.startValues, recap } : prepared.startValues;
         startSecrets = prepared.secretEnvironment;
         startSkills = prepared.startSkills;
         startProject = prepared.startProject;
         // That Machine can't open this Account. An encrypted start seals its Roles further below.
-        if (!encryptedRestrictedSpawn && spawnInput.roleId) startingRole = await readUiRequesterRoles(account, params.signal, spawnInput.roleId);
+        if (!encryptedRestrictedSpawn && spawnInput.roleId) {
+            restrictedStartValues = { ...restrictedStartValues, roles: await readUiRequesterRoles(account, params.signal, spawnInput.roleId) };
+        }
         // The Session's key and grants are published on the Machine's accepted receipt, so this start always asks for it.
         const plainBotMemory = !encryptedRestrictedSpawn && spawnInput.identity?.bot?.kind === 'bot' && spawnInput.memoryEnabled === undefined
             ? (await account.readSettings()).memoryUseInNewBots : undefined;
@@ -1259,7 +1259,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             throw error;
         }
     } else sealed = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input, ...publicOperands,
-        ...(startingRole ? { startingRole } : {}) });
+        ...(!encryptedRestrictedSpawn && restrictedStartValues ? { startValues: restrictedStartValues } : {}) });
     const envelope = { ...sealed, ...(params.handoffAdmission ? { handoffAdmission: params.handoffAdmission } : {}),
         ...(telemetryRead && sealed.v === 2 ? { telemetryCollectorCodec: true as const } : {}) };
     let request: unknown = envelope;
