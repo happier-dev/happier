@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { afterEach, expect, it, vi } from 'vitest';
 import { expandDisclosureAsync, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -59,6 +60,26 @@ it('localizes technical widget and setting labels while retaining exact operands
         } finally {
             await screen.unmount();
         }
+    }
+});
+
+it('reads the Workflow schedule approval mode in the App language', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const actionId = WORKFLOW_TRIGGER_ADD_ACTION_ID;
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+        workflow: '00000000-0000-4000-8000-000000000274', project: { machineId: 'machine-1', directory: '/repo' },
+        actionApproval: 'automatic', trigger: { kind: 'schedule', enabled: true,
+            schedule: { kind: 'cron', scheduleExpr: '0 3 * * *', everyMs: null, timezone: 'UTC' } },
+    });
+    const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" presentation={describeApprovalActionFields({ actionId, actionArgs })} />);
+    try {
+        expect(screen.getTextContent()).toContain(t('approvals.title'));
+        expect(screen.getTextContent()).toContain(t('settingsApiTokens.grant.deployApproval.automatic'));
+        expect(screen.getTextContent()).not.toContain('Action approval');
+        expect(screen.getTextContent()).not.toContain('automatic');
+    } finally {
+        await screen.unmount();
     }
 });
 

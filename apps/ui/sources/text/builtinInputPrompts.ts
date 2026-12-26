@@ -132,6 +132,7 @@ function localized(
 const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> = {
   "Account id": "settingsAccount.accountIdLabel",
   "Action": "approvals.fieldAction",
+  "Action approval": "approvals.title",
   "Actions": "common.actions",
   "Active": "common.active",
   "Add": "common.add",

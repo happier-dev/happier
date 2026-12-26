@@ -13,6 +13,7 @@ import {
 import { TARGET_ACTION_ANSWERING_APP_FIELD_PATH } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { findActionSpec, type ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPolicyActionIds';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
@@ -60,6 +61,10 @@ export function formatFieldChoice(key: string, value: unknown, actionId?: string
     if (key === 'size' && WidgetInstanceActionIdV1Schema.safeParse(actionId).success) {
         const size = WidgetSizeV1Schema.safeParse(value);
         return size.success ? { label: t(`widgetAdd.sizes.${size.data}`) } : null;
+    }
+    if (key === 'actionApproval' && (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)
+        && (value === 'automatic' || value === 'ask')) {
+        return { label: t(`settingsApiTokens.grant.deployApproval.${value}`) };
     }
     if (typeof value === 'boolean') return { label: t(value ? 'common.yes' : 'common.no') };
     if (isPermissionModeFieldPath(key)) return describePermissionChoice(value);
