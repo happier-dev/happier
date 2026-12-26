@@ -3,6 +3,7 @@ import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protoco
 import { expect, it, vi } from 'vitest';
 import { act, renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import type { ApprovalFieldsRequest } from './ActionApprovalFieldsCard';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -28,7 +29,7 @@ it('names the Project and the new Environment an Agent asks to create, keeping t
     deployerMode: 'managers', controllerMachineId: 'machine-a', intendedPlatform: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
     preview: { deploymentReview: { environmentName: 'Staging',
       creationDefaults: { values: { controllerMachineId: 'machine-a', retainPreviousDeployments: 0 },
-        sources: { controllerMachineId: 'project' } } } } };
+        sources: { controllerMachineId: 'project' } } } } } satisfies ApprovalFieldsRequest;
   const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="card" collapsed serverId={serverId} request={request}
     presentation={describeApprovalActionFields(request)} />);
   try {

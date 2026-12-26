@@ -1014,8 +1014,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
             expect(isUnfilteredAccountDetailCensusRequest({ cursor: undefined })).toBe(true);
             expect(isUnfilteredAccountDetailCensusRequest({ limit: 10 })).toBe(false);
             expect(isUnfilteredAccountDetailCensusRequest({ scope: 'account_inline' })).toBe(false);
-            const unexpectedFilter = { cursor: undefined, phase: 'active' };
-            expect(isUnfilteredAccountDetailCensusRequest(unexpectedFilter)).toBe(false);
+            expect(isUnfilteredAccountDetailCensusRequest({ phase: 'after' })).toBe(false);
 
             const beforeFiltered = home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;
             await listWorkflowTriggerSets({ scope: 'account_inline' });
