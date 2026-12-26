@@ -1,5 +1,7 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from 'node:crypto';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { signPluginInstallationPublisherHeader } from '../../../../../cli/src/plugins/installations/publisherProof';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Server, type Socket } from 'socket.io';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
@@ -40,8 +42,8 @@ import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testk
 describe('managed guest grants and controller Manage', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-managed-guest-authority-', initAuth: false,
-            initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: `srv_${'a'.repeat(32)}` } });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-managed-guest-authority-', initAuth: true,
+            initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: `srv_${'a'.repeat(32)}`, AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
@@ -87,6 +89,194 @@ describe('managed guest grants and controller Manage', () => {
         } finally { await app.close(); }
     });
 
+    it('uses the claimed requester for signed Run Sandbox acquisition and preserves the Home refusal', async () => {
+        const { homeId, creator, custodian, stranger, controller } = await createCreatorFixture();
+        const keys = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: Buffer.from(keys.publicKey) } });
+        const identity = { version: 1 as const, createdAt: Date.now(), installationId: controller.installationId!, privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+            publicKey: Buffer.from(keys.publicKey).toString('base64url') };
+        const run = await db.automationRun.create({ data: {
+            accountId: creator.id, originKind: 'direct', causeKind: null, state: 'running',
+            scheduledAt: new Date(), dueAt: new Date(), claimedByMachineId: controller.id,
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+            workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending',
+            assignments: { create: { machineId: controller.id, admittedMachineInstallationId: identity.installationId } },
+        } });
+        const path = '/v1/machines/managed/controller/admit';
+        const body = { input: { selection: { kind: 'preset', homeId, id: randomUUID(), revision: 1 },
+            controller: { machineId: controller.id, installationId: identity.installationId },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            requestId: run.id, requestEnvelopeDigest: 'a'.repeat(43), acquisitionMode: 'resource-bound', continuationPresent: false };
+        const app = createAuthenticatedTestApp();
+        registerManagedMachineRoutes(app);
+        try {
+            const admit = (requester: string) => app.inject({ method: 'POST', url: path, payload: body, headers: {
+                'x-test-user-id': requester,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signPluginInstallationPublisherHeader({
+                    identity, machineId: controller.id, path, body,
+                }),
+            } });
+            expect(creator.id).not.toBe(custodian.id);
+            expect((await admit(stranger.id)).json()).toMatchObject({ code: 'permission_denied' });
+            const refused = await admit(creator.id);
+            expect(refused.json(), refused.body).toMatchObject({ code: 'preset_not_found' });
+            expect(await db.automationRun.findUnique({ where: { id: run.id }, select: { managedCreationId: true } }))
+                .toEqual({ managedCreationId: null });
+        } finally { await app.close(); }
+    });
+
+    it.each(['keep', 'delete', 'refused'] as const)('links a worker-made Sandbox before provisioning and settles its Run (%s)', async outcome => {
+        const { homeId, creator, custodian, controller } = await createCreatorFixture();
+        const keys = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: Buffer.from(keys.publicKey) } });
+        const identity = { version: 1 as const, createdAt: Date.now(), installationId: controller.installationId!,
+            privateKey: Buffer.from(keys.secretKey).toString('base64url'), publicKey: Buffer.from(keys.publicKey).toString('base64url') };
+        const target = { machineId: controller.id, installationId: identity.installationId };
+        const run = await db.automationRun.create({ data: {
+            accountId: creator.id, originKind: 'direct', causeKind: null, state: 'running',
+            scheduledAt: new Date(), dueAt: new Date(), claimedByMachineId: controller.id,
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+            workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending',
+            assignments: { create: { machineId: controller.id, admittedMachineInstallationId: identity.installationId } },
+        } });
+        const { fixture } = await import('../../../../../cli/src/plugins/runtime/invocation/actions/managedCustody.testkit');
+        const { installAxiosFastifyAdapter } = await import('../../../../../cli/src/testkit/http/axiosAdapter');
+        const { createManagedMachineAcquisitionDriver } = await import('../../../../../cli/src/machines/managed/acquire');
+        const { createReleaseLessDeclarationV1 } = await import('@/app/plugins/availability/currentDeclaration');
+        const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
+        const { auth } = await import('@/app/auth/auth');
+        const { cancelWorkflowRun } = await import('@/app/workflows/workflowRunService');
+        const { projectManagedMachine } = await import('./managedRows');
+        const { accountRoutes } = await import('@/app/api/routes/account/accountRoutes');
+        const { createManagedProviderOperationAuthority } = await import('../../../../../cli/src/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority');
+        const { createConnectedAccountPurposeBindingOwner } = await import('../../../../../cli/src/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner');
+        const { createConnectedAccountRequestAuthSubjectRegistry } = await import('../../../../../cli/src/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry');
+        const { tmpdir } = await import('node:os');
+        const provisioned: string[] = [];
+        const resource = { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} };
+        const native = fixture({ privateNative: true, nativeCommandArgs: [], credentialPurposes: [],
+            sessionPlacement: { kind: 'controller-local' }, supportedIntents: ['start', 'stop', 'delete'],
+            nativeRoleResults: { acquire: outcome === 'refused' ? { kind: 'rejected', code: 'provider_unavailable' } : { kind: 'bound', resource },
+                bootstrap: { kind: 'native', transport: { contributionRef: resource.contributionRef, schemaVersion: resource.schemaVersion } },
+                inspect: { availability: 'present', power: 'running', storage: 'retained', observedAt: 10 } },
+            onNativeRole: async role => {
+                if (role !== 'acquire') return;
+                const linked = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                expect(linked.managedCreationId).toBeTruthy();
+                const row = await db.managedMachine.findUniqueOrThrow({ where: { id: linked.managedCreationId! } });
+                expect(row).toMatchObject({ custodianAccountId: custodian.id, admittedInput: { enrollmentAccountId: creator.id },
+                    allocation: 'may-exist', enrolledMachineId: null });
+                provisioned.push(row.id);
+            },
+        });
+        const manifest = PluginManifestV2Schema.parse(native.manifest);
+        const declaration = createReleaseLessDeclarationV1(manifest);
+        await db.accountPluginIntent.create({ data: { accountId: custodian.id, pluginId: manifest.id,
+            enabled: true, writableCollections: [], releaseLessDeclaration: declaration } });
+        await db.pluginMachineMaterialization.create({ data: { accountId: custodian.id, serverIdentityId: homeId,
+            machineId: controller.id, materializationId: randomUUID(), pluginId: manifest.id, version: manifest.version,
+            sourceClass: 'bundledFirstParty', portableRelease: false, archiveDigestSha256: declaration.manifestDigestSha256,
+            uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
+        const launch = { provider: resource.contributionRef, schemaVersion: 1, name: 'Workflow Sandbox', choices: {} };
+        const stored = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+            content: { t: 'plain', v: { v: 1, name: launch.name, launch } } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: custodian.id, name: '', launch: stored } });
+        const signIn = { signIn: { none: 'readiness' as const }, kind: 'account' as const, authority: 'present_user' as const };
+        const token = await auth.createToken(custodian.id, undefined, signIn);
+        const requesterToken = await auth.createToken(creator.id, undefined, signIn);
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        machinesRoutes(app as Parameters<typeof machinesRoutes>[0]);
+        accountRoutes(app as Parameters<typeof accountRoutes>[0]);
+        const serverUrl = 'https://workflow-sandbox.test';
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
+        const noCredential = async (): Promise<never> => { throw new Error('Unexpected credential request'); };
+        const { resolveHomeTargetFromDescriptor } = await import('@happier-dev/cli-common/homeTarget');
+        const createDriver = () => createManagedMachineAcquisitionDriver({ token, credentials: { token, encryption: null },
+            serverUrl, homeId, homeTarget: resolveHomeTargetFromDescriptor({ descriptor: {
+                v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverUrl, revision: 1,
+                endpoints: [{ kind: 'https', url: serverUrl }],
+            }, authority: 'current_connection' }), controller: target, runtimeRegistry: native.runtimeRegistry, installationIdentity: identity,
+            externalActionMachineRequestPrivateKey: keys.secretKey,
+            managedProviderOperationAuthority: createManagedProviderOperationAuthority({
+                materializationBaseDir: tmpdir(),
+                purposeBindingOwner: createConnectedAccountPurposeBindingOwner({
+                    store: { read: async () => ({ v: 1, bindings: [] }), update: noCredential, subscribe: () => ({ dispose() {} }) },
+                    selectTarget: noCredential, resolveTarget: noCredential, materializeAccount: noCredential,
+                    projectTargetAccounts: noCredential, assertTargetAccountMaterializable: noCredential,
+                }), requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: () => 43123,
+                createRedactionLease: () => ({ add() {}, close() {} }),
+            }) });
+        const options = { requestId: run.id, workflowRequesterToken: requesterToken, acquisitionMode: 'resource-bound' as const };
+        const start = () => createDriver().executeNow('machines.managed.acquire', {
+            selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision }, controller: target,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            ...(outcome === 'delete' ? { creationScopeRetention: { effect: 'delete' } } : {}),
+        }, options);
+        try {
+            if (outcome === 'refused') {
+                await expect(start()).rejects.toMatchObject({ code: 'provider_unavailable' });
+                expect(provisioned).toHaveLength(1);
+                return;
+            }
+            const result = await start();
+            const [managedId] = provisioned;
+            expect(result).toMatchObject({ managedId });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({ managedCreationId: managedId });
+            await createDriver().recoverRunSandbox(managedId!, options);
+            expect(provisioned).toEqual([managedId]);
+            const readSandbox = async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId! } }));
+            expect(await readSandbox()).toMatchObject({ allocation: 'bound', retention: { kind: 'until-delete' } });
+
+            const { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx } = await import('./managedCreationBirth');
+            const agentSession = { kind: 'session' as const, sessionId: randomUUID() };
+            await inTx(async tx => {
+                const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId! } });
+                await bindManagedCreationScopeRetentionInTx(tx, row, agentSession);
+                await applyManagedCreationScopeEndInTx(tx, { managedId: managedId!, accountId: creator.id,
+                    source: agentSession, endedAt: Date.now(), sessionDeleted: true });
+            });
+            expect((await readSandbox()).retention).toEqual({ kind: 'until-delete' });
+
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'paused', claimedByMachineId: null, leaseExpiresAt: null } });
+            const ended = await cancelWorkflowRun({ accountId: creator.id, runId: run.id, expectedRevision: 0 });
+            expect(ended.run.state).toBe('cancelled');
+            expect((await readSandbox()).retention).toEqual(outcome === 'keep'
+                ? { kind: 'until-delete' } : { kind: 'unused', afterMs: 0, effect: 'delete' });
+        } finally { restoreHttp(); await app.close(); }
+    }, 120_000);
+
+    it.each(['before-enrolment', 'offline-enrolled', 'offline-controller'] as const)('stops Preset and resource-bound Runs at the right boundary (%s)', async scenario => {
+        const { creator, controller, row } = await createCreatorFixture();
+        const { cancelWorkflowRun } = await import('@/app/workflows/workflowRunService');
+        const queued = scenario === 'before-enrolment';
+        const guest = scenario === 'offline-enrolled' ? await db.machine.create({ data: {
+            id: randomUUID(), accountId: creator.id, metadata: '{}', active: false, installationId: randomUUID(),
+        } }) : null;
+        if (guest) await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: guest.id } });
+        const machine = guest ?? controller;
+        await db.machine.update({ where: { id: machine.id }, data: { active: false } });
+        const run = await db.automationRun.create({ data: {
+            accountId: creator.id, originKind: 'direct', causeKind: null, state: queued ? 'queued' : 'running',
+            scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}',
+            managedCreationId: row.id,
+            ...(queued ? {} : {
+                claimedByMachineId: machine.id,
+                leaseExpiresAt: new Date(Date.now() + 60_000),
+                assignments: { create: { machineId: machine.id, admittedMachineInstallationId: machine.installationId } },
+                workflowInvocations: { create: { sequence: 0n, memberOrdinal: 0n, lifecycle: 'running', contentEnvelope: '{}' } },
+            }),
+        } });
+        const stopped = await cancelWorkflowRun({ accountId: creator.id, runId: run.id, expectedRevision: 0 });
+        const isPending = scenario === 'offline-controller';
+        expect(stopped.intent).toBe(isPending ? 'cancel_requested' : 'cancelled');
+        expect(stopped.run.state).toBe(isPending ? 'running' : 'cancelled');
+        if (isPending) {
+            expect(await db.workflowRunInvocation.findFirst({ where: { runId: run.id } })).toMatchObject({
+                lifecycle: 'cancel_requested',
+            });
+        }
+    });
+
     it('projects requester-specific target access from Home grants and the active committed birth', async () => {
         const { homeId, custodian, creator, stranger, controller, row, launch } = await createCreatorFixture();
         const presetContent = { content: { t: 'plain' as const, v: { v: 1 as const, name: 'Target preset', launch,
@@ -104,7 +294,7 @@ describe('managed guest grants and controller Manage', () => {
         const app = createAuthenticatedTestApp();
         registerManagedMachineRoutes(app);
         try {
-            const read = (target?: { requesterAccountId: string; committedSessionId?: string }, includePresetContent = true) => app.inject({
+            const read = (target?: { requesterAccountId: string; committedSessionId?: string; committedRunId?: string }, includePresetContent = true) => app.inject({
                 method: 'POST', url: '/v1/machines/managed/controller/policies', headers: { 'x-test-user-id': custodian.id }, payload: {
                     homeId, controller: placement, managedId: row.id,
                     proof: createManagedPolicyCensusProofV1({ homeId, controller: placement,
@@ -144,6 +334,37 @@ describe('managed guest grants and controller Manage', () => {
             } });
             const beforeEnd = await read(use);
             expect(beforeEnd.json()).toMatchObject({ targetAdmitted: true, targetPresetContent: presetContent });
+
+            expect(creator.id).not.toBe(custodian.id);
+            const run = await db.automationRun.create({ data: {
+                accountId: creator.id, originKind: 'direct', causeKind: null, state: 'running', managedCreationId: row.id,
+                scheduledAt: new Date(), dueAt: new Date(),
+                workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending',
+            } });
+            const unrelatedRun = await db.automationRun.create({ data: {
+                accountId: creator.id, originKind: 'direct', causeKind: null, state: 'running', scheduledAt: new Date(), dueAt: new Date(),
+                workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending',
+            } });
+            const runTarget = { requesterAccountId: creator.id, committedRunId: run.id };
+            const runRead = await read(runTarget);
+            expect(runRead.statusCode, runRead.body).toBe(200);
+            expect(runRead.json()).toMatchObject({ targetAdmitted: true, targetPresetContent: presetContent });
+            for (const [label, target] of [
+                ['unrelated Account', { ...runTarget, requesterAccountId: stranger.id }],
+                ['controller custodian', { ...runTarget, requesterAccountId: custodian.id }],
+                ['unrelated Run', { ...runTarget, committedRunId: unrelatedRun.id }],
+            ] as const) {
+                const denied = await read(target);
+                expect(denied.statusCode, denied.body).toBe(200);
+                expect(denied.json(), label).toMatchObject({ targetAdmitted: false });
+                expect(denied.json()).not.toHaveProperty('targetPresetContent');
+            }
+
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'paused' } });
+            expect((await read(runTarget)).json()).toMatchObject({ targetAdmitted: true, targetPresetContent: presetContent });
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            expect((await read(runTarget)).json()).toMatchObject({ targetAdmitted: false });
+
             const foreign = await read({ ...use, committedSessionId: randomUUID() });
             expect(foreign.json().targetAdmitted).toBe(false);
             expect(foreign.json()).not.toHaveProperty('targetPresetContent');

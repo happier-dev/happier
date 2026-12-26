@@ -376,6 +376,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       enrolledRunAdmission?: import('./heldWorkflowAction').EnrolledRunAdmission;
       managedMachineAction?: import('@happier-dev/protocol').ActionExecutorDeps['managedMachineAction'];
       openManagedProjectWorkspace?: Parameters<typeof ensureAcceptedManagedWorkspaceTarget>[0]['openTarget'];
+      openRunSandbox?: (request: import('./production').OpenWorkflowRunSandboxRequest
+        & Readonly<{ requesterAccountId: string; requesterToken: string }>) =>
+        ReturnType<NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['openRunSandbox']>>;
       resolveRequesterFolder?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveRequesterFolder'];
       sessionActionRpcTransport?: import('@/session/actions/createCliActionDeps').SessionActionRpcTransport;
       installationIdentity?: Readonly<{ installationId: string; privateKey: import('@/api/externalActionExecutionAuthorization').ExternalActionMachineRequestSigningKey }>;
@@ -561,6 +564,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         },
         resolveMaterializationHost,
         ...(input.resolveRequesterFolder ? { resolveRequesterFolder: input.resolveRequesterFolder } : {}),
+        ...(input.openRunSandbox ? { openRunSandbox: (request: import('./production').OpenWorkflowRunSandboxRequest) =>
+          input.openRunSandbox!({ ...request, requesterAccountId: params.accountId, requesterToken: params.credentials.token }) } : {}),
         mayStrangersWriteEvent: async ({ pluginId, localId }) => {
           const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
           try {

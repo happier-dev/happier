@@ -230,6 +230,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   originRunId: string;
   /** Saved host selection frozen into the accepted Run, separate from its portable definition. */
   sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
+  managedTargetPlacement?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewTargetedAuthoringInputV2['managedTargetPlacement'];
   /** Effective private default frozen in the accepted Run, separate from authored placement. */
   projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
   /** Accepted Session origin, when the Workflow was started under a lead. */
@@ -582,6 +583,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ...(selection.transcriptStorage ? { transcriptStorage: selection.transcriptStorage } : {}),
       ...(terminal && Object.keys(terminal).length > 0 ? { terminal } : {}),
       ...(selection.runtimeDescriptorV1 ? { runtimeDescriptorV1: selection.runtimeDescriptorV1 } : {}),
+      ...(deps.managedTargetPlacement ? { managedTargetPlacement: deps.managedTargetPlacement } : {}),
       machineAdmissionTransport: deps.machineAdmissionTransport,
       ...(signal ? { signal } : {}),
     };
@@ -597,6 +599,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     const correspondence = buildSessionCreationCorrespondence({
       identity: { sessionCreationTag: deriveWorkflowSessionCreationTag(deps.serverId, deps.originRunId, creationKey) },
       recipe: { execution: { machineId: deps.machineId, directory },
+        ...(request.managedTargetPlacement ? { managedTargetPlacement: request.managedTargetPlacement } : {}),
         organization: request.organizationPlacement ?? { folderId: null, tagIds: [] }, agentTarget: selection.agentTarget!,
         modelSelection: request.modelSelection ?? null, profileId: request.profileId ?? null,
         ...(request.approvalProfileId === undefined ? {} : { approvalProfileId: request.approvalProfileId }),
@@ -650,6 +653,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ...(selection.projectContext ? { projectContext: selection.projectContext } : {}),
         executionTarget: { serverId: deps.serverId, machineId: deps.machineId },
         directory, creationKey, agentTarget: selection.agentTarget,
+        ...(deps.managedTargetPlacement ? { managedTargetPlacement: deps.managedTargetPlacement } : {}),
         ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
         ...(request.agentModeId ? { agentModeId: request.agentModeId } : {}),
         ...(configuration ? { configuration } : {}),

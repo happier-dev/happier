@@ -84,7 +84,7 @@ import { AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/cat
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ManagedMachineFullV1Schema, ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema, ManagedAdmissionInputV1Schema, ManagedControllerReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { managedMachineActionEndpointPathV1, MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema, ManagedAdmissionInputV1Schema, ManagedControllerReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1,
     replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -262,6 +262,48 @@ function adapter(withAuthority = true, executeSessionStart?: Parameters<typeof c
 }
 
 describe('daemon managed Machine Action factory', () => {
+    it.each(['removed', 'different-preset'] as const)('refuses another Account’s new Run before opening a custodian preset (%s)', async scenario => {
+        await storeHome('srv_home');
+        const provisioner = { pluginId: 'acme.compute', localId: 'vm' };
+        const selection = { kind: 'sandbox' as const, configuredSandboxId: 'development',
+            lifecycle: 'fresh' as const, provisioner, presetId: 'private-preset' };
+        const preset = ManagedMachinePresetV1Schema.parse({
+            id: selection.presetId, homeId: 'srv_home', owner: { kind: 'account', accountId: 'custodian' },
+            revision: 1, setupRevision: 1, recipients: [], contentEncryptionMode: 'plain',
+            content: { t: 'plain', v: { v: 1, name: 'Private preset',
+                launch: { provider: provisioner, schemaVersion: 1, name: 'Private preset', choices: {} } } },
+        });
+        const presetReads = vi.spyOn(axios, 'post').mockImplementation(async (url, _body, config) => {
+            if (!url.endsWith('/v1/machines/presets/get')) throw new Error('Unexpected Run Sandbox request');
+            expect(config?.headers?.Authorization).toBe('Bearer token');
+            return { status: 200, data: { kind: 'found', preset } };
+        });
+        const managed = adapter(true, undefined, undefined, nacl.sign.keyPair().secretKey);
+        const request = { runId: 'run', requesterToken: 'requester-token', selection,
+            readMachineMetadata: () => ({ isolationPolicyV1: {
+                configuredSandboxes: scenario === 'removed' ? {} : { development: { provisioner, presetId: 'offered-preset' } },
+                workKinds: { sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
+            } }),
+        };
+        try {
+            await expect(managed.acquireRunSandbox(request)).rejects.toMatchObject({
+                failureCause: { errorCode: 'machine_isolation_sandbox_unavailable' },
+            });
+            expect(presetReads).not.toHaveBeenCalled();
+
+            // The same missing policy cannot prevent a linked Run from reaching its retained resource.
+            presetReads.mockImplementationOnce(async (url, body) => {
+                expect(url).toBe(serverUrl + managedMachineActionEndpointPathV1('machines.managed.get'));
+                expect(body).toMatchObject({ managedId: 'linked-sandbox' });
+                return { status: 404, data: { code: 'managed_not_found' } };
+            });
+            await expect(managed.acquireRunSandbox({ ...request, managedCreationId: 'linked-sandbox' }))
+                .rejects.toMatchObject({ code: 'managed_not_found' });
+        } finally {
+            presetReads.mockRestore();
+        }
+    });
+
     it.each(['ready', 'ready-cloud', 'inspected', 'cancelled', 'replaced', 'interrupted-adopt', 'interrupted-replace', 'interrupted-reconnected', 'trust-approved', 'trust-declined', 'native-failed', 'native-failed-code-only', 'ask-first', 'custody-granted', 'custody-denied'] as const)('prepares a private preset beneath its original public Action (%s)', async outcome => {
         const actionId = MACHINE_PRESET_PREPARE_ACTION_ID_V1;
         const cloud = outcome === 'ready-cloud';

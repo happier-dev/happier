@@ -1289,6 +1289,139 @@ describe('production workflow coordinator', () => {
     }
   });
 
+  it.each(['first', 'check', 'pause', 'restart', 'refusal', 'policy-refusal', 'agent'] as const)('runs a saved configured-Sandbox Code step (%s)', async event => {
+    const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const { spawn } = await import('node:child_process');
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { localWorkspaceSource } = await import('@/workspaces/source/localWorkspaceSource');
+    const { ManagedMachineControllerError } = await import('@/machines/managed/controllerErrors');
+    const directory = process.cwd();
+    const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+    const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] } });
+    const guest = await mkdtemp(join(tmpdir(), 'happier-workflow-sandbox-'));
+    try {
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
+        defaults: event === 'agent' ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } : {},
+        blocks: [{ kind: 'code', id: 'code', input: [],
+          code: event === 'check' ? 'return { outcome: "continue", data: process.cwd() };' : 'return { cwd: process.cwd() };' },
+          ...(event === 'agent' ? [onlyStep] : [])] };
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
+        source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory }, sessionPlacement: {
+          kind: 'machine', target: { serverId: 'server-1', machineId }, configuredSandbox: {
+            kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'shared-kept',
+            provisioner: { pluginId: 'happier.machine.test', localId: 'sandbox' }, presetId: 'development',
+          },
+        } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+      }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+      });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+      }));
+      const boundary = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+      const restart = new Error('test daemon stopped after Sandbox admission');
+      const managedId = 'sandbox-on-controller';
+      const workspaces: string[] = [];
+      const installations: string[] = [];
+      let linked: string | undefined;
+      let starts = 0;
+      const storage: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['storage'] = {
+        ...boundary,
+        execute: async (operation, options) => {
+          const result = await boundary.execute(operation, options);
+          return operation.operation === 'get' && linked && result && typeof result === 'object'
+            ? { ...result, managedCreationId: linked } : result;
+        },
+      };
+      const createCoordinator = () =>
+        createProductionWorkflowRunCoordinator({
+          token: 'token', accountId, machineId, storage,
+          resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+          isAcceptedAuthorizationCurrent: async () => true,
+          resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+          workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+          openRunSandbox: async request => {
+            expect(request.managedCreationId).toBe(linked);
+            if (!request.managedCreationId) {
+              installations.push(request.runId);
+              if (event === 'refusal') throw new ManagedMachineControllerError('native_provider_refused');
+              if (event === 'policy-refusal') {
+                const { resolveSessionSpawnIsolation } = await import('@/session/creation/resolveSessionSpawnManagedDefaults');
+                resolveSessionSpawnIsolation({}, {}, undefined, {
+                  kind: 'machine', target: { serverId: 'server-1', machineId }, configuredSandbox: request.selection,
+                });
+              }
+              linked = managedId;
+              if (event === 'restart') throw restart;
+              if (event === 'pause') boundary.requestControl('pause_requested');
+            }
+            return { managedId, rootPath: guest, source: {
+              ...localWorkspaceSource, kind: 'target', id: managedId, rootPath: guest,
+              resolveJavaScriptRuntime: async () => process.execPath,
+              spawn: request => {
+                expect(request.cwd).toBe(guest);
+                workspaces.push(guest);
+                const child = spawn(request.command, [...request.args], { cwd: request.cwd, env: request.env,
+                  stdio: ['pipe', 'pipe', 'pipe'] });
+                return Object.assign(child, { terminateTree: async () => { child.kill(); } });
+              },
+            } };
+          },
+          execution: {
+            ...productionExecution({
+              enqueue: async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
+              observe: async ({ sessionId, localId }) => ({
+                ok: true, sessionId, localId, result: { kind: 'final_text', text: 'Sandbox agent completed' },
+              }),
+            }),
+            sessionStartup: async ({ request, actionAdmission }) => {
+              starts++;
+              expect(request.managedTargetPlacement).toMatchObject({ managedId, workspaceRoot: guest });
+              expect(actionAdmission?.input).toMatchObject({ managedTargetPlacement: { managedId, workspaceRoot: guest } });
+              return { sessionId: 'sandbox-agent' };
+            },
+            action: { executor: createActionExecutor({ readActionsSettings: () => actions }),
+              buildContext: async execution => execution.sessionStartup ? buildWorkflowActionContext(execution) : ({
+                surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo',
+              }),
+              observeRun: async () => { throw new Error('unexpected child Run'); } },
+          },
+          onCommittedTransition: () => {},
+        });
+      const first = createCoordinator();
+      const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness, acceptedEnvelope };
+      if (event === 'refusal' || event === 'policy-refusal') {
+        const reason = event === 'refusal' ? 'native_provider_refused' : 'machine_isolation_sandbox_unavailable';
+        await expect(first(claim)).resolves.toMatchObject({ state: 'failed', reason });
+        expect(boundary.calls).toContainEqual(expect.objectContaining({
+          operation: 'transition', state: 'failed', errorCode: reason,
+        }));
+        expect(workspaces).toEqual([]);
+        return;
+      }
+      if (event === 'pause') {
+        await expect(first(claim)).resolves.toMatchObject({ state: 'paused' });
+        await boundary.execute({ operation: 'resume', runId, expectedRevision: boundary.run().revision });
+      } else if (event === 'restart') {
+        await expect(first(claim)).rejects.toBe(restart);
+        expect(boundary.run().state).toBe('running');
+      }
+      const continueRun = event === 'restart' ? createCoordinator() : first;
+      await expect(continueRun({ ...claim, expectedRevision: boundary.run().revision,
+        ...(event === 'pause' ? { workflowResumeRequestedRevision: boundary.run().revision } : {}) }))
+        .resolves.toEqual({ state: 'succeeded' });
+      expect(installations).toEqual([runId]);
+      expect(workspaces).toEqual([guest]);
+      expect(starts).toBe(event === 'agent' ? 1 : 0);
+    } finally {
+      await rm(guest, { recursive: true, force: true });
+    }
+  });
+
   it.each(['plain', 'e2ee'] as const)('sends no storage request for equal pending facts and retains input admission (%s)', async mode => {
     const { store, boundary, key, execution } = await commandOutputAdmissionFixture(mode);
     const before = boundary.calls.length;

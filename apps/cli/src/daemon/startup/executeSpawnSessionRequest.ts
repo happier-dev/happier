@@ -414,6 +414,8 @@ export async function executeSpawnSessionRequest(
     if (scopedSession) params = { ...params, sessionHost: undefined };
     // A person's start on another person's Machine brings the Agent entry and launch profile it selected.
     const scopedStartAuthorization = scopedSession ? options.spawnActionContext?.externalActionExecutionAuthorization : undefined;
+    const scopedWorkflowRunId = scopedStartAuthorization
+        ? readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.workflowStep?.runId : undefined;
     const scopedSessionRequester = scopedSession ? readScopedSessionRequester({ token: params.credentials.token, options }) : undefined;
     const followedApprovalProfile = scopedSessionRequester && options.scopedSessionReopen?.followedApprovalProfile;
     const suppliedStart = scopedSessionRequester?.startValues
@@ -1007,7 +1009,7 @@ export async function executeSpawnSessionRequest(
                     && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
                 )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
                 || (!poolIsModelSource && retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
-            if (scopedSession && options.managedTargetPlacement) {
+            if (scopedSession && options.managedTargetPlacement && !scopedWorkflowRunId) {
                 return await refuseSpawn(projectSpawnValidationFailure('credential_scope_denied'));
             }
             // A scoped start's Team picks were decided by its credential refusal above, and its direct picks arrive as
@@ -1619,6 +1621,9 @@ export async function executeSpawnSessionRequest(
                 ?? prepared.retainedInPlaceWorkspace
                 ?? launchOptions.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
             const managedTargetPlacement = optionsWithProviderIsolation.managedTargetPlacement;
+            const committedOrigin = launchSessionAttachPayload?.snapshot?.origin;
+            const committedRunId = retainedRecipe?.managedCreation || !managedTargetPlacement ? undefined
+                : committedOrigin?.kind === 'run_step' ? committedOrigin.runId : undefined;
             const controllerWorkspace = inPlaceWorkspace?.agent === 'controller' ? inPlaceWorkspace : undefined;
             const controllerWorkspaceAdmission = controllerWorkspace
                 ? await admitControllerSessionWorkspace({
@@ -1634,6 +1639,7 @@ export async function executeSpawnSessionRequest(
                 ? prepareSessionTargetPlacement({ request: managedTargetPlacement,
                     ...(admittedControllerWorkspace ? { controllerWorkspace: admittedControllerWorkspace } : {}),
                     sessionKey: sessionTargetKey,
+                    ...(committedRunId ? { committedRunId } : {}),
                     ...(launchExistingSessionId ? { committedSessionId: launchExistingSessionId } : {}),
                     requesterAccountId,
                     ...(optionsWithProviderIsolation.projectSetupOperation && !optionsWithProviderIsolation.adoptSessionHolder

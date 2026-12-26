@@ -170,6 +170,7 @@ export function fixture(options: Readonly<{
     nativeRoleResults?: Partial<Record<NativeFixtureRole | 'check' | 'options' | 'inspect' | 'preparationInspect', JsonValue | ((input: JsonValue | undefined) => JsonValue)>>;
     supportedIntents?: MachineProvisionerContributionV1['retention']['supportedIntents'];
     platforms?: MachineProvisionerContributionV1['platforms'];
+    sessionPlacement?: MachineProvisionerContributionV1['sessionPlacement'];
     onInspect?: (input: JsonValue | undefined, context: Parameters<TargetActionInvocationRegistration['handler']>[1]) => void | Promise<void>;
     onNativeRole?: (role: NativeFixtureRole, input: JsonValue | undefined,
         context: Parameters<TargetActionInvocationRegistration['handler']>[1]) => void | Promise<void>;
@@ -294,6 +295,7 @@ export function fixture(options: Readonly<{
             machineProvisioners: [{ id: 'vm', title: 'Virtual machine', icon: 'server', resourceKind: 'virtual-machine',
                 schemaVersion: 1, platforms: options.platforms ?? ['darwin', 'linux', 'win32'], prerequisites: [],
                 launchSchema: native.jsonSchema, resourceSchema: nativeResource.jsonSchema,
+                ...(options.sessionPlacement ? { sessionPlacement: options.sessionPlacement } : {}),
                 billing: { location: 'cloud', stoppedBilling: 'unknown' }, retention: { supportedIntents: options.supportedIntents ?? ['delete'] },
                 actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy', rebuild: 'rebuild', resize: 'resize', ...(options.snapshot ? { snapshot: 'snapshot' } : {}) },
                 ...(options.snapshot ? { snapshot: { coverage: { rootDisk: true, attachedVolumes: false },

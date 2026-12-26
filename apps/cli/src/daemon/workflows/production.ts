@@ -84,6 +84,7 @@ import type { CliReviewServices } from '@/session/actions/createCliActionExecuto
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { createWorkflowInteractionCapacityError } from '@/agent/permissions/interactionPersistenceError';
 import { runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSource';
+import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { readWorkflowRunStorageFailure } from './workflowRunStorageClient';
 import { createAutomationStoredContentReader } from './openAutomationStoredContent';
@@ -178,7 +179,24 @@ type SealMode =
   | Readonly<{ mode: 'plain' }>
   | Readonly<{ mode: 'e2ee'; runDataKey: Uint8Array; randomBytes: typeof getRandomBytes }>;
 
+export type OpenWorkflowRunSandboxRequest = Readonly<{
+  runId: string;
+  managedCreationId?: string;
+  selection: NonNullable<Extract<import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1,
+    { kind: 'machine' }>['configuredSandbox']>;
+  project: import('@happier-dev/protocol/workflows/workflowWorkspaceV1').WorkflowProjectTargetV1;
+  projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+  signal: AbortSignal;
+}>;
+
+type OpenWorkflowRunSandbox = (request: OpenWorkflowRunSandboxRequest) => Promise<Readonly<{
+  managedId: string;
+  rootPath: string;
+  source: import('@/workspaces/source/workspaceSource').WorkspaceSource;
+}>>;
+
 type RunStorageSnapshot = Readonly<{
+  managedCreationId?: string;
   run: WorkflowRunSummaryV1;
   acceptedEnvelope: string;
   checkpointEnvelope: string | null;
@@ -221,6 +239,7 @@ function parseRunSnapshot(value: unknown): RunStorageSnapshot {
   }
   return {
     run,
+    ...(typeof record.managedCreationId === 'string' ? { managedCreationId: record.managedCreationId } : {}),
     acceptedEnvelope: record.acceptedEnvelope,
     checkpointEnvelope: record.checkpointEnvelope,
     resultEnvelope: record.resultEnvelope,
@@ -2231,6 +2250,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   }>>;
   prepareAcceptedWorkspaceTarget?: typeof prepareWorkflowAcceptedWorkspaceTarget;
   restoreManagedWorkspaceSource?: import('./resolveWorkflowWorkspace').RestoreManagedWorkflowWorkspaceSource;
+  openRunSandbox?: OpenWorkflowRunSandbox;
   resolveRequesterFolder?: import('./resolveWorkflowWorkspace').ResolveWorkflowRequesterFolder;
   /** Whether people the Account never let in can write this event's text, as its plugin declares. True when the plugin isn't here to say. */
   mayStrangersWriteEvent?: (eventRef: Readonly<{ pluginId: string; localId: string }>) => Promise<boolean>;
@@ -3493,7 +3513,31 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const runStartupScope = createWorkflowRunSessionStartupScope({
       ...(claim.signal ? { signal: claim.signal } : {}),
     });
+    const claimSandboxLifetime = new AbortController();
     try {
+    let runSandbox: Awaited<ReturnType<OpenWorkflowRunSandbox>> | undefined;
+    if (placement?.kind === 'machine' && placement.configuredSandbox && !claim.creationSetupFailure) {
+      if (!params.openRunSandbox) return await settleCoordinatorResult({ state: 'failed', reason: 'workspace_unavailable' });
+      const signal = claim.signal ? AbortSignal.any([claim.signal, claimSandboxLifetime.signal]) : claimSandboxLifetime.signal;
+      try {
+        const { managedCreationId } = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
+        if (!runCancelCleanup || managedCreationId) {
+          runSandbox = await params.openRunSandbox({ runId: claim.runId, managedCreationId,
+            selection: placement.configuredSandbox, project: accepted.workspaceTarget.project,
+            projectFiles: placement.projectFiles ?? accepted.workspaceTarget.projectFiles, signal });
+          workspaceSource = runSandbox.source;
+        }
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof ManagedMachineControllerError) {
+          return await settleCoordinatorResult({ state: 'failed', reason: error.code });
+        }
+        const failure = parseActionExecuteFailure(error)
+          ?? (error instanceof Error ? parseActionExecuteFailure(error.cause) : null);
+        if (!failure) throw error;
+        return await settleCoordinatorResult({ state: 'failed', reason: failure.failureCause?.errorCode ?? failure.errorCode });
+      }
+    }
     const { materializedLeaves } = accepted;
     const { sessionStartup: startSession } = params.execution;
     const sessionStartup: typeof startSession = startSession && (request => startSession({ ...request, isAcceptedStep: creationKey =>
@@ -3505,8 +3549,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       machineId: params.machineId,
       workDepth: accepted.workDepth,
       originRunId: claim.runId,
-      ...(accepted.workspaceTarget.sessionPlacement ? { sessionPlacement: accepted.workspaceTarget.sessionPlacement } : {}),
-      ...(accepted.workspaceTarget.projectFiles ? { projectFiles: accepted.workspaceTarget.projectFiles } : {}),
+      ...(runSandbox ? { managedTargetPlacement: { managedId: runSandbox.managedId, workspaceRoot: runSandbox.rootPath,
+        projectFiles: { kind: 'none' } } } : {
+        ...(placement ? { sessionPlacement: placement } : {}),
+        ...(accepted.workspaceTarget.projectFiles ? { projectFiles: accepted.workspaceTarget.projectFiles } : {}),
+      }),
       ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
       startedByOriginAgent: isWorkflowRunStartedByOriginAgentV1(accepted),
       ...(accepted.origin?.discussion ? { discussionOrigin: accepted.origin.discussion } : {}),
@@ -3868,7 +3915,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }),
       resolveWorkspace: createCoordinatorWorkspaceResolver({
         store: durableStore,
-        projectWorkspace: accepted.workspaceTarget.project,
+        projectWorkspace: runSandbox ? { ...accepted.workspaceTarget.project, directory: runSandbox.rootPath,
+          checkoutRootPath: runSandbox.rootPath } : accepted.workspaceTarget.project,
         ...(workspaceSource ? { workspaceSource } : {}),
         ...(accepted.workspaceTarget.originalCommittedRevision
           ? { originalCommittedRevision: accepted.workspaceTarget.originalCommittedRevision }
@@ -3961,7 +4009,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         phase: 'coordinator_dispatch', timestamp: new Date().toISOString() });
       const releaseActivity = claim.registerLiveWorkProducer?.(coordinator.liveWorkProducer);
       try {
-        return await withSharedUserScopedSocket(() => coordinator.run({ runId: claim.runId, definition: accepted.definition, inputs,
+        const dispatch = () => withSharedUserScopedSocket(() => coordinator.run({ runId: claim.runId, definition: accepted.definition, inputs,
           ...(accepted.triggerEventValues ? { triggerEventValues: accepted.triggerEventValues } : {}),
           ...('executionSeed' in accepted && accepted.executionSeed ? { executionSeed: accepted.executionSeed } : {}),
           authoredDefinition: accepted.authoredDefinition,
@@ -3986,6 +4034,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(bypassObservationDedupe ? { bypassObservationDedupe: true } : {}),
           observesRunFromStart,
           ...(claim.signal ? { signal: claim.signal } : {}) }));
+        return runSandbox ? await runWithWorkspaceSourceDemand(runSandbox.source, dispatch) : await dispatch();
       } catch (error) {
         if (initial.run.hasCleanup === true && classifyWorkflowAbort(claim.signal) === 'cancelled') {
           return { state: 'cancelled' };
@@ -4117,6 +4166,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     return await settleCoordinatorResult(result);
     } finally {
+      claimSandboxLifetime.abort();
       runStartupScope.dispose();
     }
 

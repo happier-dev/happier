@@ -5,6 +5,7 @@ import { isManagedPresetAcquireInputV1, ManagedAcquireInputV1Schema, ManagedCred
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveAccountExecutionRuntime, type AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveSessionSpawnIsolation } from '@/session/creation/resolveSessionSpawnManagedDefaults';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -196,6 +197,7 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
                 runtimeRegistry: lease.registry,
                 resolveAccountRuntime,
                 readCredentialConfigurationRevision,
+                installationIdentity: params.installationIdentity,
                 externalActionMachineRequestPrivateKey: params.installationIdentity.privateKey,
                 managedProviderOperationAuthority: params.managedProviderOperationAuthority,
                 ...(params.managedGuestLocalStop ? { managedGuestLocalStop: params.managedGuestLocalStop } : {}),
@@ -398,6 +400,34 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 throw error;
             }
         }) satisfies NonNullable<ActionExecutorDeps['machinePresetPrepare']>,
+        acquireRunSandbox: (request: Readonly<{ runId: string; managedCreationId?: string; requesterToken: string; signal?: AbortSignal;
+            selection: import('../workflows/production').OpenWorkflowRunSandboxRequest['selection'];
+            readMachineMetadata: () => unknown;
+        }>) => withBoundDriver(params, request.signal, async (driver, credentials, host) => {
+            const workflow = { requestId: request.runId, workflowRequesterToken: request.requesterToken,
+                acquisitionMode: 'resource-bound' as const, signal: request.signal };
+            if (request.managedCreationId) {
+                await driver.recoverRunSandbox(request.managedCreationId, workflow);
+                return request.managedCreationId;
+            }
+            const isolation = resolveSessionSpawnIsolation({}, request.readMachineMetadata(), undefined, {
+                kind: 'machine', target: { serverId: params.serverId, machineId: params.machineId },
+                configuredSandbox: request.selection,
+            });
+            if (isolation?.choice.kind !== 'sandbox' || !isolation.configuredSandbox) {
+                throw new Error('Configured Run Sandbox did not resolve to a Sandbox');
+            }
+            const controller = { machineId: params.machineId, installationId: host.installationId };
+            const { readManagedAcquirePreset } = await import('@/machines/managed/acquire');
+            const configuredPreset = await readManagedAcquirePreset({ serverUrl: params.serverBaseUrl, credentials },
+                { homeId: host.homeId, id: isolation.configuredSandbox.presetId }, request.signal);
+            const result = await driver.executeNow(MANAGED_ACQUIRE_ACTION_ID_V1, {
+                selection: { kind: 'preset', homeId: host.homeId, id: configuredPreset.id, revision: configuredPreset.revision }, controller,
+                retention: { kind: 'until-delete' },
+                ...(isolation.choice.lifecycle === 'fresh' ? { creationScopeRetention: { effect: 'delete' } } : {}),
+            }, { ...workflow, expectedProvisioner: isolation.configuredSandbox.provisioner, configuredPreset });
+            return ManagedAcceptedV1Schema.parse(result).managedId;
+        }),
         acquireSessionIsolationSandbox: Object.assign((async request => {
             const origin = await params.resolveCurrentMachineExecutionOriginContext?.(request.signal);
             if (!origin || !params.installationIdentity) throw new ManagedMachineControllerError('controller_unavailable');

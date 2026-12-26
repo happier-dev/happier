@@ -68,10 +68,11 @@ export type ManagedPolicyAdmissionInputV1 = z.infer<typeof ManagedPolicyAdmissio
 const ManagedTargetRequesterV1Schema = lazyZodSchema(() => z.strictObject({
   requesterAccountId: z.string().check(z.minLength(1)),
   committedSessionId: z.optional(z.string().check(z.minLength(1))),
+  committedRunId: z.optional(z.string().check(z.minLength(1))),
   includePresetContent: z.optional(z.literal(true)),
   /** Finite read-only locality probe of the requester's retained native resource. */
   repositoryPresence: z.optional(z.literal(true)),
-}));
+}).check(z.refine(target => !target.committedRunId || !(target.committedSessionId || target.repositoryPresence))));
 export type ManagedTargetRequesterV1 = z.infer<typeof ManagedTargetRequesterV1Schema>;
 export const ManagedPolicyCensusInputV1Schema = lazyZodSchema(() => z.strictObject({
   homeId: z.string().check(z.minLength(1)), controller: ManagedControllerV1Schema, proof: MachineInstallationProofV1Schema,

@@ -215,17 +215,24 @@ export async function hasManagedRequesterRepositoryCacheInTx(tx: Tx, row: Stored
 export async function admitsManagedTargetInTx(tx: Tx, row: StoredManagedMachine,
     target: ManagedTargetRequesterV1, purpose?: 'exec'): Promise<boolean> {
     if (row.archivedAt || row.creationState !== 'active') return false;
-    const { requesterAccountId, committedSessionId } = target;
+    const { requesterAccountId, committedSessionId, committedRunId } = target;
     if (target.repositoryPresence) {
         return hasManagedRequesterRepositoryCacheInTx(tx, row, requesterAccountId);
     }
     const roles = await resolveManagedMachineRolesInTx(tx, row, requesterAccountId);
     if (purpose === 'exec') return roles.guestActivityRole === 'manage';
-    if (roles.resourceRole === 'manage') return true;
+    if (!committedRunId && roles.resourceRole === 'manage') return true;
     const admission = readManagedAdmissionState(row.admittedInput);
+    if (committedRunId && admission.acquisitionMode !== 'resource-bound') return false;
     if (admission.acquisitionMode === 'resource-bound') {
-        if (!committedSessionId || !isManagedMachineCreator(row, requesterAccountId)) return false;
+        if (!(committedSessionId || committedRunId) || !isManagedMachineCreator(row, requesterAccountId)) return false;
         if (admission.reuseIdle && !await hasManagedRequesterRepositoryCacheInTx(tx, row, requesterAccountId)) return false;
+        if (committedRunId) {
+            return Boolean(await tx.automationRun.findFirst({ where: { id: committedRunId, accountId: requesterAccountId,
+                managedCreationId: row.id, finishedAt: null, workflowAcceptedSnapshotEnvelope: { not: null },
+            }, select: { id: true } }));
+        }
+        if (!committedSessionId) return false;
         return Boolean(await tx.session.findFirst({ where: { id: committedSessionId, accountId: requesterAccountId,
             managedCreationId: row.id, archivedAt: null }, select: { id: true } }));
     }

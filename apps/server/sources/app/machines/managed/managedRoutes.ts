@@ -31,7 +31,9 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { cancelWorkflowRun, WorkflowRunServiceError } from '@/app/workflows/workflowRunService';
-import { admitManagedAcquire } from "./managedAcquire";
+import { admitManagedAcquire, workflowRunSandboxClaimWhere } from "./managedAcquire";
+import { readPluginInstallationPublisherHeaderValue } from '@/app/plugins/installations/publisherProof';
+import { DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES, resolveWorkflowAutomationWorkerPublisher } from '@/app/api/routes/automations/automationWorkerPublisher';
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
 import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
 import { isHomeProvidedMachine, isHomeRunManagedMachine } from "./managedMachineProjection";
@@ -111,15 +113,41 @@ function refuseEffectOfHomeProvidedMachine(row: Pick<StoredManagedMachine, 'laun
     if (isHomeProvidedMachine(row)) throw new ManagedMachineError('permission_denied');
 }
 
+async function requireWorkflowSandboxPublisher(request: FastifyRequest, path: string, runId: string,
+    controller: { machineId: string; installationId: string }) {
+    const publisher = await resolveWorkflowAutomationWorkerPublisher({
+        path, request, runId, machineId: controller.machineId, accountId: request.userId, captureVerifiedMachine: true,
+        dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+    });
+    if (!publisher?.verifiedMachine || publisher.machineInstallationId !== controller.installationId) {
+        throw new ManagedMachineError('permission_denied');
+    }
+    return publisher.verifiedMachine.accountId;
+}
+
 /** Intent admission uses Account roles; native execution keeps row-bound proof or present-user custody. */
 async function requireManagedOperationRequest(request: FastifyRequest, input: Readonly<{
     homeId: string; managedId: string; requestId?: string; controller?: { machineId: string; installationId: string };
 }>, allowedEffects: readonly string[], options: Readonly<{ admission?: z.infer<typeof ManagedControlAdmissionInputV1Schema>; submittedReport?: boolean;
     controllerDestination?: { machineId: string; installationId: string } | null; creationMutation?: boolean;
-    retainedContext?: boolean; reads?: true; snapshot?: Tx }> = {}) {
+    retainedContext?: boolean; reads?: true; snapshot?: Tx; workflowSandboxPath?: string }> = {}) {
     const verify = async (tx: Tx) => {
         const row = await readManagedMachineInTx(tx, input);
         if (!options.admission && !options.creationMutation && !options.retainedContext && !options.reads) refuseEffectOfHomeProvidedMachine(row);
+        if (options.workflowSandboxPath && readPluginInstallationPublisherHeaderValue(request.headers)) {
+            const runId = row.admittedActionRequestId;
+            const controller = input.controller;
+            if (!controller || (input.requestId !== undefined && input.requestId !== runId)
+                || controller.machineId !== row.controllerMachineId || controller.installationId !== row.controllerInstallationId
+                || readManagedEnrollmentAccountId(row) !== request.userId
+                || readManagedAdmissionState(row.admittedInput).acquisitionMode !== 'resource-bound') throw new ManagedMachineError('permission_denied');
+            const custodianAccountId = await requireWorkflowSandboxPublisher(request, options.workflowSandboxPath, runId, controller);
+            if (custodianAccountId !== row.custodianAccountId || !await tx.automationRun.findFirst({
+                where: { ...workflowRunSandboxClaimWhere(runId, request.userId, controller.machineId), managedCreationId: row.id },
+                select: { id: true },
+            })) throw new ManagedMachineError('permission_denied');
+            return { requestId: runId, custodianAccountId, requestAuthority: 'creation' as const, row };
+        }
         if (request.externalActionExecutionAuthorized === true) {
             const stopAdmission = options.admission?.action === MANAGED_POWER_SET_ACTION_ID_V1
                 && options.admission.input.when === 'now' && options.admission.input.intent === 'stop';
@@ -680,6 +708,19 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
     }));
     app.post("/v1/machines/managed/controller/admit", { preHandler: app.authenticate, schema: { body: ManagedAdmissionInputV1Schema } }, async (request, reply) => respond(reply, async () => {
         const controller = resolveManagedAcquireReviewV1(request.body.input).controller;
+        if (readPluginInstallationPublisherHeaderValue(request.headers)) {
+            const body = request.body;
+            if (!controller || body.input.selection.kind !== 'preset'
+                || body.acquisitionMode !== 'resource-bound' || body.continuationPresent || body.reuseIdle
+                || body.originalActionEnvelope || body.preparedAttachment || !body.requestEnvelopeDigest) {
+                throw new ManagedMachineError('permission_denied');
+            }
+            const custodianAccountId = await requireWorkflowSandboxPublisher(request,
+                '/v1/machines/managed/controller/admit', body.requestId, controller);
+            return await admitManagedAcquire({ custodianAccountId, requesterAccountId: request.userId, machinePolicySandbox: true,
+                workflowRunControllerId: controller.machineId, requestEnvelopeDigest: body.requestEnvelopeDigest,
+                authentication: readTeamOperationAuthenticationFromRequest(request), input: body });
+        }
         let authority: Readonly<{ requestId: string; custodianAccountId: string }>;
         let ownPress = false;
         // Asked for by a computer that names no manager for it: the Home makes it, for a Session's start or by itself.
@@ -768,7 +809,11 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 : request.headers[MANAGED_POLICY_PROOF_HEADER] !== undefined
                 ? await requireManagedPolicyRequest(request, '/v1/machines/managed/controller/context', request.body, 'read', tx)
                 : await requireManagedOperationRequest(request, request.body, [...effects, 'machines.managed.credentials.install', MANAGED_EXEC_ACTION_ID_V1],
-                    { retainedContext: true, snapshot: tx });
+                    { retainedContext: true, snapshot: tx, workflowSandboxPath: '/v1/machines/managed/controller/context' });
+            if (readPluginInstallationPublisherHeaderValue(request.headers)
+                && (request.body.includeEnrollmentInstallation || request.body.includeNativeCredentialBindings)) {
+                throw new ManagedMachineError('permission_denied');
+            }
             const { row } = proof;
             // Enrollment recovery seals its child against the retained creation,
             // even when Inspect carries a fresh intent request of its own.
@@ -837,7 +882,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         return await inReadSnapshot(async tx => {
             const proof = request.headers[MANAGED_POLICY_PROOF_HEADER] !== undefined
                 ? await requireManagedPolicyRequest(request, '/v1/machines/managed/controller/current', request.body, 'current', tx)
-                : await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.controllerWithCredentialInstall, { reads: true, snapshot: tx });
+                : await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.controllerWithCredentialInstall, { reads: true, snapshot: tx, workflowSandboxPath: '/v1/machines/managed/controller/current' });
             const requestAuthority = 'requestAuthority' in proof ? proof.requestAuthority : managedRequestAuthority(request);
             const row = await requireCurrentManagedMachineRowInTx(tx, proof.row, request.body,
                 { requestAuthority, allowInactiveCurrentIntent: requestAuthority === 'intent' });
@@ -852,7 +897,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         });
     }));
     app.post("/v1/machines/managed/controller/submit", { preHandler: app.authenticate, schema: { body: ManagedControllerSubmitInputV1Schema } }, async (request, reply) => respond(reply, async () => {
-        await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquireOrRetry);
+        await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquireOrRetry, { workflowSandboxPath: '/v1/machines/managed/controller/submit' });
         return await submitManagedAcquire(request.body);
     }));
     app.post("/v1/machines/managed/controller/report", { preHandler: app.authenticate, schema: { body: z.union([
@@ -921,7 +966,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 || request.body.bootstrapInstalled || ('configurationFacts' in request.body && request.body.configurationFacts)) throw new ManagedMachineError('permission_denied');
             return await reportManagedAcquire(request.body, { requestAuthority: 'intent', cleanupReconciliation });
         }
-        const proof = await requireManagedOperationRequest(request, request.body, effects);
+        const proof = await requireManagedOperationRequest(request, request.body, effects, { workflowSandboxPath: '/v1/machines/managed/controller/report' });
         return await reportManagedAcquire(request.body, { requestAuthority: proof.requestAuthority });
     }));
     app.post("/v1/machines/managed/controller/create-bootstrap-credential", { preHandler: app.authenticate, schema: { body: ManagedBootstrapCredentialCreateV1Schema } }, async (request, reply) => respond(reply, async () => {

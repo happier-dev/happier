@@ -84,6 +84,7 @@ export async function prepareSessionTargetPlacement(input: Readonly<{
     /** Stable for this spawn (the tracking key / nonce); names the authority. */
     sessionKey: string;
     committedSessionId?: ManagedSessionTargetRequest['committedSessionId'];
+    committedRunId?: ManagedSessionTargetRequest['committedRunId'];
     requesterAccountId: string | null;
     holderVersion: string;
     openManagedSessionTarget?: OpenManagedSessionTarget;
@@ -121,7 +122,8 @@ export async function prepareSessionTargetPlacement(input: Readonly<{
         onExit: () => { void input.runnerExit.then(end); } });
     try {
         const target = await input.openManagedSessionTarget({ managedId: input.request.managedId, sessionId: sessionKey,
-            ...(input.committedSessionId ? { committedSessionId: input.committedSessionId } : {}),
+            ...(input.committedRunId ? { committedRunId: input.committedRunId }
+                : input.committedSessionId ? { committedSessionId: input.committedSessionId } : {}),
             requesterAccountId: input.requesterAccountId, lifetime: lifetime.signal,
             ...(input.operation ? { operation: input.operation } : {}),
             holder: { version: input.holderVersion, resolveArtifacts: readSessionTargetHolderArtifacts } });
@@ -603,7 +605,7 @@ async function startsInHomeFolderOnly(files: NonNullable<Parameters<typeof deliv
     return await realpath(hostRoot) === await realpath(homedir());
 }
 
-async function prepareSessionTargetWorkspace(
+export async function prepareSessionTargetWorkspace(
     input: Pick<Parameters<typeof deliverSessionTargetLaunch>[0], 'target' | 'workspace' | 'projectFiles' | 'sessionKey'>,
     signal: AbortSignal,
 ): Promise<NonNullable<SessionTargetLaunch['workspace']>> {

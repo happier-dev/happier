@@ -202,6 +202,8 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     const release = input.source.kind === 'session' && input.endedAt !== null
         && admission.acquisitionMode === 'resource-bound' && row.custodianAccountId !== input.accountId
         && !resourceBoundSessionEnded
+        && !await tx.automationRun.findFirst({ where: { id: row.admittedActionRequestId,
+            managedCreationId: row.id, accountId: input.accountId }, select: { id: true } })
         && !await tx.session.findFirst({ where: { id: { not: input.source.sessionId },
             accountId: input.accountId, managedCreationId: row.id, archivedAt: null },
             select: { id: true } });

@@ -348,8 +348,11 @@ export function createManagedNativeInvocation<NativePolicyAdmission extends true
             throw new ManagedMachineControllerError('admission_unavailable');
         }
     };
+    const admittedRunSandbox = params.action === MANAGED_ACQUIRE_ACTION_ID_V1
+        && machine.acquisitionMode === 'resource-bound' && params.options.workflowRequesterToken !== undefined;
     if (params.action !== 'machines.managed.inspect' && (!target.descriptor
-        || !params.nativePolicyAdmission && !admittedRestore && !targetAuthority && !params.options.context?.operationOwnerUpdate)) {
+        || !params.nativePolicyAdmission && !admittedRestore && !targetAuthority && !admittedRunSandbox
+            && !params.options.context?.operationOwnerUpdate)) {
         throw new ManagedMachineControllerError('admission_unavailable');
     }
     // Held channels and finite effects share the admitted lifetime, with one provider operation per call.

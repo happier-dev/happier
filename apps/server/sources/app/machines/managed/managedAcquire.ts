@@ -50,6 +50,8 @@ import { readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollmen
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readManagedAcquireRunStartV1, type ManagedAcquireStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { bindManagedCreationScopeRetentionInTx } from './managedCreationBirth';
+import { workerLeaseActiveWhere } from '@/app/workers/workerLeaseContract';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 
 /** Admission evidence comes from the write owner, never an absent-row read. */
@@ -146,6 +148,12 @@ export async function findReusableManagedRequesterTargetsInTx(tx: Tx,
  * The route's existing signed Action authority derives custody; caller input
  * never selects an Account. Replays are pure reads of the existing allocation.
  */
+export function workflowRunSandboxClaimWhere(runId: string, requesterAccountId: string, machineId: string): Prisma.AutomationRunWhereInput {
+    return { id: runId, accountId: requesterAccountId, claimedByMachineId: machineId,
+        leaseExpiresAt: workerLeaseActiveWhere(new Date()), finishedAt: null, workflowCustodyState: 'pending',
+        workflowAcceptedSnapshotEnvelope: { not: null } };
+}
+
 export async function admitManagedAcquire(params: Readonly<{
     custodianAccountId: string;
     requesterAccountId: string;
@@ -155,6 +163,7 @@ export async function admitManagedAcquire(params: Readonly<{
     sessionPresetAcquisition?: ExternalActionSessionPresetAcquisitionV1;
     /** Installed controller selected a preset through its Machine policy on the verified Session child. */
     machinePolicySandbox?: true;
+    workflowRunControllerId?: string;
     authentication?: TeamOperationAuthenticationContext;
     requestEnvelopeDigest: string;
     /** Original transport, derived by the route from its verified Workflow root. */
@@ -204,8 +213,14 @@ Promise<ManagedAcquireAdmissionResult> {
             if (!copy) throw new ManagedMachineError('automation_rearm_required');
             return copy;
         };
+        const claim = params.workflowRunControllerId
+            ? workflowRunSandboxClaimWhere(request.requestId, params.requesterAccountId, params.workflowRunControllerId)
+            : undefined;
         const existingAdmission = async (tx: Tx) => {
             const existing = await tx.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: { homeId: review.homeId, admittedActionRequestId: request.requestId } } });
+            if (claim && !await tx.automationRun.findFirst({
+                where: { ...claim, managedCreationId: existing?.id ?? null }, select: { id: true },
+            })) throw new ManagedMachineError('permission_denied');
             if (!existing) return null;
             if (existing.custodianAccountId !== params.custodianAccountId
                 || readManagedEnrollmentAccountId(existing) !== params.requesterAccountId) throw new ManagedMachineError("request_conflict");
@@ -381,7 +396,7 @@ Promise<ManagedAcquireAdmissionResult> {
                 }
                 const presetContentOverride = escrowCopy ? { content: presetContent.content } : homeCreation ? undefined : requestedOverride;
                 // The reviewed Machine policy owns the lifetime of its shared-kept Session guest.
-                const sharedKeptRetention = params.machinePolicySandbox && request.reuseIdle
+                const sharedKeptRetention = params.machinePolicySandbox && (request.reuseIdle || params.workflowRunControllerId)
                     && review.retention?.kind === 'until-delete' ? review.retention : undefined;
                 const configuredRetention = sharedKeptRetention ?? selected.preset.retention
                     ?? (selected.delegated ? request.presetPolicy?.retention : review.retention ?? request.presetPolicy?.retention);
@@ -466,6 +481,13 @@ Promise<ManagedAcquireAdmissionResult> {
                         ...(currentKey ? { resourceRevision: currentKey.revision } : {}) } } : {}),
                     retention, wakeOnAcceptedMessage,
                 } });
+                if (claim) {
+                    const linked = await tx.automationRun.updateMany({
+                        where: { ...claim, managedCreationId: null }, data: { managedCreationId: row.id },
+                    });
+                    if (linked.count !== 1) throw new ManagedMachineError('permission_denied');
+                    await bindManagedCreationScopeRetentionInTx(tx, row, { kind: 'run', source: { kind: 'workflow_run', runId: request.requestId } });
+                }
                 // Made for a Run or for a Pool's later work: a restricted one could take neither, and would still cost money.
                 if (!params.hostedPreset && (runStart || (reuse || machinePoolId) && !request.continuationPresent && !homeCreation?.agentStart)
                     && (await readManagedEnrollmentAccessInTx(tx, row)).accessClass !== 'full') throw new ManagedMachineError('full_access_required');
