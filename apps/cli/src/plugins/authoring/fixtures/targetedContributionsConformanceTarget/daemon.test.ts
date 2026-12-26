@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+
 const targetPluginId = 'acme.targeted-contributions-conformance-target';
 const contributorPluginId = 'acme.targeted-contributions-conformance-contributor';
 
@@ -63,7 +65,7 @@ describe('targeted-contributions packed conformance target fixture', () => {
       signal,
       services: {
         targetedContributions: { observeForSelf },
-        actions: { executeAdmittedTargetedOperation },
+        actions: { ...createUnavailablePluginServices().actions, executeAdmittedTargetedOperation },
       },
     })).resolves.toEqual({
       targetOccurrenceId: 'target-occurrence-current',
@@ -72,6 +74,7 @@ describe('targeted-contributions packed conformance target fixture', () => {
         contributionId: 'provider-a',
         occurrenceId: 'contributor-occurrence-current',
       }],
+      unavailableGenericMethods: ['execute', 'observe', 'executeWithExecutionOrigin'],
       verifications: [{
         contributor: {
           pluginId: contributorPluginId,

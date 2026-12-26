@@ -135,8 +135,8 @@ describe('CLI startup runtime reexec', () => {
     const reexecDeferred = createDeferred();
     maybeReexecToRuntimeMock.mockReturnValue(reexecDeferred.promise);
     process.argv = ['node', '/repo/apps/cli/dist/index.mjs', 'self', 'check'];
-    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
-    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
 
     try {
       await import('./index');
@@ -150,20 +150,22 @@ describe('CLI startup runtime reexec', () => {
         cliRootDir: dirname(dirname(fileURLToPath(import.meta.url))),
       }));
       expect(dispatchCliMock).not.toHaveBeenCalled();
-      expect(setIntervalSpy).toHaveBeenCalledOnce();
-      const keepAliveHandle = setIntervalSpy.mock.results[0]?.value;
-      expect(clearIntervalSpy).not.toHaveBeenCalledWith(keepAliveHandle);
+      const keepAliveHandle = setTimeoutSpy.mock.results.find((_, index) =>
+        setTimeoutSpy.mock.calls[index]?.[1] === 2_147_483_647)?.value;
+      expect(keepAliveHandle?.hasRef()).toBe(true);
+      expect(clearTimeoutSpy).not.toHaveBeenCalledWith(keepAliveHandle);
 
       reexecDeferred.resolve();
 
       await vi.waitFor(() => {
         expect(maybeAutoUpdateNoticeMock).toHaveBeenCalledOnce();
         expect(dispatchCliMock).toHaveBeenCalledOnce();
-        expect(clearIntervalSpy).toHaveBeenCalledWith(keepAliveHandle);
+        expect(clearTimeoutSpy).toHaveBeenCalledWith(keepAliveHandle);
       });
     } finally {
-      setIntervalSpy.mockRestore();
-      clearIntervalSpy.mockRestore();
+      reexecDeferred.resolve();
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
     }
   });
 

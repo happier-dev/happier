@@ -1,9 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import axios from "axios";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
-
-const post = vi.hoisted(() => vi.fn());
-
-vi.mock("axios", () => ({ default: { post, defaults: {} } }));
 
 import { createAccountServerPatIntrospector } from "./accountServerPatIntrospector";
 
@@ -12,9 +9,14 @@ const CREDENTIAL_ID = "2c67deea-5ae7-4706-9ad6-b5b992df1cba";
 const SERVER_BASE_URL = "https://account.example.test/";
 
 describe("createAccountServerPatIntrospector", () => {
+    const post = vi.spyOn(axios, "post");
+
     beforeEach(() => {
         post.mockReset();
+        post.mockImplementation(() => { throw new Error("Unconfigured PAT transport fixture"); });
     });
+
+    afterAll(() => post.mockRestore());
 
     it("rejects malformed PATs locally instead of presenting introspection as unavailable", async () => {
         const introspect = createAccountServerPatIntrospector({ daemonConnectionToken: "daemon-connection-token", serverBaseUrl: SERVER_BASE_URL });

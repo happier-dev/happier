@@ -193,7 +193,10 @@ describe('capability selection settled-turn apply', () => {
         request.resume();
         if (request.url !== '/session-runners/restart') { response.writeHead(404).end(); return; }
         requests += 1;
-        release = () => response.end(JSON.stringify({ ok: true, status: 'restarted', sessionId: 'session' }));
+        release = () => {
+          release = undefined;
+          response.end(JSON.stringify({ ok: true, status: 'restarted', sessionId: 'session' }));
+        };
         started();
       });
       server.listen(0, '127.0.0.1');
@@ -220,9 +223,8 @@ describe('capability selection settled-turn apply', () => {
         await Promise.race([requestStarted, applying.then(() => { throw new Error('Capability apply ended before restart HTTP admission'); })]);
         retired = true;
         await sync.dispose();
-        const outcome = await Promise.race([applying.then(() => 'retired'), new Promise<null>(resolve => setTimeout(() => resolve(null), 150))]);
-        release?.(); await applying;
-        expect(outcome, 'Disposed synchronizer must stop observing the pending daemon request').toBe('retired');
+        await applying;
+        release?.();
         expect(latePublications).toBe(0);
         await sync.flushAfterSettledTurn('next');
         expect(requests).toBe(1);
