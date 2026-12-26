@@ -12,6 +12,7 @@ import { PersistedPaneScopeSchema } from './model/paneScopePersistenceSchema';
 import { getDeviceType } from '@/utils/platform/responsive';
 import {
     createPaneOverlayFocusReturnOwner,
+    returnFocusAfterDetailsClose,
     type PaneOverlayFocusReturnOwner,
     type PaneOverlayFocusSurface,
 } from './paneOverlayFocusReturn';
@@ -32,7 +33,7 @@ import { selectedPaneDestinationTabKey } from './model/selectedPaneDestination';
 import { Modal } from '@/modal';
 import { presentDetailsStartSheet } from './details/PhoneDetailsStartSheet';
 import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
-import { focusNamedPaneRegion } from './paneRegionFocus';
+import { paneRegionFocus } from './paneRegionFocus';
 
 export { useAppPaneContext, useOptionalAppPaneContext, useOptionalAppPaneFindSeedContext, useOptionalPaneFocusReturnOwner, useOptionalPaneDriverReader } from './AppPaneContext';
 
@@ -279,12 +280,10 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
                 && (!nextDetails?.isOpen || !nextDetails.tabsByKey[activeKey])) {
                 const restore = overlayFocusReturnOwner.takeDetailsTabReturn(action.scopeId, activeKey, 'pane');
                 if (!nextDetails?.isOpen && typeof document !== 'undefined') {
-                    pendingFileFocusReturns.current.push(() => {
-                        restore?.();
-                        queueMicrotask(() => {
-                            if (!readDocumentFocusReturnTarget(document)) focusNamedPaneRegion('main');
-                        });
-                    });
+                    const closingTarget = paneRegionFocus.containsFocus('details')
+                        ? readDocumentFocusReturnTarget(document)
+                        : null;
+                    pendingFileFocusReturns.current.push(() => returnFocusAfterDetailsClose(restore, closingTarget));
                 } else if (restore) pendingFileFocusReturns.current.push(restore);
             }
             for (const key of Object.keys(previousDetails?.tabsByKey ?? {})) {

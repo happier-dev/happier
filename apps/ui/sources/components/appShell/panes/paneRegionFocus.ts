@@ -21,6 +21,9 @@ export function createPaneRegionFocusModel() {
         isRegionVisible(region: PaneKeyboardRegion): boolean {
             return readOwner(region)?.visible === true;
         },
+        containsFocus(region: PaneKeyboardRegion): boolean {
+            return readOwner(region)?.containsFocus === true;
+        },
         focusRegion(region: PaneKeyboardRegion, entry?: PaneRegionFocusEntry): boolean {
             const owner = readOwner(region);
             return owner?.visible === true && owner.focus(entry);

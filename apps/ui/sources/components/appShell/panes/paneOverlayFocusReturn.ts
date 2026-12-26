@@ -3,7 +3,11 @@ import {
     restoreFocusToBestTarget,
     type FocusReturnRef,
     type FocusReturnMutableRef,
+    type FocusReturnTarget,
 } from '@/keyboard/focusReturn';
+import { isEligibleFocusTarget } from '@/keyboard/webFocusableElements';
+
+import { focusNamedPaneRegion } from './paneRegionFocus';
 
 export type PaneOverlayFocusSurface = 'bottom' | 'details' | 'right' | 'main';
 export type DetailsTabReturnKind = 'pane' | 'route';
@@ -30,6 +34,19 @@ type PaneOverlayFocusRefs = Record<PaneOverlayFocusSurface, FocusReturnMutableRe
     detailsTabs: Map<string, { ref: FocusReturnMutableRef; kind: DetailsTabReturnKind; onReturn?: DetailsTabFocusOrigin['onReturn'] }>;
     routeFileTabKey: { current: string | null };
 }>;
+
+/** A closing surface may retain its focused control through the next commit. */
+export function returnFocusAfterDetailsClose(
+    restore: (() => void) | null,
+    closingTarget: FocusReturnTarget = null,
+): void {
+    restore?.();
+    if (typeof document === 'undefined') return;
+    queueMicrotask(() => {
+        const current = readDocumentFocusReturnTarget(document);
+        if (current === closingTarget || !isEligibleFocusTarget(current)) focusNamedPaneRegion('main');
+    });
+}
 
 /**
  * AppPane-local, non-persistent focus handoffs for overlays whose opening
@@ -114,10 +131,11 @@ export function createPaneOverlayFocusReturnOwner(): PaneOverlayFocusReturnOwner
             if (!origin || origin.kind !== kind) return null;
             refs.detailsTabs.delete(key);
             if (refs.routeFileTabKey.current === key) refs.routeFileTabKey.current = null;
-            return () => {
+            const restore = () => {
                 restoreFocusToBestTarget(origin.ref);
                 origin.onReturn?.(kind);
             };
+            return kind === 'route' ? () => returnFocusAfterDetailsClose(restore) : restore;
         },
         forgetDetailsTabOrigin: (scopeId, tabKey) => {
             const refs = refsByScopeId.get(scopeId);

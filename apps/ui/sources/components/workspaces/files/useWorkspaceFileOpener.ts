@@ -10,6 +10,7 @@ import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { setTranscriptJumpHighlight, type TranscriptJumpHighlightRowIdentity } from '@/components/sessions/transcript/navigation/transcriptJumpHighlightStore';
 import { useOptionalAppPaneContext, useOptionalPaneFocusReturnOwner } from '@/components/appShell/panes/AppPaneContext';
 import { usePaneRegion } from '@/components/appShell/panes/paneRegion';
+import { readResourcePaneScopeId } from '@/components/appShell/panes/paneScopeIdentity';
 import { useOptionalDetailsRegionTabOpener } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionFileDetailsTab } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
@@ -53,7 +54,9 @@ export function useWorkspaceFileOpener() {
     // The route carries the file into Details without the column it was opened from, so the opener
     // names it first; the pane layout keeps Details off that column (details lab opener rule).
     const paneRegion = usePaneRegion();
-    const paneDispatch = useOptionalAppPaneContext(value => ({ dispatch: value.dispatch }))?.dispatch;
+    const paneContext = useOptionalAppPaneContext(value => ({ dispatch: value.dispatch, getReadState: value.getReadState }));
+    const paneDispatch = paneContext?.dispatch;
+    const getPaneReadState = paneContext?.getReadState;
     const openInDetails = useOptionalDetailsRegionTabOpener();
     const openApproval = React.useCallback((href: Href) => {
         if (destinationNavigation) destinationNavigation.push(href);
@@ -87,6 +90,13 @@ export function useWorkspaceFileOpener() {
             }
         }
         if (!canOpen) return false;
+        // Global Go to file has no destination instance. Capture its exact retained Session
+        // before opening the compact File route; the Session consumes this origin on Back.
+        const compactSourceScope = phone && !instanceKey && typeof document !== 'undefined' && target.kind === 'session'
+            && options?.present !== false ? getPaneReadState?.().activeScopeId : null;
+        const compactReturnScope = compactSourceScope && target.kind === 'session'
+            && readResourcePaneScopeId(compactSourceScope) === createSessionPaneScopeId(target.sessionId, target.serverId)
+            ? compactSourceScope : null;
         if (paneDispatch && options?.present !== false && (paneRegion === 'main' || paneRegion === 'side')) {
             const scopeId = target.kind === 'project'
                 ? buildProjectPaneScopeId(target.workspaceRefId, target.serverId, instanceKey)
@@ -120,11 +130,13 @@ export function useWorkspaceFileOpener() {
                 focusReturnRef: origin.focusReturnRef,
                 onReturn: kind => { if (kind === 'route') setTranscriptJumpHighlight(transcript); },
             }, phone ? 'route' : 'pane');
+        } else if (opened && compactReturnScope) {
+            focusReturnOwner?.recordDetailsTabOrigin(compactReturnScope, workspaceFileDetailsTabKey(path, options?.rootPath), {}, 'route');
         }
         // The Action owner has already explained Off. Settling quietly keeps
         // Search from covering that typed refusal with a second generic error.
         return !result.ok && isActionTurnedOffErrorCode(result.errorCode) ? null : resolveWorkspaceUiActionOutcome(result);
-    }, [canOpen, focusReturnOwner, instanceKey, openApproval, openInDetails, paneDispatch, paneRegion, phone]);
+    }, [canOpen, focusReturnOwner, getPaneReadState, instanceKey, openApproval, openInDetails, paneDispatch, paneRegion, phone]);
     const openCaptured = React.useCallback(async (target: CapturedWorkspaceFileTarget): Promise<boolean | null> => {
         if (!canOpen) return false;
         const result = await executeWorkspaceUiAction({ actionId: 'workspace.tabs.open', input: {

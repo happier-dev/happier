@@ -4,9 +4,13 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { Animated } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useWebOverlayFocusContainment } from '@/keyboard/webOverlayFocusContainment';
+import { useModalPanePresentation } from '@/components/ui/panels/ModalPaneBoundary';
+import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { useWorkspaceFileOriginReturn } from '@/components/workspaces/files/useWorkspaceFileOriginReturn';
 
 vi.mock('react-native', async () => {
     const actual = await vi.importActual<Record<string, unknown>>('react-native-web');
@@ -24,6 +28,7 @@ import { useAppPaneScope, type AppPaneScopeApi } from './hooks/useAppPaneScope';
 import { applyOpenDetailsOverlay, createEmptyPaneDetailsState } from './details/workspace/detailsWorkspaceReducer';
 import { createWorkspaceFileDetailsTab } from './details/fileDetailsTab';
 import { DestinationContentRegion } from './DestinationContentRegion';
+import { usePaneRegionFocusBoundary } from './paneRegion';
 import { isNamedPaneRegionVisible } from './paneRegionFocus';
 import type { PaneScopeState } from './model/appPaneReducer';
 
@@ -48,28 +53,78 @@ afterEach(async () => {
 });
 
 describe('AppPane overlay focus capture', () => {
-    it('returns to main content when Close details removes the focused control after Go to file', async () => {
+    it('returns focus to main when the closing Details animation retains the focused control', async () => {
         function DockedDetails() {
             const pane = useAppPaneScope('session:docked-file-focus');
+            const open = pane.scopeState?.details.isOpen === true;
+            const presentation = useModalPanePresentation({
+                targetOpen: open,
+                node: open ? <button data-testid="close-file-details" onClick={pane.closeDetails}>Close details</button> : null,
+                overlay: false,
+                onClose: pane.closeDetails,
+            });
+            const details = usePaneRegionFocusBoundary('details', presentation.present);
             return <>
                 <DestinationContentRegion><button data-testid="main-file-composer">Composer</button></DestinationContentRegion>
-                {pane.scopeState?.details.isOpen
-                    ? <button key="close" data-testid="close-file-details" onClick={pane.closeDetails}>Close details</button>
-                    : <button key="open" data-testid="go-to-file" onClick={() => pane.openDetailsTab(createWorkspaceFileDetailsTab('notes.md'))}>Go to file</button>}
+                {presentation.present && <div ref={details.ref}>{presentation.node}</div>}
+                {!open && <button data-testid="go-to-file" onClick={() => pane.openDetailsTab(createWorkspaceFileDetailsTab('notes.md'))}>Go to file</button>}
             </>;
         }
         await mountHarness(<DockedDetails />);
+        // jsdom has no animated frame lifecycle. The pane retains its real closing content
+        // while the animation is pending, as observed before focus dropped in Chromium.
+        const animate = vi.spyOn(Animated, 'timing').mockReturnValue({
+            start: () => undefined,
+            stop: () => undefined,
+            reset: () => undefined,
+        });
+        vi.useFakeTimers();
+        try {
+            expect(isNamedPaneRegionVisible('main')).toBe(true);
+            const composer = requireElement('main-file-composer');
+            composer.focus();
+            const file = requireElement('go-to-file');
+            file.focus();
+            await act(async () => file.click());
+            const close = requireElement('close-file-details');
+            close.focus();
+            await act(async () => close.click());
+            expect(close.isConnected).toBe(true);
+            await act(async () => { await vi.advanceTimersByTimeAsync(motionTokens.durationMs.base); });
+            expect(close.isConnected).toBe(false);
+            expect(document.activeElement).toBe(composer);
+        } finally {
+            vi.useRealTimers();
+            animate.mockRestore();
+        }
+    });
+
+    it('returns focus from a retained compact file route when its source becomes active again', async () => {
+        function CompactFileRoute() {
+            const scopeId = 'session:compact-file-focus';
+            const { overlayFocusReturnOwner } = useAppPaneContext();
+            const [fileVisible, setFileVisible] = React.useState(false);
+            useWorkspaceFileOriginReturn(scopeId, !fileVisible);
+            return <>
+                {!fileVisible && <DestinationContentRegion><button data-testid="compact-composer">Composer</button></DestinationContentRegion>}
+                <div hidden={!fileVisible}>
+                    <button data-testid="compact-file-back" onClick={() => setFileVisible(false)}>Back</button>
+                </div>
+                <button data-testid="compact-go-to-file" onClick={() => {
+                    overlayFocusReturnOwner.recordDetailsTabOrigin(scopeId, 'file:notes.md', {}, 'route');
+                    setFileVisible(true);
+                }}>Go to file</button>
+            </>;
+        }
+        await mountHarness(<CompactFileRoute />);
+        await act(async () => requireElement('compact-go-to-file').click());
+        const back = requireElement('compact-file-back');
+        back.focus();
+        await act(async () => back.click());
+        expect(back.isConnected).toBe(true);
+        expect(back.closest('[hidden]')).not.toBeNull();
         expect(isNamedPaneRegionVisible('main')).toBe(true);
-        const composer = requireElement('main-file-composer');
-        composer.focus();
-        const file = requireElement('go-to-file');
-        file.focus();
-        await act(async () => file.click());
-        const close = requireElement('close-file-details');
-        close.focus();
-        await act(async () => close.click());
-        expect(close.isConnected).toBe(false);
-        expect(document.activeElement).toBe(composer);
+        expect(document.activeElement).toBe(requireElement('compact-composer'));
     });
     it('captures before the Details open command can make its underlay inert', async () => {
         await mountHarness(<DetailsOverlayCommandHarness />);
