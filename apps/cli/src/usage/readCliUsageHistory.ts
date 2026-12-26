@@ -17,7 +17,7 @@ import { createUsageSessionEvidenceStreamDecoder, USAGE_SESSION_EVIDENCE_PATH, U
     UsageSessionEvidenceResponseSchema, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
-import { readUsageAccountingSnapshots, readUsageCompactBatchSupport } from '@/api/usageAccountingReads';
+import { readUsageAccountingSnapshots } from '@/api/usageAccountingReads';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
@@ -36,7 +36,6 @@ type HistoryAccount = Readonly<{
     credentials: StoredCredentials;
     serverUrl: string;
     headers(request: Request): Readonly<Record<string, string>>;
-    readFeatures?: Parameters<typeof readUsageCompactBatchSupport>[0]['readOwner'];
 }>;
 
 const invalidEvidence = () => createHttpStatusError(502, 'Invalid Usage Session evidence', 'invalid_response');
@@ -133,7 +132,6 @@ async function readCliUsageHistory(
     // evidence read opens summaries and transcripts for those Sessions.
     const membershipQuery = { ...query, includeContributions: false, includeCoach: false, includeWorkEvidence: false };
     const accounting = readUsageAccountingSnapshots({ reads: [{ query: membershipQuery, period: resolveUsageQueryPeriod(query, nowMs) }], nowMs,
-        readCompactSupport: () => readUsageCompactBatchSupport({ serverUrl, signal, readOwner: account.readFeatures }),
         post: async (path, body, accept) => ({ response: await readJson('POST', path, body, accept) }),
     }).then(([snapshot]) => {
         if (!snapshot) return null;

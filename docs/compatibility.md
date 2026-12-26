@@ -10903,44 +10903,29 @@ The existing [B Account-mode conversion lifecycle](encryption-account.md#provide
 clears these records and their cascading history; this is not a historical
 rewrap or a promise of continuity across mode conversion.
 
-Development accounting page reads add `/v2/usage/query-batch`; scalar v2 and
-retained v1 routes remain unchanged. The batch request, response, query clauses
-and nested accounting envelopes are closed V1 objects. `includeContributions`
-defaults to false and is interpreted only by the new operation, so an older
-server cannot silently ignore the raw-delivery choice. A missing batch operation
-settles as unsupported rather than issuing a scalar fan-out. CLI external-Action
-proofs sign the actual selected path and request body: scalar for one accounting
-read, batch for several primary/comparison reads. The existing Home purpose
-owner admits both routes under the same Usage Action authority.
+Development accounting page and CLI Action reads use `/v2/usage/query-batch`.
+The batch request, response, query clauses and nested accounting envelopes are
+closed V1 objects. The current CLI external-Action proof signs the batch path and
+request body. The existing Home purpose owner admits both the scalar and batch
+routes under the same Usage Action authority.
 The UI negotiates NDJSON delivery of the same closed batch objects and validates
-each delivered chunk. Native fetch without body streaming consumes those lines
-from the same buffered response, never a second acquisition or scalar fallback.
-The current development batch grammar additionally accepts `contributionQueries`:
-its presence selects compact aggregate/pricing delivery, with raw detail only for
-the named query subset. Optional `sessionQueries` requests distinct membership for
-private evidence, not raw accounting. `contributionPages` makes detail continuation
-explicit (`offset`, `totalCount`, nullable `nextOffset`); JSON readers can request
+each delivered chunk. Native fetch without body streaming consumes lines from
+the same buffered response. The optional `contributionQueries` selects compact
+aggregate/pricing delivery with detail for the named subset. Optional
+`sessionQueries` requests distinct membership for private evidence.
+`contributionPages` carries the detail count and continuation (`offset`,
+`totalCount`, nullable `nextOffset`). JSON readers can request
 `contributionOffset`, while NDJSON completes the captured snapshot's pages in one
-response. Omitting the new operand preserves the existing batch delivery choice;
-the scalar grammar and external-Action proof grammar are unchanged. The matching current
-Resource consumes both incumbent rich and compact responses. Because development
-UI hot reload precedes independently loaded strict servers, the existing Usage
-producer advertises the additive `features.usage.compactBatch.enabled` bit.
-The API owner uses the captured Home's existing feature observation: strict true
-sends compact; missing/disabled/unreadable support sends the exact incumbent
-request grammar. No rejected-request retry or scalar fan-out is used. Remove
-the old-shape path once no supported/development server lacks the bit, rather
-than requiring a fleet-wide restart before the new client can load. Existing
-strict `capabilities.server.usageAnalytics` children are unchanged. Private tariffs remain client-side;
+response. Current readers send the compact request directly and Home rejects
+`includeContributions: true` on this unreleased batch route. The scalar v2 and
+retained v1 grammars and the strict `capabilities.server.usageAnalytics`
+children remain compatible. Private tariffs remain client-side;
 typed grouped tariff operands feed the same exact decimal-integer arithmetic
 owner as rich pricing. The 2026-10-31 orchestrator ruling authorizes correcting
 prior IEEE summation-order boundary inconsistencies rather than preserving an
 ordered-evidence exception. Existing observed report/invoice values are retained;
-pricing no longer requires raw contribution detail. The later grouped producer
-must be loaded before its support bit is advertised; an earlier compact-grammar
-reload alone does not advertise support. Compact-only cost cells retain typed
-selected-basis availability across JSON; legacy rich cost objects gain no new
-field. Host-only `workProjection`, export `includeContributions` and
+pricing uses grouped operands. Compact cost cells retain typed
+selected-basis availability across JSON. Host-only `workProjection`, export `includeContributions` and
 `includeComparison` operands are removed before accounting HTTP normalization.
 The inspected `../0.2` predecessor at `7f4aae2c35ae3a3de626640d0078b43e69c80684`
 has only the retained v1 query route; its relevant route file was clean.

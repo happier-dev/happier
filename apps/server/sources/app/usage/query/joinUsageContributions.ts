@@ -52,9 +52,9 @@ export class UsageContributionJoin {
     /** Days and hours of the reads begin at these offsets. All begin with a quarter there, also at :30 and :45. */
     constructor(private readonly timeZoneOffsetsMinutes: readonly number[]) {}
 
-    add(row: ScopedUsageContribution, order: UsageContributionOrder): void {
+    add(row: ScopedUsageContribution, order: UsageContributionOrder, referenced = false): void {
         // A reported total names the contributions it covers.
-        if (row.cost.reportedTotalId !== undefined || row.cost.reportedTotalContributionIds !== undefined) {
+        if (referenced || row.cost.reportedTotalId !== undefined || row.cost.reportedTotalContributionIds !== undefined) {
             this.single.push({ row: withUsageContextOrder(row, order), order });
             return;
         }

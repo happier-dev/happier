@@ -3858,14 +3858,12 @@ the existing filter dimensions and query ends. Candidate bodies are read
 by ID. Compact Activity uses the same accounting capture for its calendar
 and any requested Session membership.
 
-Development pages and multi-slice CLI/agent Usage Actions acquire their distinct
+Development pages and CLI/agent Usage Actions acquire their distinct
 accounting slices through `POST /v2/usage/query-batch`. The server admits each
 selection once and captures ordinary PostgreSQL accounting inputs in one
 statement, with independent tariff and publication/count reads as described
 above. All reads finish before aggregation, pricing, projection and
-serialization. A single Action accounting slice retains
-the scalar route. Identical
-queries are returned once. One ordinary capture supplies the common accounting
+serialization. Identical queries are returned once. One ordinary capture supplies the common accounting
 population, and the batch shares captured tariff inputs; each query keeps its own range, filters, publication-bounded message
 counts and Session access admission. An unreadable Session selection returns
 `{ query, error: 'not_found' }` without withholding readable siblings.
@@ -3946,13 +3944,9 @@ Private accounting can request full filter identities through
 `topLimit`. Omitting `scopeKeyDimensions` retains scope keys for compatible
 breakdown dimensions.
 
-The existing `/v1/features` advertisement publishes
-`features.usage.compactBatch.enabled: true` for this complete compact/grouped
-representation. The Usage batch API owner consults the captured Home's existing
-feature discovery before choosing request bytes. Only an explicit valid bit
-sends compact operands; an absent/disabled/unreadable bit uses the incumbent
-`{ queries, includeContributions: true }` request, with no retry on HTTP400.
-Remove that old-shape path once no supported or development server lacks the bit.
+Current App and CLI readers use the compact batch representation. Batch callers
+request detail explicitly through `contributionQueries`; the response carries
+those rows in counted `contributionPages`.
 
 Private tariffs remain on the client. Compact slices carry grouped tariff
 operands for their rendered totals, series, ranked candidates and calendar cells,
@@ -3979,7 +3973,8 @@ ahead of contribution queries from the same capture. All result frames precede
 the requested `contributionPages`. A detail page carries its query, offset,
 total count and nullable next offset; its row count uses the query's existing
 `topLimit`. NDJSON delivers all pages from the same captured snapshot. JSON returns
-the first requested page and its explicit continuation; `contributionOffset`
+the first requested page and its explicit continuation. Home prices and encodes
+each detail page as the reader consumes it. `contributionOffset`
 selects a later page on a subsequent read, without promising a retained snapshot.
 Ready slices publish without waiting for an unrelated held slice; incomplete,
 duplicate or foreign membership is rejected. JSON remains available to ordinary

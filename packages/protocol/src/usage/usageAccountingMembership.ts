@@ -38,15 +38,25 @@ export function readUsageAccountingSessionMembership(accounting: UsageAnalyticsQ
 }
 
 /** Accounting admits historical turns once, independently of how its event rows are delivered. */
-export function projectUsageAccountingSessionMembership(contributions: readonly UsageAnalyticsContribution[]): UsageAccountingSessionMembership {
+export function createUsageAccountingSessionEvidence() {
     const { turns, add } = collectUsageAccountingTurns();
-    for (const row of contributions) {
-        const { sessionId, turnId, sourceContext } = row;
-        const joined = readJoinedUsageContributions(row);
-        if (joined) for (const turn of joined.turns) for (const execution of turn.executions) add(turn.sessionId, turn.turnId, execution);
-        else if (sessionId !== null && turnId !== null) add(sessionId, turnId, sourceContext?.execution ?? 'unknown');
-    }
-    return { turns };
+    const sessions = new Set<string>();
+    return {
+        add(row: Pick<UsageAnalyticsContribution, 'sessionId' | 'turnId' | 'sourceContext'>) {
+            const { sessionId, turnId, sourceContext } = row;
+            if (sessionId !== null) sessions.add(sessionId);
+            const joined = readJoinedUsageContributions(row);
+            if (joined) for (const turn of joined.turns) for (const execution of turn.executions) add(turn.sessionId, turn.turnId, execution);
+            else if (sessionId !== null && turnId !== null) add(sessionId, turnId, sourceContext?.execution ?? 'unknown');
+        },
+        value: () => ({ sessionIds: [...sessions], sessionMembership: { turns } }),
+    };
+}
+
+export function projectUsageAccountingSessionMembership(contributions: readonly UsageAnalyticsContribution[]): UsageAccountingSessionMembership {
+    const evidence = createUsageAccountingSessionEvidence();
+    for (const row of contributions) evidence.add(row);
+    return evidence.value().sessionMembership;
 }
 
 export function projectUsageAccountingSessionIds(contributions: readonly Pick<UsageAnalyticsContribution, 'sessionId'>[]): string[] {

@@ -157,13 +157,13 @@ describe('Usage snapshot transaction lifetime', () => {
             return [event];
         });
         await withAuthenticatedTestApp(app => registerAccountUsageRoutes(app), async (app: Parameters<typeof registerAccountUsageRoutes>[0]) => {
-            const payload = { queries: [{}], includeContributions: true };
+            const payload = { queries: [{}], contributionQueries: [{}] };
             const json = app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                 headers: { 'x-test-user-id': 'account' }, payload }).then(response => response);
             await started;
             const lines = app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                 headers: { 'x-test-user-id': 'account', accept: 'application/x-ndjson' },
-                payload: { includeContributions: true, queries: [{ includeSeries: true }] } }).then(response => response);
+                payload: { queries: [{ includeSeries: true }], contributionQueries: [{}] } }).then(response => response);
             await new Promise<void>(resolve => setImmediate(resolve));
             held = false;
             releaseCapture();
@@ -175,6 +175,7 @@ describe('Usage snapshot transaction lifetime', () => {
                 UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
             expect(readUsageRows, 'overlapping readers must share the accounting acquisition').toHaveBeenCalledTimes(1);
             expect(lineBatches.flatMap(batch => batch.results)).toEqual(jsonBatch.results);
+            expect(lineBatches.flatMap(batch => batch.contributionPages ?? [])).toEqual(jsonBatch.contributionPages);
             expect(jsonBatch.results[0]).toHaveProperty('value.totals.tokens.total', 7);
             const fresh = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                 headers: { 'x-test-user-id': 'account' }, payload });
@@ -188,7 +189,6 @@ describe('Usage snapshot transaction lifetime', () => {
         { label: 'Account', account: 'other-account', baseline: { queries: [{}] }, body: { queries: [{}] } },
         { label: 'query demand', account: 'account', baseline: { queries: [{}] },
             body: { queries: [{ dateRange: { startMs: 0, endMs: 200 } }] } },
-        { label: 'contribution flag', account: 'account', baseline: { queries: [{}] }, body: { queries: [{}], includeContributions: true } },
         { label: 'summary delivery', account: 'account', baseline: { queries: [{}] }, body: { queries: [{}], contributionQueries: [] } },
         { label: 'detail selectors', account: 'account', baseline: { queries: [{}], contributionQueries: [] },
             body: { queries: [{}], contributionQueries: [{}] } },
@@ -401,10 +401,10 @@ describe('Usage snapshot transaction lifetime', () => {
         };
         try {
             await withAuthenticatedTestApp(app => registerAccountUsageRoutes(app), async (app: Parameters<typeof registerAccountUsageRoutes>[0]) => {
+                const query = { dateRange: { startMs: 0, endMs: 200 }, includeSeries: true };
                 const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                     headers: { 'x-test-user-id': 'account' }, payload: {
-                        queries: [{ dateRange: { startMs: 0, endMs: 200 }, includeSeries: true }],
-                        includeContributions: true,
+                        queries: [query], contributionQueries: [query],
                     } });
                 expect(response.statusCode, response.body).toBe(200);
                 const batch = UsageAnalyticsQueryBatchResponseSchema.parse(response.json());
@@ -556,7 +556,7 @@ describe('Usage snapshot transaction lifetime', () => {
                 client.on('error', () => {}); // ECONNRESET is the client's intentional cancellation.
                 client.on('response', response => response.resume());
                 client.end(JSON.stringify(url === '/v2/usage/query-batch'
-                    ? { queries: [{}, { breakdowns: ['model'] }], includeContributions: true } : {}));
+                    ? { queries: [{}, { breakdowns: ['model'] }], contributionQueries: [{}] } : {}));
                 await handlerFinished;
                 await Promise.all(streamsSettled);
             } finally {
@@ -617,14 +617,14 @@ describe('Usage snapshot transaction lifetime', () => {
                     const response = await app.inject({ method: 'POST', url: entry,
                         headers: { 'x-test-user-id': 'account' }, payload: entry.startsWith('/v1')
                             ? { startTime: 1, endTime: 2 } : entry.endsWith('query-batch')
-                                ? { queries: [query], includeContributions: true } : query });
+                                ? { queries: [query], contributionQueries: [query] } : query });
                     expect(response.statusCode, response.body).toBe(200);
                     expect(settled).toBe(true);
                     expect(readsInCapture).toBe(1);
                     const body = response.json();
                     if (entry.startsWith('/v1')) expect(body.usage[0].tokens.total).toBe(tokens);
                     else expectSnapshot(UsageAnalyticsQueryResponseSchema.parse(entry.endsWith('query-batch')
-                        ? body.results[0].value : body), tokens, modelId);
+                        ? { ...body.results[0].value, contributions: body.contributionPages[0].rows } : body), tokens, modelId);
                 }
             });
         });
@@ -648,25 +648,26 @@ describe('Usage snapshot transaction lifetime', () => {
                 expect(result.value).not.toHaveProperty('priceCatalog');
             }
             expect(batch).not.toHaveProperty('priceCatalog');
+            const withCatalog = { ...current, includePriceCatalog: true };
             const raw = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
-                headers: { 'x-test-user-id': 'account' }, payload: { queries: [{ ...current, includePriceCatalog: true }, other], includeContributions: true } });
+                headers: { 'x-test-user-id': 'account' }, payload: { queries: [withCatalog, other], contributionQueries: [withCatalog, other] } });
             expect(raw.statusCode, raw.body).toBe(200);
             expect(raw.json().priceCatalog).toBeDefined();
+            expect(raw.json().contributionPages.map((page: { rows: unknown[] }) => page.rows.length)).toEqual([1, 1]);
             for (const result of raw.json().results) {
-                expect(result.value.contributions).toHaveLength(1);
                 expect(result.value.totals.tokens.total).toBe(14);
                 expect(result.value).not.toHaveProperty('priceCatalog');
             }
-            const withCatalog = { ...current, includePriceCatalog: true };
             const streamed = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                 headers: { 'x-test-user-id': 'account', accept: 'application/x-ndjson' },
-                payload: { queries: [withCatalog, other, withCatalog], includeContributions: true } });
+                payload: { queries: [withCatalog, other, withCatalog], contributionQueries: [withCatalog, other] } });
             expect(streamed.statusCode, streamed.body).toBe(200);
             expect(streamed.headers['content-type']).toContain('application/x-ndjson');
             const streamedBody: string = streamed.body;
             const chunks = streamedBody.trim().split('\n').map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
             expect(chunks.filter(chunk => chunk.priceCatalog)).toHaveLength(1);
             expect(chunks.flatMap(chunk => chunk.results)).toHaveLength(2);
+            expect(chunks.flatMap(chunk => chunk.contributionPages ?? []).map(page => page.rows.length)).toEqual([1, 1]);
             expect(chunks.flatMap(chunk => chunk.results).every(row => 'value' in row && row.value.totals.tokens.total === 21)).toBe(true);
         });
     });

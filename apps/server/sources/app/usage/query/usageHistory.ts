@@ -1,16 +1,18 @@
 import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { createUsageAccountingSessionEvidence } from '@happier-dev/protocol/usage/usageAccountingMembership';
 import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { readLegacyUsageReportKey } from '../legacyUsageReportSchema';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 import type { UsageAnalyticsSnapshot } from '../usageQueryService';
 import { compareUsageContributionOrder, type UsageContributionOrder } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import { UsageContributionJoin, withUsageContextOrder } from './joinUsageContributions';
+import { PackedUsageContributions } from './packedUsageContributions';
 import { PackedRows } from './packedRows';
 import { legacyReportBridgeKey, toUsageLegacyReportRow, type UsageAnalyticsPopulation } from './projectUsageAnalyticsPopulation';
 import { createUsageCoverageEvidence, type NativeUsageCoverageFacts } from './projectUsageCoverageEvidence';
 import { foldScopedUsageContributionsSteps } from './scopedUsageContributionFold';
 import { isPublicEligibleUsageRow, readKeyedUsageThread } from './scopedUsageEventRow';
-import { orderRuntimeObservations, resolveReleasedUsageContributions, usageAccountingSubjectKey, type ResolvedScopedUsageContributions, type ScopedUsageContribution, type ScopedUsageEventRow } from './resolveScopedUsageContributions';
+import { orderRuntimeObservations, resolveReleasedUsageContributions, usageAccountingSubjectKey, resolveUsageContributionSourceContext, type ResolvedScopedUsageContributions, type ScopedUsageContribution, type ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { canMatchUsageFilters, createUsageSessionMembership, matchesUsageFilters, type UsageSessionMembership } from './usageQueryFilters';
 import { resolveUsageCostMode } from './resolveUsageCostMode';
 
@@ -31,6 +33,8 @@ export type UsageHistoryPopulation = Readonly<{
     timeZoneOffsetsMinutes: readonly number[];
     /** Somebody asks for each contribution of its own. */
     single: boolean;
+    paged?: boolean;
+    sessionEvidence?: boolean;
     /** Somebody asks how often the model changed. */
     modelOrder: boolean;
 }>;
@@ -87,7 +91,9 @@ class UsageHistoryPopulationFold {
     private readonly conversationsBySession = new Map<string, Set<string>>();
     private linkedSessions?: ReadonlySet<string>;
     private readonly join: UsageContributionJoin;
+    private readonly packed?: PackedUsageContributions;
     private readonly singles: { order: UsageContributionOrder; row: ScopedUsageContribution }[] = [];
+    private readonly referenced = new Set<string>();
     private evidence!: ReturnType<typeof createUsageCoverageEvidence>;
     private readonly startMs: number;
     readonly endMs: number;
@@ -102,6 +108,7 @@ class UsageHistoryPopulationFold {
         this.sessionMembership = createUsageSessionMembership(filters?.sessionIds);
         this.scope = JSON.stringify([dateRange?.endMs, filters?.sessionIds]);
         this.join = new UsageContributionJoin(population.timeZoneOffsetsMinutes);
+        if (population.single && population.paged) this.packed = new PackedUsageContributions();
     }
 
     start(native: NativeUsageCoverageFacts | undefined): void {
@@ -160,7 +167,7 @@ class UsageHistoryPopulationFold {
     }
 
     add(rows: readonly HistoryRow[], folded: FoldedConversation | undefined): void {
-        const { query, single, modelOrder } = this.population;
+        const { query, modelOrder } = this.population;
         const { filters } = query;
         const publicPopulation = query.population === 'public_eligible_personal';
         const contributing = publicPopulation || filters?.execution !== undefined ? new Set<string>() : undefined;
@@ -171,11 +178,13 @@ class UsageHistoryPopulationFold {
                 || filters && !matchesUsageFilters(row, filters)) continue;
             hasContribution = true;
             if (contributing) for (const id of row.contributingEventIds) contributing.add(id);
-            if (single) this.singles.push({ row: withUsageContextOrder(row, order), order });
-            else {
-                this.join.add(row, order);
-                if (modelOrder) this.modelOrder.add(canonicalUsageModelPriceId(row.modelId), order);
-            }
+            if (this.packed) {
+                this.packed.add(row, order);
+                if (row.cost.reportedTotalId !== undefined) this.referenced.add(row.cost.reportedTotalId);
+                for (const id of row.cost.reportedTotalContributionIds ?? []) this.referenced.add(id);
+            } else if (this.population.single) this.singles.push({ row: withUsageContextOrder(row, order), order });
+            else this.join.add(row, order);
+            if (modelOrder && (!this.population.single || this.packed)) this.modelOrder.add(canonicalUsageModelPriceId(row.modelId), order);
         }
         for (const row of rows) {
             if (!this.containsSession(row.sessionId)) continue;
@@ -193,12 +202,24 @@ class UsageHistoryPopulationFold {
     }
 
     *value(shouldYield: () => boolean): Generator<void, UsageAnalyticsPopulation, void> {
-        const totalContributions = this.population.single ? this.singles
+        const detail = this.packed?.ordered();
+        const evidence = detail && this.population.sessionEvidence ? createUsageAccountingSessionEvidence() : undefined;
+        if (detail) {
+            for (let index = 0; index < detail.length; index += 1) {
+                const { row, order } = detail.read(index);
+                this.join.add(row, order, this.referenced.has(row.id));
+                evidence?.add({ sessionId: row.sessionId, turnId: row.turnId,
+                    sourceContext: resolveUsageContributionSourceContext(row) });
+                if (shouldYield()) yield;
+            }
+        }
+        const totalContributions = this.population.single && !detail ? this.singles
             .sort((left, right) => compareUsageContributionOrder(left.order, right.order) || left.row.id.localeCompare(right.row.id)).map(({ row }) => row)
             : yield* this.join.values(shouldYield);
         yield;
-        return { totalContributions, evidenceRows: [], costMode: resolveUsageCostMode(this.population.query.costMode), coverageEvidence: this.evidence.value(),
-            ...(this.population.modelOrder && !this.population.single ? { modelOrder: this.modelOrder.values() } : {}) };
+        return { totalContributions, detail, sessionEvidence: evidence?.value(), evidenceRows: [],
+            costMode: resolveUsageCostMode(this.population.query.costMode), coverageEvidence: this.evidence.value(),
+            ...(this.population.modelOrder && (!this.population.single || detail) ? { modelOrder: this.modelOrder.values() } : {}) };
     }
 }
 

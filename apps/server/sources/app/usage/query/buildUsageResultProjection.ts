@@ -50,6 +50,11 @@ export interface UsageResultProjectionInput {
     timelineTruncated?: boolean;
 }
 
+export function projectScopedUsageContribution(row: ScopedUsageContribution): UsageAnalyticsContribution {
+    return projectScopedUsageContributionWithCategories(row,
+        resolveObservedUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting));
+}
+
 function projectScopedUsageContributionWithCategories(row: ScopedUsageContribution,
     categories: UsageObservationTokens | null): UsageAnalyticsContribution {
     const joined = readJoinedUsageContributions(row);

@@ -18,7 +18,6 @@ import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protoc
 import { createUsageHistoryConversionFixture } from '@happier-dev/protocol/testing/usageHistoryConversionFixture';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageAnalyticsQueryBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { UsageSessionEvidenceRequestSchema, USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { SessionSystemRecordStoredUpsertRequestSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -34,14 +33,13 @@ import { createAccountServerActionDeps } from './accountServerActionDeps';
 describe('headless Usage History Account transport', () => {
     it.each([
         { placement: 'direct', accountMode: 'plain', sessionMode: 'plain', includeComparison: false },
-        { placement: 'session-signed', accountMode: 'plain', sessionMode: 'plain', includeComparison: true, compact: true },
+        { placement: 'session-signed', accountMode: 'plain', sessionMode: 'plain', includeComparison: true },
         { placement: 'session-signed', accountMode: 'e2ee', sessionMode: 'plain', includeComparison: false },
         { placement: 'session-signed', accountMode: 'e2ee', sessionMode: 'e2ee', includeComparison: false },
         { placement: 'direct', accountMode: 'plain', sessionMode: 'plain', includeComparison: false, interruption: 'bodyless 503' },
         { placement: 'direct', accountMode: 'e2ee', sessionMode: 'e2ee', includeComparison: false, interruption: 'later-page 404' },
     ] as const)('uses $placement requester custody with a $accountMode Account and $sessionMode Session ($interruption)', async testCase => {
         const { placement, accountMode, sessionMode, includeComparison } = testCase;
-        const compact = 'compact' in testCase;
         const interruption = 'interruption' in testCase ? testCase.interruption : undefined;
         let interrupted = interruption !== undefined;
         const app = fastify();
@@ -185,8 +183,6 @@ describe('headless Usage History Account transport', () => {
             ...createAccountServerActionDeps({
             token: (signed ? installed : requester).token, credentials: signed ? installed : requester,
             serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin,
-            resolveServerFeaturesSnapshot: () => ({ status: 'ready',
-                features: FeaturesResponseSchema.parse({ features: { usage: { compactBatch: { enabled: compact } } }, capabilities: {} }) }),
             externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation',
         }), clientActionExecute: async () => ({ ok: false, errorCode: 'unavailable', error: 'noClient' }) });
         const execute = (sessionId: string) => executor.execute(USAGE_HISTORY_ACTION_IDS.read, {
@@ -205,8 +201,8 @@ describe('headless Usage History Account transport', () => {
             }
             const beforeAdmitted = currentnessReads;
             const result = await execute(session.id);
-            expect(batchReads).toBe(compact ? 1 : 0);
-            expect(scalarReads).toBe(compact ? 0 : interruption ? 2 : 1);
+            expect(batchReads).toBe(interruption ? 2 : 1);
+            expect(scalarReads).toBe(0);
             expect(requestErrors).toEqual([]);
             expect(result).toEqual({ ok: true, result: fixture.complete });
             expect(writes).toEqual(fixture.writes);

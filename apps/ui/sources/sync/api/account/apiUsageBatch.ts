@@ -5,8 +5,6 @@ import { UsageAnalyticsQueryBatchResponseSchema, projectUsageQueryResultIssues, 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
-import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { UsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
@@ -20,21 +18,13 @@ export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
         priceCatalogVersion?: string;
         onRetainedPriceCatalog?: () => void;
         onChunk: (value: UsageAnalyticsQueryBatchResponse) => void }>): Promise<void> {
-    const features = options.readTransport.serverId
-        ? await getServerFeaturesSnapshot({ serverId: options.readTransport.serverId, signal: options.signal })
-        : null;
     throwIfAborted(options.signal);
-    const compact = features?.status === 'ready'
-        && readServerEnabledBit(features.features, 'usage.compactBatch') === true;
     const path = formatUsageAnalyticsBatchPath(options.priceCatalogVersion);
     const { contributionProjection, ...wireInput } = input;
     const init = { method: 'POST', signal: options.signal, headers: {
         Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json',
         Accept: formatUsageAnalyticsBatchAccept(contributionProjection),
-    // Strict older Homes cannot parse per-query delivery selectors. Retain this
-    // wire translation until every supported/development Home advertises compactBatch.
-    }, body: JSON.stringify(compact || input.contributionQueries === undefined ? wireInput
-        : { queries: input.queries, includeContributions: true }) };
+    }, body: JSON.stringify(wireInput) };
     return options.readTransport.read(path, init, { includeAuth: false, onIssued: options.onIssued }, async response => {
         throwIfAborted(options.signal);
         if (!response.ok) {

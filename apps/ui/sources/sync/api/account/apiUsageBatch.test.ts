@@ -1,18 +1,11 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageCost';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
-import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
-import { getServerFeaturesSnapshot, primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
-import { parseServerFeatures } from '@/sync/api/capabilities/serverFeaturesParse';
-import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { queryUsageAnalyticsBatch } from './apiUsageBatch';
 
 const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: [{ dateRange: { startMs: 0, endMs: 1000 } }],
     contributionQueries: [], sessionQueries: [] });
-const legacyBody = JSON.stringify({ queries: input.queries, includeContributions: true });
 
 it('frames a coalesced native accounting delivery with copy work proportional to its bytes', async () => {
     const row = {
@@ -40,8 +33,6 @@ it('frames a coalesced native accounting delivery with copy work proportional to
         const slice = String.prototype.slice;
         const trim = String.prototype.trim;
         const indexOf = String.prototype.indexOf;
-        primeServerFeaturesSnapshot({ serverId: 'native-framing-home', snapshot: { status: 'ready',
-            features: createRootLayoutFeaturesResponse({ features: { usage: { compactBatch: { enabled: true } } } }) } });
         for (const fragmentation of ['coalesced', 'fragmented'] as const) {
           let copiedUnits = 0, searchedUnits = 0;
           const received: UsageAnalyticsQueryBatchResponse[] = [];
@@ -156,99 +147,16 @@ it.each([
         ...('details' in body ? { details: body.details } : {}) });
 });
 
-afterEach(() => {
-    resetRuntimeFetch();
-    resetServerFeaturesClientForTests();
-});
-
-it.each(['absent', 'disabled'] as const)('keeps exact legacy request bytes for a captured Home with %s compact support', async advert => {
-    const current = createRootLayoutFeaturesResponse();
-    const { usage: _usage, ...withoutUsage } = current.features;
-    const features = parseServerFeatures({ ...current, features: advert === 'absent' ? withoutUsage
-        : { ...withoutUsage, usage: { compactBatch: { enabled: false } } } });
-    expect(features).not.toBeNull();
-    primeServerFeaturesSnapshot({ serverId: getActiveServerSnapshot().serverId,
-        snapshot: { status: 'ready', features: current } });
-    primeServerFeaturesSnapshot({ serverId: 'older-usage-home', snapshot: { status: 'ready', features: features! } });
-    const transport: CapturedServerReadTransport = { serverId: 'older-usage-home', key: 'opaque-read-binding', async read(_path, init, _options, consume) {
-        expect(init?.body).toBe(legacyBody);
-        return consume(Response.json({ v: 1, results: [] }));
-    } };
-    await queryUsageAnalyticsBatch({ token: 'test' }, input, { readTransport: transport,
-        signal: new AbortController().signal, onChunk() {} });
-});
-
-it('uses the captured Home advert rather than the active Home or opaque transport key', async () => {
-    const old = parseServerFeatures({ features: {}, capabilities: {} });
-    expect(old).not.toBeNull();
-    primeServerFeaturesSnapshot({ serverId: getActiveServerSnapshot().serverId, snapshot: { status: 'ready', features: old! } });
-    primeServerFeaturesSnapshot({ serverId: 'compact-usage-home',
-        snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ features: { usage: { compactBatch: { enabled: true } } } }) } });
-    const transport: CapturedServerReadTransport = { serverId: 'compact-usage-home', key: 'reload-78', async read(_path, init, _options, consume) {
-        expect(init?.body).toBe(JSON.stringify(input));
-        return consume(Response.json({ v: 1, results: [] }));
-    } };
-    await queryUsageAnalyticsBatch({ token: 'test' }, input, { readTransport: transport,
-        signal: new AbortController().signal, onChunk() {} });
-});
-
-it('joins cold Home feature discovery before sending one compact accounting request', async () => {
-    const home = await upsertServerProfile({ serverUrl: 'https://cold-compact-usage.example.test', name: 'Cold compact Usage' });
-    let resolveFeatures!: (response: Response) => void;
-    const featuresResponse = new Promise<Response>(resolve => { resolveFeatures = resolve; });
-    const featuresReads: string[] = [];
-    setRuntimeFetch(async url => {
-        const path = new URL(String(url)).pathname;
-        if (path === '/health') return Response.json({ ok: true });
-        if (path !== '/v1/features') throw new Error(`Unexpected feature request: ${path}`);
-        featuresReads.push(String(url));
-        return featuresResponse;
-    });
-    const bodies: unknown[] = [];
-    const transport: CapturedServerReadTransport = { serverId: home.id, key: 'cold-read-binding', async read(_path, init, _options, consume) {
-        bodies.push(init?.body);
-        return consume(Response.json({ v: 1, results: [] }));
-    } };
-    const existingDiscovery = getServerFeaturesSnapshot({ serverId: home.id });
-    const accounting = queryUsageAnalyticsBatch({ token: 'test' }, input, { readTransport: transport,
-        signal: new AbortController().signal, onChunk() {} });
-    await vi.waitFor(() => expect(featuresReads).toHaveLength(1));
-    const bodiesBeforeDiscovery = [...bodies];
-    resolveFeatures(Response.json(createRootLayoutFeaturesResponse({ features: { usage: { compactBatch: { enabled: true } } } })));
-    await Promise.all([existingDiscovery, accounting]);
-    expect(bodiesBeforeDiscovery).toEqual([]);
-    expect(featuresReads).toEqual([`${home.serverUrl}/v1/features`]);
-    expect(bodies).toEqual([JSON.stringify(input)]);
-});
-
-it('settles malformed feature discovery as one legacy accounting request without a 400 retry', async () => {
-    const home = await upsertServerProfile({ serverUrl: 'https://malformed-compact-usage.example.test', name: 'Malformed compact Usage' });
-    let featureReads = 0;
-    setRuntimeFetch(async url => {
-        const path = new URL(String(url)).pathname;
-        if (path === '/health') return Response.json({ ok: true });
-        if (path !== '/v1/features') throw new Error(`Unexpected feature request: ${path}`);
-        featureReads++;
-        return Response.json({ features: { usage: { compactBatch: { enabled: 'yes' } } }, capabilities: {} });
-    });
-    const bodies: unknown[] = [];
-    const transport: CapturedServerReadTransport = { serverId: home.id, key: 'malformed-read-binding', async read(_path, init, _options, consume) {
-        bodies.push(init?.body);
-        return consume(new Response(null, { status: 400 }));
-    } };
-    await expect(queryUsageAnalyticsBatch({ token: 'test' }, input, { readTransport: transport,
-        signal: new AbortController().signal, onChunk() {} })).rejects.toMatchObject({ status: 400, code: 'usage_query_failed' });
-    expect(featureReads).toBe(1);
-    expect(bodies).toEqual([legacyBody]);
-});
-
-it('does not borrow an active Home advert when a legacy transport has no captured Home', async () => {
-    primeServerFeaturesSnapshot({ serverId: getActiveServerSnapshot().serverId,
-        snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ features: { usage: { compactBatch: { enabled: true } } } }) } });
-    const transport: CapturedServerReadTransport = { key: 'legacy-caller', async read(_path, init, _options, consume) {
-        expect(init?.body).toBe(legacyBody);
-        return consume(Response.json({ v: 1, results: [] }));
-    } };
-    await queryUsageAnalyticsBatch({ token: 'test' }, input, { readTransport: transport,
-        signal: new AbortController().signal, onChunk() {} });
+it('issues one counted accounting request before Home feature discovery', async () => {
+    const seen: unknown[] = [];
+    const readTransport: CapturedServerReadTransport = { serverId: 'cold-home', key: 'captured-read',
+        async read(path, init, _options, consume) {
+            seen.push({ path, body: JSON.parse(String(init?.body)) });
+            return consume(new Response(null, { status: 400 }));
+        },
+    };
+    await expect(queryUsageAnalyticsBatch({ token: 'test' }, input, {
+        readTransport, signal: new AbortController().signal, onChunk() {},
+    })).rejects.toMatchObject({ status: 400, code: 'usage_query_failed' });
+    expect(seen).toEqual([{ path: '/v2/usage/query-batch', body: input }]);
 });

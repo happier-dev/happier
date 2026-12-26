@@ -932,8 +932,6 @@ export function createAccountServerActionDeps(input: Readonly<{
           scope: authorization?.binding.accountId ?? readAccountIdFromToken(credentials.token) ?? '',
           credentials: requester?.credentials ?? credentials,
           serverUrl: requester?.serverHttpBaseUrl ?? serverHttpBaseUrl,
-          ...(!requester || normalizeServerHttpBaseUrl(requester.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(serverHttpBaseUrl)
-            ? { readFeatures: input.resolveServerFeaturesSnapshot } : {}),
           headers: operation => requireExternalActionHeaders(resolveRequestHeaders({
             ...operation, context, effectActionId: USAGE_HISTORY_ACTION_IDS.read,
           })),
@@ -999,7 +997,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           const [{ resolveUsagePageAggregation, resolveUsagePageAccountingReads, resolveUsageQuotaPageAggregation,
             readUsageSharedQuotaByQuery, mergeUsageSharedQuota,
             USAGE_COACH_PREFERENCES_READ_SOURCE }, { getUsageQueryKey, usageQueryToAnalyticsRequest },
-            { readUsageAccountingSnapshots, readUsageCompactBatchSupport }, { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds }] = await Promise.all([
+            { readUsageAccountingSnapshots }, { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds }] = await Promise.all([
             import('@happier-dev/protocol/usage/resolveUsagePageAggregation'),
             import('@happier-dev/protocol/inputs/usageQuery'), import('./usageAccountingReads'), import('@happier-dev/plugin-sdk/usage'),
           ]);
@@ -1074,9 +1072,6 @@ export function createAccountServerActionDeps(input: Readonly<{
             context.signal?.throwIfAborted();
             return { storage, settings, parsedSettings: accountSettingsParse(settings.raw) };
           })) : undefined;
-          const compactSupport = accountingReads.length > 0 ? settleRead(readUsageCompactBatchSupport({
-            serverUrl: serverHttpBaseUrl, signal: context.signal, readOwner: input.resolveServerFeaturesSnapshot,
-          })) : undefined;
           const snapshotsRead = (async () => {
             // A selected Project asks for every key its usage may carry (owner 11-08), from one census read. Without the
             // census (an external read principal, or the read failing) the Project's anchor alone.
@@ -1097,11 +1092,6 @@ export function createAccountServerActionDeps(input: Readonly<{
               authenticationFailure: homeAuthenticationRefused(),
               // Delegated requests sign the exact Accounting route admitted by Home.
               offerBundledPriceCatalog: !authorization && !callerContext.externalActionCredential,
-              readCompactSupport: async () => {
-                const support = await compactSupport;
-                if (support?.ok === false) throw support.error;
-                return support?.value === true;
-              },
               post: async (path, body, accept) => {
                 const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'POST', path, body });
                 if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);

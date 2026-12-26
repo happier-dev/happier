@@ -51,10 +51,8 @@ it('omits bundled catalog bytes on the first read and accepts a replacement and 
     expect(deliveries[2]! - deliveries[0]!).toBe(new TextEncoder().encode(`,${JSON.stringify({ priceCatalog: catalog }).slice(1, -1)}`).length);
 });
 
-it.each([true, false])('keeps invocation authority while selecting aggregate delivery, compact=%s', async compact => {
-    const serverId = `invocation-usage-${compact}`;
-    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
-        features: createRootLayoutFeaturesResponse({ features: { usage: { compactBatch: { enabled: compact } } } }) } });
+it('keeps invocation authority while selecting aggregate delivery', async () => {
+    const serverId = 'invocation-usage';
     const contributions = Array.from({ length: 5_744 }, (_, index) => ({
         id: `event-${index}`, observedAtMs: 500, sessionId: 'session', turnId: `turn-${index}`,
         agentId: 'agent', modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'runtime',
@@ -77,7 +75,7 @@ it.each([true, false])('keeps invocation authority while selecting aggregate del
             }
             expect(path).toBe('/v2/usage/query-batch');
             const body = UsageAnalyticsQueryBatchRequestSchema.parse(JSON.parse(String(init?.body)));
-            expect(body.contributionQueries).toEqual(compact ? expect.any(Array) : undefined);
+            expect(body.contributionQueries).toEqual(expect.any(Array));
             const delivered = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(
                 { v: 1, results: [{ query, value: rich }] }, body, true));
             observed.push({ actor, path, rows: delivered.results.reduce((sum, result) => sum
@@ -91,11 +89,11 @@ it.each([true, false])('keeps invocation authority while selecting aggregate del
         const second = makeReader('second-token');
         const results = await Promise.all([first.read(query, undefined, false), second.read(query, undefined, false)]);
         expect(observed).toEqual(['first-token', 'second-token'].map(actor => ({ actor,
-            path: '/v2/usage/query-batch', rows: compact ? 0 : contributions.length })));
+            path: '/v2/usage/query-batch', rows: 0 })));
         for (const result of results) {
             expect(result.totals.eventCount).toBe(contributions.length);
             expect(result.totals.tokens.total).toBe(contributions.length);
-            expect(result.contributions?.length ?? 0).toBe(compact ? 0 : contributions.length);
+            expect(result.contributions?.length ?? 0).toBe(0);
         }
         const detail = await first.read(query, undefined, true);
         expect(detail.contributions?.map(row => row.id)).toEqual(contributions.map(row => row.id));

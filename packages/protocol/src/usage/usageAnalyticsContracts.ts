@@ -755,7 +755,7 @@ export type UsageAnalyticsQueryResponse = z.infer<typeof UsageAnalyticsQueryResp
 /** One accounting acquisition for a page's distinct slices. Raw rows are opt-in. */
 export const UsageAnalyticsQueryBatchRequestSchema = lazyZodSchema(() => z.strictObject({
   queries: z.array(UsageAnalyticsQueryRequestSchema).check(z.minLength(1)),
-  includeContributions: z._default(z.boolean(), false),
+  includeContributions: z.optional(z.literal(false)),
   /** Presence selects summary delivery; only these visible detail consumers receive row pages. */
   contributionQueries: z.optional(z.array(UsageAnalyticsQueryRequestSchema)),
   sessionQueries: z.optional(z.array(UsageAnalyticsQueryRequestSchema)),
@@ -763,7 +763,6 @@ export const UsageAnalyticsQueryBatchRequestSchema = lazyZodSchema(() => z.stric
   contributionOffset: z.optional(z.number().check(z.int(), z.minimum(0))),
 }).check(z.refine(input => {
   if (input.contributionQueries === undefined) return input.contributionOffset === undefined && input.sessionQueries === undefined;
-  if (input.includeContributions) return false;
   const queries = new Set(input.queries.map(getUsageAnalyticsQueryRequestKey));
   return [...input.contributionQueries, ...(input.sessionQueries ?? [])].every(query => queries.has(getUsageAnalyticsQueryRequestKey(query)));
 }, 'Contribution demand must select queries in this summary batch')));

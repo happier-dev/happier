@@ -17,7 +17,8 @@ import type { SessionReadBatchResultV1 } from '@happier-dev/protocol/sessions/re
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCompactSessionListRowFixture, createSessionRecordFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
-import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema, projectUsageSessionEvidenceStream, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
@@ -821,7 +822,6 @@ describe('CLI Usage Session evidence demand', () => {
                     }
                     const deliveredAccounting = await readUsageAccountingSnapshots({
                         reads: resolveUsagePageAccountingReads([activity, work], 200), nowMs: 200,
-                        readCompactSupport: async () => true,
                         post: async (path, body, accept) => {
                             const result = await app.inject({ method: 'POST', url: path, payload: JSON.stringify(body),
                                 headers: { ...homeHeaders, 'content-type': 'application/json',
@@ -1132,13 +1132,22 @@ describe('CLI Usage Session evidence demand', () => {
                     const demand = queries[0]!;
                     const key = getUsageQueryKey(demand);
                     const snapshots = await readUsageAccountingSnapshots({ reads: resolveUsagePageAccountingReads(queries, 200),
-                        nowMs: 200, readCompactSupport: async () => false,
+                        nowMs: 200,
                         post: async (_path, body) => {
-                            const request = UsageAnalyticsQueryRequestSchema.parse(body);
-                            return { response: { status: 200, data: { ...twoSessionAccounting([session.id]),
-                                ...(request.includeActivity ? { activity: projectUsageRecordedActivity([{ observedAtMs: 120, eventCount: 2 }],
-                                    options.fullCalendar ? 'both' : request.activityResolution, request.timeZoneOffsetMinutes) } : {}),
-                            } } };
+                            const request = UsageAnalyticsQueryBatchRequestSchema.parse(body);
+                            const results = request.queries.map(query => ({ query, value: {
+                                ...twoSessionAccounting([session.id]),
+                                contributions: [{ id: 'recap-accounting', observedAtMs: 120, sessionId: session.id,
+                                    turnId: 'turn', agentId: 'claude', modelId: null, machineId: null,
+                                    projectKey: null, workspaceId: null, source: 'session' as const,
+                                    sourceContext: { path: 'runtime' as const, execution: 'happier' as const },
+                                    tokens: { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 },
+                                    cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }],
+                                ...(query.includeActivity ? { activity: projectUsageRecordedActivity([{ observedAtMs: 120, eventCount: 2 }],
+                                    options.fullCalendar ? 'both' : query.activityResolution, query.timeZoneOffsetMinutes) } : {}),
+                            } }));
+                            const data = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery({ v: 1, results }, request, false));
+                            return { response: { status: 200, data } };
                         },
                     });
                     const snapshot = snapshots[0];

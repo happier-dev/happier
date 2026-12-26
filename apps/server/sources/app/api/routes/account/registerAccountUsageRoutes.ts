@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageEventHttpIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema, UsageNativeEventIngestBatchResponseSchema, UsageNativeHistoryDeleteRequestSchema, USAGE_EVENT_INGEST_REFUSALS, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { FastifyReply } from 'fastify';
 import { UsageModelPriceCatalogSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
@@ -15,7 +16,7 @@ import { readUsageModelPriceCatalog, refreshUsageModelPriceCatalog } from '@/app
 import { readCurrentSessionIdsInTx } from '@/app/session/access/sessionReadAdmission';
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
-import { copyUsageBatchProjectionTiming, queryUsageAnalyticsBatch, startUsageAnalyticsBatch } from '@/app/usage/query/queryUsageAnalyticsBatch';
+import { copyUsageBatchProjectionTiming, startUsageAnalyticsBatch } from '@/app/usage/query/queryUsageAnalyticsBatch';
 import { Readable } from 'node:stream';
 import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery,
     readUsageContributionEncoding, readUsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
@@ -219,18 +220,23 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                         yield { v: 1, results: [{ query, error: 'not_found' }] };
                     }
                     if (running) yield* projectUsageAnalyticsBatchContributionPages((await running.result).results, request.body,
-                        true, contributionProjection);
+                        true, contributionProjection, running.pageSources);
                 })();
                 const lines = (async function* () {
                     for await (const chunk of chunks) {
                         yield JSON.stringify(encoding ? encodeUsageAnalyticsBatchDelivery(chunk, encoding) : chunk) + '\n';
+                        if (chunk.contributionPages) {
+                            await setImmediate();
+                            if (isReaderClosed()) return;
+                        }
                     }
                 })();
                 return reply.header('Server-Timing', timing.header({ streaming: true }))
                     .type(retained ? `application/x-ndjson; ${USAGE_PRICE_CATALOG_RETAINED}` : 'application/x-ndjson').send(Readable.from(lines));
             }
-            const value = admitted.length
-                ? await queryUsageAnalyticsBatch(request.userId, request.body, admitted, isReaderClosed, timing) : undefined;
+            const running = admitted.length ? startUsageAnalyticsBatch(request.userId, request.body, admitted, isReaderClosed) : undefined;
+            const value = await running?.result;
+            if (running) copyUsageBatchProjectionTiming(running.timing, timing);
             if (reply.raw.destroyed) { reply.hijack(); return; }
             const results = new Map(value?.results.map(result => [getUsageAnalyticsQueryRequestKey(result.query), result]));
             const catalog = value?.priceCatalog;
@@ -239,7 +245,7 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                 results: Array.from(queriesByKey, ([key, query]) => results.get(key) ?? { query, error: 'not_found' as const }) };
             const response = request.body.contributionQueries === undefined ? batch
                 : timing.measure('project', () => collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch,
-                    request.body, false, contributionProjection)));
+                    request.body, false, contributionProjection, running?.pageSources)));
             const serialized = timing.measure('serialize', () => reply.serialize(response));
             return reply.header('Server-Timing', timing.header())
                 .type(retained ? `application/json; ${USAGE_PRICE_CATALOG_RETAINED}` : 'application/json').send(serialized);

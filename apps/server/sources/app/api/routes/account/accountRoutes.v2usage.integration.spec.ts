@@ -15,8 +15,9 @@ import { accountRoutes } from "./accountRoutes";
 import { TransactionConflictExhaustedError, TransactionDeadlineExceededError } from "@/storage/transactionErrors";
 import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { formatUsageAnalyticsBatchAccept } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { createUsageAnalyticsBatchAdmission, formatUsageAnalyticsBatchAccept, type UsageAccountingBatchValue } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { request as requestHttp } from 'node:http';
+import { Readable } from 'node:stream';
 import type { FastifyReply, FastifyRequest, HookHandlerDoneFunction, RouteOptions } from 'fastify';
 import type { TransactionClient } from '@/storage/prisma';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
@@ -518,6 +519,67 @@ describe("accountRoutes v2 usage", () => {
         });
     });
 
+    it('keeps exact NDJSON detail counts and rows when a write lands during delivery', async () => {
+        const account = await db.account.create({ data: { publicKey: 'pk-usage-counted-frames', encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-counted-frames', metadata: '{}' } });
+        const query = usageQueryToAnalyticsRequest(normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 },
+            includeSessionEvidence: false, includeWorkEvidence: false, includeSeries: false }));
+        const event = (index: number) => ({ accountId: account.id, sessionId: session.id, observedAt: new Date(index + 1),
+            agentId: 'claude', source: 'runtime', scope: 'turn_delta', inputTokens: index + 1, totalTokens: index + 1 });
+        await db.usageEvent.createMany({ data: Array.from({ length: 520 }, (_, index) => event(index)) });
+        let wroteDuringDelivery = false;
+        await withAuthenticatedTestApp(app => {
+            app.addHook('onSend', async (_request, _reply, payload: unknown) => {
+                if (!(payload instanceof Readable)) return payload;
+                return Readable.from((async function* () {
+                    for await (const line of payload) {
+                        if (!wroteDuringDelivery && typeof line === 'string') {
+                            const frame = UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line));
+                            if (frame.contributionPages?.length) {
+                                await db.usageEvent.create({ data: event(520) });
+                                wroteDuringDelivery = true;
+                            }
+                        }
+                        yield line;
+                    }
+                })());
+            });
+            accountRoutes(app);
+        }, async app => {
+            const payload = { queries: [query], contributionQueries: [query] };
+            const read = (accept: string) => app.inject({ method: 'POST', url: '/v2/usage/query-batch', payload,
+                headers: { 'x-test-user-id': account.id, accept } });
+            const json = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: query,
+                headers: { 'x-test-user-id': account.id } });
+            const streamed = await read(formatUsageAnalyticsBatchAccept());
+            const inline = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                payload: { queries: [query], includeContributions: true }, headers: { 'x-test-user-id': account.id } });
+            expect(inline.statusCode).toBe(400);
+            expect(json.statusCode, json.body).toBe(200);
+            expect(streamed.statusCode, streamed.body).toBe(200);
+            const baseline = UsageAnalyticsQueryResponseSchema.parse(json.json());
+            const frames = streamed.body.trim().split('\n')
+                .map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
+            const pages = frames.flatMap(frame => frame.contributionPages ?? []);
+            expect(pages.map(page => [page.offset, page.totalCount, page.nextOffset, page.rows.length]))
+                .toEqual([[0, 520, 256, 256], [256, 520, 512, 256], [512, 520, null, 8]]);
+            expect(wroteDuringDelivery).toBe(true);
+            expect(frames.flatMap(frame => frame.results).every(result =>
+                'error' in result || result.value.contributions === undefined)).toBe(true);
+            const admission = createUsageAnalyticsBatchAdmission(payload);
+            const complete: UsageAccountingBatchValue[] = [];
+            const publish: Parameters<typeof admission.accept>[2] = (_key, value, phase) => {
+                if (phase !== 'summary') complete.push(value);
+            };
+            for (const frame of frames) admission.accept(frame, frames[0]?.priceCatalog, publish);
+            admission.finish(publish);
+            expect(complete).toEqual([expect.objectContaining({ contributions: baseline.contributions })]);
+            expect(baseline.contributions).toHaveLength(520);
+            const fresh = await read('application/json');
+            expect(fresh.json().contributionPages[0].totalCount).toBe(521);
+        });
+    });
+
     it("keeps shared-session usage viewer-bound and retires the read when the grant is removed", async () => {
         const [owner, reader, outsider] = await Promise.all(["owner", "reader", "outsider"].map(role =>
             db.account.create({ data: { publicKey: `pk-usage-shared-${role}`, encryptionMode: "plain" }, select: { id: true } })));
@@ -602,7 +664,7 @@ describe("accountRoutes v2 usage", () => {
 
             const batched = await app.inject({
                 method: "POST", url: "/v2/usage/query-batch", headers: { authorization: `Bearer ${token}` },
-                payload: { queries: [{ filters: { sessionIds: [sharedSession.id] }, breakdowns: ['model'] }], includeContributions: true },
+                payload: { queries: [{ filters: { sessionIds: [sharedSession.id] }, breakdowns: ['model'] }] },
             });
             expect(batched.statusCode).toBe(200);
             expect(batched.json().results[0].value?.totals.tokens.total).toBe(7);

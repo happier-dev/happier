@@ -6,6 +6,8 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryBatchResponseSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import * as usageContracts from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { startUsageAnalyticsBatch } from './query/queryUsageAnalyticsBatch';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { applyPostgresMigrations } from '../../../scripts/prismaMigrations';
@@ -218,15 +220,14 @@ describe('Usage analytics PostgreSQL event transport', () => {
         db.$transaction = acquire as unknown as typeof db.$transaction;
         try {
             await withAuthenticatedTestApp(app => registerAccountUsageRoutes(app), async app => {
+                const queries = [...Array.from({ length: 51 }, (_, index) => ({
+                    dateRange: { startMs: 0, endMs: 200 + index }, includeSeries: false,
+                })),
+                { dateRange: { startMs: 0, endMs: 51_840_000 }, includeSeries: false },
+                { dateRange: { startMs: 0, endMs: 51_840_000 }, includeSeries: false,
+                    filters: { machineIds: ['today-machine'] } }];
                 const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
-                    headers: { 'x-test-user-id': account.id }, payload: {
-                        queries: [...Array.from({ length: 51 }, (_, index) => ({
-                            dateRange: { startMs: 0, endMs: 200 + index }, includeSeries: false,
-                        })),
-                        { dateRange: { startMs: 0, endMs: 51_840_000 }, includeSeries: false },
-                        { dateRange: { startMs: 0, endMs: 51_840_000 }, includeSeries: false,
-                            filters: { machineIds: ['today-machine'] } }], includeContributions: true,
-                    } });
+                    headers: { 'x-test-user-id': account.id }, payload: { queries, contributionQueries: queries } });
                 expect(response.statusCode, response.body).toBe(200);
                 const batch = UsageAnalyticsQueryBatchResponseSchema.parse(response.json());
                 expect(batch.results).toHaveLength(53);
@@ -378,22 +379,21 @@ describe('Usage analytics PostgreSQL event transport', () => {
                 inputTokens: 3, totalTokens: 3, reportedCostUsd: 0.03 },
         ] });
         await withAuthenticatedTestApp(app => registerAccountUsageRoutes(app), async app => {
+            const query = { dateRange: { startMs: 200, endMs: 300 }, breakdowns: ['agent', 'backendMode'] };
             const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                 headers: { 'x-test-user-id': account.id }, payload: {
-                    queries: [{ dateRange: { startMs: 200, endMs: 300 }, breakdowns: ['agent', 'backendMode'] }],
-                    includeContributions: true,
+                    queries: [query], contributionQueries: [query],
                 } });
             expect(response.statusCode, response.body).toBe(200);
-            const first = UsageAnalyticsQueryBatchResponseSchema.parse(response.json()).results[0];
+            const batch = UsageAnalyticsQueryBatchResponseSchema.parse(response.json());
+            const first = batch.results[0];
             if (!first || !('value' in first)) throw new Error('Expected accounting result');
             const value = first.value;
             expect(value.totals.tokens.total).toBe(9);
             expect(value.totals.cost.reportedUsd).toBeCloseTo(0.09);
             expect(value.breakdowns?.agent?.map(row => [row.key, row.tokens.total])).toEqual([['codex', 6], ['acme.agent/codex', 3]]);
             expect(value.breakdowns?.backendMode?.map(row => [row.key, row.tokens.total])).toEqual([['app-server', 6], ['acme-engine', 3]]);
-            expect(value.contributions?.map(row => [row.agentId, row.tokens.total]))
-                .toEqual(expect.arrayContaining([['codex', 6], ['acme.agent/codex', 3]]));
-            expect(value.contributions).toHaveLength(2);
+            expect(batch.contributionPages?.[0]?.rows).toHaveLength(2);
         });
     });
 
@@ -818,6 +818,23 @@ describe('Usage analytics PostgreSQL event transport', () => {
             const referenceAnswer = await projectUsageAnalyticsAsync(reference, query);
             const candidateAnswer = await projectUsageAnalyticsAsync(candidate, query);
             expect(withUnorderedCoverageSources(candidateAnswer)).toEqual(withUnorderedCoverageSources(referenceAnswer));
+
+            const input = usageContracts.UsageAnalyticsQueryBatchRequestSchema.parse({
+                queries: [query], contributionQueries: [query], sessionQueries: [query],
+            });
+            const single = new Set([usageContracts.getUsageAnalyticsQueryRequestKey(query)]);
+            const previous = await projectUsageAnalyticsBatch(await captureUsageAnalyticsBatch(account.id, [query], undefined, single),
+                [query], true, true, undefined, input);
+            const expected = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(previous, input, true));
+            const running = startUsageAnalyticsBatch(account.id, input, input.queries, () => false);
+            const actual = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(await running.result, input, true, undefined, running.pageSources));
+            expect(JSON.parse(JSON.stringify(actual.contributionPages))).toEqual(JSON.parse(JSON.stringify(expected.contributionPages)));
+            const comparable = (batch: typeof actual) => batch.results.map(result => 'value' in result ? {
+                totals: result.value.totals, coverage: result.value.coverage, series: result.value.series,
+                breakdowns: result.value.breakdowns, sessionIds: result.value.sessionIds, sessionMembership: result.value.sessionMembership,
+                summary: result.value.summary,
+            } : result);
+            expect(JSON.parse(JSON.stringify(comparable(actual)))).toEqual(JSON.parse(JSON.stringify(comparable(expected))));
             return referenceAnswer;
         }
 

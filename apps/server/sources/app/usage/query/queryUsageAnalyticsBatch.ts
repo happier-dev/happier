@@ -4,6 +4,7 @@ import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryBatchRequest,
     type UsageAnalyticsQueryBatchResponse, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { captureUsageAnalyticsBatch, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
 import { assertUsageReaderOpen } from './projectUsageAnalyticsDemands';
+import type { UsageContributionPageSource } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { UsageQueryTiming } from './usageQueryTiming';
 
 interface RunningUsageBatch {
@@ -11,6 +12,7 @@ interface RunningUsageBatch {
     isReaderClosed: () => boolean;
     timing: UsageQueryTiming;
     result: Promise<UsageAnalyticsQueryBatchResponse>;
+    pageSources: ReadonlyMap<string, UsageContributionPageSource>;
     slices: () => AsyncGenerator<UsageAnalyticsQueryBatchResponse, void>;
 }
 
@@ -40,6 +42,7 @@ export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalytics
     else {
         const readers = new Set([isReaderClosed]);
         const sharedTiming = new UsageQueryTiming();
+        const pageSources = new Map<string, UsageContributionPageSource>();
         const remove = () => {
             if (runningBatches.get(key)?.readers === readers) runningBatches.delete(key);
         };
@@ -70,7 +73,7 @@ export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalytics
             let snapshot;
             const detail = new Set(body.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
             try { snapshot = await captureUsageAnalyticsBatch(accountId, admittedQueries, allReadersClosed,
-                body.includeContributions ? new Set(admittedQueryKeys) : detail); }
+                detail, new Set(body.sessionQueries?.map(getUsageAnalyticsQueryRequestKey))); }
             finally { sharedTiming.durations.read += performance.now() - readStarted; }
             const aggregateQueries: UsageAnalyticsQueryRequest[] = [];
             const detailQueries: UsageAnalyticsQueryRequest[] = [];
@@ -81,12 +84,12 @@ export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalytics
             // One capture and the same union projections serve both deliveries;
             // independent aggregate populations get the first projection slots.
             return projectUsageAnalyticsBatch(snapshot, [...aggregateQueries, ...detailQueries],
-                body.includeContributions || body.contributionQueries !== undefined,
+                body.contributionQueries !== undefined,
                 body.contributionQueries !== undefined, sharedTiming, body, allReadersClosed, batch => {
                     projected = batch;
                     progress?.resolve();
                     progress = createProgressDeferred();
-                });
+                }, pageSources);
         })().finally(() => {
             remove();
             readers.clear();
@@ -95,7 +98,7 @@ export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalytics
         });
         // The stream can close before its iterator reaches the terminal result.
         void result.catch(() => {});
-        running = { readers, isReaderClosed: allReadersClosed, timing: sharedTiming, result, slices };
+        running = { readers, isReaderClosed: allReadersClosed, timing: sharedTiming, result, pageSources, slices };
         runningBatches.set(key, running);
     }
     return running;

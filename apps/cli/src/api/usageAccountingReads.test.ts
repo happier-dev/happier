@@ -21,7 +21,6 @@ const value = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCou
 
 async function read(
     deliver: (chunks: UsageAnalyticsQueryBatchResponse[]) => unknown,
-    compact = true,
 ) {
     const post = vi.fn(async (_path: string, body: unknown) => {
         const request = UsageAnalyticsQueryBatchRequestSchema.parse(body);
@@ -30,7 +29,7 @@ async function read(
         return { response: { status: 200, data: deliver(chunks) } };
     });
     const result = await readUsageAccountingSnapshots({ reads: resolveUsagePageAccountingReads([summary, detail], 200),
-        nowMs: 200, readCompactSupport: async () => compact, post });
+        nowMs: 200, post });
     expect(post).toHaveBeenCalledTimes(1);
     expect(new URL(post.mock.calls[0]![0], 'https://home.test').pathname).toBe('/v2/usage/query-batch');
     return result;
@@ -58,7 +57,7 @@ describe('CLI Accounting batch delivery', () => {
             } } };
         };
         const result = await readUsageAccountingSnapshots({ reads: resolveUsagePageAccountingReads([summary], 200),
-            nowMs: 200, offerBundledPriceCatalog: true, readCompactSupport: async () => true, post });
+            nowMs: 200, offerBundledPriceCatalog: true, post });
         expect(catalogueSizes).toEqual([0]);
         expect(result).toMatchObject([{ status: 'available', value: { totals: { tokens }, priceCatalog: catalog } }]);
     });
@@ -76,7 +75,7 @@ describe('CLI Accounting batch delivery', () => {
             return { response: { status: 200, data, headers: { 'content-type': 'application/json' } } };
         };
         const result = await readUsageAccountingSnapshots({ reads: resolveUsagePageAccountingReads([summary], 200),
-            nowMs: 200, offerBundledPriceCatalog: true, readCompactSupport: async () => true, post });
+            nowMs: 200, offerBundledPriceCatalog: true, post });
         expect(result).toMatchObject([{ status: 'available', value: { totals: { tokens }, priceCatalog: catalog } }]);
     });
 
@@ -89,14 +88,6 @@ describe('CLI Accounting batch delivery', () => {
             expect(result[1]).toMatchObject({ status: 'available', value: { contributions: [{ id: 'turn-cost', tokens }] } });
         },
     );
-
-    it('keeps rich Accounting for a Home without compact support', async () => {
-        const result = await read(collectUsageAnalyticsBatchDelivery, false);
-        expect(result).toHaveLength(2);
-        for (const snapshot of result) {
-            expect(snapshot).toMatchObject({ status: 'available', value: { contributions: [{ id: 'turn-cost', tokens }] } });
-        }
-    });
 
     it.each([['compact JSON', collectUsageAnalyticsBatchDelivery], ['compact NDJSON', ndjson]] as const)(
         'retains a completed summary when a sibling detail is incomplete over %s', async (_format, deliver) => {

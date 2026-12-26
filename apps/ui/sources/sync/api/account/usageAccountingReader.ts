@@ -89,8 +89,6 @@ export function createUsageAccountingReader(context: Readonly<{
                             const [, detail, sessions] = JSON.parse(key) as [string, boolean, boolean];
                             if ((phase === 'summary' && detail) || (phase === 'detail' && !detail)) continue;
                             let delivered = value;
-                            // Keep older rich answers intact until they carry
-                            // the compact producer's grouped facts.
                             if (!detail && !(value instanceof UsageAccountingBatchAdmissionError) && !('error' in value) && value.summary) {
                                 const { contributions: _rows, ...summary } = value;
                                 if (sessions) delivered = summary;

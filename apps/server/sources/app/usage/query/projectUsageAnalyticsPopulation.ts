@@ -9,6 +9,8 @@ import { isPublicEligibleUsageRow, readKeyedUsageThread, readScopedUsageAccounti
     type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 import { resolveUsageCostMode } from './resolveUsageCostMode';
 import type { UsageCoverageEvidence } from './projectUsageCoverageEvidence';
+import type { createUsageAccountingSessionEvidence } from '@happier-dev/protocol/usage/usageAccountingMembership';
+import type { OrderedUsageContributions } from './packedUsageContributions';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export interface UsageLegacyBridgeFact {
@@ -237,6 +239,8 @@ export function* projectUsageAnalyticsPopulationSteps(snapshot: UsageAnalyticsSn
 }
 
 export interface UsageAnalyticsPopulation {
+    detail?: OrderedUsageContributions;
+    sessionEvidence?: ReturnType<ReturnType<typeof createUsageAccountingSessionEvidence>['value']>;
     totalContributions: ScopedUsageContribution[];
     evidenceRows: readonly (ScopedUsageEvidenceRow | ScopedUsageEventRow)[];
     costMode: ReturnType<typeof resolveUsageCostMode>;

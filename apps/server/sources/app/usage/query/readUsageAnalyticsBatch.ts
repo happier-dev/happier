@@ -8,7 +8,10 @@ import { createUsageAnalyticsReplayPreparation, prepareUsageAnalyticsSnapshot, p
     type UsageAnalyticsPopulation, type UsageAnalyticsReplayPreparation } from './projectUsageAnalyticsPopulation';
 import { assertUsageReaderOpen, completeUsageAnalyticsProjection, projectUsageAnalyticsDemands } from './projectUsageAnalyticsDemands';
 import { prepareUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
-import { prepareUsageAnalyticsBatchResultDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { createUsageModelCostEstimator, priceUsageObservation } from '@happier-dev/protocol/usage/usageCostProjection';
+import { readUsagePricingTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
+import { projectScopedUsageContribution } from './buildUsageResultProjection';
+import { prepareUsageAnalyticsBatchResultDelivery, type UsageContributionPageSource } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { setImmediate } from 'node:timers/promises';
 import { inUsageAnalyticsSlices, usageQuerySliceMs } from './usageAnalyticsSlices';
 import type { UsageQueryTiming } from './usageQueryTiming';
@@ -125,8 +128,8 @@ function assemblePostgresUsageBatch(accountId: string, captured: readonly Captur
 
 /** Accounting inputs are atomic in one PostgreSQL statement; CPU work holds no transaction. */
 export async function captureUsageAnalyticsBatch(accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
-    isReaderClosed?: () => boolean, singles?: ReadonlySet<string>): Promise<UsageAnalyticsBatchSnapshot> {
-    if (singles && queries.length) return captureUsageHistoryBatch(accountId, queries, singles, isReaderClosed);
+    isReaderClosed?: () => boolean, singles?: ReadonlySet<string>, sessions?: ReadonlySet<string>): Promise<UsageAnalyticsBatchSnapshot> {
+    if (singles && queries.length) return captureUsageHistoryBatch(accountId, queries, singles, isReaderClosed, sessions);
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) !== 'postgres') {
         return inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(tx, accountId, queries, isReaderClosed));
     }
@@ -134,7 +137,7 @@ export async function captureUsageAnalyticsBatch(accountId: string, queries: rea
 }
 
 async function captureUsageHistoryBatch(accountId: string, queries: readonly UsageAnalyticsQueryRequest[], singles: ReadonlySet<string>,
-    isReaderClosed?: () => boolean): Promise<UsageAnalyticsBatchSnapshot> {
+    isReaderClosed?: () => boolean, sessions?: ReadonlySet<string>): Promise<UsageAnalyticsBatchSnapshot> {
     const groups = new Map<string, UsageAnalyticsQueryRequest[]>();
     for (const query of queries) {
         const key = getUsageAnalyticsPopulationKey(query);
@@ -143,7 +146,9 @@ async function captureUsageHistoryBatch(accountId: string, queries: readonly Usa
     const reads: UsageHistoryReads = read => inReadSnapshot(read, { singleStatementRead: true });
     const rows = new UsageHistory([...groups.values()].map(group => ({ query: group[0]!,
         timeZoneOffsetsMinutes: [...new Set(group.map(query => query.timeZoneOffsetMinutes))],
-        single: group.some(query => singles.has(getUsageAnalyticsQueryRequestKey(query))), modelOrder: group.some(query => query.includeInsights) })));
+        single: group.some(query => singles.has(getUsageAnalyticsQueryRequestKey(query))),
+        paged: sessions !== undefined,
+        sessionEvidence: group.some(query => sessions?.has(getUsageAnalyticsQueryRequestKey(query))), modelOrder: group.some(query => query.includeInsights) })));
     const native = await sweepUsageHistory(reads, accountId, queries, rows, isReaderClosed);
     const priceCatalog = await captureUsageModelPriceCatalog();
     const counts = queries.some(hasUsageMessageCountDemand)
@@ -362,11 +367,31 @@ async function admitUsageBatchMetadata(snapshot: Awaited<ReturnType<typeof captu
  * The incumbent accounting projector owns reconciliation, filters, prices and coverage.
  * Consume each population's captured inputs once its canonical accounting fold succeeds.
  */
+function createUsageContributionPageSource(packed: NonNullable<UsageAnalyticsPopulation['detail']>,
+    costMode: UsageAnalyticsPopulation['costMode'], priceCatalog: ReturnType<typeof resolveCapturedUsageModelPriceCatalog>): UsageContributionPageSource {
+    return {
+        length: packed.length,
+        slice(start, end) {
+            const estimate = createUsageModelCostEstimator(priceCatalog);
+            const rows = [];
+            for (let index = start; index < Math.min(end, packed.length); index += 1) {
+                const row = projectScopedUsageContribution(packed.read(index).row);
+                const categories = readUsagePricingTokenCategories(row);
+                const { cost } = priceUsageObservation(row.cost, row.modelId, categories, priceCatalog, {},
+                    costMode, estimate(row.modelId, categories));
+                rows.push({ ...row, cost });
+            }
+            return rows;
+        },
+    };
+}
+
 export async function projectUsageAnalyticsBatch(snapshot: UsageAnalyticsBatchSnapshot,
     queries: readonly UsageAnalyticsQueryRequest[], includeContributions: boolean, prepareSummary = false,
     timing?: UsageQueryTiming,
     deliveryDemand?: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries' | 'sessionQueries'>,
-    isReaderClosed?: () => boolean, onProgress?: (batch: UsageAnalyticsQueryBatchResponse) => void): Promise<UsageAnalyticsQueryBatchResponse> {
+    isReaderClosed?: () => boolean, onProgress?: (batch: UsageAnalyticsQueryBatchResponse) => void,
+    pageSources?: Map<string, UsageContributionPageSource>): Promise<UsageAnalyticsQueryBatchResponse> {
     const startedAt = performance.now();
     const keysByQuery = indexUsageBatchQueryKeys(queries);
     const requestKeyOf = (query: UsageAnalyticsQueryRequest) =>
@@ -376,8 +401,9 @@ export async function projectUsageAnalyticsBatch(snapshot: UsageAnalyticsBatchSn
     const contributionQueries = deliveryDemand?.contributionQueries;
     const pricedDetail = contributionQueries && new Set(contributionQueries.map(requestKeyOf));
     const projectCompactResult = deliveryDemand && prepareUsageAnalyticsBatchResultDelivery(deliveryDemand);
+    const sessions = new Set(deliveryDemand?.sessionQueries?.map(requestKeyOf));
     const canGroupPrices = (group: readonly UsageAnalyticsQueryRequest[]) => prepareSummary && pricedDetail !== undefined
-        && !group.some(query => pricedDetail.has(requestKeyOf(query)));
+        && (pageSources !== undefined || !group.some(query => pricedDetail.has(requestKeyOf(query))));
     // Output flags do not change the admitted accounting population. Share its
     // normalization/reconciliation/prices only within this committed batch.
     const populations = new Map<string, UsageAnalyticsPopulation>();
@@ -465,10 +491,14 @@ export async function projectUsageAnalyticsBatch(snapshot: UsageAnalyticsBatchSn
             }
             const value = await project(query, captured);
             const { priceCatalog: _catalog, contributions, ...facts } = value;
+            const { detail: packed, costMode } = admitted;
+            if (pageSources && packed && pricedDetail?.has(requestKey)) {
+                pageSources.set(requestKey, createUsageContributionPageSource(packed, costMode, priceCatalog));
+            }
+            const sessionEvidence = packed && sessions.has(requestKey) ? admitted.sessionEvidence : undefined;
             const result = { query, value: includeContributions ? { ...facts, contributions } : facts };
-            // Only detail slices need row bodies after their summary and membership settle.
-            batch.results.push(projectCompactResult && pricedDetail && !pricedDetail.has(requestKey)
-                ? projectCompactResult(result) : result);
+            batch.results.push(projectCompactResult && pricedDetail && (packed || !pricedDetail.has(requestKey))
+                ? projectCompactResult(result, undefined, sessionEvidence) : result);
         } catch {
             assertUsageReaderOpen(isReaderClosed);
             // A projection failure belongs to this slice; the shared database

@@ -5,8 +5,10 @@ import { db } from '@/storage/db';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prismaClientConstruction';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
+import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { captureUsageAnalyticsBatch, captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
+import { startUsageAnalyticsBatch } from './queryUsageAnalyticsBatch';
 
 describe('SQLite usage accounting batch capture', () => {
     let harness: LightSqliteHarness;
@@ -77,7 +79,8 @@ describe('SQLite usage accounting batch capture', () => {
             const rows = Array.from({ length: 1_200 }, (_, index) => ({
                 id: `${account.id}-${index}`, accountId: account.id, observedAt: new Date(10_000 + index),
                 sessionId: sessions[index % 2]!.id, agentId: 'codex', source: 'runtime', scope: 'turn_delta',
-                inputTokens: 1, totalTokens: 1,
+                modelId: 'gpt-5.2', inputTokens: 1, totalTokens: 1,
+                reportedCostUsd: (index % 10 + 1) / 100, currency: 'USD', costSource: 'provider_reported',
             }));
             await db.usageEvent.createMany({ data: rows });
             const run = async (sessionIds?: string[]) => {
@@ -108,6 +111,17 @@ describe('SQLite usage accounting batch capture', () => {
                 expect(values[1]?.series).toEqual(expect.arrayContaining([expect.objectContaining({ tokens: expect.objectContaining({ total: expected }) })]));
                 expect(values[2]?.breakdowns?.agent).toEqual([expect.objectContaining({ key: 'codex',
                     tokens: expect.objectContaining({ total: expected }) })]);
+                const input = UsageAnalyticsQueryBatchRequestSchema.parse({
+                    queries: [query], contributionQueries: [query], sessionQueries: [query],
+                });
+                const single = new Set([getUsageAnalyticsQueryRequestKey(query)]);
+                const previous = await captureUsageAnalyticsBatch(account.id, [query], undefined, single);
+                const rich = await projectUsageAnalyticsBatch(previous, [query], true, true, undefined, input);
+                const reference = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(rich, input, true));
+                const running = startUsageAnalyticsBatch(account.id, input, input.queries, () => false);
+                const delivered = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(await running.result,
+                    input, true, undefined, running.pageSources));
+                expect(JSON.parse(JSON.stringify(delivered))).toEqual(JSON.parse(JSON.stringify(reference)));
                 return { snapshot, bodies, evidenceReads, explain };
             };
             const all = await run();

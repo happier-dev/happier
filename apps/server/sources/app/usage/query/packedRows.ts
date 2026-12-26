@@ -1,10 +1,11 @@
 /** Texts that differ from row to row. Everything else that rows have in common is held once. */
-const ownTexts = new Set(['id', 'placeId', 'turnId', 'externalKey', 'inferenceId', 'responseKey', 'replyKeys', 'key', 'reportKey']);
+const ownTexts = new Set(['id', 'placeId', 'turnId', 'externalKey', 'inferenceId', 'responseKey', 'replyKeys', 'key', 'reportKey', 'reportedTotalId', 'reportedTotalContributionIds', 'contributingEventIds', 'subjectKey']);
 
-type Shape = { kind: 'same'; value: unknown } | { kind: 'number' | 'date' | 'text' }
-    | { kind: 'parts'; keys: readonly string[]; shapes: readonly Shape[]; list: boolean };
+type Shape = { kind: 'same'; value: unknown } | { kind: 'number' | 'date' | 'text' | 'bigint' }
+    | { kind: 'parts'; keys: readonly (string | symbol)[]; shapes: readonly Shape[]; list: boolean };
 
 const number: Shape = { kind: 'number' };
+const bigint: Shape = { kind: 'bigint' };
 const date: Shape = { kind: 'date' };
 const text: Shape = { kind: 'text' };
 const rowsPerBlock = 4096;
@@ -14,13 +15,24 @@ type Block = { shapes: ArrayLike<number>; numberStarts: ArrayLike<number>; textS
 const createOpenBlock = () => ({ shapes: [] as number[], numberStarts: [] as number[], textStarts: [] as number[],
     numbers: [] as number[], texts: [] as string[] });
 
-function shapeOf(value: unknown, name: string): Shape {
+function ownKeys(value: object, keepSymbols: boolean): (string | symbol)[] {
+    const keys: (string | symbol)[] = Object.keys(value);
+    if (keepSymbols) {
+        for (const key of Object.getOwnPropertySymbols(value)) {
+            if (Object.prototype.propertyIsEnumerable.call(value, key)) keys.push(key);
+        }
+    }
+    return keys;
+}
+
+function shapeOf(value: unknown, name: string | symbol, keepSymbols: boolean): Shape {
     if (typeof value === 'number') return number;
-    if (typeof value === 'string') return ownTexts.has(name) ? text : { kind: 'same', value };
+    if (typeof value === 'bigint') return bigint;
+    if (typeof value === 'string') return typeof name === 'string' && ownTexts.has(name) ? text : { kind: 'same', value };
     if (value === null || typeof value !== 'object') return { kind: 'same', value };
     if (value instanceof Date) return date;
-    const keys = Object.keys(value);
-    const shapes = keys.map(key => shapeOf(Reflect.get(value, key), Array.isArray(value) ? name : key));
+    const keys = ownKeys(value, keepSymbols);
+    const shapes = keys.map(key => shapeOf(Reflect.get(value, key), Array.isArray(value) ? name : key, keepSymbols));
     return shapes.every(shape => shape.kind === 'same') ? { kind: 'same', value } : { kind: 'parts', keys, shapes, list: Array.isArray(value) };
 }
 
@@ -32,20 +44,24 @@ export class PackedRows<Row extends object> {
     private readonly blocks: Block[] = [];
     private readonly shapes: Shape[] = [];
     private readonly shapeIndex = new Map<string, number>();
+    private readonly symbolIndices = new Map<symbol, number>();
     private open = createOpenBlock();
     length = 0;
+
+    constructor(private readonly keepSymbols = false) {}
 
     add(row: Row): number {
         const { open } = this;
         open.numberStarts.push(open.numbers.length);
         const textStart = open.texts.length;
         open.textStarts.push(textStart);
-        const write = (value: unknown, name: string): string => {
+        const write = (value: unknown, name: string | symbol): string => {
             if (value === null) return '~';
             switch (typeof value) {
                 case 'number': open.numbers.push(value); return '#';
+                case 'bigint': open.texts.push(String(value)); return '!';
                 case 'string': {
-                    if (!ownTexts.has(name)) return `${value.length}:${value}`;
+                    if (typeof name !== 'string' || !ownTexts.has(name)) return `${value.length}:${value}`;
                     // The same text can stand in a row twice.
                     const known = open.texts.indexOf(value, textStart);
                     open.texts.push(known < 0 ? value : open.texts[known]!);
@@ -59,13 +75,23 @@ export class PackedRows<Row extends object> {
             if (value instanceof Date) { open.numbers.push(value.getTime()); return '@'; }
             const list = Array.isArray(value);
             let shape = list ? '[' : '{';
-            for (const key in value) shape += `${key}=${write((value as Record<string, unknown>)[key], list ? name : key)},`;
+            for (const key of ownKeys(value, this.keepSymbols)) {
+                let keyId: string;
+                if (typeof key === 'symbol') {
+                    let index = this.symbolIndices.get(key);
+                    if (index === undefined) this.symbolIndices.set(key, index = this.symbolIndices.size);
+                    keyId = `!${index}`;
+                } else {
+                    keyId = `${key.length}:${key}`;
+                }
+                shape += `${keyId}=${write(Reflect.get(value, key), list ? name : key)},`;
+            }
             return shape + '}';
         };
         const key = write(row, '');
         let shape = this.shapeIndex.get(key);
         if (shape === undefined) {
-            shape = this.shapes.push(shapeOf(row, '')) - 1;
+            shape = this.shapes.push(shapeOf(row, '', this.keepSymbols)) - 1;
             this.shapeIndex.set(key, shape);
         }
         open.shapes.push(shape);
@@ -87,11 +113,12 @@ export class PackedRows<Row extends object> {
                 case 'same': return shape.value;
                 case 'number': return block.numbers[nextNumber++]!;
                 case 'date': return new Date(block.numbers[nextNumber++]!);
+                case 'bigint': return BigInt(block.texts[nextText++]!);
                 case 'text': return block.texts[nextText++]!;
                 case 'parts': {
                     const { keys, shapes } = shape;
                     if (shape.list) return shapes.map(build);
-                    const parts: Record<string, unknown> = {};
+                    const parts: Record<string | symbol, unknown> = {};
                     for (let part = 0; part < keys.length; part++) parts[keys[part]!] = build(shapes[part]!);
                     return parts;
                 }

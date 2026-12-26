@@ -89,10 +89,17 @@ export function encodeUsageAnalyticsBatchDelivery(chunk: UsageAnalyticsQueryBatc
   }) };
 }
 
+type UsageBatchResult = UsageAnalyticsQueryBatchResponse['results'][number];
+export type UsageContributionPageSource = Readonly<{
+  length: number;
+  slice(start: number, end: number): NonNullable<UsageAnalyticsQueryResponse['contributions']>;
+}>;
+
 /** One wire producer shared by the server and HTTP-boundary fixtures. */
 export function* projectUsageAnalyticsBatchDelivery(batch: UsageAnalyticsQueryBatchResponse,
   input: UsageAnalyticsQueryBatchRequest, stream: boolean,
-  contributionProjection?: UsageContributionProjection): Generator<UsageAnalyticsQueryBatchResponse> {
+  contributionProjection?: UsageContributionProjection,
+  sources?: ReadonlyMap<string, UsageContributionPageSource>): Generator<UsageAnalyticsQueryBatchResponse> {
   if (input.contributionQueries === undefined) {
     yield batch;
     return;
@@ -100,35 +107,37 @@ export function* projectUsageAnalyticsBatchDelivery(batch: UsageAnalyticsQueryBa
   const projectResult = prepareUsageAnalyticsBatchResultDelivery(input);
   yield { v: 1, ...(batch.priceCatalog ? { priceCatalog: batch.priceCatalog } : {}), results: [] };
   for (const result of batch.results) yield { v: 1, results: [projectResult(result, batch.priceCatalog)] };
-  yield* projectUsageAnalyticsBatchContributionPages(batch.results, input, stream, contributionProjection);
+  yield* projectUsageAnalyticsBatchContributionPages(batch.results, input, stream, contributionProjection, sources);
 }
 
 /** Settle one slice independently while retaining the same compact delivery for JSON and NDJSON. */
 export function prepareUsageAnalyticsBatchResultDelivery(input: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries' | 'sessionQueries'>) {
   const sessions = new Set(input.sessionQueries?.map(getUsageAnalyticsQueryRequestKey));
-  return (result: UsageAnalyticsQueryBatchResponse['results'][number], catalog?: UsageAnalyticsQueryBatchResponse['priceCatalog']):
-    UsageAnalyticsQueryBatchResponse['results'][number] => {
+  return (result: UsageBatchResult, catalog?: UsageAnalyticsQueryBatchResponse['priceCatalog'],
+    membership?: Pick<UsageAnalyticsQueryResponse, 'sessionIds' | 'sessionMembership'>): UsageBatchResult => {
     if (input.contributionQueries === undefined || 'error' in result) return result;
     const value = { ...result.value, ...(catalog ? { priceCatalog: catalog } : {}) };
     const { priceCatalog: _catalog, contributions: _rows, ...facts } = projectUsageAnalyticsSummary(value, result.query);
     return { query: result.query, value: { ...facts,
-      ...(sessions.has(getUsageAnalyticsQueryRequestKey(result.query)) && value.contributions !== undefined ? {
+      ...(membership ?? (value.contributions !== undefined && sessions.size > 0 && sessions.has(getUsageAnalyticsQueryRequestKey(result.query)) ? {
         sessionIds: projectUsageAccountingSessionIds(value.contributions),
         sessionMembership: projectUsageAccountingSessionMembership(value.contributions),
-      } : {}),
+      } : {})),
     } };
   };
 }
 
 export function* projectUsageAnalyticsBatchContributionPages(results: UsageAnalyticsQueryBatchResponse['results'],
   input: UsageAnalyticsQueryBatchRequest, stream: boolean,
-  contributionProjection?: UsageContributionProjection): Generator<UsageAnalyticsQueryBatchResponse> {
+  contributionProjection?: UsageContributionProjection,
+  sources?: ReadonlyMap<string, UsageContributionPageSource>): Generator<UsageAnalyticsQueryBatchResponse> {
   const detail = new Set(input.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
   if (detail.size === 0) return;
   // Release every summary before preparing or encoding the first detail page.
   for (const result of results) {
-    if ('error' in result || !detail.has(getUsageAnalyticsQueryRequestKey(result.query))) continue;
-    const contributions = result.value.contributions ?? [];
+    const key = getUsageAnalyticsQueryRequestKey(result.query);
+    if ('error' in result || !detail.has(key)) continue;
+    const contributions = sources?.get(key) ?? result.value.contributions ?? [];
     let offset = input.contributionOffset ?? 0;
     // JSON continuation uses the caller's requested page size. NDJSON delivers
     // the same rows from this snapshot in transport-sized frames.
