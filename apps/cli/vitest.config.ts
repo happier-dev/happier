@@ -28,6 +28,8 @@ const testEnv = dotenv.config({
 const mergedTestEnv: NodeJS.ProcessEnv = {
     ...process.env,
     ...testEnv,
+    // Quiet, as on GitHub: debug output changes what some commands print and log.
+    DEBUG: '',
 };
 
 if (mergedTestEnv.HAPPIER_SERVER_URL && !mergedTestEnv.HAPPIER_WEBAPP_URL) {

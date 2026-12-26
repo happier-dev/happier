@@ -193,7 +193,7 @@ describe('CLI startup runtime reexec', () => {
       await vi.dynamicImportSettled();
 
       await vi.waitFor(() => {
-        expect(output.lines).toContain('Error: startup blew up');
+        expect(output.lines).toContain('x startup blew up');
         expect(loggerFatalMock).toHaveBeenCalledWith(startupError);
         expect(process.exitCode).toBe(1);
       });

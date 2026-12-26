@@ -124,13 +124,15 @@ describe('startDaemon ownership preflight', () => {
         'HAPPIER_DAEMON_SERVICE_TARGET_MODE',
         'HAPPIER_DAEMON_WAIT_FOR_AUTH',
         'HAPPIER_HOME_CARRIER_POLICY',
+        'HAPPIER_LOG_LEVEL',
     ]);
     let inputTty: boolean | undefined;
     let outputTty: boolean | undefined;
 
     beforeEach(() => {
         listenersBefore = new Map(startupEvents.map(event => [event, processEvents.listeners(event)]));
-        envScope.patch({ HAPPIER_DAEMON_WAIT_FOR_AUTH: '1' });
+        // A daemon process logs at this level by itself; these tests read its log for where the start has got to.
+        envScope.patch({ HAPPIER_DAEMON_WAIT_FOR_AUTH: '1', HAPPIER_LOG_LEVEL: 'debug' });
         inputTty = process.stdin.isTTY;
         outputTty = process.stdout.isTTY;
         Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false });

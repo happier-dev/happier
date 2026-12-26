@@ -13,6 +13,7 @@ const testEnv = dotenv.config({
 const mergedTestEnv: NodeJS.ProcessEnv = {
     ...process.env,
     ...testEnv,
+    DEBUG: '',
 };
 const workspaceSyncRealIntegrationTest = 'src/daemon/startup/createDaemonWorkspaceSyncRuntime.real.integration.test.ts';
 const workspaceSyncBrokerGoRealIntegrationTest = 'src/workspaces/sync/transport/workspaceSyncBroker.go.real.integration.test.ts';
