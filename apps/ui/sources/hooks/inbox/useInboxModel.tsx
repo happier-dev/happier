@@ -13,6 +13,7 @@ import { readAccountNoticeArtifactHeader, isOpenAccountNotice,
     type AccountNoticeArtifact, type OpenUsageNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { buildInboxItems, selectInboxItemsForView, type InboxItem, type InboxItemView } from '@/components/inbox/inboxItems';
+import { alertInboxNoticeDismissalFailure } from '@/components/inbox/noticeDismissalFailure';
 import { reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
@@ -513,14 +514,18 @@ function useCreateInboxModel(
             if (!result.ok) throw createActionExecuteFailureError(result);
             return;
         }
-        const read = await executeInboxAction('artifact.get', { artifactId: entry.artifact.id }, context);
-        if (!read.ok) throw new Error(read.errorCode ?? 'usage_notice_unavailable');
+        const readNotice = () => executeInboxAction('artifact.get', { artifactId: entry.artifact.id }, context);
+        const read = await readNotice();
+        if (!read.ok) {
+            if (read.errorCode === 'usage_notice_changed') return;
+            throw createActionExecuteFailureError(read);
+        }
         const current = ArtifactActionOutputSchemasV1['artifact.get'].parse(read.result).artifact;
         const notice = current && readAccountNoticeArtifactHeader({ ...current, isDecrypted: true }, profileScope.accountId);
         if (!current || !notice || typeof current.body !== 'string'
             || current.artifactId !== entry.artifact.id
             || current.revision.headerVersion !== entry.artifact.headerVersion
-            || current.revision.bodyVersion !== entry.artifact.bodyVersion) throw new Error('usage_notice_changed');
+            || current.revision.bodyVersion !== entry.artifact.bodyVersion) return;
         // The retained usage schema has no read acknowledgement. Its stored-read
         // presentation adapter must never become a kind/content migration writer.
         if (current.header.kind === USAGE_NOTICE_ARTIFACT_KIND_V1 || !isOpenAccountNotice(notice)
@@ -532,7 +537,12 @@ function useCreateInboxModel(
                 ...(settleRecovery ? { resolved: true } : {}) },
             body: settleRecovery ? JSON.stringify({ ...AccountNoticeArtifactBodyV1Schema.parse(JSON.parse(current.body)), resolved: true }) : current.body,
         }, context);
-        if (!result.ok) throw new Error(result.errorCode ?? 'usage_notice_unavailable');
+        if (result.ok) return;
+        if (result.errorCode !== 'usage_notice_changed' && result.errorCode !== 'version_mismatch') {
+            throw createActionExecuteFailureError(result);
+        }
+        const refreshed = await readNotice();
+        if (!refreshed.ok && refreshed.errorCode !== 'usage_notice_changed') throw createActionExecuteFailureError(refreshed);
         })();
         noticeWrites.current.set(key, write);
         const clear = () => { if (noticeWrites.current.get(key) === write) noticeWrites.current.delete(key); };
@@ -569,7 +579,10 @@ function useCreateInboxModel(
                 const target = targetBySessionAddress.get(buildSessionOrganizationSessionKey(item.source.serverId, item.source.id));
                 if (target) await markRead([target]);
             }
-        } catch { Modal.alert(t('common.error'), t('errors.unknownError')); }
+        } catch (error) {
+            if (item.producer === 'notice') alertInboxNoticeDismissalFailure(error);
+            else Modal.alert(t('common.error'), t('errors.unknownError'));
+        }
     }, [accountNotices, markRead, targetBySessionAddress, updateNotice, discussionAttention.markOpened, executionRuns.markOpened, profileScope]);
 
     const settle = React.useCallback(async (session: Pick<Session, 'id' | 'serverId'>) => {

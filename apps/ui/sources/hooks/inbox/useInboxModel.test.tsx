@@ -133,6 +133,7 @@ const reviewReadBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), follows: vi.fn(), rules: vi.fn() }));
 let executionRunRelay: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+let noticeReadRefusalId: string | undefined;
 let attentionConflict = false;
 let accountSignInRows: readonly AccountSignIn[] = [];
 const accountSignInListQueries: string[] = [];
@@ -1277,6 +1278,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         artifactReadBoundary.request.mockReset().mockResolvedValue(null);
         reviewReadBoundary.request.mockReset().mockResolvedValue(null);
         artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        noticeReadRefusalId = undefined;
         executionRunBoundary.list.mockReset().mockResolvedValue({ runs: [] });
         executionRunBoundary.get.mockReset();
         executionRunBoundary.follows.mockReset().mockResolvedValue({ follows: [] });
@@ -1426,6 +1428,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 if (response) return response;
             }
             const artifactUrl = new URL(String(url));
+            if (noticeReadRefusalId && artifactUrl.pathname === `/v1/artifacts/${noticeReadRefusalId}` && init?.method === 'POST') {
+                return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+            }
             const artifactResponse = artifactStore.handle(`${artifactUrl.pathname}${artifactUrl.search}`, init);
             if (artifactResponse) return artifactResponse;
             return null;
@@ -2703,6 +2708,39 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(decodePlainArtifactStoredContent(artifactStore.read(artifact.id)!.header)).not.toHaveProperty('remindAt');
             expect(artifactStore.read(other.id)).toEqual(otherStored);
         } finally { await screen.unmount(); vi.useRealTimers(); }
+    });
+
+    it.each(['forbidden', 'changed unread', 'changed read', 'changed during write'] as const)(
+        'preserves the current row and presents only a real notice read failure (%s)', async (outcome) => {
+        listRuns.mockResolvedValue(page([]));
+        const artifact = createAccountNoticeArtifactFixture();
+        seedArtifacts({ [artifact.id]: artifact });
+        const screen = await renderModel(<ModalProvider />);
+        const alert = vi.spyOn(Modal, 'alert');
+        const updated = createAccountNoticeArtifactFixture({
+            id: artifact.id,
+            headerVersion: artifact.headerVersion + 1,
+            header: { title: 'Updated notice', ...(outcome === 'changed read' || outcome === 'changed during write' ? { readAt: Date.now() } : {}) },
+        });
+        if (outcome === 'forbidden') noticeReadRefusalId = artifact.id;
+        try {
+            const row = model!.items.find(item => item.source.id === artifact.id)!;
+            expect(row.read).toBe(false);
+            const publishUpdate = () => artifactStore.replaceStoredRow(createPlainArtifactHttpFixture(updated, 'account-a'));
+            if (outcome === 'changed during write') artifactStore.beforeNextUpdate(async () => { publishUpdate(); });
+            else if (outcome !== 'forbidden') publishUpdate();
+            await act(async () => model!.markItemOpened(row));
+            expect(model!.items.find(item => item.source.id === artifact.id)?.read).toBe(outcome === 'changed read' || outcome === 'changed during write');
+            if (outcome === 'forbidden') {
+                const details = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+                expect(details).toBeDefined();
+                details!.onPress?.();
+                expect(alert.mock.calls.at(-1)?.[1]).toContain('artifact_access_forbidden');
+            } else {
+                expect(alert).not.toHaveBeenCalled();
+                expect(storage.getState().artifacts[artifact.id]?.headerVersion).toBe(updated.headerVersion);
+            }
+        } finally { alert.mockRestore(); await screen.unmount(); }
     });
 
     it('does not settle a reopened failure from a stale recovered row', async () => {
