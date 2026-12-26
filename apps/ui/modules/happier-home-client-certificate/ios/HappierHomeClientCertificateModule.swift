@@ -177,11 +177,13 @@ public final class HappierHomeClientCertificateModule: Module {
         guard Self.isOrigin(origin) else { throw HomeCertificateFailure.unavailable }
         var entries = try self.store.bindings()
         let previous = entries.removeValue(forKey: origin)
-        if previous != nil {
+        var retirementFailed = false
+        if let previous {
           try self.store.save(entries)
+          retirementFailed = self.retireBindingEndpoints(origin: origin, bindingId: previous.id)
           self.sendEvent("bindingChanged", ["origin": origin])
         }
-        let cleanupFailed = self.cleanup(previous, retaining: entries)
+        let cleanupFailed = self.cleanup(previous, retaining: entries) || retirementFailed
         return ["status": "removed", "previousBindingId": previous.map { $0.id as Any } ?? NSNull(), "cleanupFailed": cleanupFailed]
       }
     }
@@ -232,7 +234,7 @@ public final class HappierHomeClientCertificateModule: Module {
     let previous = managedGrants
     managedGrants.removeAll()
     for (scope, grant) in previous {
-      retireManagedEndpoint(origin: scope.origin, bindingId: grant.binding?.id)
+      retireBindingEndpoints(origin: scope.origin, bindingId: grant.binding?.id, notifyClosure: true)
     }
     sendEvent("managedOrganizationPolicyChanged", [:])
   }
@@ -270,7 +272,7 @@ public final class HappierHomeClientCertificateModule: Module {
       let previous = managedGrants[scope]
       grant = ManagedGrant(reference: reference, locked: locked)
       managedGrants[scope] = grant
-      retireManagedEndpoint(origin: origin, bindingId: previous?.binding?.id)
+      retireBindingEndpoints(origin: origin, bindingId: previous?.binding?.id, notifyClosure: true)
     }
     let respond: (ManagedGrant) -> Void = { grant in
       if let binding = grant.binding {
@@ -368,23 +370,27 @@ public final class HappierHomeClientCertificateModule: Module {
       grant.binding = nil
       grant.failure = failure == .revoked && previous == nil && lastFailure != .revoked ? .unavailable : failure
     }
-    retireManagedEndpoint(origin: origin, bindingId: previous?.id)
+    retireBindingEndpoints(origin: origin, bindingId: previous?.id, notifyClosure: true)
     if previous != nil || (lastFailure != nil && lastFailure != grant.failure) {
       sendEvent("bindingChanged", ["origin": origin])
     }
   }
 
-  private func retireManagedEndpoint(origin: String, bindingId: String?) {
-    guard let bindingId else { return }
+  @discardableResult
+  private func retireBindingEndpoints(origin: String, bindingId: String?, notifyClosure: Bool = false) -> Bool {
+    guard let bindingId else { return false }
+    var failed = false
     for (handle, listener) in Array(listeners)
-      where listener.managed && listener.origin == origin && listener.binding.id == bindingId {
+      where listener.origin == origin && listener.binding.id == bindingId {
       do {
         try stopEndpoint(handle)
-        sendEvent("endpointClosed", ["leaseId": handle])
+        if notifyClosure { sendEvent("endpointClosed", ["leaseId": handle]) }
       } catch {
-        NSLog("Could not retire a managed Home certificate endpoint")
+        failed = true
+        NSLog("Could not retire a Home certificate endpoint")
       }
     }
+    return failed
   }
 
   private func startManagedEndpoint(scope: ManagedScope, grant: ManagedGrant, bindingId: String, promise: Promise) {
@@ -529,8 +535,11 @@ public final class HappierHomeClientCertificateModule: Module {
       throw error
     }
     trials.removeValue(forKey: attempt)
+    let previousRetirementFailed = retireBindingEndpoints(origin: origin, bindingId: previous?.id)
+    let managedHome = managedGrants[ManagedScope(origin: origin, purpose: .home)]
+    let managedRetirementFailed = retireBindingEndpoints(origin: origin, bindingId: managedHome?.binding?.id)
     sendEvent("bindingChanged", ["origin": origin])
-    let cleanupFailed = cleanup(previous, retaining: entries)
+    let cleanupFailed = cleanup(previous, retaining: entries) || previousRetirementFailed || managedRetirementFailed
     return [
       "status": "committed", "binding": binding.display("available"),
       "previousBindingId": previous.map { $0.id as Any } ?? NSNull(), "cleanupFailed": cleanupFailed,
