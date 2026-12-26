@@ -173,6 +173,7 @@ describe('listSessionsForVoiceTool privacy', () => {
       input: { view: 'awareness', limit: 100 },
       callerPluginId: 'acme.session-picker',
       callerContributionLocalId: 'picker',
+      callerPageOrigin: { kind: 'account' },
       callerBinding: {
         pluginId: 'acme.session-picker', contributionLocalId: 'picker', occurrenceId: 'picker-current',
         materializationRef: { pluginId: 'acme.session-picker', machineId: 'machine-1', materializationId: 'picker-installed' },

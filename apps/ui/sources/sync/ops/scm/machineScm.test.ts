@@ -4,6 +4,10 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 import { SCM_OPERATION_ERROR_CODES, SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN } from '@happier-dev/protocol/scm';
+import { SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutor';
+import { answerScmRunMachineCustodyForTests } from '@/dev/testkit/harness/scmActionTransport';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
 import { createHash } from 'node:crypto';
@@ -23,6 +27,24 @@ function setScmSettings(fixture: Readonly<{ settings: Partial<Settings> }>) {
     storage.setState({ settings: { ...storage.getState().settings, ...fixture.settings } });
 }
 
+function answerWorktreeRemoval(worktreePath: string, execution: ActionExecuteResult) {
+    const actionId = SCM_WORKTREE_REMOVE_ACTION_ID_V1;
+    answerScmRunMachineCustodyForTests(harness, serverId, actionId, {
+        homeId: 'srv_scm', accountId: 'account-b', machineId: 'machine-1', installationId: 'installation',
+    });
+    const path = `/v1/actions/${actionId}`;
+    harness.answer(serverId, path, { select: body => {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        if (envelope.v !== 1) throw new Error('Expected the plain Account Action envelope');
+        expect(envelope.target).toEqual({ kind: 'machine', machineId: 'machine-1' });
+        expect(envelope.input).toEqual({
+            cwd: '/repo', worktreePath, confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
+        });
+        return { body: { v: 1, actionId, requestId: envelope.requestId, execution } };
+    } });
+    return path;
+}
+
 type MachineScmTestCall = (machineId: string, request: Record<string, unknown>) => Promise<unknown>;
 
 // The in-place confirmation is the only mocked boundary; the Action executor and policy stay real.
@@ -37,11 +59,13 @@ const { machineScmWorktreeRemove } = await import('./machineScm');
 describe('machineScm', () => {
     it('preserves the Project teardown refusal and recovery facts after a worktree removal Action', async () => {
         const details = { kind: 'finiteCommand', phase: 'teardown', step: 1, exitCode: 7, signal: null };
-        machineRpcWithServerScopeMock.mockResolvedValue({ ok: false, errorCode: 'project_setup_step_failed',
+        const path = answerWorktreeRemoval('/repo/feature', { ok: false, errorCode: 'project_setup_step_failed',
             error: 'Cleanup failed', details });
         expect(await machineScmWorktreeRemove('machine-1', { cwd: '/repo', worktreePath: '/repo/feature',
             confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN }, { serverId }))
             .toMatchObject({ success: false, actionErrorCode: 'project_setup_step_failed', details });
+        expect(harness.requestsFor(path)).toHaveLength(1);
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 
     beforeEach(async () => {
@@ -516,7 +540,7 @@ describe('machineScm', () => {
         expect(response.error).toBe(RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE);
     });
 
-    it('routes worktree create, remove, and prune through canonical machine SCM RPCs', async () => {
+    it('routes worktree creation and pruning through Machine RPC and removal through the requester Action', async () => {
         setScmSettings({
             settings: {
                 scmGitRepoPreferredBackend: 'git',
@@ -529,6 +553,9 @@ describe('machineScm', () => {
             cwd: '/repo',
             displayName: 'feature-auth',
             baseRef: 'main',
+        });
+        const removalPath = answerWorktreeRemoval('/repo/.dev/worktree/feature-auth', {
+            ok: true, result: { success: true, stdout: '', stderr: '' },
         });
         const removeResponse = await machineScmWorktreeRemove('machine-1', {
             cwd: '/repo',
@@ -557,23 +584,10 @@ describe('machineScm', () => {
                 timeoutMs: undefined,
             }),
         );
+        expect(harness.requestsFor(removalPath)).toHaveLength(1);
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
         expect(machineRpcWithServerScopeMock).toHaveBeenNthCalledWith(
             2,
-            expect.objectContaining({
-                machineId: 'machine-1',
-               method: RPC_METHODS.SCM_WORKTREE_REMOVE,
-               payload: {
-                    outcomeVersion: 1,
-                    cwd: '/repo',
-                    worktreePath: '/repo/.dev/worktree/feature-auth',
-                    confirmed: true,
-                    authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
-                },
-                timeoutMs: undefined,
-            }),
-        );
-        expect(machineRpcWithServerScopeMock).toHaveBeenNthCalledWith(
-            3,
             expect.objectContaining({
                 machineId: 'machine-1',
                method: RPC_METHODS.SCM_WORKTREE_PRUNE,
