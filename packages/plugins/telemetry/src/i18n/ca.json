@@ -57,7 +57,7 @@
   "plugins.telemetry.exceptions.noStackRecorded": "No s’ha registrat cap traça de pila",
   "plugins.telemetry.exceptions.noStackRecorded.description": "Aquesta ocurrència ha arribat sense traça de pila.",
   "plugins.telemetry.exceptions.occurrenceHomeUnavailable": "Ocurrències no disponibles",
-  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "Obre aquesta incidència des de la seva pàgina d’inici per llegir-ne les ocurrències i les traces de pila.",
+  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "Obre aquesta incidència des del seu Home per llegir-ne les ocurrències i les traces de pila.",
   "plugins.telemetry.exceptions.occurrencesLabel": "Ocurrències d’aquesta excepció, amb les més recents primer",
   "plugins.telemetry.exceptions.olderOccurrences": "Ocurrències anteriors",
   "plugins.telemetry.exceptions.readingOccurrences": "S’estan llegint les ocurrències del col·lector",

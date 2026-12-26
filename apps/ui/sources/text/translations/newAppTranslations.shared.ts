@@ -846,7 +846,7 @@ export const newAppTranslations: Readonly<
     computerNeeded:
       'Un agent necessita un ordinador on construir. Afegeix-ne un; no es perd res del que has escrit.',
     addComputer: 'Afegeix un ordinador',
-    machineHomeMismatch: "Aquest ordinador s’ha unit a una altra llar. Fes-lo servir des d’allà o afegeix un ordinador aquí.",
+    machineHomeMismatch: "Aquest ordinador s’ha unit a un altre Home. Fes-lo servir des d’allà o afegeix un ordinador aquí.",
     details: 'Detalls per a desenvolupadors',
     detailStarter: 'Plantilla',
     detailBuiltWith: 'Fet amb',

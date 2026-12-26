@@ -135,7 +135,7 @@
   "plugins.azureDevops.ui.filesRead": "Fitxers llegits: {count}.",
   "plugins.azureDevops.ui.rowsUnreadable": "No s’han pogut interpretar {count} fila(es) de les pàgines llegides.",
   "plugins.azureDevops.ui.noComparisonIteration": "No hi ha cap iteració per comparar.",
-  "plugins.azureDevops.ui.comparingIteration": "S’està comparant la iteració {iteration} amb la base de la sol·licitud d’extracció.",
+  "plugins.azureDevops.ui.comparingIteration": "S’està comparant la iteració {iteration} amb la base de la sol·licitud de fusió.",
   "plugins.azureDevops.ui.threadsShown": "Fils mostrats: {shown} de {total}.",
   "plugins.azureDevops.ui.pendingPanels.description": "Les respostes són als plafons del costat, no a la fila de la llista:",
   "plugins.azureDevops.ui.statusInformational.description": "Un estat é informatiu tret que una avaluació de polítiques anterior el marqui com a obligatori.",

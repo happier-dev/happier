@@ -201,7 +201,7 @@
   "plugins.bitbucket.ui.resolution.resolved": "Resolt",
   "plugins.bitbucket.ui.resolution.unresolved": "Obert",
   "plugins.bitbucket.ui.resolution.unknown": "Resolució no comunicada",
-  "plugins.bitbucket.ui.detailLabel": "Detall de la sol·licitud d’extracció de Bitbucket",
+  "plugins.bitbucket.ui.detailLabel": "Detall de la sol·licitud de fusió de Bitbucket",
   "plugins.bitbucket.ui.status.failing": "Amb errors",
   "plugins.bitbucket.ui.status.running": "En curs",
   "plugins.bitbucket.ui.status.passing": "Correctes",
