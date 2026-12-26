@@ -166,7 +166,7 @@ export type WorkflowSessionConversation = Readonly<{
 type MaterializedWorkflowSessionConversation = Omit<WorkflowSessionConversation, 'directory'> & Readonly<{ directory?: string }>;
 
 export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
-  selection: Omit<WorkflowStepExecutionSelection, 'conversation' | 'workspace'>;
+  selection: Omit<Parameters<WorkflowStepExecutor>[0]['execution'], 'conversation' | 'workspace'>;
   directory?: ManagedSessionDirectoryIntentV1;
   launch?: SessionSpawnNewSelectionV2;
   workspace: WorkflowWorkspaceDescriptorV1;
@@ -278,6 +278,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       throw new WorkflowSessionCompositionError('target_unavailable');
     }
     const launchConfiguration = launch?.configuration;
+    const workspaceWrites = authoredSelection.workspaceWrites ?? launchConfiguration?.workspaceWrites;
     const retainedProviderSessionId = readRetainedProviderSessionIdV1(launchConfiguration?.providerSessionResume);
     const configuredModelSelection = launch && launchConfiguration?.model.value
       ? SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: launchConfiguration.model.updatedAtMs,
@@ -559,7 +560,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ...(selection.environmentVariables ? { environmentVariables: selection.environmentVariables } : {}),
       ...(selection.providerSessionResume ? { resume: selection.providerSessionResume.providerSessionId } : {}),
       ...(permissionMode ? { permissionMode } : {}),
-      ...(launchConfiguration?.workspaceWrites !== undefined ? { workspaceWrites: launchConfiguration.workspaceWrites } : {}),
+      ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
       ...(selection.allowedTools !== undefined ? { allowedTools: selection.allowedTools } : {}),
       ...(selection.unlistedTools !== undefined ? { unlistedTools: selection.unlistedTools } : {}),
       ...(selection.permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt: selection.permissionModeUpdatedAt }),
@@ -595,7 +596,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       machineAdmissionTransport: deps.machineAdmissionTransport,
       ...(signal ? { signal } : {}),
     };
-    const configuration = launchConfiguration ?? (selection.sessionConfigOptionOverrides || selection.providerSessionResume ? {
+    const baseConfiguration = launchConfiguration ?? (workspaceWrites || selection.sessionConfigOptionOverrides || selection.providerSessionResume ? {
       mode: { value: request.agentModeId ?? null, updatedAtMs: request.agentModeUpdatedAt ?? 0 },
       model: { value: authoredModel?.ref.modelId ?? null, updatedAtMs: authoredModel?.updatedAt ?? 0 },
       permissionIntent: { value: permissionMode ?? null, updatedAtMs: request.permissionModeUpdatedAt ?? 0 },
@@ -603,6 +604,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         .map(([key, option]) => [key, { value: option.value, updatedAtMs: option.updatedAt }])),
       ...(selection.providerSessionResume ? { providerSessionResume: selection.providerSessionResume } : {}),
     } : null);
+    const configuration = baseConfiguration && workspaceWrites ? { ...baseConfiguration, workspaceWrites } : baseConfiguration;
     const correspondence = buildSessionCreationCorrespondence({
       identity: { sessionCreationTag: deriveWorkflowSessionCreationTag(deps.serverId, deps.originRunId, creationKey) },
       recipe: { execution: { machineId: deps.machineId, directory },

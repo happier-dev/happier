@@ -55,11 +55,11 @@ import {
 import { WorkflowStepComposerDocumentSchema } from './workflowComposerDocumentV1.js';
 import {
   WorkflowSessionAuthoringSelectionSchema,
-  WorkflowStepExecutionSelectionSchema,
+  WorkflowAcceptedStepExecutionSelectionV1Schema,
   WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS,
   WorkflowValidationIssueV1Schema,
   WorkflowWaitMetadataV1Schema,
-  type WorkflowStepExecutionSelection,
+  type WorkflowAcceptedStepExecutionSelectionV1,
 } from './workflowV1.js';
 import { WorkflowProjectTargetV1Schema, WorkflowWorkspaceProgressV1Schema, type WorkflowWorkspaceDescriptorV1 } from './workflowWorkspaceV1.js';
 import { WorkflowDefinitionContentUnavailableReasonV1Schema } from './workflowDefinitionRefV1.js';
@@ -418,12 +418,12 @@ export const WorkflowRetainedRuntimeSelectionV1Schema = lazyZodSchema(() => {
   const unsupported = Object.fromEntries(
     WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS.map(field => [field, true]),
   ) as Record<(typeof WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS)[number], true>;
-  return z.omit(WorkflowStepExecutionSelectionSchema, { ...unsupported, conversation: true, workspace: true });
+  return z.omit(WorkflowAcceptedStepExecutionSelectionV1Schema, { ...unsupported, conversation: true, workspace: true });
 });
 export type WorkflowRetainedRuntimeSelectionV1 = z.infer<typeof WorkflowRetainedRuntimeSelectionV1Schema>;
 
 export function projectWorkflowRetainedRuntimeSelectionV1(
-  selection: WorkflowStepExecutionSelection,
+  selection: WorkflowAcceptedStepExecutionSelectionV1,
 ): WorkflowRetainedRuntimeSelectionV1 {
   const { conversation: _conversation, workspace: _workspace, ...runtimeSelection } = selection;
   return WorkflowRetainedRuntimeSelectionV1Schema.parse(runtimeSelection);

@@ -474,6 +474,7 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
     // The Session vocabulary's launch Profile; the Run's own profileId names its plugin execution Profile.
     ...(selection.profileId ? { launchProfileId: selection.profileId } : {}),
+    ...(selection.workspaceWrites ? { workspaceWrites: selection.workspaceWrites } : {}),
     ...(selection.codingPromptBehaviorOverrides === undefined ? {}
       : { codingPromptBehaviorOverrides: selection.codingPromptBehaviorOverrides }),
     ...(selection.secretReferenceOverlay ? { secretReferenceOverlay: selection.secretReferenceOverlay } : {}),

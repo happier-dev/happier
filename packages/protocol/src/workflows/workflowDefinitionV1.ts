@@ -18,6 +18,7 @@ import {
   WorkflowDefinitionV1Schema,
   type WorkflowBlock,
   type WorkflowDefinitionV1,
+  WorkflowAcceptedStepExecutionSelectionV1Schema,
   WorkflowStepExecutionSelectionSchema,
   WorkflowLiteralEngineSelectionV1Schema,
   WorkflowSelectionBindingV1Schema,
@@ -190,7 +191,7 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
   sourceKey: z.string().check(z.minLength(1)), blockId: z.string().check(z.minLength(1)),
   kind: z.enum(['step', 'action', 'workflow', 'wait', 'code', 'finish']),
-  selection: WorkflowStepExecutionSelectionSchema,
+  selection: WorkflowAcceptedStepExecutionSelectionV1Schema,
   /** Lexical workspace intent before defaults are flattened into selection. */
   authoredWorkspace: WorkflowStepExecutionSelectionSchema.shape.workspace._zod.def.innerType,
   executionTarget: WorkflowRunExecutionTargetV1Schema,
@@ -224,7 +225,7 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
     reference: WorkflowSelectionBindingV1Schema,
     selections: z.array(z.strictObject({
       value: WorkflowLiteralEngineSelectionV1Schema,
-      selection: WorkflowStepExecutionSelectionSchema,
+      selection: WorkflowAcceptedStepExecutionSelectionV1Schema,
       executionTarget: WorkflowRunExecutionTargetV1Schema,
       role: zMini.optional(ResolvedRoleV1Schema),
       admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
@@ -236,7 +237,7 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
     selections: z.array(z.strictObject({
       value: AuthoredExecutableParticipantSelectionV1Schema,
       participant: WorkflowAcceptedParticipantV1Schema,
-      selection: WorkflowStepExecutionSelectionSchema,
+      selection: WorkflowAcceptedStepExecutionSelectionV1Schema,
       executionTarget: WorkflowRunExecutionTargetV1Schema,
       role: zMini.optional(ResolvedRoleV1Schema),
       admittedPresetSecretBindingsV1: MaterializedPresetBindings(),

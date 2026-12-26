@@ -97,7 +97,10 @@ async function selectRunPresetV1(
     ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : null;
   return { ok: true as const, role, fields, connectedServices,
     secrets,
-    options: sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {},
+    options: {
+      ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
+      ...(prepared.workspaceWrites ? { workspaceWrites: prepared.workspaceWrites } : {}),
+    },
     // Like a Crew row, a choice without a model or account of its own runs that Agent's default.
     agentDefault: Boolean(fields) && !authored.backendTarget && !explicitModel && !explicitRoute
       && !fields?.modelSelection && connectedServices === undefined,

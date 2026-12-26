@@ -555,11 +555,15 @@ describe('Machine reach through existing Session Action targets', () => {
 
       const control = await start('check', true);
       expect(control, JSON.stringify(control)).toMatchObject({ ok: true });
+      expect(starts[0]).not.toHaveProperty('workspaceWrites', 'deny');
       starts.length = 0;
+      const unset = { value: null, updatedAtMs: 1 };
+      saved = { ...preset, configuration: { model: unset, mode: unset, permissionIntent: unset, options: {}, workspaceWrites: 'deny' } };
       const started = await start('check');
       expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
       // The person's secret travels by reference; only the launch can tell whether the Machine has the other one.
       expect(starts).toEqual([expect.objectContaining({ launchProfileId: presetId, permissionMode: 'read_only', requiredMachineSecretNames: ['MACHINE_TOKEN'],
+        workspaceWrites: 'deny',
         secretReferenceOverlay: { v: 1, bindings: { RELEASE_TOKEN: { ref: 'release-token-secret' } } } })]);
 
       // Whoever's turn it is, the row lets them do what naming its Preset does, and no more.

@@ -894,7 +894,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         // Detached admission uses the accepted requester's private catalog owner.
         // Attached Runs acquire their reader from the retained Session snapshot.
         readNativeOfferedModel: requester?.readNativeOfferedModel,
-        workspaceWrites: actionOptions?.workspaceWrites,
+        workspaceWrites: parsed.data.workspaceWrites ?? actionOptions?.workspaceWrites,
         workDepth: actionOptions?.workDepth ?? 0,
         // The outer Action/RPC scope is authoritative; a passthrough field in
         // the nested start request must not select a second scope.

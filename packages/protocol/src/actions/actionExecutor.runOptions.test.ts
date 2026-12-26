@@ -147,10 +147,11 @@ const RUN_START_BASE = {
 } as const;
 
 function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only' | 'yolo'; crewId?: string; model?: false;
-  connectedAccounts?: unknown; approvalProfileId?: string; effort?: string; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>) {
+  connectedAccounts?: unknown; approvalProfileId?: string; effort?: string; workspaceWrites?: 'allow' | 'deny';
+  secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>) {
   return createProfileActionExecuteV1({ operations: createProfileOperations({
     readCatalog: () => {
-      const { agentTargetKey, permission, crewId, model, connectedAccounts, approvalProfileId, effort, secret } = fields();
+      const { agentTargetKey, permission, crewId, model, connectedAccounts, approvalProfileId, effort, workspaceWrites, secret } = fields();
       const record = ProfileRecordV1Schema.parse({
         v: 1, id: presetId, enabled: true, promptStack: [],
         secretBindings: secret && secret !== 'unbound' ? { DEPLOY_KEY: secret === 'personal' ? 'saved-key' : formatSharedSavedSecretRefV1(secret) } : {},
@@ -159,8 +160,9 @@ function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ ag
           ...(crewId ? { startsAs: { kind: 'crew', crewId } } : {}),
           ...(connectedAccounts ? { connectedAccounts } : {}),
           ...(approvalProfileId ? { approvalProfileId } : {}),
-          ...(effort ? { configuration: { model: { value: null, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 },
-            permissionIntent: { value: null, updatedAtMs: 1 }, options: { reasoning_effort: { value: effort, updatedAtMs: 1 } } } } : {}),
+          ...(effort || workspaceWrites ? { configuration: { model: { value: null, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 },
+            permissionIntent: { value: null, updatedAtMs: 1 }, ...workspaceWrites && { workspaceWrites },
+            options: effort ? { reasoning_effort: { value: effort, updatedAtMs: 1 } } : {} } } : {}),
           ...(secret ? { envVarRequirements: [{ name: 'DEPLOY_KEY', kind: 'secret', required: true }] } : {}),
           ...(agentTargetKey ? { preferredAgentTargetKey: agentTargetKey,
             ...(model === false ? {} : { preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey, modelId: 'preset-model' } } }),
@@ -176,6 +178,22 @@ function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ ag
     deleteRecord: async () => { throw new Error('A Run must not delete its Preset'); },
   }) });
 }
+
+it.each(['ui', 'cli'] as const)('starts a Run with its Preset’s workspace limit from %s', async surface => {
+  const presetId = 'read-only-workspace';
+  let workspaceWrites: 'allow' | 'deny' = 'allow';
+  const deps = createDeps({ profileActionExecute: createRunPresetActionPort(presetId,
+    () => ({ agentTargetKey: START_TARGET_KEY, permission: 'yolo', workspaceWrites })) });
+  const executor = createActionExecutor(deps);
+  const start = () => executor.execute('execution.run.start', { ...RUN_START_BASE, intent: 'agent',
+    permissionMode: 'yolo', presetId }, { ...UI_CALLER, surface });
+  expect(await start()).toMatchObject({ ok: true });
+  const requests = vi.mocked(deps.executionRunStart!).mock.calls;
+  expect(ExecutionRunStartRequestSchema.parse(requests[0]![1])).not.toHaveProperty('workspaceWrites', 'deny');
+  workspaceWrites = 'deny';
+  expect(await start()).toMatchObject({ ok: true });
+  expect(ExecutionRunStartRequestSchema.parse(requests[1]![1])).toMatchObject({ workspaceWrites: 'deny' });
+});
 
 it.each([
   { name: 'Preset only', target: true, permission: true, expected: 'read_only' },
@@ -595,8 +613,9 @@ it.each([
 
 it('sets up the Agent that runs a review engine, and leaves an engine without one alone', async () => {
   const otherKey = 'agent:happier.agent.claude/claude';
-  const start = async (reviewer: Record<string, unknown>, review: Record<string, unknown> = {}) => {
-    const deps = createDeps({ profileActionExecute: createRunPresetActionPort('runner', () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only' })),
+  const start = async (reviewer: Record<string, unknown>, review: Record<string, unknown> = {}, workspaceWrites: 'allow' | 'deny' = 'allow') => {
+    const deps = createDeps({ profileActionExecute: createRunPresetActionPort('runner', () => ({
+      agentTargetKey: START_TARGET_KEY, permission: 'read-only', workspaceWrites })),
       reviewEnginesList: async () => ({ items: [START_TARGET_KEY, otherKey, 'backend:review-bot'].map(targetKey => ({ targetKey, label: targetKey, enabled: true })) }) });
     const result = await createActionExecutor(deps).execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review', ...review,
       reviewers: [{ kind: 'engine', ...reviewer }] }, UI_CALLER);
@@ -604,6 +623,9 @@ it('sets up the Agent that runs a review engine, and leaves an engine without on
   };
   const onRunner = await start({ engineId: otherKey, runnerAgentTarget: parseBackendTargetKeyV2(START_TARGET_KEY), launchProfileId: 'runner' });
   expect(onRunner.request, JSON.stringify(onRunner.result)).toMatchObject({ modelSelection: { agentTargetKey: START_TARGET_KEY, modelId: 'preset-model' } });
+  const restricted = await start({ engineId: otherKey, runnerAgentTarget: parseBackendTargetKeyV2(START_TARGET_KEY),
+    launchProfileId: 'runner' }, {}, 'deny');
+  expect(restricted.request, JSON.stringify(restricted.result)).toMatchObject({ workspaceWrites: 'deny' });
   const inherited = await start({ engineId: 'backend:review-bot' }, { launchProfileId: 'runner' });
   expect(inherited.request, JSON.stringify(inherited.result)).toMatchObject({ launchProfileId: 'runner' });
   expect(inherited.request?.modelSelection).toBeUndefined();

@@ -85,6 +85,7 @@ import { projectWorkflowPermissionRequests } from '../../../../../apps/ui/source
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -570,6 +571,7 @@ function workflowDaemonProcess(input: Readonly<{
   originRuntimeSnapshot?: Parameters<typeof projectWorkflowConversationRoleSelection>[0]['runtimeSnapshot'];
   readActualConversation?: boolean;
   materializeWithHomeSources?: boolean;
+  readLaunchProfile?: NonNullable<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readLaunchProfile']>;
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   sessionStartup?: WorkflowSessionStartup;
   detachedRun?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['detachedRun'];
@@ -612,6 +614,7 @@ function workflowDaemonProcess(input: Readonly<{
       ...(resolveHomeMaterializer ? await resolveHomeMaterializer({ machineId: workflowMachineId, directory }) : {
         effects: {
           resolveTargetAvailability: async () => true,
+          ...(input.readLaunchProfile ? { readLaunchProfile: input.readLaunchProfile } : {}),
           readActionContract: async actionId => {
             const parsed = ActionIdSchema.safeParse(actionId);
             if (!parsed.success) return null;
@@ -3813,14 +3816,18 @@ describe('composed Automation workflow claim and optional receipt', () => {
     },
   );
 
-  it('adds and claims a scheduled Agent workflow with its connected profile intact at native launch', async () => {
+  it('adds and claims a scheduled Agent workflow with its Preset write restriction and connected profile intact at launch', async () => {
     const runId = '34343434-3434-4434-8434-343434343434';
     const directory = await projectDirectory();
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
       'happier.agent.claude/claude-subscription': { source: 'connected' as const, selection: 'profile' as const,
         profileId: '00ae5eea-6286-48bc-b82a-30a5f8492864' },
     } };
-    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices },
+    const unset = { value: null, updatedAtMs: 1 };
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'scheduled-read-only',
+      name: 'Scheduled read-only', createdAt: 1, updatedAt: 1,
+      configuration: { model: unset, mode: unset, permissionIntent: unset, options: {}, workspaceWrites: 'deny' } });
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices, profileId: profile.id },
       blocks: [step('connected-work')] };
     let stored: AutomationDefinitionDetail | undefined;
     let id = 0;
@@ -3905,7 +3912,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       cancelOperation: async target => operations.runner.cancel({ accountId, machineId }, target.operationId),
       cleanupOnFailure: async () => {},
     });
-    const coordinate = workflowDaemonProcess({ storage: kit,
+    const coordinate = workflowDaemonProcess({ storage: kit, readLaunchProfile: async id => id === profile.id ? profile : null,
       sessionInput: sessionInputBoundary({}, { sessionId: 'connected-child' }), directory, readActualConversation: true, sessionStartup,
       action: { executor: createActionExecutor(createUnavailableActionTransportDeps()),
         buildContext: async execution => ({ ...buildWorkflowActionContext(execution), serverIdentityId: 'server-1',
@@ -3918,7 +3925,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       } });
     await executeClaimedRun({ machineId, claimClient: client, claimed, heartbeatMs: 60_000, leaseDurationMs: 120_000,
       coordinateWorkflowRun: coordinate });
-    expect(launches).toEqual([expect.objectContaining({ connectedServices })]);
+    expect(launches).toEqual([expect.objectContaining({ connectedServices, workspaceWrites: 'deny' })]);
     expect(openRowProgress(kit, rowFor(kit, 'connected-work')!).result).toBe('connected-work');
     expect(WorkflowRunSummaryV1Schema.parse(kit.run())).toMatchObject({ state: 'succeeded', heldCount: 0, attentionRequired: false });
   });

@@ -45,6 +45,7 @@ import { CrewRowV1Schema } from '../../sessions/crews/crewArtifactV1.js';
 export const BackendTargetKeyInputSchema = lazyZodSchema(() => z.union([BackendTargetKeySchema, BackendTargetKeyV2Schema]));
 
 export const IntentStartCommonSchema = lazyZodSchema(() => z.looseObject({
+  workspaceWrites: ExecutionRunStartRequestBaseSchema.shape.workspaceWrites,
   roleId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   launchProfileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   sessionId: z.optional(z.string().check(z.minLength(1))),

@@ -235,6 +235,12 @@ export const WorkflowStepExecutionSelectionSchema = lazyZodSchema(() => (<T exte
 })));
 export type WorkflowStepExecutionSelection = z.infer<typeof WorkflowStepExecutionSelectionSchema>;
 
+/** A frozen launch choice, carried by accepted leaves and their retained runtime selection. */
+export const WorkflowAcceptedStepExecutionSelectionV1Schema = lazyZodSchema(() => z.extend(WorkflowStepExecutionSelectionSchema, {
+  workspaceWrites: z.optional(z.literal('deny')),
+}));
+export type WorkflowAcceptedStepExecutionSelectionV1 = z.infer<typeof WorkflowAcceptedStepExecutionSelectionV1Schema>;
+
 /**
  * New Session choices a workflow default or step carries in the Session spawn vocabulary.
  * `secretReferenceOverlay` is a launch choice every new Agent process honours; the rest shape

@@ -192,6 +192,9 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
   } };
   if (input.role?.ok === false) return input.role;
   const role = input.role?.selection;
+  // A workspace ceiling travels even before the receiving Machine chooses an Agent.
+  const workspaceWrites = [composer.configuration, preset?.configuration, row?.configuration]
+    .some(configuration => configuration?.workspaceWrites === 'deny') ? 'deny' as const : undefined;
   const presetTarget = preset && getProfileDefaultBackendTarget(preset);
   const rowTarget = row && getProfileDefaultBackendTarget(row);
   const declaredTarget = readSessionStartTargetChoiceV1<SessionStartRoutingV1 | string>({
@@ -268,10 +271,9 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       // Without "deny the rest" a tool list limits nothing: it approves tools in advance.
       const tools = configuration.unlistedTools === 'deny'
         ? { allowedTools: configuration.allowedTools ?? [], unlistedTools: configuration.unlistedTools } : undefined;
-      const { workspaceWrites } = configuration;
       const unset = { value: null, updatedAtMs: 0 };
-      return tools || workspaceWrites === 'deny'
-        ? { ...tools, ...(workspaceWrites ? { workspaceWrites } : {}), mode: unset, model: unset, permissionIntent: unset, options: {} } : undefined;
+      return tools
+        ? { ...tools, mode: unset, model: unset, permissionIntent: unset, options: {} } : undefined;
     };
     const eligibleSetupModel = (setup: Setup | undefined) => setup?.preferredModelSelection === null
       ? namesTarget(setup) ? null : undefined
@@ -324,9 +326,13 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const { transcriptStorage } = composer;
     const configuration = choice(['composer', composer.configuration], ['preset', setUpConfiguration(preset)], ['row', setUpConfiguration(row)],
       ['parent', sameParentTarget ? parent?.configuration : undefined], ['account', account.configuration]);
+    const unset = { value: null, updatedAtMs: 0 };
+    const effectiveConfiguration: AgentSessionConfigurationSnapshotV1 | null | undefined = workspaceWrites
+      ? { ...(configuration?.value ?? { mode: unset, model: unset, permissionIntent: unset, options: {} }), workspaceWrites }
+      : configuration?.value;
     return { ok: true as const, role, provenance, managed: active, connected, fields: {
       agentTarget: target.target, modelSelection: active.model.value === undefined ? account.modelSelection : active.model.value,
-      configuration: configuration?.value, permissionMode: active.permissionMode.value ?? account.permissionMode,
+      configuration: effectiveConfiguration, permissionMode: active.permissionMode.value ?? account.permissionMode,
       approvalProfileId: active.approvalProfileId.value === undefined ? account.approvalProfileId : active.approvalProfileId.value,
       directory, sessionPlacement: active.placement.value, transcriptStorage,
       checkout: readSessionStartCheckoutChoiceV1({ composer: composer.checkout, preset: preset?.checkout, row: row?.checkout })?.value,
@@ -340,7 +346,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     } };
   };
   return { ok: true as const, agentTarget: managed.agentTarget.value ?? account.target?.target, placement: managed.placement,
-    readCapabilitySelectionWithoutParent: () => resolveCapabilities(false), complete };
+    readCapabilitySelectionWithoutParent: () => resolveCapabilities(false), workspaceWrites, complete };
 }
 
 export function mergeSessionStartAutomationsV1(authored: readonly SessionInitialTriggerV1[] | undefined,

@@ -352,6 +352,41 @@ describe('accepted Workflow selection bindings', () => {
     ] } });
   });
 
+  it.each(['session', 'detached_run', 'participant'] as const)(
+    'keeps a read-only Preset when the Agent defaults to allowing writes (%s)', async road => {
+      const base = emptyProfile('read-only-workspace');
+      const config = { model: { value: null, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 },
+        permissionIntent: { value: null, updatedAtMs: 1 }, options: {}, workspaceWrites: 'allow' as const };
+      const launch = projectDiscussionModelParticipantLaunchV1({ agentTarget, profileId: base.id,
+        executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/project' },
+        configuration: config });
+      const participant = road === 'participant';
+      const request = {
+        definition: participant ? { ...definition, inputs: [
+          { name: 'chosen', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } },
+        ], blocks: [{ ...definition.blocks[0], execution: { participant: { kind: 'input', name: 'chosen' } } }] }
+          : { ...definition, defaults: { agentTarget, profileId: base.id } },
+        context: { ...context, inputs: participant ? { chosen: { kind: 'model', launch } } : {},
+          executionTarget: { kind: road === 'detached_run' ? 'detached_run' as const : 'session' as const } },
+      };
+      const admit = (workspaceWrites: 'allow' | 'deny') => materialize({ ...request, effects: {
+        resolveTargetAvailability: available,
+        readLaunchProfile: async () => LaunchProfileV2Schema.parse({ ...base, configuration: { ...config, workspaceWrites } }),
+      } });
+      expect(await admit('allow')).toMatchObject({ ok: true, agentStartLeaves: [{ workspaceWrites: 'allow' }] });
+      const admitted = await admit('deny');
+      expect(admitted).toMatchObject({ ok: true, agentStartLeaves: [{ workspaceWrites: 'deny' }] });
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+      const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(admitted.snapshot)));
+      expect(snapshot.materializedLeaves[0]).toMatchObject(participant
+        ? { participant: { launch: { configuration: { workspaceWrites: 'deny' } } } }
+        : { selection: { workspaceWrites: 'deny' } });
+      expect(await materialize({ ...request, replay: { snapshot }, effects: {
+        resolveTargetAvailability: available,
+        readLaunchProfile: async () => { throw new Error('Replay opened the changed Preset'); },
+      } })).toMatchObject({ ok: true, agentStartLeaves: [{ workspaceWrites: 'deny' }] });
+    });
+
   it('admits a launch Profile on a background step, which its Run start carries, without a Session transcript choice', async () => {
     const agentKey = 'agent:happier.agent.codex/codex';
     const profile = LaunchProfileV2Schema.parse({ ...emptyProfile('run-profile'), codingPromptBehaviorOverrides: {},

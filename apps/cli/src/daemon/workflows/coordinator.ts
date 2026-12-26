@@ -281,7 +281,7 @@ export type WorkflowStepExecutor = (params: Readonly<{
   reviewGeneration?: true;
   recoveryPreviousWorkspace?: WorkflowWorkspaceDescriptorV1;
   input: MaterializedWorkflowStepInput;
-  execution: WorkflowStepExecutionSelection;
+  execution: WorkflowMaterializedLeafV1['selection'];
   /** Concrete participant frozen by the accepted Run, never a fresh picker read. */
   participant?: WorkflowMaterializedLeafV1['participant'];
   /** One immutable execution placement frozen at Run admission. */

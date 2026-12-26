@@ -458,6 +458,8 @@ export function normalizeExecutionRunStartBackendTargetInput(input: unknown): un
 
 export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObject({
   ...AgentSessionToolPolicyShapeV1,
+  /** Existing Agent workspace ceiling, independent of tool permission mode. */
+  workspaceWrites: z.optional(z.literal('deny')),
   kind: z.optional(ExecutionRunKindSchema),
   roleId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Launch Profile selection; profileId remains the plugin execution Profile. */

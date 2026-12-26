@@ -1942,8 +1942,11 @@ describe('production daemon detached Workflow admission', () => {
     const guestPresetSession = binding === 'guest-session-preset';
     const ready = binding === 'bound' || presetCase || bobWorkflow;
     const overrides = binding === 'preset-disabled' || guestPresetSession ? { responseOptions: 'disabled' as const } : undefined;
+    const workspaceWrites = binding === 'preset-disabled' || guestPresetSession ? 'deny' as const : undefined;
+    const unset = { value: null, updatedAtMs: 1 };
     let preset = presetCase || guestPresetSession ? LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION,
       id: 'release-review', name: 'Release review', createdAt: 1, updatedAt: 1,
+      ...(workspaceWrites ? { configuration: { model: unset, mode: unset, permissionIntent: unset, options: {}, workspaceWrites } } : {}),
       codingPromptBehaviorOverrides: overrides }) : null;
     const authoredPresetSelection = preset ? { profileId: preset.id,
       initialToolCalls: 'hidden' as const, permissionModeUpdatedAt: 123 } : {};
@@ -2026,7 +2029,8 @@ describe('production daemon detached Workflow admission', () => {
     let nativeReady!: () => void;
     const nativeOpened = new Promise<void>(resolve => { nativeReady = resolve; });
     const agentRuntime: AgentRuntime = { sessions: {
-      open: createFixtureConversationOpener(async () => {
+      open: createFixtureConversationOpener(async request => {
+        if (workspaceWrites) expect(request.configuration?.workspaceWrites).toBe(workspaceWrites);
         nativeOpens++;
         let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
         return {
@@ -2365,7 +2369,7 @@ describe('production daemon detached Workflow admission', () => {
       ...(guestPresetSession ? { sessionStartup: async ({ request, actionAdmission }: Parameters<import('./sessionStepExecutor').WorkflowSessionStartup>[0]) => {
         // Boundary to the native startup operation. The coordinator and conversation owner built this request from the accepted leaf.
         workflowStartup.push({ requestAccountMatches: request.credentials.token === credentials.token,
-          profileId: request.profileId, input: actionAdmission?.input,
+          profileId: request.profileId, workspaceWrites: request.workspaceWrites, input: actionAdmission?.input,
           requester: actionAdmission?.context.requesterWorkAttributionV1 });
         return { sessionId };
       } } : {}),
@@ -2393,7 +2397,7 @@ describe('production daemon detached Workflow admission', () => {
       expect(result, JSON.stringify({ result, nativeRequests, receiverRefusals,
         progress: storage.rows().map(reopenProgress) })).toMatchObject({ state: 'succeeded' });
       expect(workflowStartup).toEqual([expect.objectContaining({ requestAccountMatches: true,
-        profileId: preset?.id, input: expect.objectContaining({ profileId: preset?.id,
+        profileId: preset?.id, workspaceWrites, input: expect.objectContaining({ profileId: preset?.id, configuration: expect.objectContaining({ workspaceWrites }),
           codingPromptBehaviorOverrides: overrides }), requester: requesterWorkAttributionV1 })]);
       return;
     }

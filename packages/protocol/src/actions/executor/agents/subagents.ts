@@ -180,6 +180,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   intent: data.intent ?? intent,
                   ...(typeof data.roleId === 'string' ? { roleId: data.roleId } : {}),
                   ...(typeof data.launchProfileId === 'string' ? { launchProfileId: data.launchProfileId } : {}),
+                  ...(data.workspaceWrites ? { workspaceWrites: data.workspaceWrites } : {}),
                   ...(machineTarget?.project ? { cwd: machineTarget.project.directory } : {}),
                   ...(data.roleId && data.backendTarget ? { backendTarget: data.backendTarget }
                     : backendTargetKey === undefined ? {} : { backendTarget: normalizeExecutionBackendTargetValue(backendTargetKey) }),

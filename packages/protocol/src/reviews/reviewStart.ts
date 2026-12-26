@@ -76,6 +76,7 @@ export const ReviewEngineReviewerSelectionV1Schema = lazyZodSchema(() => z.stric
   teamCredentialModel: ExecutionRunStartRequestBaseSchema.shape.teamCredentialModel,
   teamCredentialSessionBindingConsent: ExecutionRunStartRequestBaseSchema.shape.teamCredentialSessionBindingConsent,
   sessionConfigOptionOverrides: ExecutionRunStartRequestBaseSchema.shape.sessionConfigOptionOverrides,
+  workspaceWrites: ExecutionRunStartRequestBaseSchema.shape.workspaceWrites,
   childSelection: ExecutionRunStartRequestBaseSchema.shape.childSelection,
   cwd: ExecutionRunStartRequestBaseSchema.shape.cwd,
 }).check(z.superRefine((value, ctx) => {

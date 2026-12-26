@@ -21,6 +21,7 @@ export function readReviewEngineRunSelectionV1(engineId: string, input: EngineRu
     ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
     ...(team.selection ? { modelId: team.selection.modelId, teamCredentialModel: team.selection } : {}),
     ...(input.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: input.sessionConfigOptionOverrides } : {}),
+    ...(input.workspaceWrites ? { workspaceWrites: input.workspaceWrites } : {}),
     ...(connected.bindings !== undefined ? { connectedServices: connected.bindings } : {}),
     ...(connected.defaultServiceIds.length > 0 ? { connectedServicesDefaultServiceIds: connected.defaultServiceIds } : {}),
     ...(input.secretReferenceOverlay ? { secretReferenceOverlay: input.secretReferenceOverlay } : {}),

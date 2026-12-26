@@ -31,7 +31,7 @@ import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, Wor
   type WorkflowRunExecutionTargetV1 } from './workflowDefinitionV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, parseWorkflowLiteralEngineSelectionV1, readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, resolveWorkflowStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1, type ResolveWorkflowStepSelectionV1Input, type WorkflowResolvedStepSelectionV1, type WorkflowStepSelectionRefusalV1, type WorkflowRoleSelectionContextV1 } from './workflowStepSelectionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
-import { WorkflowStepExecutionSelectionSchema, WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS, findWorkflowUnsupportedSelectionFieldV1, type WorkflowBlock, type WorkflowDefinitionV1,
+import { WorkflowAcceptedStepExecutionSelectionV1Schema, WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS, findWorkflowUnsupportedSelectionFieldV1, type WorkflowBlock, type WorkflowDefinitionV1,
   walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1,
   type WorkflowIngressContextV1, type WorkflowLeafV1,
   type WorkflowActionValueReferenceV1, type WorkflowActionFieldBindingV1,
@@ -241,7 +241,7 @@ function agentLeaf(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'wor
       ...(effort !== undefined ? { effort } : {}) },
     runsAs: leaf.executionTarget.kind === 'session' ? { kind: 'session' }
       : { kind: 'background_run', intent: leaf.role?.runsAs.kind === 'background_run' ? leaf.role.runsAs.intent : 'delegate' },
-    workspaceWrites: leaf.role?.workspaceWrites ?? 'allow',
+    workspaceWrites: selection.workspaceWrites ?? leaf.role?.workspaceWrites ?? 'allow',
     facts: {
       machineId: snapshot.machineId,
       directory: (selection.conversation?.kind === 'fresh' ? selection.conversation.directory : undefined)
@@ -910,10 +910,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     const { role, admittedPresetSecretBindingsV1 } = opened;
     const preset = opened.profile && projectSessionStartPresetV1(opened.profile);
     const routing = selection.agentTarget ? readWorkflowStartRouting(buildBackendTargetKeyV2(selection.agentTarget)) : undefined;
-    if (preset && !options?.completeParticipant && !preset.retainedAttachmentsPending && !routing && !getProfileDefaultBackendTarget(preset) && !role?.engine) {
-      return { ok: true, selection, role, admittedPresetSecretBindingsV1,
-        initialTriggers: mergeSessionStartAutomationsV1(undefined, preset.automations, role?.automations) };
-    }
     const authoredModel = options?.roleSuppliedEngine ? undefined : readAuthoredSessionModelSelection(selection);
     const needsSessionDefault = options?.completeParticipant && !routing
       && !(preset && getProfileDefaultBackendTarget(preset)) && !role?.engine;
@@ -941,6 +937,11 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       requireExactParticipantCompatibility: options?.completeParticipant,
     });
     if (!start.ok) return { ok: false, error: { ...start.refusal, blockId } };
+    const workspaceLimit = start.workspaceWrites && options?.agentStep ? { workspaceWrites: start.workspaceWrites } : {};
+    if (preset && !options?.completeParticipant && !routing && !getProfileDefaultBackendTarget(preset) && !role?.engine) {
+      return { ok: true, selection: { ...selection, ...workspaceLimit }, role, admittedPresetSecretBindingsV1,
+        initialTriggers: mergeSessionStartAutomationsV1(undefined, preset.automations, role?.automations) };
+    }
     const choices = selection.connectedServices === null ? undefined : preset?.connectedAccounts;
     if (choices !== undefined && (!start.agentTarget || !input.effects.readSetupConnectedServiceFacts)) return unavailable(blockId);
     const facts = choices === undefined || !start.agentTarget ? undefined
@@ -967,6 +968,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     return { ok: true, role, admittedPresetSecretBindingsV1, initialTriggers: fields.initialTriggers,
       configuration: fields.configuration ?? undefined, selection: {
       ...remaining,
+      ...workspaceLimit,
       ...(decision.connected.bindings ? { connectedServices: decision.connected.bindings } : {}),
       ...(decision.connected.intents.length ? { teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
         explicit: selection.teamCredentialBindings, admitted: decision.connected.intents,
@@ -1216,7 +1218,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                     const setUp = chosenLaunch.configuration ? undefined : portable.configuration;
                     projected = { ...current,
                       ...(setUp ? { configuration: { ...current.configuration, ...setUp,
-                        options: { ...current.configuration?.options, ...setUp.options } } } : {}),
+                        options: { ...current.configuration?.options, ...setUp.options } } }
+                        : current.configuration && portable.configuration?.workspaceWrites === 'deny'
+                          ? { configuration: { ...current.configuration, workspaceWrites: 'deny' } } : {}),
                       permissionMode: effective.permissionMode ?? 'default',
                       ...(effective.approvalProfileId !== undefined ? { approvalProfileId: effective.approvalProfileId } : {}),
                       ...(effective.connectedServices != null ? { connectedServices: effective.connectedServices } : {}),
@@ -1443,7 +1447,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             const roleAutomations = mergeSessionStartAutomationsV1(undefined, undefined, bound.role?.automations);
             if (roleAutomations?.length) bound.initialTriggers = roleAutomations;
           }
-          const parsed = WorkflowStepExecutionSelectionSchema.safeParse(bound.selection);
+          const parsed = WorkflowAcceptedStepExecutionSelectionV1Schema.safeParse(bound.selection);
           if (!parsed.success) return invalidInput(leaf.id);
           bound.selection = parsed.data;
           if (findWorkflowUnsupportedSelectionFieldV1(bound.selection, bound.executionTarget) !== null) return unavailable(leaf.id);
@@ -1467,7 +1471,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         admittedPresetSecretBindingsV1 = boundParticipants.selections[0]?.admittedPresetSecretBindingsV1;
         initialTriggers = boundParticipants.selections[0]?.initialTriggers;
       }
-      const parsedSelection = WorkflowStepExecutionSelectionSchema.safeParse(selection);
+      const parsedSelection = WorkflowAcceptedStepExecutionSelectionV1Schema.safeParse(selection);
       if (!parsedSelection.success) return invalidInput(leaf.id);
       selection = parsedSelection.data;
       if (leaf.kind === 'step' && !boundEngines?.selections.length
@@ -1623,10 +1627,11 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         && mayFixReviewFindings(authored, leaf, sourceInputs.get(sourceKey) ?? [], input.context.origin, purpose)) fixPermissions.push('default');
       // Every executable leaf carries concrete authoring fields. Mutable roles
       // and profile catalogs cannot influence dispatch or recovery after this pass.
-      if (leaf.kind === 'action' && selection.teamCredentialBindings !== undefined) {
-        const { teamCredentialBindings: _bindings, ...actionSelection } = selection;
+      const { workspaceWrites: _workspaceWrites, ...execution } = selection;
+      if (leaf.kind === 'action' && execution.teamCredentialBindings !== undefined) {
+        const { teamCredentialBindings: _bindings, ...actionSelection } = execution;
         leaf.execution = actionSelection;
-      } else leaf.execution = selection;
+      } else leaf.execution = execution;
       retainLeaf(sidecar);
     }
     const { engine: _engine, roleId: _roleId, participant: _participant, executionTarget: _target, ...defaults } = definition.defaults;
