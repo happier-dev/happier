@@ -3,13 +3,39 @@ import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { withCustomAcpEngine, withDroidEngine, withGeminiEngine, withKiloEngine } from './acp';
+import { withCustomAcpEngine, withDroidEngine, withGeminiEngine, withKiloEngine, withQuietAntigravityEngine } from './acp';
 import { expect, it, vi } from 'vitest';
 import { describeEngine } from './engineContract';
 import { openSession, startRun, withRuntimeObserver } from './host';
 
 describeEngine('Gemini', withGeminiEngine);
 describeEngine('Kilo', withKiloEngine);
+
+it.each([
+  { surface: 'Session', open: openSession },
+  { surface: 'Run', open: startRun },
+])('keeps the Antigravity quota reset in a refused $surface turn', ({ open }) => withQuietAntigravityEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const conversation = await open(withRuntimeObserver(engine, event => { events.push(event); }), 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const before = Date.now();
+    // agy 1.5.x quota warning observed in ACP, followed by its refusal response.
+    await engine.vendor.say('\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 142h7m6s.\n');
+    await engine.vendor.replay!([{ id: '$prompt', result: { stopReason: 'refusal' } }]);
+    expect(await conversation.outcome()).toMatchObject({ status: 'failed' });
+    const terminal = events.find(event => event.kind === 'turn-failed');
+    const retryAfterMs = (142 * 3600 + 7 * 60 + 6) * 1000;
+    expect(terminal).toMatchObject({ diagnostic: { details: { usageLimit: {
+      quotaScope: 'account', retryAfterMs, resetAtMs: expect.any(Number),
+    } } } });
+    const details = terminal?.diagnostic.details as { usageLimit: { resetAtMs: number } };
+    expect(details.usageLimit.resetAtMs).toBeGreaterThanOrEqual(before + retryAfterMs);
+    expect(details.usageLimit.resetAtMs).toBeLessThanOrEqual(Date.now() + retryAfterMs);
+  } finally {
+    await conversation.dispose();
+  }
+}));
 
 it.each([
   { surface: 'Session', open: openSession },

@@ -6513,8 +6513,7 @@ created vendor Docker resources in place.
 An ACP runtime definition can supply `sessionUpdates.projectTerminalEvidence`.
 The host calls it on request errors before stripping native error data and on
 every completed or refused prompt response, with its stop reason and `_meta`
-(null when absent), so a stop reason alone can be evidence (Antigravity's quota
-`refusal`). Both this hook and `projectOutputDiagnostic` receive the turn's native
+(null when absent). Both this hook and `projectOutputDiagnostic` receive the turn's native
 session id (`turn.providerSessionId`) for an Agent whose own store records the
 failure. The Agent interprets its own
 native fields, and the host validates and publishes the resulting diagnostic
@@ -6527,6 +6526,10 @@ using the numeric ACP code and its native category. Its quota projector uses
 the native business code, quota subject and an explicit reset time when present.
 These diagnostics go through the existing failure path for Sessions and
 Execution Runs.
+
+Antigravity classifies a quota `refusal` in `projectOutputDiagnostic`, which
+receives the stop reason and assistant output together. The quota warning can
+supply a reset time even when the Agent has no local error record.
 
 ## Rules for changes
 

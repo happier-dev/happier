@@ -158,12 +158,10 @@ export function resolveAntigravityLaunch(input: Readonly<{
         subagentActivity: createAntigravitySubagentActivity({ geminiDir }),
         sessionUpdates: {
           project: projectAntigravityAutoReview,
-          projectOutputDiagnostic: (text, turn) => projectAntigravityNativeFailure({ text, turnText: turn?.turnText, connectedServiceId,
-            readRecord: () => readAntigravityTurnErrorRecord(geminiDir, turn?.providerSessionId, input.onTurnErrorRecordUnreadable ?? (() => {})) }),
-          projectTerminalEvidence: (evidence, turn) => evidence.kind === 'prompt_response' && evidence.stopReason === 'refusal'
-            ? projectAntigravityNativeFailure({ refusal: true, connectedServiceId,
-              readRecord: () => readAntigravityTurnErrorRecord(geminiDir, turn?.providerSessionId, input.onTurnErrorRecordUnreadable ?? (() => {})) })
-            : null,
+          projectOutputDiagnostic: (text, turn) => projectAntigravityNativeFailure({
+            text, turnText: turn?.turnText, refusal: turn?.stopReason === 'refusal', connectedServiceId,
+            readRecord: () => readAntigravityTurnErrorRecord(geminiDir, turn?.providerSessionId, input.onTurnErrorRecordUnreadable ?? (() => {})),
+          }),
         },
         mcp: { policy: 'pass_through' },
       },
@@ -201,8 +199,6 @@ async function prepareAntigravityConversation(
     ...definition.sessionUpdates,
     projectOutputDiagnostic: (text, turn) =>
       reportUnlinkedVerification(definition.sessionUpdates?.projectOutputDiagnostic?.(text, turn) ?? null),
-    projectTerminalEvidence: (evidence, turn) =>
-      reportUnlinkedVerification(definition.sessionUpdates?.projectTerminalEvidence?.(evidence, turn) ?? null),
   } satisfies NonNullable<typeof definition.sessionUpdates> : definition?.sessionUpdates;
   // One owner of this session's subagent state: the transport keeps a launch open, the continuation closes it.
   const subagents = createAntigravitySubagentWork();

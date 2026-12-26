@@ -320,11 +320,11 @@ it('reads the quota reset from the Go-map details of the failure record', async 
 
 it('fails a refused turn as a usage limit: agy maps only an exhausted quota to refusal', async () => {
   const [{ options }] = await openAll({}) as [Opened];
-  const project = options.definition?.sessionUpdates?.projectTerminalEvidence;
-  const diagnostic = project?.({ kind: 'prompt_response', stopReason: 'refusal', meta: null }, { providerSessionId: null });
+  const project = options.definition?.sessionUpdates?.projectOutputDiagnostic;
+  const diagnostic = project?.('', { stopReason: 'refusal', providerSessionId: null });
   expect(diagnostic).toMatchObject({ details: { failureCause: { phase: 'turn', failureReason: 'usage_limit' } } });
   expect(diagnostic).toMatchObject({ details: { usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown', resetAtMs: null } } });
-  expect(project?.({ kind: 'prompt_response', stopReason: 'end_turn', meta: null }, { providerSessionId: null })).toBeNull();
+  expect(project?.('', { stopReason: 'end_turn', providerSessionId: null })).toBeNull();
 });
 
 // Shapes observed in local agy 1.5.x conversation stores (values replaced).
@@ -371,7 +371,7 @@ it('classifies the error agy recorded for the failed turn in the profile convers
     const fromChunk = updates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n', turn);
     expect(fromChunk).toMatchObject({ details: { usageLimit: expectedLimit } });
     expect(fromChunk?.details).not.toHaveProperty('usageLimitEvidence');
-    expect(updates?.projectTerminalEvidence?.({ kind: 'prompt_response', stopReason: 'refusal', meta: null }, turn))
+    expect(updates?.projectOutputDiagnostic?.('', { ...turn, stopReason: 'refusal' }))
       .toMatchObject({ details: { usageLimit: expectedLimit } });
   });
 });
