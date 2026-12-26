@@ -8,6 +8,7 @@ import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionC
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { ArtifactReadBatchInputV1Schema, ArtifactReadHeadersBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -21,9 +22,13 @@ import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/r
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { SessionInitialTriggerV1Schema, WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
+import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
+
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
 import { resolveTestDbProvider } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
@@ -50,7 +55,8 @@ function readCrewId(result: unknown): string {
 
 function readSessionId(result: unknown): string {
   const created = SessionSpawnNewActionResultV1Schema.parse(result);
-  if (created.type !== 'success') throw new Error(`Session birth did not succeed: ${created.type}`);
+  if (created.type === 'error') throw new Error(`Session birth refused: ${created.code}`);
+  if (created.type === 'pending') throw new Error('Session birth returned no terminal result');
   return created.sessionId;
 }
 
@@ -71,12 +77,28 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
   let machine: Machine;
   let nativeLog: string;
   let codexLog: string;
+  let restoreFirstUseAnswer: (() => void) | undefined;
+  const batchedArtifactReads: string[] = [];
 
   beforeAll(async () => {
+    restoreFirstUseAnswer = installPersonFirstUseAnswerBoundary();
     const testDir = run.testDir('work-loop-crew-delegate-and-report');
     const dbProvider = resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }) === 'postgres' ? 'postgres' : 'sqlite';
+    const isArtifactBatchRead = ({ method, path }: { method: string; path: string }) =>
+      method === 'POST' && path === '/v1/artifacts/read';
     fixture = await startTeamSetupFFixture({ testDir, dbProvider, personActionSurface: 'coreAction',
-      observeActionRequests: true, advertiseRequestObservationEndpoint: true });
+      observeActionRequests: true, advertiseRequestObservationEndpoint: true,
+      captureRequestBody: isArtifactBatchRead,
+      beforeForwardResponse: request => {
+        if (!isArtifactBatchRead(request)) return;
+        if (!request.body?.complete || request.body.truncated) throw new Error('Incomplete Artifact read request observation');
+        const batch: unknown = JSON.parse(request.body.text);
+        if (ArtifactReadHeadersBatchInputV1Schema.safeParse(batch).success) return;
+        const read = ArtifactReadBatchInputV1Schema.safeParse(batch);
+        if (!read.success) throw new Error('Invalid Artifact read request observation');
+        batchedArtifactReads.push(...read.data.artifactIds);
+      },
+    });
     const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'native'),
       captureEnvironmentKeys: ['RELEASE_REGION', 'RELEASE_TOKEN'], logFullStdin: true, captureStartupInstructions: true, scenario: 'delegate-evidence-json' });
     nativeLog = native.logPath;
@@ -93,7 +115,10 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       HAPPIER_CODEX_BACKEND_MODE: 'appServer' } });
   }, 0);
 
-  afterAll(async () => fixture?.stop());
+  afterAll(async () => {
+    restoreFirstUseAnswer?.();
+    await fixture?.stop();
+  });
 
   async function createCrew(crew: unknown, author = owner) {
     // The approved wire ID reaches the real registry even while U3 is absent.
@@ -101,10 +126,16 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     return readCrewId(succeeded(result, 'crews.create'));
   }
 
-  function spawn(crewId: string, keepRunningAsBot = false, author = owner) {
-    return author.executeAsPerson('session.spawn_new', { crewId, keepRunningAsBot,
-      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' } })
-      .then(result => readSessionId(succeeded(result, 'session.spawn_new')));
+  async function spawn(
+    crewId: string,
+    keepRunningAsBot = false,
+    author = owner,
+    ownKey: Awaited<ReturnType<typeof selectOwnAgentKey>> | Record<string, never> = {},
+  ) {
+    const started = await author.executeAsPerson('session.spawn_new', { ...ownKey, crewId, keepRunningAsBot,
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' } });
+    const joined = await joinSessionStart(author, machine.target.serverId, started);
+    return readSessionId(succeeded(joined, 'session.spawn_new'));
   }
 
   async function nativeAction(sessionId: string, actionId: ActionId, input: unknown, author = owner) {
@@ -137,9 +168,11 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     return JSON.stringify(isRecord(work) ? work.sessionRolesV1 ?? null : null);
   }
 
-  function artifactReads(crewIds: string[]) {
-    return fixture.takeRequestObservations().filter(({ method, path }) => method === 'GET'
-      && crewIds.some(id => `/v1/artifacts/${id}` === path.split('?')[0]));
+  function artifactReads(crewIds: string[]): string[] {
+    const direct = fixture.takeRequestObservations().flatMap(({ method, path }) => method === 'GET'
+      ? crewIds.filter(id => `/v1/artifacts/${id}` === path.split('?')[0])
+      : []);
+    return [...direct, ...batchedArtifactReads.splice(0).filter(id => crewIds.includes(id))];
   }
 
   function presetReads(requests: ReturnType<TeamSetupFFixture['takeRequestObservations']>) {
@@ -270,11 +303,13 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       .toMatchObject({ kind: 'awaiting' });
   });
 
+  // The retained guest lead's birth metadata omits the Crew roster.
   it.fails('starts and reports on the requester’s Crew from a Session on another Account’s Machine (Presets and Crews U3, F4)', async () => {
     await shareMachineWithRequester();
     const crewId = await createCrew({ name: 'Release Crew', lead, members: [builder, check] }, requester);
-    fixture.takeRequestObservations();
-    const leadId = await spawn(crewId, true, requester);
+    const ownKey = await selectOwnAgentKey(requester, SYNTHETIC_CREDENTIAL_MARKER + randomUUID());
+    artifactReads([crewId]);
+    const leadId = await spawn(crewId, true, requester, ownKey);
     const readsOfCrew = () => artifactReads([crewId]);
     expect(readsOfCrew()).toHaveLength(1);
     const leadMetadata = await requester.readSessionMetadata(leadId);
@@ -502,6 +537,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       .toEqual([]);
   }, 480_000);
 
+  // The lead Agent's referenced Crew start is refused with pq_account_foreign_machine.
   it.fails('keeps inline and referenced branches scoped for a requester on another Account’s Machine (Presets and Crews U3, F13)', async () => {
     await shareMachineWithRequester();
     const apiCheck = { ...check, rowId: 'api-check', job: 'Check the API release' };
@@ -510,12 +546,13 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       instructions: 'Use the API changelog.', setup: { kind: 'crew', crewId: apiCrewId, crewName: 'API Crew' } };
     const crewId = await createCrew({ name: 'Release branches', lead,
       members: [builder, { ...check, parentRowId: builder.rowId }, apiLead] }, requester);
-    const leadId = await spawn(crewId, false, requester);
-    fixture.takeRequestObservations();
+    const ownKey = await selectOwnAgentKey(requester, SYNTHETIC_CREDENTIAL_MARKER + randomUUID());
+    const leadId = await spawn(crewId, false, requester, ownKey);
+    artifactReads([crewId, apiCrewId]);
     const apiId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
       crewRowId: apiLead.rowId,
     }, requester), 'session.spawn_new'));
-    expect(artifactReads([crewId, apiCrewId]).map(request => request.path.split('?')[0])).toEqual([`/v1/artifacts/${apiCrewId}`]);
+    expect(artifactReads([crewId, apiCrewId])).toEqual([apiCrewId]);
     const apiRoster = await roster(apiId, requester);
     expect(apiRoster).toContain(apiLead.instructions);
     expect(apiRoster).toContain(apiCheck.rowId);
