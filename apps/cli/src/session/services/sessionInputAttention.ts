@@ -4,6 +4,20 @@ import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 
 export type SessionInputAttention = 'permission' | 'user_action' | null;
 
+export function createSessionInputAttentionPublisher(onAttentionRequired: (attention: SessionInputAttention) => Promise<void>) {
+  let published: SessionInputAttention | undefined;
+  return async (pendingRequests: Parameters<typeof readSessionProjectedPendingRequestCount>[0]) => {
+    const count = readSessionProjectedPendingRequestCount(pendingRequests);
+    if (count === null) return;
+    const attention = (pendingRequests.pendingPermissionRequestCount ?? 0) > 0 ? 'permission'
+      : count > 0 ? 'user_action' : null;
+    if (attention !== published) {
+      await onAttentionRequired(attention);
+      published = attention;
+    }
+  };
+}
+
 /** Consume request-count pushes on the input observer's existing socket. */
 export function createSessionInputAttentionObserver(params: Readonly<{
   token: string;
@@ -16,7 +30,7 @@ export function createSessionInputAttentionObserver(params: Readonly<{
   let pendingRequests: Readonly<{ pendingPermissionRequestCount?: number; pendingUserActionRequestCount?: number }> = {};
   // The socket may have been connected for a while: a request can precede this observer.
   let refresh = true;
-  let published: SessionInputAttention | undefined;
+  const publishAttention = createSessionInputAttentionPublisher(params.onAttentionRequired);
   return {
     onSessionUpdate(body: Extract<UpdateContainer['body'], { t: 'update-session' }>) {
       if (body.pendingPermissionRequestCount === undefined && body.pendingUserActionRequestCount === undefined) return;
@@ -42,14 +56,7 @@ export function createSessionInputAttentionObserver(params: Readonly<{
           };
         } catch { refresh = true; }
       }
-      const count = readSessionProjectedPendingRequestCount(pendingRequests);
-      if (count === null) return;
-      const attention = (pendingRequests.pendingPermissionRequestCount ?? 0) > 0 ? 'permission'
-        : count > 0 ? 'user_action' : null;
-      if (attention !== published) {
-        await params.onAttentionRequired(attention);
-        published = attention;
-      }
+      await publishAttention(pendingRequests);
     },
   };
 }

@@ -2945,6 +2945,7 @@ export async function clearSessionSourceRuntimeProjectionsInTx(params: {
             pendingRequestObservedAt: null,
         },
     });
+    afterTx(params.tx, () => eventRouter.announceSessionInputReplyChange({ sessionId: params.sessionId, pendingRequestsChanged: true }));
     return primaryTurnProjection;
 }
 
@@ -3207,6 +3208,17 @@ function normalizePendingRequestActivitySummary(
     };
 }
 
+function announcePendingRequestCountChangeAfterTx(
+    tx: Tx,
+    sessionId: string,
+    previous: Readonly<{ pendingPermissionRequestCount: number; pendingUserActionRequestCount: number }>,
+    next: ReturnType<typeof normalizePendingRequestActivitySummary>,
+): void {
+    if ((next.pendingPermissionRequestCount ?? previous.pendingPermissionRequestCount) === previous.pendingPermissionRequestCount
+        && (next.pendingUserActionRequestCount ?? previous.pendingUserActionRequestCount) === previous.pendingUserActionRequestCount) return;
+    afterTx(tx, () => eventRouter.announceSessionInputReplyChange({ sessionId, pendingRequestsChanged: true }));
+}
+
 /** Both Agent-state writers publish the same committed request occurrence. */
 async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Readonly<{
     sessionId: string;
@@ -3373,6 +3385,7 @@ export async function updateSessionAgentState(params: {
                 ok: true, version: written.agentState.version, agentState: written.agentState.value,
                 recipientCursors: [], badgeAttentionChanged: false,
             };
+            announcePendingRequestCountChangeAfterTx(tx, sessionId, written.previous, pendingSummary);
             await publishCommittedSessionRequestOccurrencesInTx(tx, {
                 sessionId, ownerAccountId: access.sessionOwnerId, source: written.previous,
                 sourceSession: { ...access.sessionState, id: sessionId }, recipientAccountIds: access.recipientAccountIds,
@@ -5601,6 +5614,8 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
                 active: true,
                 latestTurnId: true,
                 latestTurnStatus: true,
+                pendingPermissionRequestCount: true,
+                pendingUserActionRequestCount: true,
                 seq: true,
                 displayProjectionV1: true,
                 metadataLayoutVersion: true,
@@ -5697,6 +5712,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             }
             return toOwnerMigrationConflict(fresh);
         }
+        announcePendingRequestCountChangeAfterTx(tx, params.sessionId, current, pendingSummary);
         await publishCommittedSessionRequestOccurrencesInTx(tx, {
             sessionId: params.sessionId, ownerAccountId: access.sessionOwnerId, source: current,
             sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,
@@ -5779,6 +5795,8 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             archivedAt: true,
             latestTurnId: true,
             latestTurnStatus: true,
+            pendingPermissionRequestCount: true,
+            pendingUserActionRequestCount: true,
             seq: true,
             projectKey: true,
             workspaceId: true,
@@ -6041,6 +6059,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         });
     }
 
+    announcePendingRequestCountChangeAfterTx(tx, params.sessionId, current, pendingSummary);
     if (params.mode === 'owner') await publishCommittedSessionRequestOccurrencesInTx(tx, {
         sessionId: params.sessionId, ownerAccountId: access.sessionOwnerId, source: current,
         sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,

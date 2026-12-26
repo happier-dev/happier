@@ -148,7 +148,8 @@ import { readCommittedSessionMessageInTx } from '@/app/session/messages/readComm
 import { SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingPageV1Schema, SessionMessageReplyCapabilityV1Schema, SessionMessageReplyAccountMutationV1Schema,
     SessionMessageReplyReadBatchRequestV1Schema, SessionMessageReplyReadBatchResponseV1Schema,
-    SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, SessionMessageReplyWaitResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+    SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, SessionMessageReplyWaitResultV1Schema,
+    readSessionMessageReplyKnownPendingRequestsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { waitForSessionMessageReplySettlement } from '@/app/session/messages/waitForSessionMessageReply';
 import { readSessionMessagePage } from './readSessionMessagePage';
 export { readSessionMessagePage } from './readSessionMessagePage';
@@ -436,7 +437,9 @@ export function registerSessionMessageRoutes(app: Fastify) {
         const leave = () => { if (!reply.raw.writableFinished) left.abort(); };
         reply.raw.once('close', leave);
         try {
-            const settled = await waitForSessionMessageReplySettlement({ ...params, signal: left.signal, shutdown: shutdown.signal });
+            const knownPendingRequests = readSessionMessageReplyKnownPendingRequestsV1(request.query.pendingRequests);
+            const settled = await waitForSessionMessageReplySettlement({ ...params, signal: left.signal, shutdown: shutdown.signal,
+                ...(knownPendingRequests !== undefined ? { knownPendingRequests } : {}) });
             return settled ? reply.send(settled) : reply;
         } finally {
             reply.raw.off('close', leave);

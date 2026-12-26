@@ -553,7 +553,14 @@ and delete announce `happier:session-input-reply-changed:v1` on the node and its
 cluster peers, and
 the cluster reconcile after a possibly lost push wakes every held read to
 re-read. The executor's existing readers still decide the result from the
-re-read custody and transcript; Home never decrypts content. Without
+re-read custody and transcript. A signed Workflow start can opt in with
+`pendingRequests=unknown` or name its last known permission and user-action
+counts as `pendingRequests=<permission>,<user-action>`. An admitted, unsettled
+wait then answers `pending_requests_changed` with the two current counts when
+they differ. The executor feeds those counts to its existing attention observer
+and opens the next held read. Home wakes these readers after committed count
+changes and never sends request content. Older Homes ignore the counts query,
+and callers that omit it receive only the existing settled responses. Without
 `wait=settled` the read is unchanged. An older Home that ignores the opt-in
 answers an unsettled read at once, and the executor settles it once as
 `result_read_failed` with cause `reply_wait_unsupported` instead of polling.

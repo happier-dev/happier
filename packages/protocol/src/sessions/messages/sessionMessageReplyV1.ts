@@ -17,6 +17,7 @@ import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '../../actions/actionIds.j
 import { ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
 import { DiscussionAddressingV1Schema, DiscussionAddressV1Schema } from '../../discussions/references.js';
 import { SessionMessageReplyPublicationV1Schema } from './sessionMessageReplyPublicationV1.js';
+import { SessionAgentStateActivitySummaryV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
 import { SessionAutoResumeRefusalV1Schema } from '../metadata/sessionExplicitStopV1.js';
 export { SessionMessageReplyPublicationV1Schema, SessionMessageReplyPublicationFailureV1Schema,
   classifySessionMessageReplyPublicationFailureV1 } from './sessionMessageReplyPublicationV1.js';
@@ -219,11 +220,38 @@ export type SessionMessageReplyReadResultV1 = z.infer<typeof SessionMessageReply
  */
 export const SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1 = 'settled' as const;
 export const SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1 = 'publication' as const;
-export const SessionMessageReplyWaitResultV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  settled: z.enum(['reply', 'delivery_blocked', 'session_archived', 'server_shutdown']),
-  reply: SessionMessageReplyReadResultV1Schema,
+const pendingRequestCountsSchema = lazyZodSchema(() => z.pick(SessionAgentStateActivitySummaryV1Schema, {
+  pendingPermissionRequestCount: true, pendingUserActionRequestCount: true,
 }));
+export type SessionMessageReplyPendingRequestCountsV1 = z.infer<typeof pendingRequestCountsSchema>;
+export type SessionMessageReplyKnownPendingRequestsV1 = SessionMessageReplyPendingRequestCountsV1 | 'unknown';
+
+export function encodeSessionMessageReplyKnownPendingRequestsV1(known: SessionMessageReplyKnownPendingRequestsV1): string {
+  return known === 'unknown' ? known : `${known.pendingPermissionRequestCount},${known.pendingUserActionRequestCount}`;
+}
+
+export function readSessionMessageReplyKnownPendingRequestsV1(query: unknown): SessionMessageReplyKnownPendingRequestsV1 | undefined {
+  if (query === 'unknown') return query;
+  if (typeof query !== 'string' || !/^\d+,\d+$/.test(query)) return undefined;
+  const [permission, userAction] = query.split(',');
+  const counts = pendingRequestCountsSchema.safeParse({
+    pendingPermissionRequestCount: Number(permission), pendingUserActionRequestCount: Number(userAction),
+  });
+  return counts.success ? counts.data : undefined;
+}
+
+export const SessionMessageReplyWaitResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    v: z.literal(1),
+    settled: z.enum(['reply', 'delivery_blocked', 'session_archived', 'server_shutdown']),
+    reply: SessionMessageReplyReadResultV1Schema,
+  }),
+  z.strictObject({
+    v: z.literal(1),
+    settled: z.literal('pending_requests_changed'),
+    pendingRequests: pendingRequestCountsSchema,
+  }),
+]));
 export type SessionMessageReplyWaitResultV1 = z.infer<typeof SessionMessageReplyWaitResultV1Schema>;
 /** A held reply wait returns once the read is no longer an unsettled available custody. */
 export function isSessionMessageReplyReadSettledV1(read: SessionMessageReplyReadResultV1): boolean {

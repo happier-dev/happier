@@ -95,7 +95,8 @@ import {
 } from '@/session/query/detectSessionTurnInFlight';
 import { fetchSessionById, fetchSessionTurnsProjection, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import { createSessionInputAttentionObserver, type SessionInputAttention } from './sessionInputAttention';
+import type { SessionMessageReplyKnownPendingRequestsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { createSessionInputAttentionObserver, createSessionInputAttentionPublisher, type SessionInputAttention } from './sessionInputAttention';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { openSessionEventSource, waitForIdleViaSocket, type SessionEventSource, type SessionEventSourceWatch } from '@/session/transport/socket/sessionSocketAgentState';
 import {
@@ -1402,7 +1403,10 @@ function createHomeReplyWaitEndedError(errorCode: 'session_archived' | 'server_s
 function openHomeReplyWaitEventSource(params: Readonly<{
   credentials: StoredCredentials; sessionId: string; localId: string; onSessionDeleted: () => void;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
+  onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
 }>): SessionEventSource {
+  const publishAttention = params.onAttentionRequired && createSessionInputAttentionPublisher(params.onAttentionRequired);
+  let knownPendingRequests: SessionMessageReplyKnownPendingRequestsV1 = 'unknown';
   let revision = 0;
   let settled = false;
   const closed = new AbortController();
@@ -1417,26 +1421,34 @@ function openHomeReplyWaitEventSource(params: Readonly<{
       const deadline = wait.deadlineMs === null ? undefined : AbortSignal.timeout(Math.max(1, wait.deadlineMs - Date.now()));
       const signal = AbortSignal.any([closed.signal, ...(wait.signal ? [wait.signal] : []), ...(deadline ? [deadline] : [])]);
       const { waitForSessionMessageReplySettled } = await import('./sessionMessageReply');
-      let held: Awaited<ReturnType<typeof waitForSessionMessageReplySettled>>;
-      try {
-        held = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
-          localId: params.localId, signal,
-          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
-      } catch (error) {
+      while (!signal.aborted) {
+        let held: Awaited<ReturnType<typeof waitForSessionMessageReplySettled>>;
+        try {
+          held = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
+            localId: params.localId, signal,
+            ...(publishAttention ? { knownPendingRequests } : {}),
+            ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
+        } catch (error) {
+          if (signal.aborted) return false;
+          throw error;
+        }
         if (signal.aborted) return false;
-        throw error;
-      }
-      if (held === 'unsupported') throw createHomeReplyWaitEndedError('reply_wait_unsupported');
-      // Pending blocked the queued input: the readers re-read its delivery and decide. It stays retryable.
-      if (held.settled === 'delivery_blocked') {
+        if (held === 'unsupported') throw createHomeReplyWaitEndedError('reply_wait_unsupported');
+        if (held.settled === 'pending_requests_changed') {
+          knownPendingRequests = held.pendingRequests;
+          await publishAttention?.(knownPendingRequests);
+          continue;
+        }
+        // Pending blocked the queued input: the readers re-read its delivery and decide.
+        if (held.settled !== 'delivery_blocked') {
+          if (held.settled !== 'reply') throw createHomeReplyWaitEndedError(held.settled);
+          settled = true;
+          if (held.reply.status === 'unavailable') params.onSessionDeleted();
+        }
         revision += 1;
         return true;
       }
-      if (held.settled !== 'reply') throw createHomeReplyWaitEndedError(held.settled);
-      settled = true;
-      if (held.reply.status === 'unavailable') params.onSessionDeleted();
-      revision += 1;
-      return true;
+      return false;
     },
     close: async () => { closed.abort(); },
   };
@@ -1489,9 +1501,11 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
 
-    events = params.observeThroughHomeReplyWait || params.throughSignedStart
+    const usesHomeReplyWait = params.observeThroughHomeReplyWait || params.throughSignedStart;
+    events = usesHomeReplyWait
       ? openHomeReplyWaitEventSource({ credentials: params.credentials, sessionId: sessionTarget.sessionId, localId,
           onSessionDeleted: () => removed.abort(),
+          ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) })
       : openSessionEventSource({
           token: params.credentials.token,
@@ -1585,7 +1599,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       events,
       ...(readTurns ? { readTurns } : {}),
       serverFeaturesSnapshot: params.serverFeaturesSnapshot,
-      ...(params.onAttentionRequired && !params.throughSignedStart ? { onAttentionRequired: params.onAttentionRequired } : {}),
+      ...(params.onAttentionRequired && !usesHomeReplyWait ? { onAttentionRequired: params.onAttentionRequired } : {}),
       ...(signal ? { signal } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     };

@@ -4,7 +4,8 @@ import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema,
   type SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResultV1Schema,
   SessionMessageReplyWaitResultV1Schema, SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, isSessionMessageReplyReadSettledV1,
-  type SessionMessageReplyWaitResultV1,
+  type SessionMessageReplyWaitResultV1, type SessionMessageReplyKnownPendingRequestsV1,
+  encodeSessionMessageReplyKnownPendingRequestsV1,
   SessionMessageReplyMutationResultV1Schema, SessionMessageReplyCapabilityV1Schema,
   SessionMessageReplyMachinePendingPageV1Schema,
   classifySessionMessageReplyPublicationFailureV1,
@@ -120,8 +121,12 @@ export async function readSessionMessageReply(input: ReplyAddress & Readonly<{ i
  * Home's held `?wait=settled` read of original-input custody. A Home without the held wait
  * answers with its immediate read; an unsettled immediate read is `unsupported`, never a poll.
  */
-export async function waitForSessionMessageReplySettled(input: ReplyAddress): Promise<SessionMessageReplyWaitResultV1 | 'unsupported'> {
-  const path = `${replyPath(input)}?wait=${SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1}`;
+export async function waitForSessionMessageReplySettled(input: ReplyAddress & Readonly<{
+  knownPendingRequests?: SessionMessageReplyKnownPendingRequestsV1;
+}>): Promise<SessionMessageReplyWaitResultV1 | 'unsupported'> {
+  const countsQuery = input.knownPendingRequests === undefined ? ''
+    : `&pendingRequests=${encodeSessionMessageReplyKnownPendingRequestsV1(input.knownPendingRequests)}`;
+  const path = `${replyPath(input)}?wait=${SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1}${countsQuery}`;
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, requestOptions(input, { method: 'GET', path }));
   if (response.status !== 200) throw new Error('Session reply custody unavailable');
   const held = SessionMessageReplyWaitResultV1Schema.safeParse(response.data);

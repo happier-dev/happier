@@ -4,10 +4,11 @@ import type { Server } from 'socket.io';
 /** Server-side (cluster) notice that an original input's reply custody or Pending delivery, or its Session's lifecycle, changed. */
 export const SESSION_INPUT_REPLY_CHANGED_EVENT = 'happier:session-input-reply-changed:v1';
 
-/** A Session-wide change (archive, delete, a committed Pending change, a possibly lost cluster push) omits the localId. */
-export type SessionInputReplyChange = Readonly<{ sessionId: string; localId?: string }>;
-
-const changeSchema = z.object({ sessionId: z.string().min(1), localId: z.string().min(1).optional() }).strict();
+/** A Session-wide change omits the localId. Count changes wake only opted-in reads. */
+const changeSchema = z.object({
+    sessionId: z.string().min(1), localId: z.string().min(1).optional(), pendingRequestsChanged: z.literal(true).optional(),
+}).strict();
+export type SessionInputReplyChange = Readonly<z.infer<typeof changeSchema>>;
 
 /** Reuse the authenticated server-side adapter path; this event is never accepted from a client socket. */
 export function registerSessionInputReplyChangedHandler(

@@ -9,6 +9,7 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { enqueuePendingMessage, discardPendingMessage } from '@/app/session/pending/pendingMessageService';
 import { readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessageReply';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
+import { clearSessionSourceRuntimeProjectionsInTx, updateSessionAgentState } from '@/app/session/sessionWriteService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
 import { sessionPendingRoutes } from './pendingRoutes';
@@ -37,10 +38,10 @@ describe('held settled reply wait', () => {
         onTestFinished(() => spy.mockRestore());
         return () => open;
     };
-    const expectHeld = async (response: PromiseLike<unknown>, open: () => number) => {
+    const expectHeld = async (response: PromiseLike<unknown>, open: () => number, count = 1) => {
         const first = await Promise.race([
             Promise.resolve(response).then(() => 'answered'),
-            vi.waitFor(() => expect(open()).toBe(1)).then(() => 'holding'),
+            vi.waitFor(() => expect(open()).toBe(count)).then(() => 'holding'),
         ]);
         expect(first, 'the reply route answered before its original input settled').toBe('holding');
     };
@@ -115,7 +116,7 @@ describe('held settled reply wait', () => {
         const address = await app.listen({ host: '127.0.0.1', port: 0 });
         onTestFinished(() => app.close());
         const left = new AbortController();
-        const waiting = fetch(`${address}${url}?wait=settled`, { headers: { 'x-test-user-id': account.id }, signal: left.signal })
+        const waiting = fetch(`${address}${url}?wait=settled&pendingRequests=0,0`, { headers: { 'x-test-user-id': account.id }, signal: left.signal })
             .then(() => 'answered', () => 'left');
         await expectHeld(waiting, open);
         left.abort();
@@ -160,11 +161,70 @@ describe('held settled reply wait', () => {
         }
     });
 
+    it('wakes on a change to the original Session pending request counts', async () => {
+        const open = openWaits();
+        const localId = 'held-attention';
+        const { account, session, url } = await waitingInput(localId);
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const hold = (counts: string) => app.inject({ method: 'GET', url: `${url}?wait=settled&pendingRequests=${counts}`, headers });
+            const writeCounts = async (version: number, count: number) => {
+                expect(await updateSessionAgentState({ actorUserId: account.id, sessionId: session.id,
+                    agentStateCiphertext: JSON.stringify({ requests: count ? { permission: { tool: 'Write' } } : {} }),
+                    expectedVersion: version, pendingPermissionRequestCount: count, pendingUserActionRequestCount: 0 }))
+                    .toMatchObject({ ok: true });
+            };
+            const before = hold('0,0');
+            try {
+                await expectHeld(before, open);
+                await writeCounts(0, 1);
+                const opened = await Promise.race([Promise.resolve(before).then(response => response.json()),
+                    vi.waitFor(() => expect(open()).toBe(0)).then(() => before.then(response => response.json()))]);
+                expect(opened).toEqual({ v: 1, settled: 'pending_requests_changed',
+                    pendingRequests: { pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0 } });
+
+                const legacy = app.inject({ method: 'GET', url: `${url}?wait=settled`, headers });
+                await expectHeld(legacy, open);
+                const closing = hold('1,0');
+                await expectHeld(closing, open, 2);
+                await writeCounts(1, 0);
+                expect((await closing).json()).toEqual({ v: 1, settled: 'pending_requests_changed',
+                    pendingRequests: { pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 } });
+                expect(open()).toBe(1);
+
+                await writeCounts(2, 1);
+                const replaced = hold('1,0');
+                await expectHeld(replaced, open, 2);
+                await inTx(tx => clearSessionSourceRuntimeProjectionsInTx({ tx, sessionId: session.id, previousTurnStatusObservedAt: null }));
+                await vi.waitFor(() => expect(open()).toBe(1));
+                expect((await replaced).json()).toMatchObject({ settled: 'pending_requests_changed',
+                    pendingRequests: { pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 } });
+                await discardPendingMessage({ actorUserId: account.id, sessionId: session.id, localId, authentication });
+                expect((await legacy).json()).toMatchObject({ settled: 'reply' });
+            } finally {
+                await discardPendingMessage({ actorUserId: account.id, sessionId: session.id, localId, authentication });
+            }
+        });
+    });
+
+    it('refuses counts from a Session without the original input', async () => {
+        const { account } = await waitingInput('held-original-input');
+        const other = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}', pendingPermissionRequestCount: 1,
+        } });
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const response = await app.inject({ method: 'GET',
+                url: `/v2/sessions/${other.id}/messages/by-local-id/held-original-input/reply?wait=settled&pendingRequests=unknown`,
+                headers: { 'x-test-user-id': account.id } });
+            expect(response.json()).toEqual({ v: 1, settled: 'reply', reply: { v: 1, status: 'unavailable' } });
+        });
+    });
+
     it('answers another Account at once with its unavailable read', async () => {
         const { session, url } = await waitingInput('held-foreign');
         const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
         await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
-            expect((await app.inject({ method: 'GET', url: `${url}?wait=settled`, headers: { 'x-test-user-id': foreign.id } })).json())
+            expect((await app.inject({ method: 'GET', url: `${url}?wait=settled&pendingRequests=unknown`, headers: { 'x-test-user-id': foreign.id } })).json())
                 .toEqual({ v: 1, settled: 'reply', reply: { v: 1, status: 'unavailable' } });
         });
         expect(session.accountId).not.toBe(foreign.id);

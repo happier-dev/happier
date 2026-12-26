@@ -601,8 +601,45 @@ it.each(['plain', 'e2ee'] as const)('takes only the answer that names its own Wo
     answer = content;
     expect(await observe()).toMatchObject({ ok: true, result });
   }
-  // The signed start doesn't open the Session's request counts, so nobody asks for them.
+  // The signed start observes attention on the original reply's held read.
   expect(reads.filter(path => path === `/v2/sessions/${sessionId}`)).toEqual([]);
+});
+
+it('observes native attention through a signed held read without reading the Session', async () => {
+  const sessionId = 'c' + 'b'.repeat(24);
+  const localId = 'signed-attention';
+  const reply = { v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing' } };
+  const counts = (pendingPermissionRequestCount: number, pendingUserActionRequestCount: number) =>
+    ({ v: 1, settled: 'pending_requests_changed', pendingRequests: { pendingPermissionRequestCount, pendingUserActionRequestCount } });
+  const held = [counts(1, 0), counts(0, 1), counts(0, 0), { v: 1, settled: 'reply', reply: {
+    ...reply, progress: { ...reply.progress, outcome: { kind: 'cancelled' } },
+  } }];
+  let settled = false;
+  const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith('/reply')) {
+      if (searchParams.has('wait')) {
+        const data = held.shift();
+        settled = data?.settled === 'reply';
+        return { status: 200, data };
+      }
+      return { status: 200, data: settled ? { ...reply, progress: { ...reply.progress, outcome: { kind: 'cancelled' } } } : reply };
+    }
+    throw new Error(`unexpected_read:${url}`);
+  });
+  const onAttentionRequired = vi.fn(async () => {});
+  const socketsBefore = socketBoundary.create.mock.calls.length;
+  const result = await waitForSessionInputResult({ credentials: { token: 'token', encryption: null },
+    idOrPrefix: sessionId, localId, observeReply: true, throughSignedStart: true, onAttentionRequired,
+    observation: { kind: 'no_deadline' },
+    resolvedSessionTarget: { ok: true, mode: 'plain', ctx: null, sessionId, accountEncryptionCurrentness: null,
+      rawSession: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } });
+  expect(onAttentionRequired.mock.calls).toEqual([['permission'], ['user_action'], [null]]);
+  expect(result).toMatchObject({ ok: true, result: { kind: 'fulfilled', outcome: { kind: 'cancelled' } } });
+  expect(get.mock.calls.map(([url]) => new URL(url)).filter(url => url.searchParams.has('wait'))
+    .map(url => url.searchParams.get('pendingRequests'))).toEqual(['unknown', '1,0', '0,1', '0,0']);
+  expect(get.mock.calls.some(([url]) => new URL(url).pathname === `/v2/sessions/${sessionId}`)).toBe(false);
+  expect(socketBoundary.create.mock.calls.length).toBe(socketsBefore);
 });
 
 it.each([1_900_000_000_000, null, undefined])('carries the exact failed turn usage-limit issue into strict workflow progress (reset %s)', async resetAtMs => {
