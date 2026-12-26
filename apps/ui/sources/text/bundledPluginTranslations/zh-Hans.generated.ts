@@ -2433,6 +2433,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.empty": "运行语句后，结果行会显示在这里。",
   "plugins.database.console.errorAtLine": "第 {line} 行：{message}",
   "plugins.database.console.estimate": "估算字节数",
+  "plugins.database.console.estimateAbout": "约 {amount}",
+  "plugins.database.console.estimateAtMost": "最多 {amount}",
   "plugins.database.console.estimatedBytes": "预估字节数：{count}",
   "plugins.database.console.estimatedCost": "预估费用：{amount}",
   "plugins.database.console.explain": "查看执行计划",

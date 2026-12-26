@@ -2431,6 +2431,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.empty'
     | 'plugins.database.console.errorAtLine'
     | 'plugins.database.console.estimate'
+    | 'plugins.database.console.estimateAbout'
+    | 'plugins.database.console.estimateAtMost'
     | 'plugins.database.console.estimatedBytes'
     | 'plugins.database.console.estimatedCost'
     | 'plugins.database.console.explain'
@@ -14150,6 +14152,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.empty",
   "plugins.database.console.errorAtLine",
   "plugins.database.console.estimate",
+  "plugins.database.console.estimateAbout",
+  "plugins.database.console.estimateAtMost",
   "plugins.database.console.estimatedBytes",
   "plugins.database.console.estimatedCost",
   "plugins.database.console.explain",
