@@ -1,4 +1,5 @@
-import type { HomeApplicationCarrierEligibility } from '@happier-dev/cli-common/homeEnrollment';
+import { resolveDescriptorApplicationOrigin, type HomeApplicationCarrierEligibility } from '@happier-dev/cli-common/homeEnrollment';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { createDaemonMachineIrohRuntime } from '../peer/iroh/daemonMachineIrohRuntime';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { reportAccountConnectionProviderBrokerOpenFailure, withAccountConnectionProviderBrokerFailureDiagnostic, type OpenAccountConnectionProviderBrokerAccess } from '@/providers/broker/accountConnectionClient';
@@ -16,12 +17,15 @@ export function createNativeRuntimeAbsentProviderBrokerError(request: Parameters
 /** The daemon startup policy; Home transport selection remains independent. */
 export async function prepareDaemonMachineIrohRuntime(input: Readonly<{
   applicationCarrierEligibility: HomeApplicationCarrierEligibility;
+  homeDescriptor?: Pick<HomeConnectionDescriptorV1, 'endpoints'>;
   readRuntimeOptions(): Parameters<typeof createDaemonMachineIrohRuntime>[0];
 }>) {
   const options = input.applicationCarrierEligibility === 'standard_only' ? null : input.readRuntimeOptions();
+  // Startup stops when it can't reach such a Home, so the first start of an npm install waits for its download.
+  const irohIsTheOnlyRoute = input.homeDescriptor !== undefined && resolveDescriptorApplicationOrigin(input.homeDescriptor) === null;
   const runtime = options && await createDaemonMachineIrohRuntime({
     ...options,
-    ...(options.native ? {} : { nativeLoad: options.nativeLoad ?? await resolveCliIrohNative('dont-wait') }),
+    ...(options.native ? {} : { nativeLoad: options.nativeLoad ?? await resolveCliIrohNative(irohIsTheOnlyRoute ? 'wait' : 'dont-wait') }),
   });
   const decision = runtime?.available
     ? { status: 'created', reason: input.applicationCarrierEligibility } as const

@@ -2812,7 +2812,8 @@ tool in machine settings before going offline.
 The npm CLI uses the signed `happier-iroh-native` component for direct
 connections and managed Home certificates when a local addon is missing. It
 downloads only the component matching the running CLI version. The daemon can
-start on HTTPS while the download runs and uses the addon on its next start.
+start on HTTPS while the download runs and uses the addon on its next start. It
+waits for the download when the Home has no HTTPS route.
 Session runners and terminal enrollment wait for the addon when they select
 Iroh. Finite file transfers and temporary computers wait when they open an Iroh
 Machine endpoint. Managed Home HTTPS using a system-store certificate also waits

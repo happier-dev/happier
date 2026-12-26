@@ -256,10 +256,27 @@ afterEach(async () => {
 });
 
 describe.skipIf(!irohFixture)('Iroh native addon at daemon startup', () => {
-  const start = () => prepareDaemonMachineIrohRuntime({
+  const start = (homeDescriptor?: Parameters<typeof prepareDaemonMachineIrohRuntime>[0]['homeDescriptor']) => prepareDaemonMachineIrohRuntime({
     applicationCarrierEligibility: 'automatic',
+    homeDescriptor,
     readRuntimeOptions: () => ({ happyHomeDir: boundary.home, identity: 'ephemeral',
       relayConfig: { relayPolicy: 'disabled', relayUrls: [] } }),
+  });
+
+  it('waits for the addon on the first start of a Home that only Iroh reaches', async () => {
+    boundary.withoutBundledIroh = true;
+    await prepareSignedOptionalRelease('iroh-native');
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const runtime = await start({ endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] });
+      try {
+        expect(runtime).toMatchObject({ available: true });
+      } finally {
+        await runtime?.shutdown();
+      }
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('settles startup while the signed release is pending and loads the addon on restart', async () => {

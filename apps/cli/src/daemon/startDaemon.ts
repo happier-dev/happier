@@ -694,6 +694,7 @@ export async function startDaemon(
         // No fallback decision is made here.
         const createdIrohRuntime = await prepareDaemonMachineIrohRuntime({
           applicationCarrierEligibility,
+          homeDescriptor: initialHomeProfile.homeConnectionDescriptor,
           readRuntimeOptions: () => ({
             happyHomeDir: configuration.happyHomeDir,
             relayConfig: resolveDaemonServiceIrohRelayConfig({
