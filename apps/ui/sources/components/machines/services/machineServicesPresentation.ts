@@ -1,6 +1,7 @@
 import { machineServiceNativeIdentityKeyV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
 import { type DeploymentReviewServiceV1, type MachineServiceNativeRuntimeFactsV1 } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
 import { type MachineServiceDiscoveryCandidateV1, type MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
+import { deploymentStrategyLabel } from '@/components/projects/deployments/deploymentPresentation';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { describeActionExecutionPrerequisite, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -105,11 +106,14 @@ export function machineServiceKind(
  */
 export function machineServiceIdentityLine(
   row: Pick<MachineServiceRowV1, 'authority' | 'environmentId' | 'nativeInstance' | 'native' | 'name' | 'nameResolution'>,
+  railpack?: true,
 ): string | null {
   const kind = machineServiceKind(row);
+  const usesRailpack = railpack && machineServiceGroupEnvironmentId(machineServiceGroupOf(row)) !== null;
   const nativeName = row.native?.displayName ?? null;
   const parts = [
-    kind === null ? null : kind === 'systemd' || kind === 'compose' ? t(`machineServices.kind.${kind}`) : kind,
+    usesRailpack ? deploymentStrategyLabel(true)
+      : kind === null ? null : kind === 'systemd' || kind === 'compose' ? t(`machineServices.kind.${kind}`) : kind,
     nativeName === machineServiceDisplayName(row) ? null : nativeName,
   ].filter((part): part is string => part !== null);
   return parts.length === 0 ? null : parts.join(' · ');

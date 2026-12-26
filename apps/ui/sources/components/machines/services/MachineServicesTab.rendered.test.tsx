@@ -13,6 +13,7 @@ import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
 import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -1359,6 +1360,32 @@ describe('MachineServicesTab rendered production wiring', () => {
         const actions = screen.findHostByTestId('machine-service-head-actions');
         expect(actions?.findAll(node => node.props.testID === 'machine-service-more').length ?? 0).toBeGreaterThan(0);
         expect(screen.findHostByTestId('machine-service-controls')).toBeNull();
+    });
+
+    it('names the recorded Railpack strategy on the deployed service page', async () => {
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId,
+            id: 'railpack-environment', owner: { kind: 'account', accountId } });
+        const content = { ...createDeploymentEnvironmentDetailV1().content,
+            definition: { kind: 'repository', ref: 'main', railpack: {} } };
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const writer = await captureLazyActionAccountContext(serverId);
+        try {
+            await writer.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Railpack production' },
+                body: JSON.stringify(content) });
+        } finally { writer.dispose(); }
+        homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null } });
+        const row = service('Web', { authority: 'project', lifecyclePurpose: 'deployment',
+            environmentId: environment.id });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        machineTransport.rpc.mockImplementation(async () => ({ kind: 'service', service: row }));
+
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        await vi.waitFor(() => {
+            const head = screen.findHostByTestId('machine-service-head');
+            const headText = head?.findAll(node => typeof node.children?.[0] === 'string').map(node => node.children.join('')).join(' ');
+            expect(headText).toContain('Railpack production · Railpack');
+        });
     });
 
     it('qualifies a retained service detail when its pushed list refresh fails', async () => {

@@ -18,7 +18,7 @@ import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } 
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 export type MachineServiceEnvironmentHeader = Readonly<{ title: string; projectSourceId: string;
-  catalog?: DeploymentEnvironmentCatalogIdentity }>;
+  catalog?: DeploymentEnvironmentCatalogIdentity; railpack?: true }>;
 const NO_ENVIRONMENTS: DeploymentEnvironmentReadCollectionV1['items'] = Object.freeze([]);
 
 export type MachineDeploymentRoleEnvironment = MachineServiceEnvironmentHeader & Readonly<{
@@ -164,6 +164,7 @@ export function useMachineServiceEnvironments(input: Readonly<{
   const settled = read.snapshot.status === 'ready' || read.snapshot.status === 'unavailable';
   const headers = React.useMemo(() => new Map(items.map(item => [item.environment.id, {
     title: item.title, projectSourceId: item.environment.projectSourceId,
+    ...(item.railpack ? { railpack: item.railpack } : {}),
     ...(lifetime && item.catalogTemplate ? { catalog: { pin: item.catalogTemplate, scope: lifetime.scope } } : {}),
   }])), [items, lifetime]);
   const status = read.snapshot.status;

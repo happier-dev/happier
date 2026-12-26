@@ -182,7 +182,7 @@ function MachineServicePresent(props: Readonly<{
     ? t(`machineServices.groups.${group as Exclude<typeof group, `environment:${string}`>}`)
     : header ? (sourceName ? `${sourceName} · ${header.title}` : header.title)
       : environments.settled ? t('machineServices.groups.environmentUnavailable') : t('machineServices.groups.deployed');
-  const identity = machineServiceIdentityLine(service);
+  const identity = machineServiceIdentityLine(service, header?.railpack);
   const meta = [keeper, identity].filter(Boolean).join(' · ');
   const { facts: detail, measuring, measure } = useMachineServiceDetail({ serverId: props.serverId, machineId: props.machineId,
     serviceId: service.serviceId, generation: service.generation, active: props.active });

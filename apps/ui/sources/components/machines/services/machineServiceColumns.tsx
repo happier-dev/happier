@@ -91,7 +91,7 @@ const NO_RUN_FACTS = Object.freeze({ memoryBytes: null, upMs: null });
  * Up: only known values, never a zero for unknown), which a wide page's own columns say. There the line wraps, so a
  * long service name never cuts the figures after it.
  */
-export function machineServiceByline(row: MachineServiceRowV1, runFactsInColumns: boolean): React.ReactNode {
+export function machineServiceByline(row: MachineServiceRowV1, runFactsInColumns: boolean, railpack?: true): React.ReactNode {
   const qualifier = machineServiceHealthQualifier(row);
   const health = qualifier ? t('machineServices.health.running', { health: t(`machineServices.health.${qualifier}`) }) : null;
   const run = runFactsInColumns ? NO_RUN_FACTS : machineServiceRunFacts(row, Date.now());
@@ -99,7 +99,7 @@ export function machineServiceByline(row: MachineServiceRowV1, runFactsInColumns
   const memory = run.memoryBytes === null ? null : formatHappierDataBytes(run.memoryBytes, { kind: 'memory' });
   // Up reads like the Machine header's own Up ("Up 1 d 4 h"), from the service's last start.
   const up = run.upMs === null ? null : describeMachineUptime(Date.now() - run.upMs, Date.now());
-  const line = [machineServiceIdentityLine(row), health, memory, up].filter(Boolean).join(' · ');
+  const line = [machineServiceIdentityLine(row, railpack), health, memory, up].filter(Boolean).join(' · ');
   return !line || runFactsInColumns ? line || null : <CollectionCellText numberOfLines={0}>{line}</CollectionCellText>;
 }
 

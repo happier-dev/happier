@@ -278,7 +278,8 @@ function MachineServicesList(
       // An Environment row says how many services it holds and, when one needs the person, that service's state.
       byline: (item, layout) => item.kind === 'environment'
         ? t('machineServices.environmentRow.services', { count: item.rows.length })
-        : machineServiceByline(item.row, layout?.fieldColumns === true),
+        : machineServiceByline(item.row, layout?.fieldColumns === true,
+            item.row.environmentId ? environments.headers.get(item.row.environmentId)?.railpack : undefined),
       bylineLead: (item) => item.kind === 'environment' ? environmentLead(item.rows) : machineServiceBylineLead(item.row),
       // The port it listens on: a mono chip in the row's end column on a phone, the Ports column on a wide page.
       titleMeta: (item) => item.kind === 'service' ? renderMachineServicePort(item.row) : null,
