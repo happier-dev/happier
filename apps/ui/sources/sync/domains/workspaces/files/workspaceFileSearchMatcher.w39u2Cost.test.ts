@@ -84,6 +84,18 @@ describe('workspaceFileSearchMatcher W39-U2 bounded top-K & allocation contract'
         expect(matchWorkspaceFileNames(items, 'xyz')).toEqual([]);
     });
 
+    it('matches canonically equivalent filenames and preserves their original paths', () => {
+        const composed = makeFile('docs/café-grün.txt');
+        const decomposed = makeFile('notes/cafe\u0301-gru\u0308n.txt');
+        const plain = makeFile('docs/cafe-grun.txt');
+        const files = [composed, decomposed, plain];
+        const index = createWorkspaceFileSearchIndex(files);
+
+        expect(rankFileSearchResults(index.search('fe\u0301-gru\u0308'), 'fe\u0301-gru\u0308')).toEqual([composed, decomposed]);
+        expect(matchWorkspaceFileNames(files, 'fé-grü')).toEqual([composed, decomposed]);
+        expect(rankFileSearchResults(index.search('notes/café-grün.txt'), 'notes/café-grün.txt')).toEqual([decomposed]);
+    });
+
     it('avoids per-match regex separator probing during bounded top-12 ranking on N=5,000 files', () => {
         const files = buildLargeCorpus(5_000);
         const index = createWorkspaceFileSearchIndex(files);

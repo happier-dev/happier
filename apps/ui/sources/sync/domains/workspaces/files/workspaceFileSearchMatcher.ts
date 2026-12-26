@@ -1,12 +1,12 @@
 import type { FileSearchItem } from '@/sync/domains/fileSystem/fileSearchItem';
 
 export function normalizeFileSearchText(value: string): string {
-    return normalizeFileSearchSeparators(value).toLowerCase();
+    return normalizeFileSearchSpelling(value).toLowerCase();
 }
 
-function normalizeFileSearchSeparators(value: string): string {
+function normalizeFileSearchSpelling(value: string): string {
     const slashed = value.includes('\\') ? value.replace(/\\/g, '/') : value;
-    return slashed.replace(/[-_ ]+/g, ' ');
+    return slashed.replace(/[-_ ]+/g, ' ').normalize('NFC');
 }
 
 function isFileSearchSeparatorCode(code: number): boolean {
@@ -182,7 +182,7 @@ export function rankFileSearchResults(matches: readonly WorkspaceFileSearchMatch
 }
 
 function prepareSearchText(value: string) {
-    const cased = normalizeFileSearchSeparators(value);
+    const cased = normalizeFileSearchSpelling(value);
     const lower = cased.toLowerCase();
     const basenameStart = lower.lastIndexOf('/', lower.length - (lower.endsWith('/') ? 2 : 1)) + 1;
     return { cased, lower, basenameStart };
@@ -301,12 +301,15 @@ type PreparedFileSearchEntry = Readonly<{
  * only the previous query's matches instead of the whole corpus.
  */
 export function createWorkspaceFileSearchIndex(files: readonly FileSearchItem[]): WorkspaceFileSearchIndex {
-    const entries: readonly PreparedFileSearchEntry[] = files.map(item => ({
-        item,
-        text: prepareSearchText(item.fullPath),
-        rankName: normalizeFileSearchText(item.fileName).replace(/\/$/, ''),
-        rankPath: normalizeFileSearchText(item.fullPath).replace(/\/$/, ''),
-    }));
+    const entries: readonly PreparedFileSearchEntry[] = files.map(item => {
+        const text = prepareSearchText(item.fullPath);
+        return {
+            item,
+            text,
+            rankName: normalizeFileSearchText(item.fileName).replace(/\/$/, ''),
+            rankPath: text.lower.replace(/\/$/, ''),
+        };
+    });
     let previous: Readonly<{ needle: string; entries: readonly PreparedFileSearchEntry[] }> | null = null;
     return {
         search(query) {
