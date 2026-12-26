@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { projectConnectedAccountPoolSpawnRefusal } from './projectConnectedAccountPoolSpawnRefusal';
+
 import type { TransitionConnectedServiceAdmission } from '@/session/agentTransition/failedFirstLaunch';
 import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -364,15 +366,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
             }, input.createConnectedServiceLaunchAuthGroupCoordinator ?? (async () => null));
         } catch (error) {
             if (error instanceof ConnectedServiceSpawnNoEligibleMemberError) {
-                return { ok: false, result: {
-                    type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                    errorMessage: error.code,
-                    errorDetail: { kind: 'launch_error', code: error.failureCause?.code ?? error.code,
-                        ...(error.failureCause ? { failureCause: error.failureCause } : {}),
-                        message: error.failureCause ? 'The selected pool has reached its usage limits.'
-                            : 'No connected account in the selected pool is available.',
-                        connectedAccountPool: { serviceId: error.serviceId, excluded: [...error.excluded] } },
-                } };
+                return { ok: false, result: projectConnectedAccountPoolSpawnRefusal(error) };
             }
             if (error instanceof ConnectedServiceQualifiedPurposeAuthorityError) {
                 return {

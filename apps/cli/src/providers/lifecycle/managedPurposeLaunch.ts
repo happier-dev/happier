@@ -8,18 +8,22 @@ import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-d
 import type { ConnectedServiceBindingsV2, PluginExecutionScopeV1, SessionEnvOverlayV1 } from '@happier-dev/protocol';
 import { withPickedModelAccount } from '@happier-dev/agents/session/state/metadataWriters';
 import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { toManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
 import { scopeConnectedAccountPurposeBindingLease, type ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { ConnectedAccountRequestAuthError, type ConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { openConnectedAccountProviderTransport } from '@/providers/broker/connectedAccountTransport';
+import { readProviderLimitFailure } from '@/providers/broker/providerLimitFailure';
 import type { ProviderConnectionHttpTransport } from '@/providers/broker/providerConnectionHttpTransport';
 import { bindBackgroundTaskGeneration, bindManagedBackgroundTaskBrokerRequest, type GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
 import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestPolicyV1';
 import type { resolveProviderAddresses } from '@/providers/registry/dnsEvidence';
 import { readLeasedAgentProviderBindingAdapter, prepareLeasedAgentProviderBinding, materializeLeasedAgentProviderBinding, readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
+import { ConnectedServiceSpawnNoEligibleMemberError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import type { ConnectedServiceAuthGroupCandidateSelection } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { pickConnectedPoolAccount } from '@/daemon/connectedServices/accountGroups/selection/pickConnectedPoolAccount';
 import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@happier-dev/protocol/providers/refusalTextV1';
 import { readConnectedAccountModelCatalog, readProviderConnectedAccountSessionBindings, type ResolveManagedProviderPurposeBindingIntentSelection } from '@/providers/modelManagement/connectedAccountCatalog';
@@ -83,6 +87,9 @@ type BackgroundManagedPurposeLaunch = Readonly<{
 }>;
 type ManagedPurposeScope = Extract<PluginExecutionScopeV1, { kind: 'session' | 'execution_run' }>;
 type ManagedPurposeRefusal = Readonly<{ ok: false; error: ProviderErrorV1 }>;
+export type ManagedPurposeLaunchRefusal = ManagedPurposeRefusal & Readonly<{
+  poolRefusal?: ConnectedServiceSpawnNoEligibleMemberError;
+}>;
 
 export type PreparedManagedPurposeLaunch = Readonly<{
   ok: true;
@@ -105,6 +112,16 @@ export type PreparedManagedPurposeLaunch = Readonly<{
   prepareBackgroundTask(scope: ManagedPurposeScope, configOptions?: AcpConfigOptionOverridesV1): Promise<BackgroundManagedPurposeLaunch | ManagedPurposeRefusal>;
 }>;
 
+function readPoolUsageLimit(
+  service: QualifiedConnectedAccountPurposeBindingV1['purpose']['consumer'],
+  selection: ConnectedServiceAuthGroupCandidateSelection,
+): ConnectedServiceSpawnNoEligibleMemberError | undefined {
+  if (!selection.nextQuotaRetry) return undefined;
+  const refusal = new ConnectedServiceSpawnNoEligibleMemberError(selection.excluded,
+    buildQualifiedPluginContributionKey(service), selection.nextQuotaRetry.retryAtMs);
+  return refusal.failureCause?.code === 'usage_limit' ? refusal : undefined;
+}
+
 /** Admits the selected Provider source through the shared catalog, purpose and broker custody. */
 export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchContext & Readonly<{
   agentId: string;
@@ -113,7 +130,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   selection?: SessionModelSelection;
   resolveSelectionTarget(): Readonly<{ agentTargetKey: string; selection: SessionModelSelection }> | null;
   connectedServices: ConnectedServiceBindingsV2 | null;
-}>): Promise<PreparedManagedPurposeLaunch | Readonly<{ ok: false; error: ProviderErrorV1 }> | null> {
+}>): Promise<PreparedManagedPurposeLaunch | ManagedPurposeLaunchRefusal | null> {
   const requested = input.selection;
   if (requested?.v !== 2 || requested.ref.source !== 'connected_account') return null;
   const connectedRef = requested.ref;
@@ -123,7 +140,8 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   const selectedTarget = input.resolveSelectionTarget();
   if (!selectedTarget) return refuse('provider_incompatible_with_agent');
   const { agentTargetKey } = selectedTarget;
-  if (!input.machineId || !input.resolveManagedPurposeBindingIntentSelection) return refuse('provider_endpoint_unavailable');
+  const resolveSelection = input.resolveManagedPurposeBindingIntentSelection;
+  if (!input.machineId || !resolveSelection) return refuse('provider_endpoint_unavailable');
   const machineId = input.machineId;
   const signal = input.signal ?? new AbortController().signal;
   const registry = resolveProviderContributionRegistryView(input.lease.registry.contributes, undefined);
@@ -152,16 +170,24 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   let everySourceListed: boolean | undefined;
   let modelListed = false;
   let catalogError: ProviderErrorV1 | undefined;
+  let poolRefusal: ConnectedServiceSpawnNoEligibleMemberError | undefined;
   for (const candidate of candidates) {
     const { provider, binding } = candidate;
     if (binding.target.kind !== 'account' && binding.target.kind !== 'group') return refuse('provider_authorization_changed');
     const modelId = connectedRef.modelId;
-    const pickPoolAccount = binding.target.kind === 'group' ? pickConnectedPoolAccount({ modelId }) : undefined;
+    const target = binding.target;
+    const pickPoolAccount = target.kind === 'group' ? pickConnectedPoolAccount({
+      modelId,
+      onPoolExhausted: selection => {
+        const refusal = readPoolUsageLimit(target.service, selection);
+        if (refusal && (refusal.retryAtMs ?? Infinity) < (poolRefusal?.retryAtMs ?? Infinity)) poolRefusal = refusal;
+      },
+    }) : undefined;
     const catalog = await readConnectedAccountModelCatalog({ registry, provider, purpose: binding.purpose.purpose,
       endpointTemplateId: connectedRef.endpointTemplateId,
       request: { machineId, agentTargetKey, connectedAccountTarget: binding.target, mode: 'management',
         includeDirectMaterialization: true, sourceCatalog: true },
-      resolveSelection: input.resolveManagedPurposeBindingIntentSelection, readModelProjection: input.readModelProjection,
+      resolveSelection, readModelProjection: input.readModelProjection,
       ...(pickPoolAccount ? { pickPoolAccount, poolModel: { modelId } } : {}),
       observeModels: provider.definition.managedRuntime && !suppliedModel ? undefined : observeModels, signal });
     if (catalog.error) { catalogError ??= catalog.error; continue; }
@@ -191,6 +217,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     }
   }
   const chosen = admitted[0];
+  if (!chosen && poolRefusal) return { ...refuse('provider_endpoint_rate_limited'), poolRefusal };
   if (!chosen) return catalogError ? { ok: false, error: catalogError }
     : { ok: false, error: createProviderErrorV1('provider_model_not_found', { machineId,
         ...(everySourceListed && !modelListed ? { failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE } : {}) }) };
@@ -307,6 +334,22 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
       }
     }
   };
+  const readPoolResetAtMs = async (
+    target: Extract<typeof candidate.binding.target, { kind: 'group' }>,
+    requestSignal: AbortSignal,
+  ): Promise<number | null> => {
+    let resetAtMs: number | null = null;
+    await resolveSelection({
+      purpose: candidate.binding.purpose, target, serviceRefs: [target.service], signal: requestSignal,
+      pickPoolAccount: pickConnectedPoolAccount({ modelId: row.descriptor.id,
+        onPoolExhausted: current => { resetAtMs = readPoolUsageLimit(target.service, current)?.retryAtMs ?? null; },
+      }),
+    }).catch(() => {
+      // If the pool can't be observed, the existing request-auth path still decides.
+      requestSignal.throwIfAborted();
+    });
+    return resetAtMs;
+  };
   const route = readProviderBrokerGenerationRouteV1(group.application.protocol);
   return { ok: true, kind: 'managedPurpose', agentTargetKey, selection: selectedModelRef, backgroundTaskRoute: route,
     model: row.descriptor, connectedAccountBinding: candidate.binding, connectedServices, agentConnectedServices,
@@ -322,7 +365,36 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     },
     materialize: (scope, exposeEndpoint, isolatedNativeHomeSourceRoot) => withSource<MaterializedManagedPurposeLaunch>(scope, async (source, endpointUrl, resources) => {
       const consumer = await startManagedProviderConsumerApplication({ signal, endpointUrl, credentialTransport: transport, exposeEndpoint,
-        request: async request => ({ ok: true, response: await source.access.request(request) }) });
+        request: async request => {
+          let response = await source.access.request(request);
+          const { target } = candidate.binding;
+          if (response.ok || target.kind !== 'group') return { ok: true, response };
+          const failure = await readProviderLimitFailure({
+            status: response.status, headers: response.headers, readBody: () => {
+              const refusal = toManagedServiceResponse(response);
+              const inspection = refusal.clone();
+              response = { ...response, body: refusal.body };
+              return inspection.text();
+            },
+          });
+          const resetAtMs = failure ? await readPoolResetAtMs(target, request.signal) : null;
+          if (resetAtMs === null) return { ok: true, response };
+          await response.body?.cancel().catch(() => undefined);
+          const reset = new Date(resetAtMs);
+          // Claude can retain only the error text. Its native usage-limit parser recognizes the pipe timestamp.
+          const limit = route?.kind === 'anthropic_messages'
+            ? `Connected account pool usage limit reached | ${resetAtMs}.`
+            : 'Connected account pool usage limit reached.';
+          const body = JSON.stringify({ type: 'error', error: {
+            type: 'rate_limit_error', code: 'usage_limit', limit_category: 'usage_limit', reset_at_ms: resetAtMs,
+            message: `${limit} Try again after ${reset.toISOString()}.`,
+          } });
+          return { ok: true, response: {
+            ok: false, status: 429, statusText: 'Too Many Requests',
+            headers: { 'content-type': 'application/json', 'retry-after': reset.toUTCString() },
+            body: new Response(body).body,
+          } };
+        } });
       resources.register(consumer.cleanup);
       const bindingKey = 'connected_account:' + JSON.stringify(candidate.binding.purpose);
       const prepared = prepareLeasedAgentProviderBinding({ ...input,

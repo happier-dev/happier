@@ -140,6 +140,128 @@ describe('Provider-managed Connected Account purpose launch', () => {
       } finally { await fixture.cleanup(); }
     });
   });
+  it.each([true, false])('uses the recorded pool reset before observing an account catalog (both spent: %s)', async (bothSpent) => {
+    await withConfiguredDaemonTestHome({ prefix: 'purpose-pool-quota-' }, async ({ homeDir }) => {
+      let exhausted = bothSpent;
+      let vendorStatus = 200;
+      const upstream = createServer((request, response) => {
+        request.resume();
+        request.on('end', () => {
+          if (vendorStatus === 200) {
+            response.writeHead(200).end('ok');
+            return;
+          }
+          const error = vendorStatus === 403 ? { code: 'permission_denied' } : { code: 'insufficient_quota' };
+          response.writeHead(vendorStatus, { 'content-type': 'application/json' }).end(JSON.stringify({ error }));
+        });
+      });
+      upstream.listen(0, '127.0.0.1');
+      await once(upstream, 'listening');
+      using upstreamCleanup = { [Symbol.dispose]: () => upstream.close() };
+      const address = upstream.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP Provider fixture');
+      const accountIds = ['first', 'second'];
+      const now = Date.now();
+      const resets = [now + 60_000, now + 120_000];
+      const pool = { kind: 'group' as const, service, groupId: 'source-pool' };
+      const resolveTarget = createPurposeTargetResolver({
+        available: true,
+        resolveService: async service => ({ service, authentication: PluginConnectedAccountAuthenticationV2Schema.parse({
+          defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
+            fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }] }],
+        }) }),
+        listAccounts: async service => accountIds.map(accountId => QualifiedConnectedAccountProfileV4Schema.parse({
+          ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+          credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null,
+          kind: 'token', expiresAt: null, scopes: [],
+        })),
+        readGroup: async () => QualifiedConnectedAccountGroupV4Schema.parse({
+          v: 1, ref: { service, groupId: pool.groupId }, incarnation: 'fixture-pool', displayName: 'Pool',
+          policy: { v: 2, strategy: 'priority' }, activeConnectedAccountId: 'first', generation: 1,
+          runtimeStateRevision: 1, state: {}, createdAt: 0, updatedAt: 0,
+          members: accountIds.map((connectedAccountId, priority) => ({
+            v: 1, connectedAccountId, priority, enabled: true, createdAt: 0, updatedAt: 0,
+            state: priority === 0 || exhausted ? { quotaExhaustedUntilMs: resets[priority],
+              lastFailureKind: 'usage_limit', lastObservedAtMs: now } : {},
+          })),
+        }),
+      });
+      const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+        physicalGateway: true, sourceEnvelopeTransport: 'cpx-v1', observedAccountCatalog: true, resolveAccountTarget: resolveTarget,
+        upstreamUrl: `http://127.0.0.1:${address.port}/responses` });
+      try {
+        const observed: string[] = [];
+        const resolveSelection = fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection;
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected saved connection acquisition'); };
+        const catalogs = createRuntimeProviderModelManagementServices({
+          machineId: fixture.machineId, acquireRuntimeLease: async () => fixture.lease,
+          featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => fixture.snapshot,
+          resolveManagedPurposeBindingIntentSelection: resolveSelection,
+          modelSettingsMutation: unexpected,
+          invokeConnectedAccountNativeModels: async request => {
+            const bindings = ConnectedServiceBindingsV2Schema.parse(
+              typeof request.params === 'object' && request.params !== null && 'connectedServices' in request.params ? request.params.connectedServices : null);
+            const binding = bindings.bindingsByServiceId['acme.shared-registry/accounts'];
+            if (binding?.source !== 'connected' || !('profileId' in binding)) throw new Error('Expected an exact Account probe');
+            observed.push(binding.profileId);
+            return { ok: true, result: { agentId: fixture.agentId, source: 'dynamic', supportsFreeform: false,
+              availableModels: [{ id: 'example', name: 'Example' }] } };
+          },
+        });
+        const result = await prepareProviderLaunch({
+          selection: selectSource(fixture.agentTargetKey, 'example'),
+          backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
+          connectedServices: { v: 2, bindingsByServiceId: {
+            'acme.shared-registry/accounts': { source: 'connected', selection: 'group', groupId: pool.groupId },
+          } },
+          featureEnabled: true, resolvePrerequisites: unexpected, createAuthorizationAttempt: unexpected,
+          managedPurposeContext: { lease: fixture.lease, happyHomeDir: homeDir,
+            resolveManagedPurposeBindingIntentSelection: resolveSelection,
+            readModelProjection: (request, signal) => catalogs.projectModels(request, signal) },
+        });
+        if (bothSpent) {
+          expect(result).toMatchObject({ ok: false, poolRefusal: {
+            failureCause: { code: 'usage_limit', failureReason: 'usage_limit', resetAtMs: resets[0] },
+          } });
+          expect(observed).toEqual([]);
+        } else {
+          expect(result).toMatchObject({ ok: true, kind: 'managedPurpose' });
+          expect(observed).toEqual(['second']);
+          if (!result.ok || result.kind !== 'managedPurpose') throw new Error('Expected pool launch admission');
+          const materialized = await result.materialize({ kind: 'session', sessionId: 'quota-session' });
+          if (!materialized.ok) throw new Error(materialized.error.code);
+          try {
+            const endpoint = materialized.environmentOverlay.find(entry => entry.name === 'RUN_PROVIDER_URL')!.value!;
+            const token = materialized.environmentOverlay.find(entry => entry.name === 'RUN_PROVIDER_TOKEN')!.value!;
+            const send = (input: string) => fetch(endpoint + '/responses', { method: 'POST', headers: {
+              authorization: 'Bearer ' + token, 'content-type': 'application/json',
+            }, body: JSON.stringify({ model: 'example', input }) });
+            expect(await (await send('before exhaustion')).text()).toBe('ok');
+            exhausted = true;
+            vendorStatus = 402;
+            const refusal = await send('during exhaustion');
+            expect(refusal.status).toBe(429);
+            expect(await refusal.json()).toMatchObject({ error: {
+              code: 'usage_limit', reset_at_ms: resets[0],
+            } });
+            vendorStatus = 200;
+            const afterCredit = await send('after adding credit');
+            expect(afterCredit.status).toBe(200);
+            expect(await afterCredit.text()).toBe('ok');
+
+            vendorStatus = 403;
+            const permissionRefusal = await send('permission denied');
+            expect(permissionRefusal.status).toBe(403);
+            expect(await permissionRefusal.json()).toEqual({ error: { code: 'permission_denied' } });
+            expect((await readFile(join(homeDir, 'fixture', 'gateway-inputs'), 'utf8')).trim().split('\n')).toEqual([
+              'before exhaustion', 'during exhaustion', 'after adding credit', 'permission denied',
+            ]);
+          } finally { await materialized.cleanup(); }
+        }
+      } finally { await fixture.cleanup(); }
+    });
+  });
   it('reopens terminal Qwen with the settings of the same connected account', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'purpose-qwen-reopen-' }, async ({ homeDir }) => {
       const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,

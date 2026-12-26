@@ -820,6 +820,12 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
         continue;
       }
     }
+    const persistedQuotaRetryAtMs = resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs);
+    if (persistedQuotaRetryAtMs !== null) {
+      exclude('quota_exhausted', persistedQuotaRetryAtMs);
+      continue;
+    }
+
     const recentLimiterRetry = resolveRecentLimiterRetry({
       state: effectiveState,
       policy: params.policy,
@@ -827,11 +833,6 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
     });
     if (recentLimiterRetry !== null) {
       exclude(recentLimiterRetry.reason, recentLimiterRetry.retryAtMs);
-      continue;
-    }
-    const persistedQuotaRetryAtMs = resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs);
-    if (persistedQuotaRetryAtMs !== null) {
-      exclude('quota_exhausted', persistedQuotaRetryAtMs);
       continue;
     }
 

@@ -4297,7 +4297,9 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: false, acceptsFailure: true, recoveryUnavailable: true },
     // The refused account sits behind the model source, so the Agent can't name it.
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true },
-  ])('reports valid quota evidence only after the host accepts its failed turn (%j)', async ({ connected, acceptsFailure, recoveryUnavailable, unnamed }) => {
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: false },
+  ])('reports valid quota evidence only after the host accepts its failed turn (%j)', async ({ connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway }) => {
     const outboxRoot = await mkdtemp(join(tmpdir(), 'agy-host-recovery-'));
     recoveryBoundary.outboxRoot = outboxRoot;
     try {
@@ -4331,7 +4333,13 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             for (const event of [
               { kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery },
               { kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' },
-              { kind: 'turn-failed', turnId: request.delivery.turnId, diagnostic: {
+              { kind: 'turn-failed', turnId: request.delivery.turnId, diagnostic: wrappedBilling ? {
+                code: 'claude_billing_error', severity: 'error', message: 'Credit balance is too low',
+                details: { v: 1, source: 'agent_session_error', failureCause: {
+                  code: 'unclassified_provider_error', phase: 'turn', failureReason: 'unclassified_provider_error',
+                  httpStatus: 400, providerErrorCode: 'invalid_request_error',
+                } },
+              } : {
                 code: 'provider_usage_limit', severity: 'error', message: 'Usage Limit Reached',
                 details: { v: 1, source: 'usage_limit', ...(unnamed ? {} : { runtimeAuthClassification: {
                   kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.antigravity/antigravity-account',
@@ -4373,6 +4381,11 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
         const run = runSessionLoopLifecycle({
           ...base, runtime, hookRuntime: runtime,
+          ...(gateway ? { readActiveModelSelection: () => ({
+            source: 'connected_account' as const, agentTargetKey: 'happier.agent.claude/claude', modelId: 'fixture-model',
+            purpose: { consumer: { pluginId: 'acme.provider', localId: 'gateway' }, purpose: 'upstream' },
+            endpointTemplateId: 'api',
+          }) } : {}),
           permissionModeState: { ...base.permissionModeState, messageQueue: queue },
           deps: { ...base.deps, registerRunnerTerminationHandlersFn: (registration) => {
             const handlers = registerRunnerTerminationHandlers({
@@ -4386,7 +4399,9 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         try { await run; } finally { terminate?.({ kind: 'killSession' }); await run; }
         expect(vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls.some(([mutation]) => mutation.action === 'fail')).toBe(true);
         expect(failedTurnAccepted).toBe(acceptsFailure);
-        expect(reports).toEqual(unnamed ? [expect.not.objectContaining({ classification: expect.anything() })] : acceptsFailure && !recoveryUnavailable ? [expect.objectContaining({ sessionId: 'session-1', classification: expect.objectContaining({
+        expect(reports).toEqual(wrappedBilling && !gateway ? [] : unnamed ? [expect.objectContaining({
+          sessionId: 'session-1', modelSourceFailure: { runtimeIssueFingerprint: expect.any(String) },
+        })] : acceptsFailure && !recoveryUnavailable ? [expect.objectContaining({ sessionId: 'session-1', classification: expect.objectContaining({
           serviceId: 'happier.agent.antigravity/antigravity-account', profileId: connected ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
           ...(connected ? { groupGeneration: 7, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } : {}),
         }) })] : []);

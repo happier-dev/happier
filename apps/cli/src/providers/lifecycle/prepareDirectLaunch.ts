@@ -15,7 +15,7 @@ import { projectProviderLaunchEnvironment } from './projectLaunchEnvironment';
 import { logProviderUnexpectedFailure, traceRunPreparationPhase } from '@/providers/diagnostics';
 import { ProviderOperationAbandonedError } from '../operationLifetime';
 import { createProviderRedactionLease } from '../spawn/redaction';
-import type { ManagedPurposeLaunchContext } from './managedPurposeLaunch';
+import type { ManagedPurposeLaunchContext, ManagedPurposeLaunchRefusal } from './managedPurposeLaunch';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountSessionModelRefV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
@@ -126,7 +126,7 @@ export type DirectProviderLaunchResult<PrerequisiteFailure extends Readonly<{ ok
       revalidateBeforeCommit(signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>>;
       cleanupOnExit: ProviderLaunchCleanup | null;
     }>
-  | Readonly<{ ok: false; error: ProviderErrorV1 }>
+  | ManagedPurposeLaunchRefusal
   | PrerequisiteFailure;
 
 type DirectProviderLaunchInput = Readonly<{

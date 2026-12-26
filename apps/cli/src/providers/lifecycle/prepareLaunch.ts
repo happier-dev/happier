@@ -11,7 +11,7 @@ import {
   filterSuppressedConnectedServiceBindings,
   type ProviderSpawnAuthorizationAttempt,
 } from '../spawn/authorize';
-import { prepareManagedPurposeLaunch, type ManagedPurposeLaunchContext, type PreparedManagedPurposeLaunch } from './managedPurposeLaunch';
+import { prepareManagedPurposeLaunch, type ManagedPurposeLaunchContext, type ManagedPurposeLaunchRefusal, type PreparedManagedPurposeLaunch } from './managedPurposeLaunch';
 
 type ProviderLaunchPrerequisiteContext = Readonly<{
   agentTargetKey: string;
@@ -40,7 +40,7 @@ export type PrepareProviderLaunchResult<PrerequisiteFailure extends Readonly<{ o
   | Readonly<{ ok: true; kind: 'native' }>
   | PreparedProviderLaunch
   | PreparedManagedPurposeLaunch
-  | Readonly<{ ok: false; error: ProviderErrorV1 }>
+  | ManagedPurposeLaunchRefusal
   | PrerequisiteFailure;
 
 export type PrepareProviderLaunchInput<PrerequisiteFailure extends Readonly<{ ok: false }> = never> = Readonly<{

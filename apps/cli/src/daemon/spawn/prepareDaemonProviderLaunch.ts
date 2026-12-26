@@ -42,6 +42,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { resolveSpawnChildEnvironment, type AdmittedProviderToolPrerequisites, type AdmittedSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
 import type { SpawnPluginRuntimeLease } from './spawnPluginRuntimeLease';
 import { buildProviderSpawnErrorResult } from './buildProviderSpawnErrorResult';
+import { projectConnectedAccountPoolSpawnRefusal } from './projectConnectedAccountPoolSpawnRefusal';
 import { projectChildEnvironmentFailure } from './projectChildEnvironmentFailure';
 
 type PreparedDaemonProviderLaunch = Readonly<{
@@ -265,7 +266,10 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         },
     });
     if (!prepared.ok) {
-        return 'result' in prepared ? prepared : { ok: false, result: buildProviderSpawnErrorResult(prepared.error) };
+        if ('result' in prepared) return prepared;
+        return { ok: false, result: prepared.poolRefusal
+            ? projectConnectedAccountPoolSpawnRefusal(prepared.poolRefusal)
+            : buildProviderSpawnErrorResult(prepared.error) };
     }
     if (prepared.kind === 'native') {
         let retainedConnectedServices: ConnectedServiceBindingsV2 | undefined;

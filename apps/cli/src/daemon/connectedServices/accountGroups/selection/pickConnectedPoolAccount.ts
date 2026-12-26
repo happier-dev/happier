@@ -3,7 +3,7 @@ import type { PickPoolAccount } from '@happier-dev/cli-common/connectedAccounts'
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 
 import { buildQualifiedConnectedAccountAuthGroupSwitchState } from '../switching/buildConnectedServiceAuthGroupSwitchState';
-import { selectConnectedServiceAuthGroupCandidate } from './selectConnectedServiceAuthGroupCandidate';
+import { selectConnectedServiceAuthGroupCandidate, type ConnectedServiceAuthGroupCandidateSelection } from './selectConnectedServiceAuthGroupCandidate';
 
 /** Prefer the usable active account, then use the pool's policy for this use without moving the pool. */
 export function pickConnectedPoolAccount(use: Readonly<{
@@ -13,6 +13,7 @@ export function pickConnectedPoolAccount(use: Readonly<{
   retainsAccount?(account: QualifiedConnectedAccountRef): boolean;
   excludesAccount?(account: QualifiedConnectedAccountRef): boolean;
   onNoAdmittedAccount?(): void;
+  onPoolExhausted?(selection: ConnectedServiceAuthGroupCandidateSelection): void;
 }>): PickPoolAccount {
   const pick: PickPoolAccount = async ({ group, accounts }, accepts) => {
     const { service } = group.ref;
@@ -37,6 +38,7 @@ export function pickConnectedPoolAccount(use: Readonly<{
       policy: state.policy.strategy === 'manual' ? { ...state.policy, strategy: 'priority' } : state.policy,
       members, memberStatesByProfileId: state.memberStatesByProfileId,
     });
+    if (!selection.selected) use.onPoolExhausted?.(selection);
     const ordered = selection.decisionTrace.orderedEligibleCandidates;
     const active = ordered.find(member => member.profileId === group.activeConnectedAccountId);
     for (const member of active ? [active, ...ordered.filter(member => member !== active)] : ordered) {

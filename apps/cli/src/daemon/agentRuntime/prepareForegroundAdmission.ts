@@ -152,6 +152,7 @@ import type {
   ForegroundAgentRuntimeAdmissionOwnerRequestV1,
   ForegroundAgentRuntimeAdmissionResponseV1,
 } from './foregroundAdmissionContract';
+import { projectConnectedAccountPoolSpawnRefusal } from '../spawn/projectConnectedAccountPoolSpawnRefusal';
 import { admitOrganizationPolicyLaunch } from '../spawn/admitOrganizationPolicyLaunch';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { PreparedForegroundAgentRuntimeAdmission } from './foregroundAdmission';
@@ -965,7 +966,11 @@ export async function prepareForegroundAgentRuntimeAdmission(
     // Machine admission precedes Provider IO. Provider refusals still settle
     // before Agent activation or runner bootstrap material is written.
     const providerLaunch = await prepareForegroundProviderLaunch({ request, lease, dependencies });
-    if (providerLaunch && !providerLaunch.ok) return refusal(providerLaunch.error);
+    if (providerLaunch && !providerLaunch.ok) {
+      return refusal('poolRefusal' in providerLaunch && providerLaunch.poolRefusal
+        ? projectConnectedAccountPoolSpawnRefusal(providerLaunch.poolRefusal).errorDetail
+        : providerLaunch.error);
+    }
     const activeProviderLaunch = providerLaunch?.ok && providerLaunch.kind !== 'native' ? providerLaunch : null;
     if (activeProviderLaunch) {
       providerCleanup = activeProviderLaunch.cleanupOnExit;

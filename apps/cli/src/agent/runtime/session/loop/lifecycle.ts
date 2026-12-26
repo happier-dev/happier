@@ -821,7 +821,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         readDeclaredCatalogConnectedAccountServiceIds(catalogEntry),
       );
       const runtimeIssueFingerprint = buildUsageLimitIssueFingerprint(issue);
-      if (!parsed && issue.source === 'usage_limit') {
+      const activeModel = params.readActiveModelSelection?.()
+        ?? (params.opts.modelSelection?.v === 2 ? params.opts.modelSelection.ref : undefined);
+      const gatewayTurnFailed = issue.failureCause?.failureReason === 'unclassified_provider_error'
+        && activeModel !== undefined && 'source' in activeModel && activeModel.source === 'connected_account';
+      // The gateway's request-auth owner has the original refusal. An Agent may
+      // return an opaque error instead of naming the limit it saw upstream.
+      if (!parsed && (issue.source === 'usage_limit' || gatewayTurnFailed)) {
         try {
           await notifyDaemonConnectedServiceRuntimeAuthFailure({
             reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId, modelSourceFailure: { runtimeIssueFingerprint },
