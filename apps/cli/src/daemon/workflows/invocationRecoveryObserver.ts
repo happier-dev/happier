@@ -198,14 +198,14 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
   const authorized = await resolveWorkflowAuthorizedSession(params);
   if (!authorized) return null;
   const { target, metadata } = authorized;
-  if (typeof metadata.path !== 'string' || !metadata.path.trim()) {
+  const directory = resolveSessionWorkspaceRootForMachine({
+    metadata, machineId: authorized.machineId, candidatePath: typeof metadata.path === 'string' ? metadata.path : '',
+  }).machinePath;
+  if (!directory.trim()) {
     params.onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: 'workspace_unavailable',
       expected: { kind: 'object' }, observed: { kind: 'unset' } });
     return null;
   }
-  const directory = resolveSessionWorkspaceRootForMachine({
-    metadata, machineId: authorized.machineId, candidatePath: metadata.path,
-  }).machinePath;
   const backend = resolveBackendTargetFromSessionMetadata(metadata);
   const declaredTarget = backend ? parseBackendTargetKeyV2(buildBackendTargetKeyV2(backend)) : null;
   const agentTarget = declaredTarget?.kind === 'agent' ? declaredTarget : undefined;

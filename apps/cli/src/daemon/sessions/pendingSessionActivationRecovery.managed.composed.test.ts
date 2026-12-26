@@ -72,6 +72,10 @@ import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/l
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { selectPendingProviderInvocation } from '../../../../server/sources/app/session/pending/selectPendingProviderInvocation';
 import { prepareExecuteSpawnSessionRequest } from '../startup/prepareExecuteSpawnSessionRequest';
+import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
+import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
+import type { Metadata } from '@/api/types';
+import { resolveWorkflowSessionConversation } from '../workflows/invocationRecoveryObserver';
 
 describe('managed Pending rearm through Home and daemon reconnect', () => {
   let database: LightSqliteHarness;
@@ -323,12 +327,32 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       if (managed) await db.managedMachine.update({ where: { id: managed.id }, data: {
         desired: 'start', observation: { observedAt: 2, availability: 'present', power: 'running', storage: 'retained' },
       } });
+      let workflowDirectory = directory;
       const spawn = vi.fn(async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
         expect(options.admittedPendingSessionAttach).toBeDefined();
         if (firstNoFolder) {
           const prepared = await prepareExecuteSpawnSessionRequest({ request: { credentials, options }, validateEnvVarRecordStrict });
           if ('type' in prepared) return prepared;
           expect(prepared.directoryKind).toBe('managed');
+          workflowDirectory = prepared.directory;
+          // Publish startup metadata at the runner process boundary, then let Workflow read it from Home.
+          const current = prepared.readExistingSessionMetadata?.() as Metadata | null | undefined;
+          if (!current) throw new Error('Expected the prepared Session owner metadata');
+          expect(current.path).toBe('');
+          const { metadata } = createSessionMetadata({
+            directory: prepared.directory, machineId, flavor: agentId, startedBy: 'daemon',
+            launchControlMetadata: {
+              ...captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+              sessionDirectoryKind: prepared.directoryKind,
+            },
+          });
+          const merged = mergeSessionMetadataForStartup({ current, next: metadata, nowMs: Date.now(), mode: 'attach' });
+          const projected = createSessionOwnerMetadataV1({ metadata: merged });
+          if (!projected.ok) throw new Error('Expected runner metadata to project to the owner layout');
+          await db.session.update({ where: { id: sessionId }, data: {
+            metadataVersion: { increment: 1 },
+            ownerMetadata: JSON.stringify(sealOwnerView({ ...projected.ownerMetadata, sessionId })),
+          } });
           return { type: 'success', sessionId };
         }
         const plan = await resolveSpawnBackendIdentity({
@@ -430,6 +454,14 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
           ...(guest || olderKey || migratedOwner ? { permissionMode: 'read-only' } : {}),
           ...(creation ? { permissionMode: 'read-only', sessionCreationTag: creation.sessionCreationTag } : {}) }),
           expect.objectContaining({ requestId: localId }));
+        if (templateBirth) {
+          const onUnavailable = vi.fn();
+          const conversation = await runWithServerHttpBaseUrl(serverUrl, () => resolveWorkflowSessionConversation({
+            credentials: { token, encryption }, sessionId, machineId, onUnavailable,
+          }));
+          expect(onUnavailable).not.toHaveBeenCalled();
+          expect(conversation).toMatchObject({ sessionId, machineId, directory: workflowDirectory });
+        }
       } else {
         expect(spawn).not.toHaveBeenCalled();
         expect(outcomes).toEqual([expect.objectContaining({ status: 'rejected', failureDetails: expect.objectContaining({
