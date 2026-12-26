@@ -159,6 +159,7 @@ describe('managed Machine inventory', () => {
         const owner = 'owner';
         const colleague = 'colleague';
         const computer = answerHomeProvidedComputer({ homeId, enrolledMachineId: 'guest' });
+        if (computer.presetContent.content.t !== 'plain') throw new Error('Expected a plain preset');
         const content = ManagedMachinePresetContentV1Schema.parse(computer.presetContent.content.v);
         if (!content.launch) throw new Error('Expected the recorded launch');
         const secret = new Uint8Array(32).fill(61);

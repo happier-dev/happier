@@ -787,7 +787,7 @@ describe('workflow trigger editing lifetime', () => {
         const scheduledAt = Date.now() - 60_000;
         seed(WorkflowTriggerSetV1Schema.parse({ ...set, triggers: [{ ...set.triggers[0], schedule: { kind: 'once', scheduledAt },
             nextRunAt: null, remainingOccurrences: 1 }] }));
-        const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId, definition, name: 'Workflow triggers', projectTarget }));
+        const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId, sourceKey: 'expired-once', projectTarget }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().set?.triggers).toHaveLength(1));
         expect(hook.getCurrent().hasExpiredOnceTime()).toBe(false);
         await act(async () => hook.getCurrent().setDraft(editWorkflowTriggerDraft(hook.getCurrent().draft,
