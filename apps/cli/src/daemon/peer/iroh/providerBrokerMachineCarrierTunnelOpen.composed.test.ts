@@ -648,12 +648,13 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
       // every byte of the Provider body and emit only its generic diagnostic.
       await fail('refused-turn');
       const failed = mutations.find(mutation => mutation.action === 'fail');
+      const usageLimit = 'usageLimit' in failure ? failure.usageLimit : undefined;
       expect(failed).toMatchObject({ issue: { source: 'team_credential', code: 'team_credential',
-        sanitizedPreview: 'usageLimit' in failure
-          ? expect.stringContaining(failure.usageLimit.resetsAtUtc)
+        sanitizedPreview: usageLimit
+          ? expect.stringContaining(usageLimit.resetsAtUtc)
           : expect.stringMatching(/retry the session|choose another model/i),
         teamCredential: { reasonCode: failure.reasonCode, resourceId: 'resource-1',
-          ...('usageLimit' in failure ? { usageLimit: failure.usageLimit } : {}) } } });
+          ...(usageLimit ? { usageLimit } : {}) } } });
       if (failed?.action !== 'fail') throw new Error('Expected failed turn');
       expect(presentSessionTeamCredentialDenial({ issue: failed.issue,
         resolveResourceDisplayName: () => 'Acme OpenAI' })).toMatchObject({ resourceId: 'resource-1', action: 'choose-model',

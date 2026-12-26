@@ -59,6 +59,8 @@ import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSIT
 const reviewer = { kind: 'engine' as const, engineId: 'codex' };
 
 describe('Review captured comparison transport', () => {
+  const reviewWorkflowAuthorization = { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } as const;
+
   it('refuses an ordinary commit-range Review with an explicitly selected path outside the capture', async () =>
     runWithScmAccountScope('review-range-validation', () => runWithRealGitScmRuntime(async () => {
       const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-range-validation-' });
@@ -262,7 +264,7 @@ describe('Review captured comparison transport', () => {
         };
         const timing = { ...deps, startedAt: 3 + index * 2, workflowRunId: `round-workflow-${index}` };
         const workflow = await executor.execute('review.prepare_round', request, { surface: 'ui', authority: 'present_user',
-          actionCaller: { kind: 'workflowRun', runId: timing.workflowRunId, authorization: { principal: { kind: 'host' } } },
+          actionCaller: { kind: 'workflowRun', runId: timing.workflowRunId, authorization: reviewWorkflowAuthorization },
           externalActionTarget: target });
         if (!workflow.ok) throw new Error(JSON.stringify(workflow));
         prepared = ReviewPreparedRoundV1Schema.parse(workflow.result);
@@ -412,7 +414,7 @@ describe('Review captured comparison transport', () => {
         }, execute);
       const pagedRequest = another();
       const pagedContext = { surface: 'ui', authority: 'present_user',
-        actionCaller: { kind: 'workflowRun', runId: 'paged-round', authorization: { principal: { kind: 'host' } } },
+        actionCaller: { kind: 'workflowRun', runId: 'paged-round', authorization: reviewWorkflowAuthorization },
         externalActionTarget: target } as const;
       const later = await withGitOutput('complete', () => executor.execute('review.prepare_round', pagedRequest, pagedContext));
       expect(firstRangePagePaths).toEqual(['first.txt']);
@@ -714,7 +716,7 @@ describe('Review captured comparison transport', () => {
         reviewInput: { ...reviewInput, comparisonId: capture?.comparisonId }, comparisonCapture: capture,
         previousRoundContext: { scope: 'new_commits' },
       }, { surface: 'ui', authority: 'present_user',
-        actionCaller: { kind: 'workflowRun', runId: 'same-head-round', authorization: { principal: { kind: 'host' } } },
+        actionCaller: { kind: 'workflowRun', runId: 'same-head-round', authorization: reviewWorkflowAuthorization },
         externalActionTarget: { kind: 'machine', machineId: 'capture-machine' } })).toMatchObject({ ok: false, errorCode: 'no_new_commits' });
       expect(http.requests.slice(beforeHeadRead).map(request => new URL(request.url).pathname)).toEqual([
         expect.stringMatching(/\/pulls\/1284$/),
