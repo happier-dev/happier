@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   act,
@@ -69,6 +69,11 @@ const repositoryFor = (nameWithOwner: string) => ({
   },
   protocol: 'https',
 });
+
+// The steps load on demand; their first cold load can outlast one test's wait.
+beforeAll(async () => {
+  await import('./NewAppDeploySteps');
+}, 300_000);
 
 describe('NewAppScreen cross-Home binding (PC-DEPLOY-PLATFORMS-1207 P60 R27)', () => {
   beforeEach(async () => {

@@ -2,7 +2,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import type { DeploySuggestionCatalogV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { beforeAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
 const routerMock = await vi.hoisted(async () => {
@@ -71,6 +71,10 @@ const { Item } = await import('@/components/ui/lists/Item');
 const row = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) =>
   screen.findAllByType(Item).find((node) => node.props.testID === testID);
 
+// The steps load on demand; their first cold load can outlast one test's wait.
+beforeAll(async () => {
+  await Promise.all([import('./NewAppDeploySteps'), import('./auto/NewAppAutoStep'), import('./auto/NewAppAutoAdjust')]);
+}, 300_000);
 afterEach(() => standardCleanup());
 beforeEach(() => {
   execute.mockReset();
