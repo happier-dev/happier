@@ -20,6 +20,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { integrationSetups, noneRan } from './namedTests.mjs';
 import { writeOwnLine } from './ownLine.mjs';
+import { isIntegrationTestFile } from '../../apps/stack/scripts/utils/test/test_paths.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const git = (...args) => {
@@ -181,7 +182,8 @@ export function diagnostics(output, folder) {
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
 const legacyTestWait = ({ reason }) => reason === 'wait for the next rounds';
-const STACK_TEST = /^apps\/stack\/.*\.test\.mjs$/u;
+const STACK_TEST = /^apps\/stack\/(?:scripts|tests)\/.*\.test\.mjs$/u;
+const NODE_TEST = /^(?:apps\/stack\/(?:scripts|tests)\/|scripts\/).*\.test\.mjs$/u;
 const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
 const EVERY = 120; // minutes between two readings of each of the large ones
 const FIRST = ['apps/cli', 'apps/server', 'packages/protocol', 'apps/ui'];
@@ -301,7 +303,7 @@ export function importersOf(files, read) {
 /** The lines with imports of all files of a revision, without a checkout. */
 function importLines(sha) {
   const texts = new Map();
-  for (const line of lines(git('grep', '-IE', `(from|import|require|mock)\\(? *(['"]|$)|^ *['"]`, sha, '--', 'apps', 'packages'))) {
+  for (const line of lines(git('grep', '-IE', `(from|import|require|mock)\\(? *(['"]|$)|^ *['"]`, sha, '--', 'apps', 'packages', 'scripts'))) {
     const [, file, text] = /^[^:]+:([^:]+):(.*)$/u.exec(line) ?? [];
     if (SOURCE.test(file)) texts.set(file, `${texts.get(file) ?? ''}${text}\n`);
   }
@@ -310,6 +312,32 @@ function importLines(sha) {
 
 // Vitest writes its report to a file, and the launcher deletes the folder: the run prints it at its end.
 const RUN_TESTS = 'rm -f "$TMPDIR/report"; VITE_CONFIG_NATIVE_IGNORE_WARNING=true pnpm exec vitest run --reporter=default --reporter=json --outputFile.json="$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
+/** Native Node reporter. Adapt completed files to the same report the follower reads for Vitest. */
+export default async function* nodeReport(events) {
+  const cases = new Map();
+  const testResults = [];
+  for await (const { type, data } of events) {
+    if (type === 'test:stderr') { yield data.message; continue; }
+    if (type === 'test:summary') {
+      if (!data.file) {
+        yield JSON.stringify({ numTotalTestSuites: testResults.length, testResults, numFailedTests: data.counts.failed }) + '\n';
+      } else if (!data.counts.cancelled) {
+        testResults.push({ name: data.file, status: data.success ? 'passed' : 'failed', assertionResults: cases.get(data.file) ?? [] });
+      }
+      continue;
+    }
+    if (!data.entryFile || !['test:pass', 'test:fail'].includes(type)) continue;
+    const error = data.details.error;
+    if (error?.failureType === 'subtestsFailed' || data.details.type === 'suite' && !error) continue;
+    const assertion = {
+      fullName: [data.classname, data.name].filter(Boolean).join(' '),
+      status: data.skip || data.todo ? 'skipped' : error ? 'failed' : 'passed',
+      failureMessages: error ? [String(error.cause ?? error)] : [],
+    };
+    if (!cases.has(data.entryFile)) cases.set(data.entryFile, []);
+    cases.get(data.entryFile).push(assertion);
+  }
+}
 // The contracts with the database need one: this command starts it in Docker and fills it.
 const RUN_DATABASE_TESTS = 'node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-report "$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
 /** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. */
@@ -394,16 +422,17 @@ export async function tests({ entry, sha, tell }) {
   if ('files' in entry) { delete entry.files; delete entry.notes; }
   for (const [file, gap] of Object.entries(entry.open ?? {})) {
     if (legacyTestWait(gap)) delete entry.open[file];
+    if (gap.reason === 'requires the Node test runner') gap.next = 'round';
   }
   const retry = Object.entries(entry.open ?? {}).filter(([, { next }]) => next === 'round' || next === 'revision').map(([file]) => file);
-  const failed = Object.entries(entry.failures).flatMap(([key, { file }]) => !key.startsWith('start file ') && TEST.test(file) ? [file] : []);
+  const failed = Object.entries(entry.failures).flatMap(([key, { file }]) => !key.startsWith('start file ') && (TEST.test(file) || NODE_TEST.test(file)) ? [file] : []);
   if (entry.sha === sha && !retry.length && !failed.length) return;
   if (!entry.sha) {
     Object.assign(entry, { sha, notRun: ['tests: not run yet, they start with the next change'] });
     return tell();
   }
   const started = Date.now();
-  const listed = revision => lines(git('ls-tree', '-r', '--name-only', revision, 'apps', 'packages')).filter(path => SOURCE.test(path));
+  const listed = revision => lines(git('ls-tree', '-r', '--name-only', revision, 'apps', 'packages', 'scripts')).filter(path => SOURCE.test(path));
   const known = new Set(listed(sha));
   let imports;
   const read = file => (imports ??= importLines(sha))(file);
@@ -411,12 +440,13 @@ export async function tests({ entry, sha, tell }) {
     tell({ now: ['the start files'] });
     await entryLoads({ entry, sha, tell, read });
   }
-  const changed = lines(git('diff', '--no-renames', '--name-only', entry.sha, sha)).filter(file => TEST.test(file) || STACK_TEST.test(file));
+  const changed = lines(git('diff', '--no-renames', '--name-only', entry.sha, sha)).filter(file => TEST.test(file) || NODE_TEST.test(file));
   const due = [...new Set([...retry, ...changed, ...failed])].filter(file => known.has(file));
   const open = entry.open = Object.fromEntries(Object.entries(entry.open ?? {}).filter(([file]) => known.has(file)));
   const leave = (group, reason, next) => { for (const file of group) open[file] = { reason, next }; };
-  const chosen = due.filter(file => !STACK_TEST.test(file));
-  leave(due.filter(file => STACK_TEST.test(file)), 'requires the Node test runner', 'change');
+  const integrationNode = file => NODE_TEST.test(file) && isIntegrationTestFile(file);
+  const chosen = due.filter(file => !integrationNode(file));
+  leave(due.filter(integrationNode), 'needs the Node integration runner', 'change');
   Object.assign(entry, { at: sha, notes: [], notRun: [], ran: Object.fromEntries(Object.entries(entry.ran ?? {}).filter(([file]) => known.has(file))) });
   const keep = (failure, key) => key.startsWith('start file ') || known.has(failure.file);
   const removed = compare(entry, { failures: new Map(), keep }, sha, 'tests', read);
@@ -432,15 +462,23 @@ export async function tests({ entry, sha, tell }) {
     if (!named.has(folder)) named.set(folder, known.has(`${folder}/vitest.config.ts`) ? integrationSetups(git('show', `${sha}:${folder}/package.json`)) : []);
     return named.get(folder);
   };
-  const kindOf = file => /^apps\/server\/.*\.dbcontract\./u.test(file) ? 'database' : file.includes('.integration.') && setupsOf(packageOf(file)).length ? 'integration' : /^packages\/tests\/suites\/core-e2e\/.*\.slow\.e2e\.test\.ts$/u.test(file) ? 'slow' : 'usual';
-  const groups = [...Map.groupBy(chosen, file => `${packageOf(file)} ${kindOf(file)}`).values()].flatMap(all => {
-    const folder = packageOf(all[0]);
+  const kindOf = file => NODE_TEST.test(file) ? 'node' : /^apps\/server\/.*\.dbcontract\./u.test(file) ? 'database' : file.includes('.integration.') && setupsOf(packageOf(file)).length ? 'integration' : /^packages\/tests\/suites\/core-e2e\/.*\.slow\.e2e\.test\.ts$/u.test(file) ? 'slow' : 'usual';
+  const folderOf = file => NODE_TEST.test(file) && !STACK_TEST.test(file) ? '.' : packageOf(file);
+  const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)}`).values()].flatMap(all => {
+    const folder = folderOf(all[0]);
     const kind = kindOf(all[0]);
     const setups = kind === 'integration' ? setupsOf(folder) : kind === 'slow' ? ['vitest.core.slow.config.ts'] : [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
-    const size = kind === 'usual' ? TESTS_AT_ONCE : kind === 'slow' ? 1 : INTEGRATION_AT_ONCE;
+    const size = kind === 'usual' || kind === 'node' ? TESTS_AT_ONCE : kind === 'slow' ? 1 : INTEGRATION_AT_ONCE;
     return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
   });
-  const command = ({ folder, group, setups, setup }) => `sh -c ${quote(RUN_TESTS)} sh --config ${setups[setup]} --maxWorkers=2 --passWithNoTests ${group.map(file => quote(posix.relative(folder, file))).join(' ')}`;
+  const command = ({ folder, group, setups, setup, kind }) => {
+    const files = group.map(file => quote(posix.relative(folder, file))).join(' ');
+    if (kind !== 'node') return `sh -c ${quote(RUN_TESTS)} sh --config ${setups[setup]} --maxWorkers=2 --passWithNoTests ${files}`;
+    const node = `node --conditions=happier-source --import ./${posix.relative(folder, 'packages/cli-common/registerSourceRuntime.mjs')}`;
+    return folder === 'apps/stack'
+      ? `NODE_OPTIONS="$NODE_OPTIONS --test-reporter=\\"$PWD/../../scripts/landed/check.mjs\\"" ${node} scripts/test_ci.mjs ${files}`
+      : `${node} --test --test-concurrency=2 --test-reporter=./scripts/landed/check.mjs ${files}`;
+  };
   const finish = ({ folder, group, setups, setup, kind }, { code, output, reports: [report], reason }) => {
     const leftOut = [];
     const seen = new Set();
@@ -457,7 +495,7 @@ export async function tests({ entry, sha, tell }) {
       const belongsTo = (stray, file) => `/${stray.file}`.endsWith(`/${posix.relative(folder, file)}`);
       const unassigned = strays.filter(stray => !group.some(file => belongsTo(stray, file)));
       if (unassigned.length) entry.notRun.push(`tests of ${folder}: ${unassigned.map(({ text }) => cause(text)).join(' | ')}`);
-      const healthy = code === 0 || suites.some(suite => suite.status === 'failed') || strays.length > 0;
+      const healthy = code === 0 || kind === 'node' && code === 1 && report.numFailedTests > 0 || suites.some(suite => suite.status === 'failed') || strays.length > 0;
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
       const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : `no test failed, but the run did: ${reason}`;
       for (const file of group) {
@@ -481,19 +519,20 @@ export async function tests({ entry, sha, tell }) {
       }
     }
     if (leftOut.length && setups[setup + 1]) groups.push({ folder, kind, setups, setup: setup + 1, group: leftOut });
-    leave(leftOut, 'the configuration leaves it out', 'change');
+    if (kind === 'node') leave(leftOut, `Node did not finish these files: ${cause(reason)}`, 'round');
+    else leave(leftOut, 'the configuration leaves it out', 'change');
     const events = compare(entry, { failures, keep: ({ file }, key) => !seen.has(file) || skipped.has(key) || key.startsWith('start file ') }, sha, 'tests', read);
     for (const file of seen) { ran.add(file); entry.ran[file] = sha; }
     tell({ events, now: [] });
   };
   // Those that only name their test files share one run.
-  const together = groups.filter(({ kind }) => kind === 'usual');
+  const together = groups.filter(({ kind }) => kind === 'usual' || kind === 'node');
   if (together.length) {
     const { begun, reason } = await launchAll(sha, `--tests ${quote(JSON.stringify(together.map(one => [one.folder, command(one)])))}`, { onStart: i => tell({ now: [together[i].folder] }), onEnd: (i, run) => finish(together[i], run) });
     for (const { group } of together.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
   }
   for (const one of groups) { // a group whose first setup leaves files out adds another
-    if (one.kind === 'usual') continue;
+    if (one.kind === 'usual' || one.kind === 'node') continue;
     tell({ now: [one.folder] });
     finish(one, await (one.kind === 'database'
       ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: '--required-tools=docker' })

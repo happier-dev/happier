@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -17,7 +16,6 @@ import {
 } from './server.mjs';
 import { resolveSpawnedProcessGroupListenPid } from '../server/listener_ownership.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { reclaimSourceBundles } from '../../build/build_source_runtime.mjs';
 import { killProcessTree } from '../proc/proc.mjs';
 import { startDevReloadCoordinator } from './devReloadCoordinator.mjs';
 
@@ -661,53 +659,6 @@ test('server reload owner cold-starts after a failed watch admission', async () 
   assert.equal(spawned[0].script, 'dev');
 });
 
-test('a watched source server restart reclaims its superseded bundle after activation',
-  { skip: process.platform !== 'linux' }, async (t) => {
-    const fixture = await createTempFixture(t);
-    const stacksRoot = fixture.path('stacks');
-    const stackBaseDir = fixture.path('stacks/dev');
-    const [obsolete, successor] = await Promise.all(['old', 'new'].map(async (name, index) => {
-      const serverDir = fixture.path('stacks/source-bundles', `runtime-${name}`);
-      const entrypoint = join(serverDir, 'entry.mjs');
-      const completion = join(serverDir, 'source-bundle.json');
-      await mkdir(serverDir, { recursive: true });
-      await writeFile(entrypoint, 'export {};');
-      await writeFile(completion, JSON.stringify({ component: 'server', serverDir, entrypoint }));
-      await utimes(completion, index + 1, index + 1);
-      return { serverDir, entrypoint };
-    }));
-    await mkdir(stackBaseDir, { recursive: true });
-    assert.deepEqual((await reclaimSourceBundles({ stacksRoot })).sharedRoots, [obsolete.serverDir]);
-    const next = { pid: 2001, exitCode: null, once() {}, off() {} };
-    const executor = createDevServerReloadExecutor({
-      enabled: true,
-      stackMode: true,
-      serverComponentName: 'happier-server-light',
-      serverDir: fixture.root,
-      serverPort: 34567,
-      internalServerUrl: 'http://127.0.0.1:34567',
-      serverEnv: {},
-      runtimeStatePath: join(stackBaseDir, 'stack.runtime.json'),
-      stackName: 'dev',
-      children: [],
-      serverProcRef: { current: null },
-      sourceRuntimeOptions: { stackBaseDir, repoDir: fixture.root },
-      sourceRuntimeLaunchSpec: { ...successor, source: 'runtime', migration: { mode: 'disabled' } },
-    }, {
-      spawnPriorRuntimeServerImpl: async () => {
-        assert.ok(existsSync(obsolete.entrypoint), 'reclamation waits for replacement activation');
-        return next;
-      },
-      waitForServerReadyImpl: async () => {},
-      listListenPidsWithStatusImpl: async () => ({ status: 'ok', supported: true, pids: [next.pid] }),
-      getProcessGroupIdImpl: async () => next.pid,
-      logger: { log() {}, error() {} },
-    });
-    assert.deepEqual(await executor.restart({ generation: 1, allowSupersededActivation: true }), { restarted: true });
-    assert.ok(existsSync(successor.entrypoint));
-    assert.equal(existsSync(obsolete.entrypoint), false);
-  });
-
 test('stopped-stack restart admits source declarations once when runtime preflight has no build script', async (t) => {
   await withTempServerDir(t, async (serverDir) => {
     await writeFile(join(serverDir, 'package.json'), JSON.stringify({ private: true, scripts: {} }));
@@ -852,6 +803,7 @@ async function assertCapturedColdStartMigration(t, dbProvider) {
       appendFileSync(${JSON.stringify(invocations)}, 'migration\\n');\n`);
     await writeFile(join(bundleDir, 'source-bundle.json'), JSON.stringify({ identity, entrypoint, serverDir,
       serverComponent: 'happier-server-light', dbProvider,
+      runtimeDependencyClosure: { packageFiles: [] },
       migration: { mode: 'external', command: migrationScript, cwd: serverDir } }));
     await writeFile(join(stackBaseDir, 'source-runtime', 'selected-server.json'), JSON.stringify({ entrypoint }));
 

@@ -25,6 +25,8 @@ function repository(t) {
   const commit = (subject, lane) => { git('add', '-A'); git('commit', '-qm', `${subject}\n\nLane: ${lane}`); };
   write('package.json', JSON.stringify({ private: true }));
   cpSync(source, join(repo, 'scripts/landed'), { recursive: true });
+  const paths = 'apps/stack/scripts/utils/test/test_paths.mjs';
+  write(paths, readFileSync(join(tooling, paths)));
   write('pnpm-workspace.yaml', 'packages: [packages/*]\n');
   write('.gitignore', 'node_modules\nstarted\nasked\n');
   // In place of a worker the launcher uses a copy of the revision.
@@ -39,6 +41,7 @@ if [ -e node_modules/vitest ]; then
   mkdir -p "$copy/node_modules/.bin"; ln -s "$PWD/node_modules/vitest" "$copy/node_modules/vitest"
   printf '#!/bin/sh\\nexec node %s/node_modules/vitest/vitest.mjs "$@"\\n' "$PWD" >"$copy/node_modules/.bin/vitest"; chmod +x "$copy/node_modules/.bin/vitest"
 fi
+unset NODE_TEST_CONTEXT
 cd "$copy/$cwd" && TMPDIR=$copy PATH="$copy/node_modules/.bin:$PATH" "$@"
 `);
   chmodSync(join(repo, 'apps/stack/bin/hstack-exec'), 0o755);
@@ -256,6 +259,8 @@ function landingRepository(t) {
   for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com']]) git('config', key, value);
   git('switch', '-qc', 'v0.3');
   cpSync(source, join(repo, 'scripts/landed'), { recursive: true });
+  const paths = 'apps/stack/scripts/utils/test/test_paths.mjs';
+  cpSync(join(tooling, paths), join(repo, paths));
   cpSync(join(tooling, 'scripts/git/commitFromPrivateIndex.mjs'), join(repo, 'scripts/git/commitFromPrivateIndex.mjs'));
   const push = subject => { git('add', '-A'); git('commit', '-qm', `${subject}\n\nLane: ONE`); git('push', '-q', 'origin', 'v0.3'); };
   return { home, repo, git, write, push };
@@ -659,17 +664,56 @@ test('runs edited tests and retries red and interrupted files without a new land
   assert.deepEqual(Object.keys(retried.failures), ['packages/a/src/red.test.ts is red']);
 });
 
-test('names edited Stack tests and runs slow core journeys with their own configuration', async t => {
+test('runs changed Stack and repository Node tests in the ordinary batch and retries failed or unfinished files', async t => {
+  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  const stack = 'apps/stack/scripts/example.test.mjs';
+  const integration = 'apps/stack/scripts/example.integration.test.mjs';
+  const tooling = 'scripts/git/example.test.mjs';
+  const unfinished = 'apps/stack/tests/unfinished.test.mjs';
+  const cut = 'apps/stack/tests/cut.test.mjs';
+  // The worker has no built Stack packages. Keep its Node execution real.
+  write('apps/stack/scripts/test_ci.mjs', `import { spawnSync } from 'node:child_process';
+    const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...process.argv.slice(2)], { stdio: 'inherit' });
+    process.exitCode = result.status ?? 1;`);
+  write('packages/cli-common/registerSourceRuntime.mjs', '');
+  write(stack, "import test from 'node:test'; test('is red', () => { throw new Error('wanted another value'); });");
+  write(integration, "throw new Error('needs integration setup');");
+  write(tooling, "import test from 'node:test'; test('runs', () => {});");
+  write(unfinished, "throw new Error('cannot initialize fixture');");
+  write(cut, "import test from 'node:test'; test('is cut', () => process.kill(process.pid, 'SIGKILL'));");
+  file('one', "it('runs', () => expect(value).toBe(1));");
+  commit('test: add Node and Vitest files', 'TWO');
+  const first = await tests();
+  assert.deepEqual(Object.keys(first.failures), [`${stack} is red`], first.page);
+  assert.equal(first.failures[`${stack} is red`].by.lane, 'TWO');
+  assert.match(first.failures[`${stack} is red`].text, /wanted another value/u);
+  for (const passed of ['packages/a/src/one.test.ts', tooling, stack]) assert.equal(first.ran[passed], first.sha);
+  assert.equal(first.ran[integration], undefined);
+  for (const interrupted of [unfinished, cut]) {
+    assert.equal(first.ran[interrupted], undefined);
+    assert.equal(first.open[interrupted].next, 'round');
+  }
+  assert.equal(first.open[integration].next, 'change');
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
+
+  const retried = await tests();
+  assert.deepEqual(Object.keys(retried.failures), [`${stack} is red`]);
+  assert.equal(retried.ran[unfinished], undefined);
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\nrun\n');
+  const askedAgain = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1);
+  for (const retried of [stack, cut, unfinished]) assert.ok(askedAgain.includes(retried.replace('apps/stack/', '')));
+  for (const excluded of [tooling, integration]) assert.ok(!askedAgain.includes(excluded));
+});
+
+test('runs slow core journeys with their own configuration', async t => {
   const { write, commit, tests } = await repositoryWithTests(t);
-  write('apps/stack/scripts/example.test.mjs', "throw new Error('a Node test');");
   write('packages/tests/package.json', '{"name":"@happier-dev/tests"}');
   write('packages/tests/vitest.config.ts', "export default { test: { exclude: ['**/*'] } };");
   write('packages/tests/vitest.core.slow.config.ts', 'export default {};');
   write('packages/tests/suites/core-e2e/example.slow.e2e.test.ts', "import { it } from 'vitest'; it('runs', () => {});");
   commit('test: add a Stack test and a slow journey', 'TWO');
-  const { page, ran, sha } = await tests();
+  const { ran, sha } = await tests();
   assert.equal(ran['packages/tests/suites/core-e2e/example.slow.e2e.test.ts'], sha);
-  assert.match(page, /not run: tests of apps\/stack:[^\n]+scripts\/example\.test\.mjs/u);
 });
 
 test('a test that was red the first time it ran here is nobody\'s, the page tells its error and the last landing in the code beside it', async t => {
