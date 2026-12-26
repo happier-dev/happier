@@ -56,22 +56,30 @@ describe('Cloudflare Messages pass-through contribution', () => {
         apiKey: 'ss_cloudflare_gateway', anthropicApiKey: 'ss_anthropic_upstream',
       });
       const baseUrl = 'https://gateway.ai.cloudflare.com/v1/account/gateway/anthropic';
-      const patch = (fields: { baseUrl?: string | null; publicHeaders?: Record<string, string> | null }) => execute(
+      const patch = (fields: { baseUrl?: string | null; publicHeaders?: Record<string, string> | null },
+        endpointTemplateId = 'cloudflare-anthropic') => execute(
         parseProviderActionRequestV1('providers.connections.endpoint.set', {
           action: 'setEndpointOverride', connectionId, expectedRevision: catalog.connections[0]!.revision,
-          endpointTemplateId: 'cloudflare-anthropic', scope: 'account', ...fields,
+          endpointTemplateId, scope: 'account', ...fields,
         }), {},
       );
       expect(await patch({ baseUrl })).toMatchObject({ ok: true });
       expect(await patch({ publicHeaders: { 'cf-aig-collect-log': 'true' } })).toMatchObject({ ok: true });
+      const describe = () => execute(parseProviderActionRequestV1('providers.connections.describe', { connectionId }), {});
+      expect(await describe()).toMatchObject({ ok: true, result: { connections: [{ probeCapability: 'none' }] } });
+      // Only a configured Account Chat endpoint serves catalog probes.
+      expect(await patch({
+        baseUrl: 'https://api.cloudflare.com/client/v4/accounts/account/ai/v1',
+        publicHeaders: { 'cf-aig-gateway-id': 'gateway' },
+      }, 'cloudflare-chat')).toMatchObject({ ok: true });
       catalog = ProviderConnectionsCatalogV1Schema.parse(JSON.parse(JSON.stringify(catalog)));
-      const described = await execute(parseProviderActionRequestV1('providers.connections.describe', { connectionId }), {});
+      const described = await describe();
       expect(described).toMatchObject({ ok: true, result: { connections: [{ probeCapability: 'catalog', endpoints: expect.arrayContaining([expect.objectContaining({
         baseUrl, publicHeaders: { 'cf-aig-collect-log': 'true', 'cf-aig-no-wholesale': 'true', 'cf-aig-skip-cache': 'true' },
         publicHeaderSources: expect.objectContaining({ 'cf-aig-collect-log': 'accountOverride' }),
       })]) }] } });
       expect(await patch({ publicHeaders: null })).toMatchObject({ ok: true });
-      expect(await execute(parseProviderActionRequestV1('providers.connections.describe', { connectionId }), {}))
+      expect(await describe())
         .toMatchObject({ ok: true, result: { connections: [{ endpoints: expect.arrayContaining([expect.objectContaining({ baseUrl,
           publicHeaders: declaration.endpointTemplates[0]!.publicHeaders,
           publicHeaderSources: expect.objectContaining({ 'cf-aig-collect-log': 'template' }),
