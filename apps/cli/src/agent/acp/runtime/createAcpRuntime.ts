@@ -80,7 +80,6 @@ import {
   type AcpSessionModelObservation,
 } from '@/agent/acp/runtime/sessionModelsState';
 import {
-  formatUnavailableSessionModelFailureMessage,
   notifyUnavailableSessionModel,
   resolveUnavailableSessionModel,
 } from '@/agent/runtime/session/models/resolveUnavailableSessionModel';
@@ -2542,7 +2541,7 @@ export function createAcpRuntime(params: {
     }
   }
 
-  const applySessionModelControl = async (modelId: string): Promise<void> => {
+  const applySessionModelControl = async (modelId: string, hooks?: Readonly<{ onModelApplied?: () => void }>): Promise<void> => {
     const normalizedModelId = readNonBlankSessionControlIdentifier(modelId) ?? '';
     if (!normalizedModelId) return;
     if (!sessionId) {
@@ -2588,6 +2587,7 @@ export function createAcpRuntime(params: {
     })) {
       throw new Error('The active ACP backend cannot set session models');
     }
+    hooks?.onModelApplied?.();
     await applyCompanionConfigUpdates();
   };
 
@@ -2600,112 +2600,80 @@ export function createAcpRuntime(params: {
           lastAppliedUpdatedAt: 0,
         });
     if (!pendingModel) return;
-    // Only a catalog published live by this runtime proves what the provider offers now. The
-    // stored metadata catalog is picker history from an earlier run and can omit a model the
-    // provider has since started offering, so it must never disqualify the requested model.
-    const catalog = hasLiveModelCatalog ? liveSessionModels : null;
-    const offeredModels = catalog?.availableModels ?? null;
-    const publishFallbackNotice = (fallback: Readonly<{ requestedModelId: string; modelId: string }>): void => {
-      notifyUnavailableSessionModel({
-        provider: params.provider,
-        fallback,
-        sendSessionEvent: (event) => publishStatusMessage(event.message),
-      });
-    };
-    // Reconcile the metadata override the override synchronizer will flush after startup, so the
-    // retired model is not re-attempted (which would double-apply and double-notify). The write is
-    // compare-and-swap on the exact command this startup applied: a newer user selection is preserved.
-    const reconcileRetiredOverrideInMetadata = async (replacementModelId: string): Promise<void> => {
-      if (!params.session.updateMetadata) return;
-      const command = pendingModel;
-      try {
-        await params.session.updateMetadata((metadata) => {
-          const current = resolveModelOverrideFromMetadataSnapshot({ metadata });
-          if (current?.modelId !== command.modelId || current.updatedAt !== command.updatedAt) return metadata;
-          return computeNextMetadataStringOverrideV1({
-            metadata,
-            overrideKey: 'modelOverrideV1',
-            valueKey: 'modelId',
-            value: replacementModelId,
-            updatedAt: command.updatedAt + 1,
-          }) as Metadata;
-        });
-      } catch (error) {
-        logger.debug(`[${params.provider}] Failed to reconcile the startup model override in metadata (non-fatal)`, error);
-      }
-    };
-    const applyFallbackModel = async (fallback: Readonly<{ requestedModelId: string; modelId: string }>): Promise<boolean> => {
-      try {
-        await applySessionModelControl(fallback.modelId);
-        publishFallbackNotice(fallback);
-        await reconcileRetiredOverrideInMetadata(fallback.modelId);
-        return true;
-      } catch (error) {
-        logger.warnFile(`[${params.provider}] Failed to apply an offered startup model`, buildSafeModelNotFoundPreview(error) ?? 'provider model update failed');
-        return false;
-      }
-    };
-    // Provider-owned resolution: a requested alias (for example agy's `family-effort` form) is valid
-    // when its resolved family id is offered, even though the alias itself is not a catalog entry.
-    const resolveRequestedModelForCatalog = async (modelId: string): Promise<string | null> => {
-      if (!params.resolveSessionModelConfigUpdate) return null;
-      try {
-        const b = await ensureBackend();
-        const resolved = params.resolveSessionModelConfigUpdate({
-          modelId,
-          configOptions: b.getSessionConfigOptionsState?.() ?? null,
-        });
-        if (!resolved) return null;
-        return readNonBlankSessionControlIdentifier(resolved.modelId) ?? null;
-      } catch {
-        return null;
-      }
-    };
 
-    // A live catalog already proves the requested model is not offered (for example a retired
-    // model): skip the doomed request and fall back to an offered model before the first turn.
-    const catalogFallback = resolveUnavailableSessionModel({
-      requestedModelId: pendingModel.modelId,
-      offeredModels,
-      preferredModelId: catalog?.currentModelId,
-      resolvedRequestedModelId: offeredModels ? await resolveRequestedModelForCatalog(pendingModel.modelId) : null,
-    });
-    if (catalogFallback) {
-      if (!await applyFallbackModel(catalogFallback)) {
-        publishStatusMessage(formatUnavailableSessionModelFailureMessage(pendingModel.modelId));
-      }
-      return;
-    }
-
+    // The provider is the authority on what it offers: the requested model is always sent first, so
+    // provider-owned aliases and native ids resolve exactly as before. Only a definitive rejection
+    // triggers recovery, and only a catalog observed live by this runtime can name a replacement
+    // (stored metadata catalogs are picker history from an earlier run).
     try {
       await applySessionModelControl(pendingModel.modelId);
       return;
     } catch (error) {
       const modelNotFoundPreview = buildSafeModelNotFoundPreview(error);
       if (!modelNotFoundPreview) {
-        logger.debug(`[${params.provider}] Failed to apply startup model override before pending drain (non-fatal)`, error);
+        logger.warnFile(`[${params.provider}] Failed to apply startup model override before pending drain (non-fatal)`, 'provider model update failed');
+        logger.debug(`[${params.provider}] Startup model override failure detail`, error);
         return;
       }
       logger.warnFile(`[${params.provider}] Provider rejected the requested startup model`, modelNotFoundPreview);
-      // A catalog observed live after the rejection can still offer a fallback; otherwise the
-      // provider's rejection is the only evidence, so surface it rather than guessing at a
-      // replacement model. The rejection is definitive for this command either way, so the
-      // metadata override is retired here instead of being re-attempted by the override flush.
-      const rejectionCatalog = hasLiveModelCatalog ? liveSessionModels : null;
-      const rejectionFallback = resolveUnavailableSessionModel({
+      const liveCatalog = hasLiveModelCatalog ? liveSessionModels : null;
+      const fallback = resolveUnavailableSessionModel({
         requestedModelId: pendingModel.modelId,
-        offeredModels: rejectionCatalog?.availableModels ?? null,
-        preferredModelId: rejectionCatalog?.currentModelId,
-        resolvedRequestedModelId: rejectionCatalog ? await resolveRequestedModelForCatalog(pendingModel.modelId) : null,
+        offeredModels: liveCatalog?.availableModels ?? null,
+        preferredModelId: liveCatalog?.currentModelId,
       });
-      if (!rejectionFallback) {
-        await reconcileRetiredOverrideInMetadata('');
-        publishStatusMessage(modelNotFoundPreview);
-      } else if (!await applyFallbackModel(rejectionFallback)) {
-        await reconcileRetiredOverrideInMetadata('');
-        publishStatusMessage(formatUnavailableSessionModelFailureMessage(pendingModel.modelId));
+      // Without a live replacement the rejection stays with the override synchronizer: its definitive
+      // rejection path owns the tombstone, the retirement of dependent configuration commands and the
+      // single terminal notice.
+      if (!fallback) return;
+
+      let modelApplied = false;
+      try {
+        await applySessionModelControl(fallback.modelId, { onModelApplied: () => { modelApplied = true; } });
+      } catch (fallbackError) {
+        // A companion update can fail after the substitute model is already active; that still counts as recovered.
+        logger.warnFile(`[${params.provider}] Failed to apply an offered startup model`, buildSafeModelNotFoundPreview(fallbackError) ?? 'provider model update failed');
+        logger.debug(`[${params.provider}] Startup substitute model failure detail`, fallbackError);
       }
+      if (!modelApplied) return;
+      notifyUnavailableSessionModel({
+        provider: params.provider,
+        fallback,
+        sendSessionEvent: (event) => publishStatusMessage(event.message),
+      });
+      await settleRetiredModelOverride(pendingModel, fallback.modelId);
     }
+  };
+
+  // Replace the retired model command in metadata so the host's post-start override flush does not
+  // re-send it. Compare-and-swap on the exact command applied at startup, so a newer user selection is
+  // kept. The wait is bounded: a disconnected session must not hold up startup or reset.
+  const settleRetiredModelOverride = async (
+    command: Readonly<{ modelId: string; updatedAt: number }>,
+    replacementModelId: string,
+  ): Promise<void> => {
+    if (!params.session.updateMetadata) return;
+    const publicationGeneration = runtimeMetadataPublicationGeneration;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const write = Promise.resolve(params.session.updateMetadata((metadata) => {
+      if (publicationGeneration !== runtimeMetadataPublicationGeneration) return metadata;
+      const current = resolveModelOverrideFromMetadataSnapshot({ metadata });
+      if (current?.modelId !== command.modelId || current.updatedAt !== command.updatedAt) return metadata;
+      return computeNextMetadataStringOverrideV1({
+        metadata,
+        overrideKey: 'modelOverrideV1',
+        valueKey: 'modelId',
+        value: replacementModelId,
+        updatedAt: command.updatedAt + 1,
+      }) as Metadata;
+    })).catch((error) => {
+      logger.debug(`[${params.provider}] Failed to settle the retired startup model override (non-fatal)`, error);
+    });
+    await Promise.race([
+      write,
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, 1500); }),
+    ]);
+    if (timer) clearTimeout(timer);
   };
 
   const applyStartupModeOverride = async (): Promise<void> => {
