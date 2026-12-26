@@ -3093,19 +3093,25 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
-  it('reports the started Session when clearing its draft empties the docked composer', async () => {
+  it.each([
+    { entry: 'an explicit Open draft', continued: false },
+    { entry: 'Continue with history', continued: true },
+  ])('opens the started Session from $entry when its draft empties the docked composer', async ({ continued }) => {
     const context = await setupTaskHarness();
     const { writeNewSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     const sessionId = 'cleared-draft-session';
     const draftId = 'cleared-draft';
+    const sourceSessionId = 'source-session';
+    const onStartAnother = vi.fn();
     const prompt = 'Start here';
     writeNewSessionDraft({ scope: context.scope, draftId, patch: { text: prompt }, materializationIntent: 'userEdit' });
-    context.storageState.applySessions([createSessionFixture({ id: sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
+    context.storageState.applySessions([sessionId, sourceSessionId].map(id =>
+      createSessionFixture({ id, serverId: context.scope.serverId, encryptionMode: 'plain' })));
     context.sessionSpawnNewActionBoundarySpy.mockImplementation(async () => ({ ...spawnSuccess(sessionId),
       executionTarget: { serverId: context.scope.serverId, machineId: 'm1' },
       initialInput: { status: 'accepted' as const, localId: 'first-turn' } }));
     const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
-    const host = { kind: 'docked' as const, params: { draftId, draftAfterSend: 'open' }, demanded: true,
+    const host = { kind: 'docked' as const, params: continued ? { draftId } : { draftId, draftAfterSend: 'open' }, demanded: true,
       createdSessionPresentation: 'inPlace' as const, setParams: () => {}, openDraft: () => {}, onHandedOff: () => {} };
     const router = { push: vi.fn(), replace: vi.fn() };
     // The Project's folder and Preset are read from the draft, so both go with it.
@@ -3113,12 +3119,15 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
       draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId,
       allowedTargetServerIds: [context.scope.serverId], draftId, launchUserAttemptId: 'cleared-attempt',
-      promptStore: createNewSessionPromptStore(prompt), router, getRequestedPath: () => draftShown() ? '/tmp' : '',
+      ...(continued ? { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId,
+        forkPoint: { type: 'latest' }, continuation: true } } : {}),
+      promptStore: createNewSessionPromptStore(prompt), router, onStartAnother, getRequestedPath: () => draftShown() ? '/tmp' : '',
     })), { wrapper: ({ children }) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }) });
     try {
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
       expect(draftShown()).toBe(false);
-      expect(router.replace, JSON.stringify(context.modalAlertSpy.mock.calls)).toHaveBeenCalledWith(expect.stringContaining(`/session/${sessionId}`), expect.anything());
+      expect(router.replace, JSON.stringify(context.modalAlertSpy.mock.calls)).toHaveBeenCalledWith(expect.stringContaining(`/session/${sessionId}`), expect.objectContaining({ opensDestination: true }));
+      expect(onStartAnother).not.toHaveBeenCalled();
     } finally { await hook.unmount(); }
   });
 

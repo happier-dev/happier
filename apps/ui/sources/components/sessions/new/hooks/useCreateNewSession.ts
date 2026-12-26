@@ -1680,6 +1680,7 @@ export function useCreateNewSession(params: Readonly<{
             configured: storage.getState().settings.newSessionAfterSendV1,
             requested: opts?.afterSend ?? draftAfterSend,
             docked: embeddedHost?.kind === 'docked',
+            continuation: current.sourceContext?.continuation,
             backgroundable: backgroundableLaunchInFlightRef.current,
         });
         const opensDestination = embeddedHost?.kind === 'docked' && backgroundableLaunchInFlightRef.current && afterSend === 'open';
@@ -3752,6 +3753,7 @@ export function useCreateNewSession(params: Readonly<{
         configured: configuredNewSessionAfterSend,
         requested: draftAfterSend,
         docked: embeddedHost?.kind === 'docked',
+        continuation: params.sourceContext?.continuation,
         backgroundable: true,
     }) : undefined;
 
