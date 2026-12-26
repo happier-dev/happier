@@ -826,6 +826,10 @@ function replaceWorkflowChildFields<T extends z.ZodMiniObject, Fields extends z.
 function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInsertBlockV1>(dialect: 'canonical' | 'ingress' | 'insert' | 'stored' | 'draft'): z.ZodMiniType<T> {
   const allowShorthand = dialect === 'ingress';
   const optionalIds = dialect === 'insert';
+  const requiredBody = <TBlock extends z.ZodMiniType>(block: TBlock) => {
+    const list = z.array(block);
+    return dialect === 'draft' ? list : list.check(z.minLength(1));
+  };
   const step = dialect === 'draft' ? workflowStepFields
     : optionalIds ? workflowFieldsWithOptionalId(WorkflowStepSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowStepSchema;
   const action = optionalIds ? workflowFieldsWithOptionalId(WorkflowActionLeafV1Schema).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowActionLeafV1Schema;
@@ -849,12 +853,12 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
     replaceWorkflowChildFields(wait, shallowFailure),
     finish,
     replaceWorkflowChildFields(code, shallowFailure),
-    z.extend(parallel, { branches: z.array(z.extend(branch, { blocks: z.array(z.unknown()).check(z.minLength(1)) })).check(z.minLength(1)) }),
-    replaceWorkflowChildFields(loop, { body: z.array(z.unknown()).check(z.minLength(1)),
+    z.extend(parallel, { branches: z.array(z.extend(branch, { blocks: requiredBody(z.unknown()) })).check(z.minLength(1)) }),
+    replaceWorkflowChildFields(loop, { body: requiredBody(z.unknown()),
       repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [shallowStep, shallowAction])
         .check(z.superRefine(refineWorkflowEvaluatorRunWhen))) }),
-    z.extend(conditional, { then: z.array(z.unknown()).check(z.minLength(1)), otherwise: z._default(z.array(z.unknown()), []) }),
-    z.safeExtend(group, { body: z.array(z.unknown()).check(z.minLength(1)), always: z.optional(z.array(z.unknown())) }),
+    z.extend(conditional, { then: requiredBody(z.unknown()), otherwise: z._default(z.array(z.unknown()), []) }),
+    z.safeExtend(group, { body: requiredBody(z.unknown()), always: z.optional(z.array(z.unknown())) }),
   ]);
   const shallow = dialect === 'stored' ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   const schema = z.pipe(z.unknown(), z.transform((value, context): T => {
@@ -920,13 +924,13 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
     const shapes = [projectedStep, projectedAction, replaceWorkflowChildFields(workflow, handler), replaceWorkflowChildFields(wait, handler),
       finish, replaceWorkflowChildFields(code, handler),
       z.extend(parallel, {
-        branches: z.array(z.extend(branch, { blocks: z.array(schema).check(z.minLength(1)) })).check(z.minLength(1)),
+        branches: z.array(z.extend(branch, { blocks: requiredBody(schema) })).check(z.minLength(1)),
       }),
-      replaceWorkflowChildFields(loop, { body: z.array(schema).check(z.minLength(1)),
+      replaceWorkflowChildFields(loop, { body: requiredBody(schema),
         repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [projectedStep, projectedAction])
           .check(z.superRefine(refineWorkflowEvaluatorRunWhen))) }),
-      z.extend(conditional, { then: z.array(schema).check(z.minLength(1)), otherwise: z._default(z.array(schema), []) }),
-      z.safeExtend(group, { body: z.array(schema).check(z.minLength(1)), always: z.optional(z.array(schema)) }),
+      z.extend(conditional, { then: requiredBody(schema), otherwise: z._default(z.array(schema), []) }),
+      z.safeExtend(group, { body: requiredBody(schema), always: z.optional(z.array(schema)) }),
     ] as const;
     return allowShorthand ? z.union([z.string().check(z.minLength(1)), ...shapes]) : z.discriminatedUnion('kind', shapes);
   });
@@ -945,7 +949,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
 // cyclic composer/attachment imports have finished initializing.
 export const WorkflowBlockSchema = defineStoredReadProjection(lazyZodSchema(() => createWorkflowBlockSchema<WorkflowBlock>('canonical')),
   () => createWorkflowBlockSchema<WorkflowBlock>('stored'));
-/** Local editor snapshots can contain an Agent step whose prompt is still being written. */
+/** Local editor snapshots can contain unfinished Agent prompts and empty required bodies. */
 export const WorkflowDraftBlockSchema = lazyZodSchema(() => createWorkflowBlockSchema<WorkflowBlock>('draft'));
 export const WorkflowInsertBlockV1Schema = lazyZodSchema(() => createWorkflowBlockSchema<WorkflowInsertBlockV1>('insert'));
 

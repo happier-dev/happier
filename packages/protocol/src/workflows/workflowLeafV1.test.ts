@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import * as leaves from './workflowLeafV1.js';
-import { WorkflowDefinitionV1Schema } from './workflowV1.js';
+import { WorkflowBlockSchema, WorkflowDefinitionV1Schema, WorkflowDraftBlockSchema } from './workflowV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
-import { applyWorkflowDefinitionEditsV1, WorkflowInsertBlockV1Schema } from './workflowDefinitionEditV1.js';
+import { applyWorkflowDefinitionEditsV1, WorkflowInsertBlockV1Schema, type WorkflowDefinitionDraftV1 } from './workflowDefinitionEditV1.js';
 
 const agent = { kind: 'step', id: 'agent', document: { text: 'Work', references: [], attachments: [] } };
 const action = { kind: 'action', id: 'notify', actionId: 'notify', input: { message: { kind: 'literal', value: 'Done' }, engines: { kind: 'list', items: [{ kind: 'item', field: 'value' }] } } };
@@ -132,6 +132,28 @@ describe('workflow leaf seam', () => {
     } }] }).valid).toBe(true);
   });
 
+  it('reopens and repairs a draft after moving the only child from one group to another', () => {
+    const base = { name: 'Group moves', inputs: [], defaults: {} };
+    const first = WorkflowBlockSchema.parse({ kind: 'finish', id: 'first' });
+    const second = WorkflowBlockSchema.parse({ kind: 'finish', id: 'second' });
+    const draft: WorkflowDefinitionDraftV1 = { ...base, blocks: [
+      { kind: 'group', id: 'from', body: [first] },
+      { kind: 'group', id: 'to', body: [second] },
+    ] };
+    const moved = applyWorkflowDefinitionEditsV1(draft, [{
+      kind: 'move_block', blockId: first.id, slot: { list: { kind: 'groupBody', groupId: 'to' }, index: 1 },
+    }]);
+    if (!moved.ok) throw new Error('Expected the move to succeed');
+    const storedBlocks = JSON.parse(JSON.stringify(moved.draft.blocks)) as unknown[];
+    expect(WorkflowBlockSchema.safeParse(storedBlocks[0]).success).toBe(false);
+    const reopened = { ...moved.draft, blocks: storedBlocks.map(block => WorkflowDraftBlockSchema.parse(block)) };
+    const repaired = applyWorkflowDefinitionEditsV1(reopened, [{
+      kind: 'move_block', blockId: first.id, slot: { list: { kind: 'groupBody', groupId: 'from' }, index: 0 },
+    }]);
+    expect(repaired).toMatchObject({ ok: true, draft: { blocks: draft.blocks } });
+    if (repaired.ok) expect(repaired.draft.blocks.every(block => WorkflowBlockSchema.safeParse(block).success)).toBe(true);
+  });
+
   it('admits an Action evaluator through the frozen definition owner', () => {
     const evaluator = { ...action, input: { message: { kind: 'literal', value: 'Done' } }, pauseForReview: true };
     const loop = {
@@ -152,6 +174,20 @@ describe('workflow leaf seam', () => {
       kind: 'replace_block', blockId: evaluator.id,
       block: leaves.WorkflowEvaluatorLeafV1Schema.parse({ ...evaluator, pauseForReview: false }),
     }]);
+    const draft = { name: 'Evaluator', ...normalized };
+    expect(applyWorkflowDefinitionEditsV1(draft, [
+      { kind: 'set_block_name', blockId: loop.id, name: 'Changed' },
+      { kind: 'replace_block', blockId: evaluator.id, block: { kind: 'finish', id: evaluator.id } },
+    ])).toEqual({ ok: false, issue: { opIndex: 1, code: 'invalid_target' } });
+    expect(draft.blocks[0]).not.toHaveProperty('name');
+    const agentEvaluator = leaves.WorkflowEvaluatorLeafV1Schema.parse({ ...agent, id: evaluator.id });
+    const withAgent = applyWorkflowDefinitionEditsV1(draft, [{
+      kind: 'replace_block', blockId: evaluator.id, block: agentEvaluator,
+    }]);
+    if (!withAgent.ok) throw new Error('Expected Agent evaluator replacement');
+    expect(applyWorkflowDefinitionEditsV1(withAgent.draft, [{
+      kind: 'replace_block', blockId: evaluator.id, block: leaves.WorkflowEvaluatorLeafV1Schema.parse(evaluator),
+    }])).toMatchObject({ ok: true, draft: { blocks: [{ repetition: { evaluator } }] } });
     if (!edited.ok) throw new Error('Expected evaluator replacement');
     expect(edited.draft.blocks[0]).toMatchObject({ repetition: { evaluator: { kind: 'action', pauseForReview: false } } });
   });

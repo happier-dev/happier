@@ -1466,7 +1466,8 @@ export function applyWorkflowDefinitionEditsV1<TDraft extends WorkflowDefinition
         break;
       }
       case 'replace_block':
-        if (target?.kind === 'step' && findWorkflowBlockListRef(next, op.blockId) === null && op.block.kind !== 'step') return fail('invalid_target');
+        if (findWorkflowBlockListRef(next, op.blockId) === null
+          && op.block.kind !== 'step' && op.block.kind !== 'action') return fail('invalid_target');
         if (walkWorkflowBlocks([op.block]).some(block => block.runWhen !== undefined
           || ((block.kind === 'step' || block.kind === 'wait') && findInvalidWorkflowResultFieldName(block.result) !== null))) return fail('invalid_target');
         next = updateWorkflowBlock(next, op.blockId, () => op.block);
