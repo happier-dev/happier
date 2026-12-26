@@ -105,6 +105,50 @@ describe('GitHub Overview default-branch target', () => {
   });
 
   it.each([
+    { ref: 'refs/heads/main', branch: 'refs/heads/main', path: 'branches/main', body: { name: 'main', commit: { sha: headSha } } },
+    { ref: undefined, branch: 'main', path: 'commits/main', body: { sha: headSha } },
+  ])('resolves $path when GitHub redirects the saved repository name after a rename', async ({ ref, branch, path, body }) => {
+    const savedUrl = 'https://api.github.com/repos/octo-org/example-app';
+    const repositoryUrl = 'https://api.github.com/repositories/412';
+    const refUrl = `https://api.github.com/repos/octo-org/renamed-app/${path}`;
+    const transport = createStubGithubTransport({
+      nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer test-only-placeholder' } },
+      respond(request) {
+        if (request.url === savedUrl) {
+          if (request.redirect === 'error') throw new PluginError({ code: 'plugin_fetch_redirect_refused' });
+          return { status: 301, headers: { location: repositoryUrl } };
+        }
+        if (request.url === repositoryUrl) return { status: 200,
+          body: { id: 412, owner: { id: 287 }, full_name: 'octo-org/renamed-app', default_branch: 'main' } };
+        if (request.url === refUrl) return { status: 200, body };
+        return undefined;
+      },
+    });
+    await expect(GITHUB_OVERVIEW_TARGET_ACTIONS_V1[GITHUB_OVERVIEW_TARGET_ACTION_ID].run(
+      { repository, ...(ref === undefined ? {} : { ref }) }, transport.context,
+    )).resolves.toEqual({ kind: 'value', value: { repository, branch, headSha,
+      repositoryIds: { repositoryId: 412, ownerId: 287 } } });
+    expect(transport.requests.map(request => request.url)).toEqual([savedUrl, repositoryUrl, refUrl]);
+  });
+
+  it.each([
+    { location: 'https://example.com/repositories/412', repositoryId: undefined, requestCount: 1 },
+    { location: 'https://api.github.com/repositories/412', repositoryId: 413, requestCount: 2 },
+  ])('refuses GitHub repository redirects without a matching identity: $location', async ({ location, repositoryId, requestCount }) => {
+    const transport = createStubGithubTransport({
+      respond(request) {
+        if (request.url === 'https://api.github.com/repos/octo-org/example-app') return { status: 301, headers: { location } };
+        if (repositoryId !== undefined && request.url === location) return { status: 200,
+          body: { id: repositoryId, full_name: 'octo-org/renamed-app', default_branch: 'main' } };
+        return undefined;
+      },
+    });
+    const client = await createTestGithubApiClient(transport);
+    await expect(readGithubOverviewTargetV1(client, repository)).rejects.toThrow('GitHub repository mismatch');
+    expect(transport.requests).toHaveLength(requestCount);
+  });
+
+  it.each([
     { full_name: 'octo-org/other', default_branch: 'main' },
     { full_name: 'octo-org/example-app' },
   ])('refuses unavailable default-branch provenance without guessing HEAD: %j', async body => {
