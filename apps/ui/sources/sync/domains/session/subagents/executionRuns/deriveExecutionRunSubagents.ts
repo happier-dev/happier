@@ -46,7 +46,7 @@ function readListedExecutionRunState(run: ListedExecutionRun): TranscriptExecuti
  */
 export function deriveExecutionRunSubagents(params: Readonly<{
     messages: readonly Message[];
-    /** Listed Runs. A finished one counts when the transcript names it or a Crew row started it: other history stays out. */
+    /** Listed Runs, including those whose current state has no transcript entry. */
     activeExecutionRuns?: readonly ListedExecutionRun[];
 }>): readonly SessionSubagent[] {
     const { byRunId, explicitlyStoppedRunIds, orderedMessages } = deriveTranscriptExecutionRunStateIndex(params.messages);
@@ -69,8 +69,7 @@ export function deriveExecutionRunSubagents(params: Readonly<{
         const status = typeof run.status === 'string' ? run.status.trim().toLowerCase() : '';
         if (!runId) continue;
         if (status !== 'running') {
-            const startedByCrewRow = run.launchOrigin?.kind === 'session' && run.launchOrigin.crewRowId;
-            if (startedByCrewRow || byRunId.has(runId)) finishedRuns.set(runId, run);
+            finishedRuns.set(runId, run);
         } else if (!explicitlyStoppedRunIds.has(runId)) runningFromExternal.set(runId, run);
     }
 

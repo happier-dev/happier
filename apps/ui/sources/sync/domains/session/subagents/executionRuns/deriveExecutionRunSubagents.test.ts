@@ -69,14 +69,13 @@ describe('deriveExecutionRunSubagents status derivation', () => {
     });
 
     it('knows a finished Run a Crew row started from the Run list when its transcript is not loaded', () => {
-        const listed = (runId: string, crewRowId?: string) => ({
+        const listed = (runId: string, crewRowId: string) => ({
             runId, status: 'succeeded', intent: 'delegate', runClass: 'bounded', display: { title: 'Scribe' },
             backendTarget: { kind: 'builtInAgent' as const, agentId: 'claude' as const }, startedAtMs: 1_000, finishedAtMs: 2_000,
-            launchOrigin: { kind: 'session' as const, sessionId: 'member', ...(crewRowId ? { crewRowId } : {}) },
+            launchOrigin: { kind: 'session' as const, sessionId: 'member', crewRowId },
         });
-        const rows = deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: [listed('run_scribe', 'scribe'), listed('run_other')] });
+        const rows = deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: [listed('run_scribe', 'scribe')] });
 
-        // Other history stays the transcript's: the list adds only what a Crew's tree must state.
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({ status: 'succeeded', isActive: false, display: { title: 'Scribe', providerLabel: 'claude' },
             runRef: { runId: 'run_scribe', launchOrigin: { crewRowId: 'scribe' } }, timestamps: { finishedAtMs: 2_000 } });
@@ -84,6 +83,24 @@ describe('deriveExecutionRunSubagents status derivation', () => {
         // A page whose last call for the Run is still open does not keep it running.
         const stale = [createRunToolMessage({ id: 'open', runId: 'run_scribe', state: 'error', result: 'Request interrupted by user' })];
         expect(deriveExecutionRunSubagents({ messages: stale, activeExecutionRuns: [listed('run_scribe', 'scribe')] })[0]?.status).toBe('succeeded');
+    });
+
+    it('keeps an externally started Agent run with its final state before it resumes', () => {
+        const run = { runId: 'run_agent', intent: 'agent', runClass: 'bounded', startedAtMs: 1_000 };
+        const rows = (state: { status: string; finishedAtMs?: number }) =>
+            deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: [{ ...run, ...state }] });
+
+        const running = rows({ status: 'running' });
+        expect(running).toMatchObject([{ runRef: { runId: run.runId }, status: 'running', isActive: true }]);
+        expect(rows({ status: 'succeeded', finishedAtMs: 2_000 })).toMatchObject([{
+            id: running[0]?.id,
+            runRef: { runId: run.runId },
+            status: 'succeeded',
+            isActive: false,
+            capabilities: { canStop: false },
+            timestamps: { finishedAtMs: 2_000 },
+        }]);
+        expect(rows({ status: 'running' })).toMatchObject([{ id: running[0]?.id, status: 'running', isActive: true }]);
     });
 
     it('ends a Run whose call is still open in the transcript when the Run list says it ended', () => {
