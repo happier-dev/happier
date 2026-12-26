@@ -2,6 +2,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { buildScmCommitFailureMessage } from '@/scm/operations/commitFailureMessage';
+import { runScmOperationWithGitIndexLockRecovery } from '@/scm/operations/gitIndexLockRecovery';
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { withWorkspaceScmOperationLock } from '@/scm/operations/withOperationLock';
 import { reportWorkspaceScmOperation, type ScmOperationTracker, trackBlockedScmOperation } from '@/scm/operations/reporting';
@@ -12,7 +13,7 @@ import { resolveCommitScopeForStrategy, isAtomicCommitStrategy, type ScmCommitSt
 import { storage } from '@/sync/domains/state/storage';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { ScmCommitSelectionPatch } from '@/sync/domains/state/storageTypes';
-import { machineScmCommitCreate, machineScmCommitUndoLast } from '@/sync/ops/scm/machineScm';
+import { machineScmCommitCreate, machineScmCommitUndoLast, machineScmRepositoryRemoveIndexLock } from '@/sync/ops/scm/machineScm';
 import { isScmActionNotRun, readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
 import { runWorkspaceScmMutation } from '@/scm/operations/runSessionScmMutation';
 import { SCM_OPERATION_ERROR_CODES, createScmOperationUnknownOutcome, normalizeScmOperationOutcome } from '@happier-dev/protocol/scm';
@@ -68,14 +69,18 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
                 const includePatches = isAtomicCommitStrategy(input.scmCommitStrategy) && input.commitSelectionPatches.length > 0;
                 const requestScope = includePatches ? undefined : scopeRequest;
 
-                const response = await machineScmCommitCreate(input.scope.machineId, {
+                const options = { serverId: input.scope.serverId, workspace: input.scope.workspace };
+                const createCommit = () => machineScmCommitCreate(input.scope.machineId, {
                     cwd: input.scope.rootPath,
                     message: input.commitMessage,
                     ...(requestScope ? { scope: requestScope } : {}),
                     ...(includePatches ? { patches: input.commitSelectionPatches } : {}),
-                }, {
-                    serverId: input.scope.serverId,
-                    workspace: input.scope.workspace,
+                }, options);
+                const response = await runScmOperationWithGitIndexLockRecovery({
+                    cwd: input.scope.rootPath,
+                    failedResponse: await createCommit(),
+                    removeIndexLock: (request) => machineScmRepositoryRemoveIndexLock(input.scope.machineId, request, options),
+                    retryOriginalOperation: createCommit,
                 });
                 // Declined, or waiting on an approval: nothing ran and nothing failed.
                 if (isScmActionNotRun(response)) return;

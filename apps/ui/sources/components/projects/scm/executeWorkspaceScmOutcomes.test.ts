@@ -83,6 +83,27 @@ describe('workspace SCM public write outcomes', () => {
         expect(commit).toHaveBeenCalledWith('machine-1', { cwd: '/repo', message: 'Commit message', scope: { kind: 'all-pending' } }, { serverId: 'server-1' });
         expect(storage.getState().getWorkspaceScmCommitSelectionPaths(scope)).toEqual([]);
     });
+
+    it('recovers a selected-file commit refused by the live index lock', async () => {
+        commit.mockResolvedValueOnce({
+            success: false,
+            errorCode: 'INDEX_LOCKED',
+            error: "EEXIST: file already exists, open '/repo/.git/index.lock'",
+            publication: { state: 'not_published', expectedHeadOid: 'a'.repeat(40), expectedRef: 'refs/heads/main', indexReconciliation: 'not_required' },
+        });
+
+        expect(await executeWorkspaceScmCommit(input())).toEqual({ ok: true });
+        expect(removeIndexLock).toHaveBeenCalledWith(
+            'machine-1',
+            { cwd: '/repo', confirmed: true, confirmationToken: REMOVE_INDEX_LOCK_CONFIRMATION_TOKEN },
+            { serverId: 'server-1' },
+        );
+        const request = { cwd: '/repo', message: 'Commit message', scope: { kind: 'paths', include: ['a.ts'] } };
+        expect(commit.mock.calls.map(([, commitRequest]) => commitRequest)).toEqual([request, request]);
+        expect(outcomeLine()).toMatchObject({ phase: 'succeeded', result: { sha: 'commit-1' } });
+        expect(storage.getState().getWorkspaceScmCommitSelectionPaths(scope)).toEqual([]);
+    });
+
     it('undoes exactly the displayed workspace commit through the canonical lock and leaves selection staged', async () => {
         const request = { scope, expectedHeadOid: 'a'.repeat(40), refreshScmData: vi.fn(async () => {}) };
         await executeWorkspaceScmCommitUndoLast(request);
