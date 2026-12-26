@@ -540,6 +540,8 @@ export type WorkflowEditorBodyProps = Readonly<{
      * automatically section Workflow settings opens with. The chip reveals that section.
      */
     triggersSummary?: string;
+    /** The saved triggers are switched off as a whole. */
+    triggersOff?: boolean;
     /** What a wait-mode "before an Action" trigger makes the Result decide (05 S4); absent when none is set. */
     resultDecides?: string | null;
     triggersSection?: React.ReactNode;
@@ -2094,6 +2096,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 <WorkflowWhenItRunsCard
                     {...(props.currentWorkflowRef == null ? {} : { workflowDefinitionId: props.currentWorkflowRef })}
                     summary={props.triggersSummary ?? ''}
+                    off={props.triggersOff}
                     expanded={whenExpanded}
                     onExpandedChange={(expanded) => setCardExpanded(WORKFLOW_WHEN_CARD_ID, expanded)}
                     testIDPrefix={testIDPrefix}

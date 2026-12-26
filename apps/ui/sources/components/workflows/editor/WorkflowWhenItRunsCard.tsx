@@ -20,6 +20,8 @@ export function WorkflowWhenItRunsCard(
     workflowDefinitionId?: string;
     /** The trigger owner's one-sentence summary ("Every weekday at 09:00"). */
     summary: string;
+    /** The saved triggers are switched off as a whole: the closed card says so, as the open one does. */
+    off?: boolean;
     /** The trigger owner's section (`WorkflowEditorTriggerSection`). */
     children: React.ReactNode;
     expanded: boolean;
@@ -36,7 +38,7 @@ export function WorkflowWhenItRunsCard(
       <WorkflowKindCard
         testID={`${props.testIDPrefix}-when`}
         title={t('workflows.page.sections.whenTitle')}
-        summary={joinHappierFacts(active === null ? null : t(`workflows.runState.${active}`), props.expanded ? null : props.summary) || undefined}
+        summary={joinHappierFacts(active === null ? null : t(`workflows.runState.${active}`), !props.expanded && props.off ? t('workflows.destination.off') : null, props.expanded ? null : props.summary) || undefined}
         disclosure={{
           expanded: props.expanded,
           onExpandedChange: props.onExpandedChange,

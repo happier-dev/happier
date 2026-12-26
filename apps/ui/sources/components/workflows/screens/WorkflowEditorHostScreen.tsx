@@ -148,6 +148,7 @@ import type { PendingWorkflowDefinitionUpdate } from '../editor/saveWorkflowEdit
 import { sameWorkflowDefinitionAuthoringContentV1 } from '@happier-dev/protocol/workflows/workflowAuthoringEqualityV1';
 import { parseMountedWorkflowDraftMutation, saveMountedWorkflowDraft, saveWorkflowEditorDefinition, type PendingWorkflowDefinitionCreate, type WorkflowEditorSavedRevision } from '../editor/saveWorkflowEditorDefinition';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachineRemoved';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
@@ -935,12 +936,16 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         hydrationRefreshRef.current?.();
     }, []);
 
+    /** The computer the Workflow remembers is gone: it is named so, and the next start chooses another. */
+    const projectMachineRemoved = useServerMachineRemoved(activeAccountScope?.serverId, projectTarget?.machineId);
+    const startTarget = projectMachineRemoved ? null : projectTarget;
     const machineName = React.useMemo(() => {
         const machineId = projectTarget?.machineId ?? null;
         if (machineId === null) return null;
+        if (projectMachineRemoved) return t('machine.removedMachine');
         const machine = machines.find((candidate) => candidate.id === machineId);
         return machine === undefined ? machineId : getMachineDisplayName(machine);
-    }, [machines, projectTarget?.machineId]);
+    }, [machines, projectMachineRemoved, projectTarget?.machineId]);
     // Folders read home-relative wherever this editor says where it runs (07 copy rules).
     const machineHomeDir = machines.find((candidate) => candidate.id === projectTarget?.machineId)?.metadata?.homeDir ?? null;
     const defaultConversation = useWorkflowEditorSelector(draftStore, readDefaultConversation);
@@ -960,26 +965,30 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         accountLifetime, initialIncomplete, initialIncompleteEdited: definitionDraftSeed?.draft !== undefined, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment,
         shareDeployTrigger: definitionDraftSeed?.shareDeployTrigger });
     React.useEffect(() => {
-        if (seededContextualTargetRef.current) return;
+        // A remembered computer that is gone gives way to the place its triggers were moved to, never to a guess.
+        const removedMachineId = projectMachineRemoved && !authoredProjectTargetRef.current ? projectTarget?.machineId : undefined;
+        if (seededContextualTargetRef.current && removedMachineId === undefined) return;
         // A saved Workflow already runs somewhere when its triggers say so; that place comes before a guess.
         if (triggers.status === 'loading') return;
         // Triggers first saved from this page follow its Where; they never set it.
         const triggerPlace = offeredTriggerPlaceRef.current ? null : triggers.set?.project;
         offeredTriggerPlaceRef.current = true;
         // A Pool is only its triggers' own place; the Workflow itself runs on one computer.
-        const contextual = (triggerPlace && !isWorkflowPoolProject(triggerPlace) ? triggerPlace : null) ?? resolveContextualWorkflowProjectTarget({
-            machines,
-            scope: accountLifetime?.isCurrent() ? activeAccountScope : null,
-            recentMachinePaths: recentMachinePaths ?? [],
-        });
+        const contextual = (triggerPlace && !isWorkflowPoolProject(triggerPlace) 
+            && (removedMachineId === undefined || triggerPlace.machineId !== removedMachineId) ? triggerPlace : null)
+            ?? (removedMachineId !== undefined ? null : resolveContextualWorkflowProjectTarget({
+                machines,
+                scope: accountLifetime?.isCurrent() ? activeAccountScope : null,
+                recentMachinePaths: recentMachinePaths ?? [],
+            }));
         // Nothing valid yet is not a reason to fabricate one; the control stays
         // visibly unresolved and Run now states that as its blocking reason.
         if (contextual === null) return;
         seededContextualTargetRef.current = true;
         const target = reviewInputSeed.directory === undefined ? contextual : withWorkflowRunDirectory(contextual, reviewInputSeed.directory);
         savedProjectTargetRef.current = target;
-        setProjectTargetState((current) => current ?? target);
-    }, [accountLifetime, activeAccountScope, initializationKey, machines, recentMachinePaths, reviewInputSeed.directory, triggers.set, triggers.status]);
+        setProjectTargetState((current) => removedMachineId === undefined ? current ?? target : target);
+    }, [accountLifetime, activeAccountScope, initializationKey, machines, projectMachineRemoved, projectTarget?.machineId, recentMachinePaths, reviewInputSeed.directory, triggers.set, triggers.status]);
     const approvals = useWorkflowApprovalStarts({ triggers, workflow: useWorkflowEditorSelector(draftStore, readWorkflowApprovalProfileId),
         machineId: projectTarget?.machineId ?? null, scope: accountLifetime?.scope });
     const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
@@ -1214,10 +1223,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (planPendingRef.current || draft === null) return;
         const retained = runNow.retainedRequest;
         const testingDraft = reviewIsTestRun || reviewIsTestStep;
-        const ownRunTarget = retained === null && projectTarget && directory !== undefined ? withWorkflowRunDirectory(projectTarget, directory) : projectTarget;
+        const ownRunTarget = retained === null && startTarget && directory !== undefined ? withWorkflowRunDirectory(startTarget, directory) : startTarget;
         const runProjectTarget = runPool ?? ownRunTarget;
         if (retained === null && (runProjectTarget === null || runProjectTarget.directory.trim().length === 0)) return;
-        if (retained === null && runPool === null && ownRunTarget !== projectTarget) setProjectTarget(ownRunTarget);
+        if (retained === null && runPool === null && ownRunTarget !== startTarget) setProjectTarget(ownRunTarget);
         const validation = validateWorkflowEditorDraft(draft);
         // Authoring edits and runtime availability describe the next start. Recovery
         // belongs to the controller's already-reviewed snapshot, including Plan comparison.
@@ -1356,7 +1365,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const openRun = () => router.pushRetainingCurrent(createWorkflowRunRoute(admitted.run.id, lifetime.scope.serverId) as never);
         if (focusReturn) focusReturn.navigate(openRun);
         else openRun();
-    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectTarget, router, runAsTargets, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, reviewIsTestStep, saved?.definitionId, setProjectTarget, testDraft, testStep]);
+    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, startTarget, router, runAsTargets, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, reviewIsTestStep, saved?.definitionId, setProjectTarget, testDraft, testStep]);
 
     const [runWaitsForStart, setRunWaitsForStart] = React.useState(false);
     const runOpenedByLinkRef = React.useRef(false);
@@ -1417,7 +1426,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return parsed.success ? parsed.data : null;
     }, [runRetained]);
     const retainedMachine = runRetained?.project ? machines.find((candidate) => candidate.id === runRetained.project?.machineId) : undefined;
-    const whereMachineName = runRetained?.project ? retainedMachine ? getMachineDisplayName(retainedMachine) : runRetained.project.machineId : machineName;
+    const whereMachineName = runRetained?.project ? retainedMachine ? getMachineDisplayName(retainedMachine) : runRetained.project.machineId : startTarget && machineName;
     const whereHomeDir = runRetained?.project ? retainedMachine?.metadata?.homeDir ?? null : machineHomeDir;
     const reportShown = runRetained !== null ? runRetained.input.onComplete?.kind === 'originating_session' : reportBack;
     const dismissInputSheet = React.useCallback(() => {
@@ -1521,8 +1530,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         ...(reviewIsTestRun ? { notice: t('workflows.testRun.notice') } : {}),
         // A retained request is described by what it sent, not by how the draft compares now.
         includesUnsavedEdits: runRetained === null && (definitionDraftDirty || descriptionDraftDirty),
-        machineId: (runRetained?.project ?? runPool ?? projectTarget)?.machineId ?? null,
-        directory: (runRetained?.project ?? runPool ?? projectTarget)?.directory ?? null,
+        machineId: (runRetained?.project ?? runPool ?? startTarget)?.machineId ?? null,
+        directory: (runRetained?.project ?? runPool ?? startTarget)?.directory ?? null,
         ...(runRetained || runPool ? {} : { onChangeDirectory: (directory: string) => {
             if (projectTarget) changeReviewedProject(withWorkflowRunDirectory(projectTarget, directory));
         } }),
@@ -1534,7 +1543,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             serverId: activeAccountScope.serverId, sessionId: ownedPlanOriginId,
         } } : {}),
         startPlacement: {
-            target: runRetained?.project ? readWorkflowAuthoringTarget(runRetained.project, retainedDefinition?.defaults.conversation) : shownTarget, machineName: whereMachineName,
+            target: runRetained?.project ? readWorkflowAuthoringTarget(runRetained.project, retainedDefinition?.defaults.conversation) : startTarget && shownTarget, machineName: whereMachineName,
             pool: runRetained?.project ? null : runPool, machineHomeDir: whereHomeDir,
             machines, accountLifetime: props.accountLifetime,
             // The sent Where is shown without a setter; only a new start chooses again.
@@ -3143,6 +3152,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return {
             onSave: saveFromUi,
             triggersSummary: triggers.summary,
+            triggersOff: triggers.set?.enabled === false,
             ...(triggerRows.length === 0 ? {} : {
                 triggerDispatch: {
                     priority: dispatch.priority,

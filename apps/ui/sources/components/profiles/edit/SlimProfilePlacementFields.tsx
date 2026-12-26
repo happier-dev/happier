@@ -6,7 +6,7 @@ import { DropdownMenu, type DropdownMenuProps, type DropdownMenuSelection } from
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
+import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachineRemoved';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
@@ -73,10 +73,7 @@ function withPlacementDirectory(
 /** Every Home that can answer has, and none still lists the pinned Machine. */
 export function useSetupPlacementMachineMissing(placement: PlacementPreference): boolean {
     const fixed = fixedOf(placement)?.fixed ?? null;
-    const snapshots = useAllProfileMachineInventorySnapshots(fixed !== null,
-        fixed ? { scope: { serverId: fixed.serverId }, machineId: fixed.machineId } : undefined);
-    return snapshots.some(snapshot => snapshot.kind === 'resolved' && snapshot.settled === true
-        && snapshot.machines.length === 0);
+    return useServerMachineRemoved(fixed?.serverId, fixed?.machineId);
 }
 
 /** The places a Setup can name: what it inherits, any Machine, no folder, or one chosen Machine. */
@@ -94,7 +91,7 @@ export function useSetupPlacementMenu(props: Readonly<{
     const selectedId = readPlacementSelection(placement);
     const fixed = fixedOf(placement)?.fixed ?? null;
     const machine = useServerScopedMachine(fixed?.serverId ?? null, fixed?.machineId ?? null);
-    const missing = useSetupPlacementMachineMissing(placement) && !machine;
+    const missing = useSetupPlacementMachineMissing(placement);
     const items = [
         { id: NONE, title: props.inheritedLabel },
         { id: AUTOMATIC, title: t('profiles.launchPlacement.automatic') },
