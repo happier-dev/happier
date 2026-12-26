@@ -12,7 +12,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { machineServiceWatchChoices } from './machineServicesPresentation';
+import { machineServiceKindLabel, machineServiceWatchChoices } from './machineServicesPresentation';
 import { useMachineServiceWatch } from './useMachineServiceWatch';
 
 /**
@@ -39,7 +39,7 @@ export function MachineServiceWatchMenu(props: Readonly<{
     title: choice.name,
     subtitle: choice.watched ? t('machineServices.watch.alreadyWatched')
       : [choice.identityLine, t(`machineServices.state.${choice.phase}`)].filter(Boolean).join(' · '),
-    category: choice.kind === 'systemd' || choice.kind === 'compose' ? t(`machineServices.kind.${choice.kind}`) : choice.kind,
+    category: machineServiceKindLabel(choice.kind),
     checked: picked.has(choice.candidateId),
     disabled: choice.watched,
   })), [choices, picked]);

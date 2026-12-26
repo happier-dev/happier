@@ -12,6 +12,7 @@ import {
   machineServiceIdentityLine,
   machineServiceDeclaredFacts,
   machineServiceConfigurationRows,
+  machineServiceKindLabel,
   machineServiceWatchChoices,
   machineServiceRunFacts,
   machineServiceExpectedStop,
@@ -249,6 +250,11 @@ describe('Machine services presentation', () => {
     expect(machineServiceWatchChoices([candidate], [])[0]).toMatchObject({ nativeResourceId, identityLine: null });
     expect(machineServiceWatchChoices([{ ...candidate, adapter: { ...candidate.adapter, localId: 'systemd' }, nativeResourceId: 'system/cron.service' }], [])[0])
       .toMatchObject({ identityLine: 'system/cron.service' });
+    // A Docker container is known by its name; its engine-and-container tuple is for the daemon.
+    const container = { ...candidate, name: 'billing', adapter: { ...candidate.adapter, localId: 'docker-container' },
+      nativeResourceId: JSON.stringify(['engine', 'c'.repeat(64)]) };
+    expect(machineServiceWatchChoices([container], [])[0]).toMatchObject({ name: 'billing', identityLine: null });
+    expect(machineServiceKindLabel('docker-container')).toBe('Docker');
   });
   it('says how much memory a service uses and how long it has run only from what its source reported', () => {
     const now = 10 * 3_600_000;

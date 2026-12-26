@@ -100,6 +100,11 @@ export function machineServiceKind(
   return row.authority === 'project' && row.environmentId ? 'compose' : null;
 }
 
+export function machineServiceKindLabel(kind: string): string {
+  return kind === 'systemd' || kind === 'compose' ? t(`machineServices.kind.${kind}`)
+    : kind === 'docker-container' ? t('machineServices.kind.dockerContainer') : kind;
+}
+
 /**
  * What the service is, from its producer's kind and native display name ("systemd · caddy.service"). A native name
  * the title already shows is not repeated ("Compose", not "Compose · web" under "web").
@@ -113,7 +118,7 @@ export function machineServiceIdentityLine(
   const nativeName = row.native?.displayName ?? null;
   const parts = [
     usesRailpack ? deploymentStrategyLabel(true)
-      : kind === null ? null : kind === 'systemd' || kind === 'compose' ? t(`machineServices.kind.${kind}`) : kind,
+      : kind === null ? null : machineServiceKindLabel(kind),
     nativeName === machineServiceDisplayName(row) ? null : nativeName,
   ].filter((part): part is string => part !== null);
   return parts.length === 0 ? null : parts.join(' · ');
@@ -332,7 +337,7 @@ export function machineServiceConfigurationRows(
 
 export type MachineServiceWatchChoice = Readonly<{
   candidateId: string; revision: string; name: string; kind: string; nativeResourceId: string;
-  /** The line a person can read for this identity; a Compose tuple has none and stays an operand. */
+  /** The line a person can read for this identity; a Compose or container tuple has none and stays an operand. */
   identityLine: string | null;
   phase: MachineServiceDiscoveryCandidateV1['observation']['phase'];
   /** Already on this page as a watched service: shown, never picked twice. */
@@ -359,7 +364,7 @@ export function machineServiceWatchChoices(
     return {
       candidateId: candidate.candidateId, revision: candidate.revision, name: candidate.name,
       kind: candidate.adapter.localId, nativeResourceId: candidate.nativeResourceId,
-      identityLine: candidate.adapter.localId === 'compose' ? null : candidate.nativeResourceId, phase: candidate.observation.phase,
+      identityLine: candidate.adapter.localId === 'compose' || candidate.adapter.localId === 'docker-container' ? null : candidate.nativeResourceId, phase: candidate.observation.phase,
       watched: watched.has(identity),
     };
   }).sort((left, right) => left.kind.localeCompare(right.kind) || left.name.localeCompare(right.name));
