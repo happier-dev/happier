@@ -4486,6 +4486,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.registry'
     | 'plugins.design.ui.registry2'
     | 'plugins.design.ui.registry3'
+    | 'plugins.design.ui.registryRateLimited'
+    | 'plugins.design.ui.registryUnreachable'
     | 'plugins.design.ui.registryUrl'
     | 'plugins.design.ui.releaseMask'
     | 'plugins.design.ui.remove'
@@ -16187,6 +16189,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.registry",
   "plugins.design.ui.registry2",
   "plugins.design.ui.registry3",
+  "plugins.design.ui.registryRateLimited",
+  "plugins.design.ui.registryUnreachable",
   "plugins.design.ui.registryUrl",
   "plugins.design.ui.releaseMask",
   "plugins.design.ui.remove",

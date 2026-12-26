@@ -4487,6 +4487,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.registry": "レジストリ · {value}",
   "plugins.design.ui.registry2": "レジストリ",
   "plugins.design.ui.registry3": "レジストリ · {sourceId}",
+  "plugins.design.ui.registryRateLimited": "{title}：現在リクエストが多すぎます。後でもう一度お試しください。",
+  "plugins.design.ui.registryUnreachable": "{title} に現在接続できません。",
   "plugins.design.ui.registryUrl": "レジストリの URL",
   "plugins.design.ui.releaseMask": "マスクを解除",
   "plugins.design.ui.remove": "{part}を外す",

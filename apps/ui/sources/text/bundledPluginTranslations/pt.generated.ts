@@ -4487,6 +4487,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.registry": "Registro · {value}",
   "plugins.design.ui.registry2": "Registro",
   "plugins.design.ui.registry3": "Registro · {sourceId}",
+  "plugins.design.ui.registryRateLimited": "{title}: demasiados pedidos neste momento. Tente novamente mais tarde.",
+  "plugins.design.ui.registryUnreachable": "Não é possível aceder a {title} neste momento.",
   "plugins.design.ui.registryUrl": "URL do registro",
   "plugins.design.ui.releaseMask": "Liberar máscara",
   "plugins.design.ui.remove": "Remover {part}",
