@@ -32,6 +32,8 @@ export type WorkflowDebugRunSeed = WorkflowDebugOccurrence & Readonly<{
   definitionId: string;
   /** The failed step's name as the Run showed it. */
   stepLabel: string;
+  /** The source of a failed child step, taken from this Run's accepted child definition. */
+  childSourceRef?: string;
   inputs:
     | WorkflowRunAcceptedContextV1['inputs']
     | Readonly<Record<string, JsonValue>>;

@@ -1985,7 +1985,7 @@ describe('WorkflowRunScreen', () => {
             const { readWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
             const seedId = requireDefined(route?.params?.debugRunSeedId, 'Debug must open the saved Workflow with its Run seed');
             expect(readWorkflowDebugRunSeed(seedId, storeState.state.profileScope)).toMatchObject({
-                fromOccurrencePath, sourceAttemptId: failed.id, stepLabel: 'Child review',
+                fromOccurrencePath, sourceAttemptId: failed.id, stepLabel: 'Child review', childSourceRef: workflowRef,
             });
         } finally {
             await screen.unmount();

@@ -8,7 +8,7 @@ import { affectsSelectedWorkflowDefinition, shouldCheckWorkflowDefinitionRevisio
 import * as React from 'react';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
-import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { Platform, ScrollView, View } from 'react-native';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useNavigation, useOpenAppSection, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -502,6 +502,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const debugRun = React.useMemo(() => debugRunSeed === null || debugOccurrence === null ? null
         : { runId: debugRunSeed.sourceRunId, fromOccurrencePath: debugOccurrence.fromOccurrencePath,
             sourceAttemptId: debugOccurrence.sourceAttemptId }, [debugOccurrence, debugRunSeed]);
+    const debugChildSource = debugOccurrence === debugRunSeed ? debugRunSeed?.childSourceRef : undefined;
     const rerunFromHere = useWorkflowRunNowController(accountLifetime, debugRunSeed === null ? undefined : `rerun:${debugRunSeed.sourceRunId}`);
 
     /**
@@ -3313,7 +3314,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         <View testID="workflow-editor-debug-run-notice">
                             <ItemGroup title={t('workflows.run.debugRun.title')}>
                                 <Item
-                                    title={t('workflows.run.debugRun.failedAt', { step: debugRunSeed.stepLabel })}
+                                    title={debugChildSource === undefined
+                                        ? t('workflows.run.debugRun.failedAt', { step: debugRunSeed.stepLabel })
+                                        : t('workflows.run.failedStepOnlySentence', { step: debugRunSeed.stepLabel })}
                                     subtitle={t('workflows.run.debugRun.reuseNote')}
                                     subtitleLines={0}
                                     showChevron={false}
@@ -3324,6 +3327,22 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                             onPress={() => { void rerunDebuggedStep(); }} />
                                     )}
                                 />
+                                {debugChildSource === undefined ? null : <>
+                                    <Item testID="workflow-editor-debug-open-child-attempt" title={t('workflows.events.openRun')}
+                                        onPress={() => {
+                                            const lifetime = debugRunSeedState.lifetime;
+                                            if (!lifetime?.isCurrent()) return;
+                                            router.push(createWorkflowInvocationRoute(
+                                                debugRunSeed.sourceRunId, debugRunSeed.sourceAttemptId, lifetime.scope.serverId,
+                                            ) as never);
+                                        }} />
+                                    <Item testID="workflow-editor-debug-open-child-workflow" title={t('workflows.run.openWorkflow')}
+                                        onPress={() => {
+                                            const lifetime = debugRunSeedState.lifetime;
+                                            if (!lifetime?.isCurrent()) return;
+                                            router.push(createWorkflowDefinitionRoute(debugChildSource, lifetime.scope.serverId) as never);
+                                        }} />
+                                </>}
                             </ItemGroup>
                             <WorkflowStartRefusal refusal={rerunFromHere.refusal} testID="workflow-editor-debug-refusal" />
                         </View>

@@ -7952,6 +7952,41 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
             executionTarget: { kind: 'session' } as never });
     };
 
+    it('links child Debug to the selected frozen attempt and the child Workflow despite a shared step ID', async () => {
+        await prepareRunAdmissionFixture();
+        setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
+        const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
+        const { createWorkflowDefinitionRoute, createWorkflowInvocationRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
+        const fromOccurrencePath = { blockId: 'analyze', scope: [
+            { kind: 'workflow' as const, blockId: 'child-call' },
+            { kind: 'iteration' as const, blockId: 'review-each', index: 1 },
+        ] };
+        const childSourceRef = '00000000-0000-4000-8000-0000000000cc';
+        const sourceAttemptId = '77777777-7777-4777-8777-777777777777';
+        const runId = '88888888-8888-4888-8888-888888888888';
+        const debugRunSeedId = storeWorkflowDebugRunSeed({
+            sourceRunId: runId, definitionId: SAVED_TRIGGER_WORKFLOW_ID,
+            fromOccurrencePath, sourceAttemptId, stepLabel: 'Child review', childSourceRef,
+            inputs: {}, project: { machineId: 'machine-1', directory: '/repo' }, executionTarget: { kind: 'session' },
+        });
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, debugRunSeedId }} />);
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+        expect(screen.findByTestId('workflow-editor-step-io-output-pane')).toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.run.failedStepOnlySentence');
+        expect(screen.getTextContent()).not.toContain('workflows.run.debugRun.failedAt');
+        await screen.pressByTestIdAsync('workflow-editor-debug-open-child-attempt');
+        const serverId = getStorage().getState().profileScope!.serverId;
+        expect(routerSpy.push).toHaveBeenLastCalledWith(createWorkflowInvocationRoute(runId, sourceAttemptId, serverId));
+        await screen.pressByTestIdAsync('workflow-editor-debug-open-child-workflow');
+        expect(routerSpy.push).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(childSourceRef, serverId));
+        await screen.pressByTestIdAsync('workflow-editor-debug-rerun');
+        await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledOnce());
+        expect(runStartSpy.mock.calls[0]![0].source).toMatchObject({ sourceArtifactId: SAVED_TRIGGER_WORKFLOW_ID,
+            replay: { intent: 'from_occurrence', runId, fromOccurrencePath, sourceAttemptId } });
+        await screen.unmount();
+    });
+
     it.each(['source-attempt', 'selected-attempt'])('re-runs the debugged Run from the selected occurrence %s through Run admission', async (sourceAttemptId) => {
         await prepareRunAdmissionFixture();
         setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);

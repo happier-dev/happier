@@ -103,7 +103,7 @@ import {
     type WorkflowRecoveryChoiceHandlers,
 } from '../run/workflowRunDetailPresentation';
 import { isTerminalWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
-import { createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlock, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
+import { createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { hasWorkflowInvocationRequest } from '../run/workflowPermissionRequests';
 import { useWorkflowRunPublicationRequests } from '../run/useWorkflowRunPublicationRequests';
@@ -2281,7 +2281,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         if (!canOpenDebugEditor || summary?.sourceArtifactId == null || visibleAcceptedContext?.workspaceTarget == null || !visibleDefinition
             || progress.blockKind === 'root' || !accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return null;
         const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
-        const block = resolveWorkflowInvocationBlock({
+        const childContext = resolveWorkflowInvocationBlockContext({
             definition: visibleDefinition,
             frozenChildren: visibleAcceptedContext.frozenChildren,
             invocationPath: progress.invocationPath,
@@ -2291,7 +2291,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             debugRunSeedId: storeWorkflowDebugRunSeed({
                 sourceRunId: summary.id, definitionId: summary.sourceArtifactId,
                 fromOccurrencePath: progress.invocationPath, sourceAttemptId: invocationId,
-                stepLabel: block ? workflowBlockReferenceLabel(block) : progress.invocationPath.blockId,
+                stepLabel: childContext ? workflowBlockReferenceLabel(childContext.block) : progress.invocationPath.blockId,
+                ...(childContext?.sourceRef ? { childSourceRef: childContext.sourceRef } : {}),
                 inputs: prepared.inputs ?? {},
                 project: projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project),
                 executionTarget: visibleAcceptedContext.executionTarget,
