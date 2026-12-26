@@ -1100,7 +1100,7 @@ describe('Environment → Database → Private console', () => {
     }
   });
 
-  it('shares the active inventory read between Database and Restore and retries only on request', async () => {
+  it('shares the active inventory read and updates Database when Restore retries successfully', async () => {
     let readCount = 0;
     let startRead!: () => void;
     const started = new Promise<void>(resolve => { startRead = resolve; });
@@ -1131,10 +1131,17 @@ describe('Environment → Database → Private console', () => {
       const card = view.screen.findAllByType(SurfaceStateCard)
         .find(node => node.props.testID === `${picker}.choices.failed`);
       expect(card?.props.reason).toContain('repository rejected its password');
+      const readFacts = () => view.screen.findAllByProps({ testID: `${page}.facts.strip` })[0]?.props.facts;
+      expect(readFacts()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'restorePoints', detail: card?.props.reason }),
+      ]));
       expect(readCount).toBe(1);
       await view.screen.pressByTestIdAsync(`${picker}.choices.failed-action`);
       expect(await view.settle(`${picker}.choice.${'f'.repeat(64)}`)).not.toBeNull();
       expect(readCount).toBe(2);
+      expect(readFacts()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'restorePoints', value: '2' }),
+      ]));
     } finally {
       finishRead('repository_password_incorrect');
       await view.dispose();

@@ -34,15 +34,18 @@ async function host(...replies: readonly unknown[]) {
 }
 
 describe('activated Railway managed database actions', () => {
-  it('creates a template using the selected project as the provider coordinate and carries it into adoption', async () => {
+  it('returns destination names from the existing create preflight with the exact adoption coordinates', async () => {
     const h = await host({ data: { template: { id: 'pg-template', serializedConfig: 'opaque-config' },
-      environment: { id: 'production', projectId: 'project-one' }, project: { id: 'project-one', workspaceId: 'workspace-one' } } },
+      environment: { id: 'production', projectId: 'project-one', name: 'Production' },
+      project: { id: 'project-one', workspaceId: 'workspace-one', name: 'Orders' } } },
       { data: { templateDeployV2: { projectId: 'project-one', workflowId: 'workflow-one', password: 'private-value' } } });
     try {
       await expect(h.invoke('postgresql-provision', selection)).resolves.toEqual({
-        status: 'adoption_required', workflowId: 'workflow-one', ...selection,
+        status: 'adoption_required', workflowId: 'workflow-one', ...selection, projectName: 'Orders', environmentName: 'Production',
       });
       expect(h.calls).toHaveLength(2);
+      expect(h.calls[0]?.query).toMatch(/project\(id: \$projectId\) \{[^}]*\bname\b/);
+      expect(h.calls[0]?.query).toMatch(/environment\(id: \$environmentId,[^)]*\) \{[^}]*\bname\b/);
       expect(h.calls[1]?.variables).toEqual({ input: { templateId: 'pg-template', serializedConfig: 'opaque-config',
         projectId: 'project-one', environmentId: 'production', workspaceId: 'workspace-one' } });
     } finally { await h.kit.dispose(); }

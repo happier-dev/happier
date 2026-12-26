@@ -161,6 +161,12 @@ export function readDeploymentActionError(
       || failure.effectAttempted !== undefined || failure.requestId !== undefined ? { failure } : {}) };
 }
 
+export function readDeploymentInventoryFailure(error: unknown): ActionExecuteFailure | null {
+  const outcome = readDeploymentActionError(error);
+  return outcome.kind === 'refused'
+    ? outcome.failure ?? { ok: false, errorCode: outcome.code, error: outcome.code } : null;
+}
+
 /** Run one press through the Action owner and read its answer. */
 export async function runDeploymentAction(
   press: () => Promise<ReceiptResult>,

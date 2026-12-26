@@ -19,8 +19,8 @@ export async function provision(engine: Engine, selection: Selection & { workspa
   const templateCode = engines[engine].template;
   const { template, project, environment } = await query(`query($projectId: String!, $environmentId: String!, $templateCode: String!) {
     template(code: $templateCode) { id serializedConfig }
-    project(id: $projectId) { id workspaceId }
-    environment(id: $environmentId, projectId: $projectId) { id projectId }
+    project(id: $projectId) { id workspaceId name }
+    environment(id: $environmentId, projectId: $projectId) { id projectId name }
   }`, { projectId, environmentId, templateCode }).catch(readFailure);
   if (!isRecord(project) || project.id !== projectId || project.workspaceId !== workspaceId
     || !isRecord(environment) || environment.id !== environmentId || environment.projectId !== projectId) {
@@ -38,7 +38,9 @@ export async function provision(engine: Engine, selection: Selection & { workspa
     if (!isRecord(receipt) || receipt.projectId !== projectId || typeof receipt.workflowId !== 'string' || !receipt.workflowId) {
       return { status: 'outcome_unknown', ...scope };
     }
-    return { status: 'adoption_required', workflowId: receipt.workflowId, ...scope };
+    return { status: 'adoption_required', workflowId: receipt.workflowId, ...scope,
+      ...(typeof project.name === 'string' && project.name ? { projectName: project.name } : {}),
+      ...(typeof environment.name === 'string' && environment.name ? { environmentName: environment.name } : {}) };
   } catch (error) {
     context.signal.throwIfAborted();
     if (writeRefused(error)) return readFailure(error);

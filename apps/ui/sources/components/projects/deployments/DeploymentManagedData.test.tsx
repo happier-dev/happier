@@ -339,7 +339,7 @@ it('reviews native creation options, retains an ambiguous create and continues t
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });
 
-it('hands a creation workflow to explicit service selection before confirming its Link', async () => {
+it('shows creation destination names while handing adoption the exact coordinates', async () => {
   const pluginId = 'com.example.workflow-database';
   const service = { pluginId: 'com.example.workflow-account', localId: 'account' };
   const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } } as const;
@@ -365,7 +365,8 @@ it('hands a creation workflow to explicit service selection before confirming it
     actions: {
       create: { ...common, title: 'Create', dangerLevel: 'writesRemote', readOnly: false, confirmation: { title: 'Create database?' },
         inputHints: { fields: scopeFields }, inputSchema: operands('projects.provision'),
-        resultSchema: { ...closed, properties: { ...scopeProperties, status: string, workflowId: string } }, run: async () => ({}) },
+        resultSchema: { ...closed, properties: { ...scopeProperties, status: string, workflowId: string, projectName: string, environmentName: string } },
+        run: async () => ({}) },
       inspect: { ...common, title: 'Inspect service', dangerLevel: 'safe', readOnly: true,
         inputHints: { fields: [...scopeFields, { path: 'serviceId', title: 'Database service', widget: 'select', required: true, options: choices }] },
         inputSchema: operands('projects.link'), resultSchema: { ...closed, properties: {
@@ -398,7 +399,7 @@ it('hands a creation workflow to explicit service selection before confirming it
     actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
       calls.push({ action: invocation.action.localId, input: invocation.input });
-      if (invocation.action.localId === 'create') return { status: 'adoption_required', workflowId: 'workflow-123', ...scope };
+      if (invocation.action.localId === 'create') return { status: 'adoption_required', workflowId: 'workflow-123', ...scope, projectName: 'Shipping project', environmentName: 'Preview branch' };
       return { engine: 'postgresql', providerIdentity, providerEnvironment };
     } });
   const onClose = vi.fn();
@@ -422,6 +423,8 @@ it('hands a creation workflow to explicit service selection before confirming it
     expect(links).toEqual([]);
     expect(link()).toBeUndefined();
     expect(screen.getTextContent()).toContain('workflow-123');
+    expect(screen.getTextContent()).toContain('Shipping project');
+    expect(screen.getTextContent()).toContain('Preview branch');
     expect(screen.findByTestId('managed-data.adoption')).not.toBeNull();
     expect(field('providerAccountId')).toBeUndefined();
     expect(field('railwayEnvironmentId')).toBeUndefined();

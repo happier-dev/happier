@@ -1,6 +1,9 @@
 import * as React from 'react';
 import type { DeploymentBackupHistoryResult } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentBackupInventoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { readDeploymentInventoryFailure } from './deploymentActionOutcome';
 import type { createDeploymentActions } from './deploymentActions';
 
 type BackupHistoryEntry = DeploymentBackupHistoryResult['history']['entries'][number];
@@ -8,7 +11,7 @@ type MissedSchedule = Readonly<{ triggerId: string; dueAt: number; lastRunAt: nu
 export type DeploymentBackupRestorePointCount =
   | Readonly<{ status: 'loading' }>
   | Readonly<{ status: 'ready'; count: number }>
-  | Readonly<{ status: 'unavailable' }>;
+  | Readonly<{ status: 'unavailable'; failure: ActionExecuteFailure | null }>;
 /** History counts attempts; only native inventory can report snapshots still kept in the repository. */
 export type DeploymentBackupFacts =
   | Readonly<{ status: 'loading' }>
@@ -34,13 +37,31 @@ export function useDeploymentBackupFacts(
     actions: typeof actions;
     facts: DeploymentBackupFacts;
   } | null>(null);
-  const [inventoryRead, setInventoryRead] = React.useState<{
+  type InventoryRead = {
     key: string | null;
     actions: typeof actions;
     generation: number;
-    result: DeploymentBackupInventoryResultV1 | null;
-  } | null>(null);
+  } & ({ result: DeploymentBackupInventoryResultV1; failure?: never } | {
+    result: null; failure: ActionExecuteFailure | null;
+  });
+  const [inventoryRead, setInventoryRead] = React.useState<InventoryRead | null>(null);
   const [generation, setGeneration] = React.useState(0);
+  const publishInventory = useEventCallback((read: InventoryRead, signal: AbortSignal) => {
+    if (!signal.aborted && presented && read.key === key && read.actions === actions && read.generation === generation) {
+      setInventoryRead(read);
+    }
+  });
+  const readInventory = actions && input && restorePointSourceIds !== null ? async (signal: AbortSignal) => {
+    const scope = { key, actions, generation };
+    try {
+      const result = await actions.backupInventory(input, { signal });
+      publishInventory({ ...scope, result }, signal);
+      return result;
+    } catch (error) {
+      if (!signal.aborted) publishInventory({ ...scope, result: null, failure: readDeploymentInventoryFailure(error) }, signal);
+      throw error;
+    }
+  } : null;
   React.useEffect(() => {
     if (!actions || !input || !presented) return;
     const abort = new AbortController();
@@ -64,12 +85,7 @@ export function useDeploymentBackupFacts(
         },
       });
     });
-    if (restorePointSourceIds !== null) {
-      void Promise.allSettled([actions.backupInventory(input, { signal })]).then(([inventory]) => {
-        if (signal.aborted) return;
-        setInventoryRead({ key, actions, generation, result: inventory.status === 'fulfilled' ? inventory.value : null });
-      });
-    }
+    if (readInventory) void readInventory(signal).catch(() => { /* The shared read already published its refusal. */ });
     return () => { abort.abort(); };
     // Parsed operands and source IDs may be rebuilt by callers; their serialized values own this read's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -93,7 +109,7 @@ export function useDeploymentBackupFacts(
         || entry.snapshotIds.some(snapshotId => kept.has(snapshotId))),
     } : currentHistory;
     return { facts, restorePoints: currentInventory?.result ? { status: 'ready', count: kept.size }
-      : { status: currentInventory ? 'unavailable' : 'loading' } };
+      : currentInventory ? { status: 'unavailable', failure: currentInventory.failure } : { status: 'loading' } };
     // The serialized key keeps the source filter stable across equivalent inline vectors.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configRevision, currentHistory, currentInventory, key]);
@@ -102,6 +118,7 @@ export function useDeploymentBackupFacts(
     restorePoints,
     // Invalidate retained inventory while a reload is in-flight so Restore never reuses pre-refresh snapshots.
     inventory: currentInventory?.generation === generation ? currentInventory.result : null,
+    readInventory,
     reload,
   };
 }

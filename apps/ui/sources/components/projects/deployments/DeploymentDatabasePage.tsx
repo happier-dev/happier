@@ -483,7 +483,7 @@ export function DeploymentDatabasePage(
   // unavailable, reloading, or retried. A deploy's pre-migration capture restores through its receipt; any
   // other retained run's snapshot names its run (`backupOperationId`, T2-DATA 16:06).
   const retainedInventory = backup.inventory;
-  const canLoadChoices = Boolean(actions && factsInput && target && (activeId || selectedManagedLink));
+  const readInventory = backup.readInventory;
   const uploadDatabase = database.kind === 'selfHosted'
     ? deploymentRestoreDatabaseUploadDestination(database.data.service, database.data.engine, retainedBackup)
     : null;
@@ -496,12 +496,12 @@ export function DeploymentDatabasePage(
   const uploadTarget: DeploymentRestoreSheetInput['uploadTarget'] = lifetime && target && activeId && uploadDestinations.length
     ? { scope: lifetime.scope, operands: { ...target, deploymentId: activeId }, destinations: uploadDestinations } : undefined;
   const restoreMachineId = restoreOperands?.machineId ?? target?.machineId ?? null;
-  const openRestore = restoreAction && canLoadChoices && actions && factsInput && target && backupServiceId && restoreMachineId ? () => {
+  const openRestore = restoreAction && readInventory && target && backupServiceId && restoreMachineId ? () => {
     let canReuseRetained = true;
     const loadChoices = async (signal: AbortSignal): Promise<readonly DeploymentRestoreChoice[]> => {
       const inventory = canReuseRetained && retainedInventory
         ? (canReuseRetained = false, retainedInventory)
-        : await actions.backupInventory(factsInput, { signal });
+        : await readInventory(signal);
       return deploymentBackupCaptureChoices({ inventory, target, deploymentId: activeId,
         sourceIds: ownSources.map(source => source.sourceId), backupSources: ownSources,
         service: backupServiceId, database: retainedBackup?.database ?? '',
@@ -565,6 +565,8 @@ export function DeploymentDatabasePage(
   // A readback that checked this very backup is said beside it (lab dDb "verified"); an older check is not.
   const verification = ready?.history?.lastVerification;
   const lastVerified = !!lastGood && verification?.backupOperationId === lastGood.operationId && verification.result === 'verified';
+  const restorePointFailure = backup.restorePoints?.status === 'unavailable' ? backup.restorePoints.failure : null;
+  const restorePointReason = restorePointFailure ? presentActionFailureOutcome(restorePointFailure, 'deployment').reason : null;
   const headerFacts: FactStripFact[] = !redacted && canBackup ? [
     { key: 'lastBackup', label: t('projects.deployments.databaseLastBackup'),
       value: facts?.status === 'loading' ? t('common.loading')
@@ -573,7 +575,8 @@ export function DeploymentDatabasePage(
       ...(missed || (!lastGood && facts?.status !== 'loading') ? { tone: 'attention' as const } : {}) },
     ...(backup.restorePoints ? [{ key: 'restorePoints', label: t('projects.deployments.databaseRestorePoints'),
       value: backup.restorePoints.status === 'ready' ? String(backup.restorePoints.count)
-        : backup.restorePoints.status === 'loading' ? t('common.loading') : '—' }] : []),
+        : backup.restorePoints.status === 'loading' ? t('common.loading') : t('common.unavailable'),
+      ...(restorePointReason ? { detail: restorePointReason } : {}) }] : []),
     // A self-hosted database is one service on one server (lab database/selfhosted, J5); said once, here.
     ...(database.kind === 'selfHosted' ? [{ key: 'availability', label: t('projects.deployments.databaseAvailability'),
       value: t('projects.deployments.databaseAvailabilityOneServer'),

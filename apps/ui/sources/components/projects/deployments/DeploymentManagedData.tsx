@@ -255,8 +255,12 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
       {adoption ? <ItemGroup testID="managed-data.adoption" title={t('projects.deployments.managedData.adoptionTitle')}
         description={t('projects.deployments.managedData.adoptionBody')}>
         <Item title={t('projects.deployments.managedData.adoptionWorkflow')} detail={adoption.workflowId} wrapDetail mode="info" />
-        <Item title={t('projects.deployments.managedData.adoptionProject')} detail={adoption.scope.providerAccountId} wrapDetail mode="info" />
-        <Item title={t('projects.deployments.managedData.adoptionEnvironment')} detail={adoption.scope.railwayEnvironmentId} wrapDetail mode="info" />
+        <Item title={(adoption.projectName && fields.find(field => field.path === 'providerAccountId')?.title)
+          || t('projects.deployments.managedData.adoptionProject')}
+          detail={adoption.projectName ?? adoption.scope.providerAccountId} wrapDetail mode="info" />
+        <Item title={(adoption.environmentName && fields.find(field => field.path === 'railwayEnvironmentId')?.title)
+          || t('projects.deployments.managedData.adoptionEnvironment')}
+          detail={adoption.environmentName ?? adoption.scope.railwayEnvironmentId} wrapDetail mode="info" />
       </ItemGroup> : null}
       <ItemGroup header="none">
         {adoption ? null : choices.length <= 4 ? <SegmentedChoiceItem testID="managed-data.operation" title={t('projects.deployments.managedData.operation')}

@@ -28,7 +28,8 @@ const selection = { ...scope, serviceId: text };
 const status = (...values: string[]): PluginJsonSchema => ({ type: 'string', enum: values });
 const item = closed({ id: text, name: text });
 const listResult = closed({ databases: { type: 'array', items: item }, nextCursor: text }, ['databases']);
-const provisionResult = { anyOf: [closed({ ...scope, status: status('adoption_required'), workflowId: text }),
+const provisionResult = { anyOf: [closed({ ...scope, status: status('adoption_required'), workflowId: text, projectName: text, environmentName: text },
+    [...Object.keys(scope), 'status', 'workflowId']),
   closed({ ...scope, status: status('outcome_unknown') })] } satisfies PluginJsonSchema;
 const nativeEnvironment = closed({ kind: status('native'), selection: exactSelectionSchema });
 const providerIdentity = closed({ providerAccountId: text, providerResourceId: text, providerEnvironment: text });

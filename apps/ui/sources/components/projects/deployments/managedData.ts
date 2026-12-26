@@ -74,11 +74,13 @@ export function managedDataResultRows(value: unknown, provider: string): readonl
 
 export function readManagedDataAdoptionReceipt(value: unknown) {
   if (!isRecord(value) || value.status !== 'adoption_required') return null;
-  const { workflowId, workspaceId, providerAccountId, railwayEnvironmentId } = value;
+  const { workflowId, workspaceId, providerAccountId, railwayEnvironmentId, projectName, environmentName } = value;
   if (typeof workflowId !== 'string' || !workflowId || typeof providerAccountId !== 'string' || !providerAccountId
     || typeof railwayEnvironmentId !== 'string' || !railwayEnvironmentId) return null;
   return { workflowId, scope: { providerAccountId, railwayEnvironmentId,
-    ...(typeof workspaceId === 'string' && workspaceId ? { workspaceId } : {}) } };
+    ...(typeof workspaceId === 'string' && workspaceId ? { workspaceId } : {}) },
+    projectName: typeof projectName === 'string' && projectName ? projectName : null,
+    environmentName: typeof environmentName === 'string' && environmentName ? environmentName : null };
 }
 
 /** Only actual provider identities can be linked; ambiguous provision results remain recovery. */

@@ -40,7 +40,7 @@ import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments
 import { backupSourceTitle, managedDatabaseTitle } from './databasePresentation';
 import { DeploymentRestoreMysqlDestinationV1Schema, type DeploymentBackupSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentUiRestoreInput } from './deploymentActions';
-import { readDeploymentActionError } from './deploymentActionOutcome';
+import { readDeploymentActionError, readDeploymentInventoryFailure } from './deploymentActionOutcome';
 import { formatDeploymentBackupExcludedSchemas, presentDeploymentRestoreReceiptGuidance, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import {
   isDeploymentRestoreCheckStale,
@@ -205,10 +205,7 @@ function DeploymentRestoreSheet(
       (loaded) => { if (!controller.signal.aborted) setChoices({ status: 'ready', choices: loaded }); },
       (error: unknown) => {
         if (controller.signal.aborted) return;
-        const outcome = readDeploymentActionError(error);
-        const failure = outcome.kind === 'refused'
-          ? outcome.failure ?? { ok: false as const, errorCode: outcome.code, error: outcome.code } : null;
-        setChoices({ status: 'failed', failure });
+        setChoices({ status: 'failed', failure: readDeploymentInventoryFailure(error) });
       },
     );
     return () => controller.abort();

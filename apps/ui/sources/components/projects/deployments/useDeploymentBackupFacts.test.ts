@@ -86,7 +86,8 @@ it('counts only currently kept database snapshots, including captures whose rece
     expect(hook.getCurrent().inventory?.snapshots).toHaveLength(2);
     unavailable = true;
     await act(async () => hook.getCurrent().reload());
-    await vi.waitFor(() => expect(hook.getCurrent().restorePoints).toEqual({ status: 'unavailable' }));
+    await vi.waitFor(() => expect(hook.getCurrent().restorePoints).toMatchObject({ status: 'unavailable',
+      failure: { errorCode: 'service_operation_unavailable' } }));
     expect(hook.getCurrent().inventory).toBeNull();
     unavailable = false;
     snapshots = [];
