@@ -588,6 +588,7 @@ function appendOpenApp(slot: HTMLElement, appUrl: string | undefined, caption?: 
     open.rel = 'noopener noreferrer';
     open.textContent = 'Open Happier';
     if (caption) {
+        slot.setAttribute('data-public-share-open-app-caption', '');
         const group = slot.ownerDocument.createElement('div');
         const note = slot.ownerDocument.createElement('div');
         note.textContent = caption;
