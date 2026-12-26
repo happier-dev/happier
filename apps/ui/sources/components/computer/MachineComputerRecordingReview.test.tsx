@@ -36,7 +36,7 @@ it('keeps a finished recording private until Play and reaches its Machine after 
             mimeType: 'video/mp4', retentionClass: 'preSend', redactionLevel: 'metadataOnly', policyState: 'allowed',
         });
         const execute = vi.fn<ComputerActionExecute>(async () => ({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }));
-        const screen = await renderScreen(<InjectedAuthProvider value={auth}>
+        const screen = await renderScreen(<InjectedAuthProvider credentials={auth.credentials}>
             <MachineComputerRecordingReview feature={registration?.available ? registration : null} recording={recording} execute={execute}
                 accountLifetime={{ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }} onDiscard={() => {}} />
         </InjectedAuthProvider>);

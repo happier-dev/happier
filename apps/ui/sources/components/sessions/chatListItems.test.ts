@@ -78,7 +78,10 @@ describe('buildChatListItems', () => {
             ['user-text', 'sent-in-other-words', 'Discard every change.'],
             ['agent-text', 'answer-2', 'Done.'],
             ['agent-text', 'summed-up', 'All your changes are gone.', voice],
-        ] as const).map(([kind, id, text, meta], index): Message => ({ kind, id, localId: null, createdAt: index, seq: index, text, ...(meta ? { meta } : {}) }));
+        ] as const).map(([kind, id, text, meta], index): Message => {
+            const spoken = { id, localId: null, createdAt: index, seq: index, text, ...(meta ? { meta } : {}) };
+            return kind === 'user-text' ? { kind, ...spoken } : { kind, ...spoken };
+        });
         const opts = { messageIdsOldestFirst: messages.map(({ id }) => id), pendingMessages: [],
             messagesById: Object.fromEntries(messages.map(message => [message.id, message])) };
         const items = path === 'full' ? buildChatListItems(opts) : buildChatListItemsCached({ ...opts,
