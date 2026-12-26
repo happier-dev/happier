@@ -41,11 +41,11 @@ export async function prepareForeignRunLaunch(account: LazyActionAccountContext,
     const read = profileId ? cache?.get(profileId) ?? readForeignRunLaunchProfile(account, profileId, signal) : undefined;
     if (profileId && read) cache?.set(profileId, read);
     const resolved = await read;
-    if (resolved && !resolved.profile.ok) {
-        if (resolved.missing || resolved.version !== null) renewal?.onUnavailable(resolved.version);
-        return resolved.profile;
-    }
     const profile = resolved?.profile;
+    if (profile?.ok === false) {
+        if (resolved && (resolved.missing || resolved.version !== null)) renewal?.onUnavailable(resolved.version);
+        return profile;
+    }
     const secretVersions = new Map<string, number>();
     const prepared = await prepareRestrictedRunStartEnvironmentV1(input, profile, async ({ ref, revision }) => {
         const opened = await readSavedSecretContentsInContext(account, [ref], signal,

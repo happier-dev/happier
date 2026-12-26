@@ -1,5 +1,6 @@
 import { ActionIdSchema, WORKFLOW_STEP_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
 import { ActionsSettingsV1Schema, selectActionsSettingsV1, type ActionsSettingsV1 } from '../actions/actionSettings.js';
+import type { SavedSecretCatalogResultV1 } from '../account/settings/savedSecretCatalogV1.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import type { AcpCatalogDefinitionV1 } from '../acp/catalog/catalogSchemasV1.js';
 import type { AutomationArmingGrantV1 } from '../automations/automationApiV3.js';
@@ -154,10 +155,13 @@ export type OwnAgentVersionSourceV1 = Readonly<{
 }>;
 
 /** Use a complete catalog read. Only a missing row means deletion. */
-export function createKeptSavedSecretVersionSourceV1(secrets: readonly Readonly<{ ref?: string; revision?: number | null }>[]): ReadonlyMap<string, number> {
-  return new Map(secrets.flatMap(({ ref, revision }) => {
-    const parsed = ref && typeof revision === 'number' ? parseSavedSecretRefV1(ref) : null;
-    return parsed?.kind === 'shared_resource' && typeof revision === 'number' ? [[parsed.resourceId, revision] as const] : [];
+export function createKeptSavedSecretVersionSourceV1(secrets: readonly SavedSecretCatalogResultV1[]): ReadonlyMap<string, number> {
+  return new Map(secrets.flatMap<[string, number]>(secret => {
+    if (!('ref' in secret)) return [];
+    const { ref, revision } = secret;
+    if (!ref || typeof revision !== 'number') return [];
+    const parsed = parseSavedSecretRefV1(ref);
+    return parsed.kind === 'shared_resource' ? [[parsed.resourceId, revision]] : [];
   }));
 }
 
@@ -168,7 +172,7 @@ export function readKeptSavedSecretRevisionV1(secretRevisions: ReadonlyMap<strin
 
 /** From the lists a device of this person shows: their own Agents and their saved keys. */
 export function createOwnAgentVersionSourceV1(definitions: readonly AcpCatalogDefinitionV1[],
-  secrets: readonly Readonly<{ ref?: string; revision?: number | null }>[]): OwnAgentVersionSourceV1 {
+  secrets: readonly SavedSecretCatalogResultV1[]): OwnAgentVersionSourceV1 {
   return { definitions, secretRevisions: createKeptSavedSecretVersionSourceV1(secrets) };
 }
 
