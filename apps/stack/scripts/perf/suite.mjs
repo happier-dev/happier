@@ -207,8 +207,8 @@ export async function runSuite(args, cwd = process.cwd()) {
     if (journeys[name].fixture && fixture !== journeys[name].fixture && input) {
       throw new Error('Journey ' + name + ' requires fixture ' + journeys[name].fixture);
     }
-    const status = input?.status === 'failed' ? 'failed' : (requireCensus && row?.status !== 'ok') || (requireAde && !marks) || (!row && !marks)
-      ? row?.status === 'failed' ? 'failed' : 'not-run' : 'ok';
+    const status = input?.status === 'failed' || row?.status === 'failed' ? 'failed'
+      : (requireCensus && row?.status !== 'ok') || (requireAde && !marks) || (!row && !marks) ? 'not-run' : 'ok';
     run.flows[name] = { ...row, status, timing: timingRow(live?.flows[name] ?? input ?? {}), ade: marks };
     if (markSamples && marks) {
       run.flows[name].ade.samples = markSamples.map(sample => ({ [ade.start]: sample[ade.start], [ade.end]: sample[ade.end] }));

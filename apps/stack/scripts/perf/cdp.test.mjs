@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { createCdpConnection } from '../../../ui/scripts/perf/agentBrowserUiPerfAudit.mjs';
 import { startCapture } from './capture.mjs';
-import { runLive } from './request-census.mjs';
+import { budgetsFromRuns, checkCensusBudgets, formatCensusTable, runLive } from './request-census.mjs';
 import { createJourneyCensus } from './journey-census.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { readFile } from 'node:fs/promises';
@@ -356,6 +356,23 @@ test('capture composes CDP events and retains original or visibly unproven attri
           assert.ok(flows[flow].readyMs < 700, flow);
           assert.ok(flows[flow][first] >= 700, flow);
         }
+      } finally {
+        contentHeldMs = 0;
+      }
+    });
+    await t.test('rejects a painted Home frame when the required Session row never arrives', async () => {
+      contentHeldMs = 10_000;
+      try {
+        const run = await runLive({
+          cdp: `http://127.0.0.1:${server.address().port}`, ui: 'http://app.test', server: 'http://app.test',
+          session: 'fixture', flows: 'cold,revisit', 'quiet-ms': 0, 'max-ms': 20,
+        });
+        for (const flow of ['cold', 'revisit']) {
+          assert.equal(run.flows[flow].status, 'failed', flow);
+          assert.match(formatCensusTable(run), new RegExp(`\\| ${flow} \\| failed \\|`));
+        }
+        assert.deepEqual(budgetsFromRuns([run], 'fixture').flows, {});
+        assert.deepEqual(checkCensusBudgets(run, { flows: { cold: { requests: 100 } } }).notRun, ['cold']);
       } finally {
         contentHeldMs = 0;
       }

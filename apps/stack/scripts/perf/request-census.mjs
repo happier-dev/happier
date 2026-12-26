@@ -984,18 +984,20 @@ async function runAttached(options, cdp) {
   };
   const bootMs = Number(options['boot-ms'] ?? 600000);
   // The frame can stand long before the Sessions: with a Session fixture, the first usable row is timed on the same clock.
-  const load = async () => {
+  const load = async (requireSessionRow = true) => {
     const t0 = Date.now();
     await cdp.send('Page.navigate', { url: appUrl });
-    if (await waitFor(cdp, visible('app-rail'), bootMs) === null) throw new Error('app shell did not render');
+    if (await waitFor(cdp, `${visible('app-rail')} || ${visible('app-shell-column:sessions')}`, bootMs) === null) throw new Error('app shell did not render');
     const readyMs = Date.now() - t0;
     const rowMs = options.session ? await waitFor(cdp, FIRST_SESSION, maxMs) : null;
-    return { readyMs, ...(options.session ? { firstSessionMs: rowMs === null ? null : Date.now() - t0 } : {}), ...(await settle()) };
+    if (options.session && rowMs === null && requireSessionRow) throw new Error('first usable Session row did not render');
+    return { readyMs, ...(rowMs === null ? {} : { firstSessionMs: Date.now() - t0 }), ...(await settle()) };
   };
-  const turnEnd = async maxTurnMs => {
+  const turnEnd = async (maxTurnMs, answer) => {
     const started = await waitFor(cdp, visible('agent-input-abort'), 30000);
-    const ended = started === null ? null : await waitFor(cdp, `!${visible('agent-input-abort')}`, maxTurnMs);
-    if (ended === null) throw new Error('turn did not start and finish');
+    if (started === null) throw new Error('turn did not start and finish');
+    const ended = await waitFor(cdp, `!${visible('agent-input-abort')}${answer ? ` && (${answer})` : ''}`, maxTurnMs);
+    if (ended === null) throw new Error(answer ? 'turn did not finish with a new answer row' : 'turn did not start and finish');
     await delay(3000);
     return { startMs: started, ...(await settle()) };
   };
@@ -1007,7 +1009,7 @@ async function runAttached(options, cdp) {
   };
   // The React probe must be installed before the renderer starts. A named
   // in-app flow needs an authenticated Home load outside its measured window.
-  if (selected.length > definitions.length && !['cold', 'revisit', 'sessionReload'].some(flow => selected.includes(flow))) await prepare(load);
+  if (selected.length > definitions.length && !['cold', 'revisit', 'sessionReload'].some(flow => selected.includes(flow))) await prepare(() => load(false));
   await measure('cold', async () => {
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
     await cdp.send('Network.clearBrowserCache');
@@ -1033,13 +1035,14 @@ async function runAttached(options, cdp) {
   };
   await measureRoutes(false);
   // Open a Session: time to the composer and to the first visible transcript row.
-  const openSession = async id => {
+  const openSession = async (id, requireTranscript = true) => {
     const t0 = Date.now();
     await push(cdp, `/session/${id}`);
     const readyMs = await waitFor(cdp, visible('session-composer-input'), 180000);
     if (readyMs === null) throw new Error('composer did not render');
     const rowMs = await waitFor(cdp, FIRST_ROW, 180000);
-    return { readyMs, firstRowMs: rowMs === null ? null : Date.now() - t0, ...(await settle()) };
+    if (rowMs === null && requireTranscript) throw new Error('first transcript row did not render');
+    return { readyMs, ...(rowMs === null ? {} : { firstRowMs: Date.now() - t0 }), ...(await settle()) };
   };
   if (options['session-short']) await measure('sessionShort', () => openSession(options['session-short']));
   if (options.session) {
@@ -1051,11 +1054,12 @@ async function runAttached(options, cdp) {
       if (await waitFor(cdp, visible('session-composer-input'), bootMs) === null) throw new Error('composer did not render');
       const readyMs = Date.now() - t0;
       const rowMs = await waitFor(cdp, FIRST_ROW, 180000);
-      return { readyMs, firstRowMs: rowMs === null ? null : Date.now() - t0, ...(await settle()) };
+      if (rowMs === null) throw new Error('first transcript row did not render');
+      return { readyMs, firstRowMs: Date.now() - t0, ...(await settle()) };
     });
     await measure('session', () => openSession(options.session));
     if (!selected.includes('session') && (selected.includes('scrollBack') || selected.includes('switch'))) {
-      await prepare(() => openSession(options.session));
+      await prepare(() => openSession(options.session, false));
     }
     // Scroll back through the open transcript: 20 wheel steps up at the transcript's centre.
     await measure('scrollBack', async () => {
@@ -1074,6 +1078,7 @@ async function runAttached(options, cdp) {
       for (const id of [options['session-2'], options.session]) {
         await push(cdp, `/session/${id}`);
         if (await waitFor(cdp, visible('session-composer-input'), 180000) === null) throw new Error('composer did not render');
+        if (await waitFor(cdp, FIRST_ROW, 180000) === null) throw new Error('first transcript row did not render');
         await rec.quiet(quietMs, maxMs);
       }
       return {};
@@ -1087,7 +1092,16 @@ async function runAttached(options, cdp) {
       await rec.quiet(quietMs, maxMs);
     };
     if (['turn', 'stream', 'stop', 'sendAfterStop'].some(flow => selected.includes(flow))) await onSession().catch(() => {});
-    await measure('turn', async () => { await send(cdp, SHORT_PROMPT); return turnEnd(180000); });
+    const shortTurn = async () => {
+      // The web transcript marks committed prose with its message identity.
+      const passages = `[...document.querySelectorAll('[data-happier-transcript-passage]')]`;
+      const before = await evaluate(cdp, `${passages}.map(e => e.dataset.happierTranscriptPassage)`);
+      await send(cdp, SHORT_PROMPT);
+      return turnEnd(180000, `${passages}.some(e => e.getClientRects().length > 0
+        && !${JSON.stringify(before)}.includes(e.dataset.happierTranscriptPassage)
+        && e.innerText.trim() && e.innerText.trim() !== ${JSON.stringify(SHORT_PROMPT)})`);
+    };
+    await measure('turn', shortTurn);
     // Streaming: a known number of text deltas, the time to the first streamed text and the bytes per delta.
     await measure('stream', async () => {
       const prompt = String(options['stream-prompt'] ?? STREAM_PROMPT);
@@ -1095,7 +1109,8 @@ async function runAttached(options, cdp) {
       const t0 = Date.now();
       await send(cdp, prompt);
       const firstTextMs = await waitFor(cdp, `document.body.innerText.includes('item 0.0')`, 120000);
-      return { deltas, firstTextMs: firstTextMs === null ? null : Date.now() - t0, ...(await turnEnd(300000)) };
+      if (firstTextMs === null) throw new Error('stream text mark did not render');
+      return { deltas, firstTextMs: Date.now() - t0, ...(await turnEnd(300000)) };
     });
     await measure('stop', async () => {
       await send(cdp, LONG_PROMPT);
@@ -1108,7 +1123,7 @@ async function runAttached(options, cdp) {
       await delay(3000);
       return { stopMs: Date.now() - clickedAt - 3000, ...(await settle()) };
     });
-    await measure('sendAfterStop', async () => { await send(cdp, SHORT_PROMPT); return turnEnd(180000); });
+    await measure('sendAfterStop', shortTurn);
   }
   const idleMs = Number(options['idle-ms'] ?? controlledIdleWindowMs);
   for (const [flow, { browser }] of Object.entries(journeys)) {
