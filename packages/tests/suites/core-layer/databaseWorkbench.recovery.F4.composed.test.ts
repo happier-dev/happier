@@ -208,7 +208,9 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
         const record = DeploymentReceiptGetResultV1Schema.parse(receiptRead.result);
         if (!record.ok) throw new Error(`R6 setup receipt read failed (${record.error})`);
         const artifacts = createCredentialedAccountArtifactStore(owner.credentials);
-        const artifact = await runWithServerHttpBaseUrl(fixture.server.baseUrl, () => artifacts.read(record.deployment.contentArtifactId));
+        const { contentArtifactId } = record.deployment;
+        if (!contentArtifactId) throw new Error('R6 setup receipt omitted its content Artifact');
+        const artifact = await runWithServerHttpBaseUrl(fixture.server.baseUrl, () => artifacts.read(contentArtifactId));
         if (!artifact || typeof artifact.body !== 'string') throw new Error('R6 setup receipt content is unavailable');
         const content = DeploymentContentV1Schema.parse(JSON.parse(artifact.body));
         const project = content.ownServer?.approvedInputBasis.physicalProjectName;
@@ -493,7 +495,9 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
             if (!read.ok) throw new Error(`R6 drill receipt read refused (${read.errorCode})`);
             const stored = DeploymentReceiptGetResultV1Schema.parse(read.result);
             if (!stored.ok) throw new Error(`R6 drill receipt unavailable (${stored.error})`);
-            const artifact = await runWithServerHttpBaseUrl(fixture.server.baseUrl, () => artifacts.read(stored.deployment.contentArtifactId));
+            const { contentArtifactId } = stored.deployment;
+            if (!contentArtifactId) throw new Error('R6 drill receipt omitted its content Artifact');
+            const artifact = await runWithServerHttpBaseUrl(fixture.server.baseUrl, () => artifacts.read(contentArtifactId));
             if (!artifact || typeof artifact.body !== 'string') throw new Error('R6 drill receipt content unavailable');
             const project = DeploymentContentV1Schema.parse(JSON.parse(artifact.body)).ownServer?.approvedInputBasis.physicalProjectName;
             if (!project) throw new Error('R6 drill receipt omitted native project');

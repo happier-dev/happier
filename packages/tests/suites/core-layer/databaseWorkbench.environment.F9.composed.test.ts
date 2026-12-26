@@ -432,6 +432,7 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
       try {
         expect(watch.admittedDigest).toMatch(/^sha256:/);
         if (read) {
+          if (!('subscriptionId' in watch) || typeof watch.subscriptionId !== 'string') throw new Error('Guest connection watch has no id');
           const observed = await executeConsole(ui, { ...readConsole, subscriptionId: watch.subscriptionId }, selected);
           if (!observed.ok) throw new Error(`Guest Console read with the mounted connection refused (${observed.errorCode})`);
           expect(DatabaseOperationResultV1Schema.parse(observed.result)).toMatchObject({ ok: true, operation: 'statement.run',
@@ -488,7 +489,7 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
     await reviewed('artifact.access.grants.set', share);
     // Both Accounts are encrypted. The Guest inherits only this Link's View through the Team.
     await openGuestConnection(target, true);
-    expect(await guest.executeAsPerson(MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, machine.target, { machineId }))
+    expect(await guest.executeAsPerson(MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, machine.target))
       .toMatchObject({ ok: false });
     const guestWrite = await consoleAsPerson(guest, DatabaseWriteStatementInputV1Schema.parse({
       operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
@@ -638,14 +639,16 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
     await deployments.recordInitialDeploy(owner, machine, { environmentId: address.environmentId, targetLinkId: relinked.targetLinkId });
     const afterRelink = DeploymentEnvironmentGetResultV1Schema.parse(await reviewed('deployments.environments.get', address));
     const newLink = afterRelink.ok && afterRelink.targetLinks.find(row => row.id === relinked.targetLinkId);
-    if (!newLink) throw new Error('F9 setup omitted the new runtime Link');
+    if (!newLink || !newLink.contentArtifactId) throw new Error('F9 setup omitted the new runtime Link');
     const recordedReaders = await readItemShareAdmissionsIfReadable({ credentials: owner.credentials, serverBaseUrl: fixture.server.baseUrl }, 'artifact');
     expect(recordedReaders?.(newLink.contentArtifactId)(guestId)).toBe(true);
 
     // Relinking drops the old placement's grants. Reselect the template's Saved Secret in Variables.
     const currentEnvironment = await environment();
+    const variablesArtifactId = currentEnvironment.contentArtifactId;
+    if (!variablesArtifactId) throw new Error('F9 Environment omitted its content Artifact');
     const variablesArtifact = await runWithServerHttpBaseUrl(fixture.server.baseUrl, () =>
-      createCredentialedAccountArtifactStore(owner.credentials).read(currentEnvironment.contentArtifactId));
+      createCredentialedAccountArtifactStore(owner.credentials).read(variablesArtifactId));
     const variables = readDeploymentEnvironmentArtifactV1(currentEnvironment, variablesArtifact);
     if (!variables.ok) throw new Error(`F9 Variables are unavailable (${variables.error})`);
     const savedVariables = variables.content.bindings.flatMap(binding => binding.purpose === 'variable' && binding.source.kind === 'secret'

@@ -201,6 +201,7 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
     if (!receipt.ok || !receipt.deployment.contentArtifactId) {
       throw new Error('F9 active deployment Receipt content is unavailable');
     }
+    if (!deployment.environment.contentArtifactId || !link.contentArtifactId) throw new Error('F9 content Artifact is missing');
     const artifacts = [
       { kind: 'Environment', id: deployment.environment.contentArtifactId },
       { kind: 'Target Link', id: link.contentArtifactId },

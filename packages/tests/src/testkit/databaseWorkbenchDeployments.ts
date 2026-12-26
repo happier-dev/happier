@@ -54,7 +54,7 @@ export function trackDatabaseWorkbenchDeployments(fixture: Fixture, testDir: str
           if (!preview.ok) throw new Error(`Teardown preview refused (${preview.errorCode})`);
           const inventory = DeploymentTeardownPreviewV1Schema.parse(preview.result);
           const removed = await cli.executeReviewed('deployments.teardown', { ...target, removeEnvironment: true,
-            volumes: inventory.volumes.map(({ name }) => ({ name, disposition: 'delete', confirmation: name })) },
+            volumes: inventory.volumes.map(({ machineId, name }) => ({ machineId, name, disposition: 'delete', confirmation: name })) },
           { ...context, presentUserConfirmation: { actionId: 'deployments.teardown' } });
           if (!removed.ok) throw new Error(`Teardown refused (${removed.errorCode})`);
           const settled = DeploymentTeardownResultV1Schema.parse(removed.result);

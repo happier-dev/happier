@@ -372,7 +372,7 @@ export async function retireDatabaseWorkbenchEnvironment(
         const request = { ...address, reason: 'manual', targetLinkId: linkId, removeEnvironment: true };
         const preview = await action('deployments.teardown', { ...request, mode: 'preview' });
         assert.ok(preview.volumes.every(volume => volume.machineId === signed.machineId));
-        const volumes = preview.volumes.map(({ name }) => ({ name, disposition: 'delete', confirmation: name }));
+        const volumes = preview.volumes.map(({ machineId, name }) => ({ machineId, name, disposition: 'delete', confirmation: name }));
         const removed = await action('deployments.teardown', { ...request, volumes }, { change: true, wait: true });
         assert.equal(removed.environmentRemoved, true);
         outstanding = `Project Source ${sourceId}`;
