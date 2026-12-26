@@ -41,7 +41,7 @@ describe.each(['Session', 'Run'] as const)('ACP children in a %s', surface => {
       try {
         await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
         const acp = vendor.acp!;
-        // Orca s7-subagent-background.jsonl: lifecycle is on a vendor notification,
+        // Recorded with the real program: the lifecycle is on a vendor notification,
         // while standard ACP text is sent under child_session_id.
         const child = 'subagent-1';
         const childText = "I'll list the current folder and reply with the file names only.";
@@ -85,7 +85,7 @@ describe.each(['Session', 'Run'] as const)('ACP children in a %s', surface => {
       try {
         await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
         const acp = vendor.acp!;
-        // T3 Code subagent/kiro_transcript.ndjson. Each subtask ID differs from its tool call ID.
+        // Recorded with the real program. Each subtask ID differs from its tool call ID.
         const first = { id: 'invoke_subagent_tooluse_2NMymmwiK17KB0YUNtZgLP',
           alias: '00000000-0000-4000-9000-000000000004', text: "'ll read the package.json file from" };
         const second = { id: 'invoke_subagent_tooluse_1DMwxJSARi2dusfsSZGm1O',
