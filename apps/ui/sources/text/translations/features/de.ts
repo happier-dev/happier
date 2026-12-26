@@ -7743,7 +7743,7 @@ const fileViewerTranslations = { de: {
         pause: "Pausieren",
         playbackPosition: "Wiedergabeposition",
         openAsText: "Als Text öffnen",
-        remoteImages: ({ count }) => `${count} externe Bilder nicht geladen`,
+        remoteImages: ({ count }) => count === 1 ? '1 externes Bild nicht geladen' : `${count} externe Bilder nicht geladen`,
         loadRemoteImages: "Laden",
         imageOutsideWorkspace: "Bild außerhalb dieses Arbeitsbereichs",
         before: "Vorher",

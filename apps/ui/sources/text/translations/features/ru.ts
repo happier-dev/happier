@@ -7766,7 +7766,7 @@ const fileViewerTranslations = { ru: {
         pause: "Пауза",
         playbackPosition: "Позиция воспроизведения",
         openAsText: "Открыть как текст",
-        remoteImages: ({ count }) => `Не загружено внешних изображений: ${count}`,
+        remoteImages: ({ count }) => `${count} ${Shared_workflowTranslations.pluralRu(count, 'внешнее изображение не загружено', 'внешних изображения не загружены', 'внешних изображений не загружено')}`,
         loadRemoteImages: "Загрузить",
         imageOutsideWorkspace: "Изображение вне этого рабочего пространства",
         before: "До",

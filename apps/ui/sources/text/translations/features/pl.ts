@@ -7758,7 +7758,7 @@ const fileViewerTranslations = { pl: {
         pause: "Wstrzymaj",
         playbackPosition: "Pozycja odtwarzania",
         openAsText: "Otwórz jako tekst",
-        remoteImages: ({ count }) => `Niewczytane obrazy zdalne: ${count}`,
+        remoteImages: ({ count }) => `${count} ${Shared_workflowTranslations.pluralPl(count, 'niewczytany obraz zdalny', 'niewczytane obrazy zdalne', 'niewczytanych obrazów zdalnych')}`,
         loadRemoteImages: "Wczytaj",
         imageOutsideWorkspace: "Obraz spoza tego obszaru roboczego",
         before: "Przed",

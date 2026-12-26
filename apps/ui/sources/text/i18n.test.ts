@@ -16,6 +16,28 @@ describe('text/i18n', () => {
         expect(tLoose('tabs.inbox')).toBe(en.tabs.inbox);
     });
 
+    it('pluralizes unloaded remote images in the selected language', async () => {
+        const label = (count: number) => t('files.viewer.remoteImages', { count });
+        try {
+            await preloadTranslations('de');
+            setPreferredLanguageFromSettings('de');
+            expect(label(1)).toBe('1 externes Bild nicht geladen');
+            expect(label(2)).toBe('2 externe Bilder nicht geladen');
+            await preloadTranslations('pl');
+            setPreferredLanguageFromSettings('pl');
+            expect(label(1)).toContain('obraz zdalny');
+            expect(label(2)).toContain('obrazy zdalne');
+            expect(label(12)).toContain('obrazów zdalnych');
+            await preloadTranslations('ru');
+            setPreferredLanguageFromSettings('ru');
+            expect(label(21)).toContain('внешнее изображение');
+            expect(label(22)).toContain('внешних изображения');
+            expect(label(11)).toContain('внешних изображений');
+        } finally {
+            setPreferredLanguageFromSettings('en');
+        }
+    });
+
     it('pluralizes the review completion suffix by the total engines being counted', () => {
         // The suffix follows “0 of 1”, so the total determines singular/plural.
         expect(t('reviewWalkthrough.enginesFinished', { count: 1 })).toBe('engine finished');
