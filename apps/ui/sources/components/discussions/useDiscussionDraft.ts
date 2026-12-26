@@ -329,7 +329,7 @@ export function useDiscussionDraft(params: Readonly<{
     );
     const includeComposer = params.composer ?? true;
     React.useEffect(() => {
-        if (!includeComposer || address.kind !== 'discussion') return;
+        if (!includeComposer) return;
         fireAndForget(materializeExactSessionDraft(scope, address, undefined, 'held'), { tag: 'DiscussionDraft.restore' });
     }, [address, includeComposer, scope]);
     // One retained view of what this hook reads; a write that changes none of it (a page's view of a

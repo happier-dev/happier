@@ -48,10 +48,13 @@ afterEach(() => {
 });
 
 describe('useDiscussionDraft', () => {
-    it('restores the exact encrypted Discussion draft, selected mention and Triage entry on a fresh client', async () => {
+    it.each([
+        ['reply', existingAddress],
+        ['new Discussion', { kind: 'newDiscussion' as const, draftId: '00000000-0000-5000-8000-000000000003' }],
+    ])('restores the exact encrypted %s draft, selected mention and Triage entry on a fresh client', async (_label, savedAddress) => {
         let record: SessionDraftRecordV2 | undefined;
         const transport: SessionDraftRepositoryTransport = {
-            read: vi.fn(async address => record && address.kind === 'discussion' && address.discussionId === existingAddress.discussionId
+            read: vi.fn(async address => record && JSON.stringify(address) === JSON.stringify(savedAddress)
                 ? { status: 'present' as const, record }
                 : { status: 'absent' as const }),
             mutate: async ({ address, content }) => {
@@ -73,17 +76,17 @@ describe('useDiscussionDraft', () => {
             key: 'selected-task', value: { v: 1, entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('selected-task', scope.accountId) },
                 sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: '2f1c9b4e-7a55-4a8c-9d2e-0b6f4c3a1d78' } },
             presentation: { label: 'Private draft title', typeLabel: 'Triage' } };
-        author.writeDiscussionSessionDraft({ scope, address: existingAddress, patch: { text, mentions: [selected], attachments: [attached] } });
-        expect(await author.flushSessionDraft({ scope, address: existingAddress })).toMatchObject({ status: 'clean' });
+        author.writeDiscussionSessionDraft({ scope, address: savedAddress, patch: { text, mentions: [selected], attachments: [attached] } });
+        expect(await author.flushSessionDraft({ scope, address: savedAddress })).toMatchObject({ status: 'clean' });
         expect(record).toMatchObject({ content: { t: 'encrypted' } });
 
         configureSessionDraftRepository({ scope, transport, syncEnabled: true, cipher: makeCipher() });
-        expect(getSessionDraftSnapshot(scope, existingAddress)).toBeNull();
-        const restored = await renderHook(() => useDiscussionDraft({ scope, address: existingAddress }));
+        expect(getSessionDraftSnapshot(scope, savedAddress)).toBeNull();
+        const restored = await renderHook(() => useDiscussionDraft({ scope, address: savedAddress }));
         try {
             await act(async () => {});
             expect(restored.getCurrent()).toMatchObject({ text, mentions: [selected], attachments: [attached] });
-            expect(vi.mocked(transport.read).mock.calls).toEqual([[existingAddress]]);
+            expect(vi.mocked(transport.read).mock.calls).toEqual([[savedAddress]]);
         } finally {
             await restored.unmount();
         }
