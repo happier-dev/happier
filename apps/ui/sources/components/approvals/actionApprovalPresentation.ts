@@ -5,7 +5,6 @@ import { ReachRulesChangeV1Schema } from '@happier-dev/protocol/reach/reachRules
 import { USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { CurrentUiContextCommandInvokeOutputSchema, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/specs/homeHub';
@@ -446,8 +445,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         const title = t(settingsReview.titleKey);
         const consequence = t(settingsReview.summaryKey);
         const notice = readRecord(input.preview).accountEncryptionNotice;
-        const limit = notice === ROTATED_E2EE_REENABLE_UNAVAILABLE ? t('settingsAccount.rotatedE2eeReenableUnavailable')
-            : notice === ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE ? t('settingsAccount.encryptionStaysOnHere') : null;
+        const limit = notice === ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE ? t('settingsAccount.encryptionStaysOnHere') : null;
         return {
             title,
             summary: limit ? `${consequence}\n\n${limit}` : consequence,

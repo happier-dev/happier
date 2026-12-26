@@ -288,7 +288,7 @@ async function buildMachineDirective(params: Readonly<{
     }
     await targetEncryption.initializeMachines(targetKeys);
     const contentPublicKeyFingerprint =
-        computeContentPublicKeyFingerprint(targetEncryption.contentDataKey);
+        computeContentPublicKeyFingerprint(recipient.publicKey);
     const items = [];
     for (const { row, metadata, daemonState } of opened) {
         const dataKey = targetKeys.get(row.id);
@@ -966,7 +966,6 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
                 ? await params.sourceEncryption.decryptEncryptionKey(encryptedDataKey,
                     { ...params.scope.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' })
                 : null,
-            targetContentPublicKey: params.targetEncryption?.contentDataKey ?? null,
             ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : {}),
         })
         : undefined;
@@ -992,7 +991,6 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
                 ? await params.sourceEncryption.decryptEncryptionKey(envelope,
                     { ...params.scope.scope, dataKeyPurpose: 'machine-preset', workClass: 'interactive' })
                 : null,
-            targetContentPublicKey: params.targetEncryption?.contentDataKey ?? null,
             ...(params.toMode === 'e2ee' ? { sealOwnDataKey: async (dataKey: Uint8Array) =>
                 encodeBase64(await requireEncryption(params.targetEncryption, 'target Preset storage')
                     .sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: 'machine-preset' }), 'base64') } : {}),

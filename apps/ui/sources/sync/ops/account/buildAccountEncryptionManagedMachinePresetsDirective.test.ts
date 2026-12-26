@@ -6,7 +6,7 @@ describe('personal preset Account transition', () => {
         const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Legacy private recipe',
             setup: { scripts: [{ body: 'echo legacy' }] } } };
         const result = await buildAccountEncryptionManagedMachinePresetsDirective({
-            accountId: 'owner', fromMode: 'e2ee', toMode: 'plain', targetContentPublicKey: null,
+            accountId: 'owner', fromMode: 'e2ee', toMode: 'plain',
             openSourceDataKey: async () => { throw new Error('Legacy Plain has no source DEK'); },
             inventory: { presets: [{ presetId: 'legacy', expectedRevision: 4,
                 contentEncryptionMode: 'plain', content, recipientEnvelope: null }],

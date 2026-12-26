@@ -1276,12 +1276,13 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             await Encryption.create(new Uint8Array(32).fill(7));
         const artifactId = '00000000-0000-4000-8000-000000000001';
 
+        const recipient = await targetRecipient(7);
         const result =
             await buildAccountEncryptionMigrationStorageDirectives({
                 toMode: 'e2ee',
                 fromMode: 'plain',
                 sourceEncryption: null,
-                targetEncryption, targetAccountRecipient: await targetRecipient(7),
+                targetEncryption, targetAccountRecipient: recipient,
                 machines: [{
                     id: 'machine-1',
                     metadata: encodePlainMachineStoredContent({
@@ -1343,10 +1344,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 machineId: 'machine-1',
                 expectedMetadataVersion: 2,
                 expectedDaemonStateVersion: 3,
-                contentPublicKeyFingerprint:
-                    computeContentPublicKeyFingerprint(
-                        targetEncryption.contentDataKey,
-                    ),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey),
             }],
         });
         expect(result.todos).toMatchObject({

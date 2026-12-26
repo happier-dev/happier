@@ -3391,7 +3391,6 @@ const zhHant: Copy = {
     enableEncryptionConfirmTitle: "開啟端對端加密",
     enableEncryptionConfirmSummary: "你的帳戶內容將會加密。請妥善保管復原金鑰，以便在其他裝置上開啟加密內容。請重新配對在加密關閉期間配對的電腦。",
     enableEncryptionRecoveryKeyRequired: "輸入復原金鑰以啟用端對端加密。金鑰會保留在此裝置上。",
-    rotatedE2eeReenableUnavailable: "此帳戶暫時無法重新開啟端對端加密。",
     encryptionStaysOnHere: "此 Home 不允許之後再關閉加密。",
     encryptionUpdateRequired: "請先在此裝置上更新 Happier，然後重新開啟端對端加密。",
     encryptionSetupRequiredForSharedReaders: "端對端加密已啟用。部分共享對象需要先完成加密設定，才能開啟共享內容。",

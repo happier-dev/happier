@@ -27,6 +27,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { withPasswordRecoveryEnvelope } from '@/auth/password/recoverPasswordEnvelopeSecret';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { sealAutomationStoredActionDefinitionTemplateV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -142,7 +143,6 @@ const { createSessionDraftRepository, ensureSessionDraftRepositoryHydrated, flus
 const { fetchAndApplyProfile } = await import('@/sync/engine/account/syncAccount');
 const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-const { ROTATED_E2EE_REENABLE_UNAVAILABLE } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
 const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
 const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
@@ -212,7 +212,8 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     credentials: AuthCredentials;
     request: ReturnType<typeof createServerFetchAtEndpoint>;
 }>) => Promise<void>, signIn: 'recovery' | 'rotated' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
-    beforeRotation?: (fixture: CurrentAccount) => Promise<void>, secret = nacl.randomBytes(32)) {
+    beforeRotation?: (fixture: CurrentAccount) => Promise<void | { email: string; password: string }>,
+    secret = nacl.randomBytes(32)) {
     browser.activate();
     setRuntimeFetch(homeFetch);
     migrations.length = 0;
@@ -258,11 +259,17 @@ async function withCurrentAccount(run: (fixture: Readonly<{
             account = await restore(credentials);
         }
         if (signIn === 'rotated') {
-            await beforeRotation?.({
-                scope: { serverId: account.serverId, accountId }, credentials, request: requestFor(credentials),
+            const request = requestFor(credentials);
+            const passwordSignIn = await beforeRotation?.({
+                scope: { serverId: account.serverId, accountId }, credentials, request,
             });
-            const prepared = await prepareAccountRecoveryKeyRotation({ request: requestFor(credentials), accountId,
-                homeId, homeOrigin: homeUrl, currentBackup: formatRecoveryKey(secret), password: null });
+            const prepare = (currentBackup: string, password: Parameters<typeof prepareAccountRecoveryKeyRotation>[0]['password']) =>
+                prepareAccountRecoveryKeyRotation({ request, accountId, homeId, homeOrigin: homeUrl, currentBackup, password });
+            const prepared = passwordSignIn
+                ? await withPasswordRecoveryEnvelope({
+                    ...passwordSignIn, request, readAddress: () => ({ serverUrl: homeUrl, runtimeOrigin: homeUrl, serverIdentityId: homeId }),
+                }, unlocked => prepare(formatRecoveryKey(unlocked.secret, unlocked.locator), unlocked))
+                : await prepare(formatRecoveryKey(secret), null);
             expect(await prepared.commit()).toBe(true);
             const recovery = parseRecoveryKey(prepared.backup);
             if (!recovery.ok || !recovery.locator) throw new Error('Expected tagged recovery key');
@@ -925,7 +932,7 @@ it('preserves all six current catalogs and Settings secrets through a Settings r
             expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
             await rows.expectPlain();
             await toggle(true);
-            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+            expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-20) })).toEqual([200, 200]);
             await rows.expectEncrypted('moved');
             expect(migrationRootExposure).toEqual([false, false]);
         });
@@ -1182,12 +1189,12 @@ async function setEncryptionReviewPreference(fixture: CurrentAccount, preference
     } finally { context.dispose(); }
 }
 
-it.each(['default', 'waived'] as const)('discloses the rotated Account limitation in the Settings Action review with %s approval', async preference => {
+it.each(['default', 'waived'] as const)('allows declining the Settings Action review for a rotated Account with %s approval', async preference => {
     await withCurrentAccount(async fixture => {
         await setEncryptionReviewPreference(fixture, preference);
         await withEncryptionSettings(fixture, async toggle => {
             await toggle(false, { approve: false, inspectReview: summary => {
-                expect(summary).toContain('settingsAccount.rotatedE2eeReenableUnavailable');
+                expect(summary).toContain('settingsAccount.turnOffEncryptionSummary');
                 expect(migrations).toEqual([]);
             } });
             expect(migrations).toEqual([]);
@@ -1200,7 +1207,7 @@ it('turns encryption off with one Settings review when the action has waived app
         await setEncryptionReviewPreference(fixture, 'waived');
         await withEncryptionSettings(fixture, async toggle => {
             await toggle(false, { inspectReview: summary => {
-                expect(summary).toContain('settingsAccount.rotatedE2eeReenableUnavailable');
+                expect(summary).toContain('settingsAccount.turnOffEncryptionSummary');
                 expect(migrations).toEqual([]);
             } });
             expect(migrations).toEqual([200]);
@@ -1236,7 +1243,7 @@ it.each([
                     result,
                     vi.waitFor(() => {
                         const review = vi.mocked(Modal.show).mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal').at(-1);
-                        expect(review?.[0].chrome?.subtitle).toContain('settingsAccount.rotatedE2eeReenableUnavailable');
+                        expect(review?.[0].chrome?.subtitle).toContain('settingsAccount.turnOffEncryptionSummary');
                         return 'reviewed';
                     }, { timeout: 5000 }),
                 ])).resolves.toBe('reviewed');
@@ -1359,7 +1366,6 @@ it.each([
                 expect({ response, migrations }).toMatchObject({
                     response: { ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } }, migrations: [],
                 });
-                // The operation summary says nothing about the limitation, so Voice never reads it out as the question.
                 expect(spoken.filter(text => text !== t('voiceSurface.approvalTapRequired'))).toEqual([]);
                 const { artifactId } = response.result;
                 const app = createDefaultActionExecutor();
@@ -1371,8 +1377,7 @@ it.each([
                     { serverId: scope.serverId, effectId: randomUUID(), turnOrigin: 'person', personTurnSeq: decisionLedger.beginPersonTurn() }));
                 expect({ answer, migrations }).toMatchObject({ answer: { ok: false, errorCode: 'present_user_required' }, migrations: [] });
                 await expect(app.execute('approval.request.get', { artifactId }, inApp)).resolves.toMatchObject({ ok: true,
-                    result: { request: { status: 'open', actionId: 'settings.invoke',
-                        preview: { accountEncryptionNotice: ROTATED_E2EE_REENABLE_UNAVAILABLE } } } });
+                    result: { request: { status: 'open', actionId: 'settings.invoke' } } });
 
                 for (const press of ['first', 'repeated']) {
                     expect({ press, outcome: await app.execute('approval.request.decide', decision, inApp), migrations })
@@ -1578,7 +1583,8 @@ it('says before turning encryption on that scheduled cloud runs stop, and afterw
             expect(alert).toHaveBeenCalledTimes(1);
             const [title, message, buttons] = alert.mock.calls[0]!;
             expect(title).toBe('common.success');
-            expect(message).toBe(t('settingsAccount.encryptionCloudRunsStopped', { presets: 'Nightly box' }));
+            expect(message).toContain(t('settingsAccount.encryptionCloudRunsStopped', { presets: 'Nightly box' }));
+            expect(message).toContain(t('settingsAccount.encryptionRenewAssistantConnections'));
             const open = buttons?.find(button => button.text === 'machinePresets.openPreset');
             await act(async () => { open?.onPress?.(); });
             expect(getAccountSettingsRouteRouterMockRef().current.spies.push).toHaveBeenCalledWith(`/settings/machines/presets/${presetId}?serverId=${encodeURIComponent(scope.serverId)}`);
@@ -1728,36 +1734,75 @@ it('turns encryption on when the Account keeps a Workflow occurrence that was sk
     }, 'plain-created');
 });
 
-it('shows the re-enable limitation for a rotated Plain Account without prompting for recovery or offering reset', async () => {
+it.each([true, false])('reopens a Session from before recovery key replacement after turning encryption back on (password %s)', async password => {
+    let predecessor: Awaited<ReturnType<typeof createLayoutOneSession>> | undefined;
+    let email: string | undefined;
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+    try {
+        await withCurrentAccount(async fixture => {
+            if (!predecessor) throw new Error('Expected a Session from before recovery key replacement');
+            const { scope } = fixture;
+            const sessionId = predecessor.id;
+            const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+            const { readSessionSnapshotForAuthority } = await import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority');
+            const reopen = async () => {
+                const { session } = await runWithServerRequestAuthorityForServerAccountScope({
+                    scope, activeRequest: fixture.request,
+                }, authority => readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false }));
+                expect(session.ownerMetadataView).toMatchObject({ name: predecessor?.name, path: predecessor?.path });
+            };
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                await toggle(false);
+                expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+                const recoveryOpened = vi.fn();
+                await toggle(true, { closeRecovery: recoveryOpened });
+                expect(recoveryOpened).not.toHaveBeenCalled();
+                expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) })).toEqual([200, 200]);
+                expect(alert).not.toHaveBeenCalled();
+                await reopen();
+            });
+            if (email) {
+                const signedIn = await loginEmailPassword({ email, password: accountPassword, target: { endpointUrl: homeUrl,
+                    canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId } });
+                expect(await serverAuth.verifyToken(signedIn.token)).toMatchObject({ userId: scope.accountId });
+                expect(isLegacyAuthCredentials(signedIn) && Boolean(signedIn.recoveryLocator)).toBe(true);
+            }
+        }, 'rotated', async fixture => {
+            predecessor = await createLayoutOneSession(fixture, 'before-replacement');
+            if (password) {
+                email = await enrollPassword(fixture);
+                return { email, password: accountPassword };
+            }
+        });
+    } finally { prompt.mockRestore(); }
+});
+
+it('leaves encryption off when the prepared recovery binding cannot be verified', async () => {
     await withCurrentAccount(async fixture => {
         await withEncryptionSettings(fixture, async (toggle, alert) => {
             await toggle(false);
             expect(migrations).toEqual([200]);
-            const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: fixture.scope.serverId });
-            if (!downgraded) throw new Error('Conversion did not retain the device credential');
-            const plain = await fetchAccountEncryptionCurrentness(downgraded, { request: fixture.request });
-            expect(plain.mode).toBe('plain');
-            expect(plain.rotatedContentKeyFingerprint).toBeUndefined();
-            const previousRequestCount = homeRequests.length;
-            alert.mockClear();
-            const recoveryOpened = vi.fn();
-            await toggle(true, { closeRecovery: recoveryOpened });
-            expect(recoveryOpened).not.toHaveBeenCalled();
-            expect(alert).toHaveBeenCalledWith('common.error', 'settingsAccount.rotatedE2eeReenableUnavailable');
-            expect(homeRequests.slice(previousRequestCount).filter(row => row.startsWith('PATCH /v1/account/encryption ')))
-                .toEqual(['PATCH /v1/account/encryption 409']);
-            expect(migrations).toEqual([200]);
-            await expect(fetchAccountEncryptionCurrentness(downgraded, { request: fixture.request })).resolves.toMatchObject({ mode: 'plain' });
-            // Start a new challenge with the portable Recovery Key, independent of the current client's token or cached data.
-            if (!isLegacyAuthCredentials(fixture.credentials) || !fixture.credentials.recoveryLocator) {
-                throw new Error('Expected the rotated Recovery Key');
-            }
-            const secret = decodeBase64(fixture.credentials.secret, 'base64url');
+            const seen = vi.fn();
+            setRuntimeFetch(async (input, init) => {
+                const response = await homeFetch(input, init);
+                const path = new URL(String(input)).pathname;
+                if (path !== '/v1/account/encryption' || init?.method !== 'PATCH' || !response.ok) return response;
+                const body = await response.json();
+                if (body.status !== 'enrolled' || body.enrollment.binding.v !== 2) return Response.json(body);
+                seen();
+                const signature = body.enrollment.possessionSignature;
+                body.enrollment.possessionSignature = (signature[0] === 'A' ? 'B' : 'A') + signature.slice(1);
+                return Response.json(body);
+            });
             try {
-                const fresh = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
-                    secret, locator: decodeBase64(fixture.credentials.recoveryLocator, 'base64url'), proofSuite: 'discover' });
-                expect(await serverAuth.verifyToken(fresh.token)).toMatchObject({ userId: fixture.scope.accountId });
-            } finally { secret.fill(0); }
+                await toggle(true, { closeRecovery() {} });
+                expect(seen).toHaveBeenCalledOnce();
+                expect(alert).toHaveBeenCalled();
+                expect(migrations).toEqual([200]);
+                await expect(db.account.findUniqueOrThrow({
+                    where: { id: fixture.scope.accountId }, select: { encryptionMode: true },
+                })).resolves.toEqual({ encryptionMode: 'plain' });
+            } finally { setRuntimeFetch(homeFetch); }
         });
     }, 'rotated');
 });

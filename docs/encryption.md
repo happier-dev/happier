@@ -363,11 +363,11 @@ activate E2EE or supply keys to Plain content paths. Restore and conversion read
 the same stored credential. Re-enabling E2EE requires that material to match both
 registered key fingerprints; missing or mismatched material fails closed with
 `restore_required`. Restoring a key never creates replacement Account material.
-An Account that has rotated its Recovery Key cannot currently re-enable E2EE
-after converting to Plain. The downgrade Action review states this before
-confirmation. If the Account is already Plain, the Home's prepare route returns
-`rotated_e2ee_reenable_unavailable` only after verifying the retained rotation
-binding. The client presents that reason without opening Recovery Key entry.
+An Account can re-enable E2EE after replacing its Recovery Key using the
+retained current key. The App verifies the Home's prepared rotation binding
+against the locally held key and opens the signed recovery history for the
+original key proof. The current key signs the transition and is wrapped by the
+Account password when one is enrolled. Earlier Sessions remain readable.
 A Plain Account provisioned through a generated key (Welcome's "First time here")
 already has the signing and content bindings that key registered. The provisioning
 device keeps that genuine key with `custody: 'historical'` instead of discarding it,

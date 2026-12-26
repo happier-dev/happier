@@ -356,7 +356,11 @@ export async function prepareAccountEncryptionModePasswordCredential(
                 password: input.password,
                 secret: input.secret,
                 ...(input.signal ? { signal: input.signal } : {}),
-            });
+            }, input.recoveryLocator ? {
+                homeId: input.expectedAudience.serverIdentityId,
+                accountId: input.accountId,
+                locator: input.recoveryLocator,
+            } : undefined);
         assertAccountEncryptionMigrationScopeCurrent(input.scope);
         const prepared = await call(
             request,

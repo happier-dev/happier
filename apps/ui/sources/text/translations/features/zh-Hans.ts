@@ -3370,7 +3370,6 @@ const zhHans: Copy = {
     enableEncryptionConfirmTitle: "开启端到端加密",
     enableEncryptionConfirmSummary: "你的账户内容将被加密。请保管好恢复密钥，以便在其他设备上打开加密内容。请重新配对在加密关闭期间配对的电脑。",
     enableEncryptionRecoveryKeyRequired: "输入恢复密钥以开启端到端加密。密钥会保留在此设备上。",
-    rotatedE2eeReenableUnavailable: "此账户暂时无法重新开启端到端加密。",
     encryptionStaysOnHere: "此 Home 不允许之后再关闭加密。",
     encryptionUpdateRequired: "请先在此设备上更新 Happier，然后重新开启端到端加密。",
     encryptionSetupRequiredForSharedReaders: "端到端加密已开启。部分共享对象需要先完成加密设置，才能打开共享内容。",

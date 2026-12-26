@@ -156,10 +156,15 @@ export async function verifyAccountRecoveryRotationBindingV1(value: unknown, exp
 }
 
 /** Admit the exact signed history before its key material can leave the capsule. */
-export async function readVerifiedAccountRecoveryHistoryCapsuleV1(value: unknown, scope: Readonly<{ homeId: string; accountId: string; locator: Uint8Array }>) {
+export async function readVerifiedAccountRecoveryHistoryCapsuleV1(
+  value: unknown,
+  scope: Readonly<{ homeId: string; accountId: string; locator: Uint8Array }>,
+  expectedProof?: AccountRecoveryRotationBindingV1,
+) {
   const parsed = AccountRecoveryHistoryReadResponseV1Schema.safeParse(value);
   if (!parsed.success) return null;
-  const { historyCapsule, ...proof } = parsed.data;
+  const { historyCapsule, ...receivedProof } = parsed.data;
+  const proof = expectedProof ?? receivedProof;
   const ed25519Pk = encodeBase64(scope.locator, 'base64url');
   if (!await verifyAccountRecoveryRotationBindingV1(proof, { homeId: scope.homeId, accountId: scope.accountId, ed25519Pk })) return null;
   const capsule = decodeBase64(historyCapsule, 'base64url');

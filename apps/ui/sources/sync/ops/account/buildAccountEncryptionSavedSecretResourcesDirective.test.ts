@@ -145,7 +145,6 @@ describe('Account-mode migration Saved Secret reseal', () => {
           }),
         ],
         openSourceDataKey: async () => null,
-        targetContentPublicKey: target.publicKey,
         targetAccountRecipient,
       },
     );
@@ -207,7 +206,6 @@ describe('Account-mode migration Saved Secret reseal', () => {
             envelope: decodeBase64(encryptedDataKey, 'base64'),
             recipientSecretKeyOrSeed: source.secretKey,
           }),
-        targetContentPublicKey: null,
       },
     );
     expect(directive).toEqual({
@@ -245,7 +243,6 @@ describe('Account-mode migration Saved Secret reseal', () => {
           }),
         ],
         openSourceDataKey: async () => null,
-        targetContentPublicKey: null,
       }),
     ).rejects.toThrow('saved_secret_migration_unavailable');
     expect(
@@ -255,7 +252,6 @@ describe('Account-mode migration Saved Secret reseal', () => {
         toMode: 'e2ee',
         resources: [],
         openSourceDataKey: async () => null,
-        targetContentPublicKey: tweetnacl.box.keyPair().publicKey,
       }),
     ).toBeUndefined();
   });

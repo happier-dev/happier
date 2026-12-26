@@ -3474,7 +3474,6 @@ const it: Copy = {
     enableEncryptionConfirmTitle: "Attiva la crittografia end-to-end",
     enableEncryptionConfirmSummary: "I contenuti del tuo account verranno crittografati. Conserva la chiave di recupero per aprire i contenuti crittografati su un altro dispositivo. Associa di nuovo i computer che hai associato quando la crittografia era disattivata.",
     enableEncryptionRecoveryKeyRequired: "Inserisci la chiave di recupero per attivare la crittografia end-to-end. La chiave resta su questo dispositivo.",
-    rotatedE2eeReenableUnavailable: "Non puoi ancora riattivare la crittografia end-to-end per questo account.",
     encryptionStaysOnHere: "Questo Home non consente di disattivare di nuovo la crittografia.",
     encryptionUpdateRequired: "Aggiorna Happier su questo dispositivo, poi riattiva la crittografia end-to-end.",
     encryptionSetupRequiredForSharedReaders: "La crittografia end-to-end è attiva. Alcune persone devono completare la configurazione della crittografia prima di aprire i contenuti condivisi.",

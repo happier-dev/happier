@@ -586,7 +586,7 @@ export async function admitAccountPqEnrollmentInTx(
     tx: Tx,
     accountId: string,
     request: AccountPqEnrollmentMutationRequestV1,
-): Promise<AccountPqEnrollmentMutationResponseV1 | Readonly<{ status: "conflict" }> | Readonly<{ status: "rotated_plain" }> | Readonly<{ status: "encryption_inconsistent" }>> {
+): Promise<AccountPqEnrollmentMutationResponseV1 | Readonly<{ status: "conflict" }> | Readonly<{ status: "encryption_inconsistent" }>> {
     try {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
     } catch (error) {
@@ -597,7 +597,7 @@ export async function admitAccountPqEnrollmentInTx(
     if (!state) return { status: "encryption_inconsistent" };
     if (state.status === "rotated") {
         return state.mode === "plain" && request.operation === "prepare_pq_enrollment"
-            ? { status: "rotated_plain" } : { status: "conflict" };
+            ? { status: "enrolled", enrollment: state.proof } : { status: "conflict" };
     }
     const { expected } = state;
     const admitted = state.status === "enrolled" ? await verifyAccountPqEnrollmentV1(state.enrollment, expected) : null;

@@ -3461,7 +3461,6 @@ const pt: Copy = {
     enableEncryptionConfirmTitle: "Ativar a criptografia de ponta a ponta",
     enableEncryptionConfirmSummary: "O conteúdo da sua conta será criptografado. Guarde a chave de recuperação para abrir o conteúdo criptografado em outro dispositivo. Emparelhe novamente os computadores que você emparelhou enquanto a criptografia estava desativada.",
     enableEncryptionRecoveryKeyRequired: "Digite sua chave de recuperação para ativar a criptografia de ponta a ponta. A chave fica neste dispositivo.",
-    rotatedE2eeReenableUnavailable: "Ainda não é possível reativar a criptografia de ponta a ponta nesta conta.",
     encryptionStaysOnHere: "Este Home não permite desativar a criptografia depois.",
     encryptionUpdateRequired: "Atualize o Happier neste dispositivo e ative a criptografia de ponta a ponta novamente.",
     encryptionSetupRequiredForSharedReaders: "A encriptação de ponta a ponta está ativa. Algumas pessoas precisam concluir a configuração da encriptação antes de abrir o conteúdo partilhado.",

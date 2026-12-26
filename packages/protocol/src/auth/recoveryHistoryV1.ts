@@ -162,7 +162,7 @@ export function openAccountRecoveryHistoryV1(input: Readonly<{
   }
 }
 
-/** Only pass the returned key to the released legacy secretbox content opener. */
+/** Open the original secret for incumbent key proofs or released legacy secretbox content. */
 export function openAccountRecoveryHistoryLegacySecretV1(input: Readonly<{
   scope: RecoveryHistoryScope;
   recoverySecret: Uint8Array;

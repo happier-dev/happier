@@ -17,7 +17,6 @@ export async function buildAccountEncryptionManagedMachinePresetsDirective(param
     toMode: 'plain' | 'e2ee';
     inventory: ManagedMachinePresetAccountEncryptionMigrationInventoryV1;
     openSourceDataKey: (encryptedDataKey: string) => Promise<Uint8Array | null>;
-    targetContentPublicKey: Uint8Array | null;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     sealOwnDataKey?: (dataKey: Uint8Array) => Promise<string>;
 }>): Promise<AccountEncryptionMigrateManagedMachinePresetsDirectiveV1> {
@@ -42,7 +41,7 @@ export async function buildAccountEncryptionManagedMachinePresetsDirective(param
                 const replacement = await transitionManagedMachinePresetContentEncryptionModeV1({
                     presetId: row.presetId, fromMode: 'plain', toMode: 'e2ee',
                     source: { content: row.content, recipientEnvelope: null },
-                    accountId: params.accountId, targetContentPublicKey: params.targetContentPublicKey,
+                    accountId: params.accountId, targetContentPublicKey: null,
                     ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : {}),
                     ...(params.sealOwnDataKey ? { sealOwnDataKey: params.sealOwnDataKey } : {}),
                     randomBytes: getRandomBytes,

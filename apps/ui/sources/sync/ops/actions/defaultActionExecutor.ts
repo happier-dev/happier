@@ -102,7 +102,6 @@ import { setModelFavoriteV1 } from '@happier-dev/protocol/providers/modelFavorit
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { forgetHistoricalEncryptionKey } from '@/sync/ops/account/forgetHistoricalEncryptionKey';
 import { AccountEncryptionModeChangedError, convertAccountEncryptionMode, refuseEncryptionWithoutAccountKey } from '@/sync/ops/account/convertAccountEncryptionMode';
-import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE, canChangeAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -110,7 +109,7 @@ import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/cl
 import { AccountSettingsHistoryRestoreInvalidError, restoreAccountSettingsFromHistorySnapshot } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import type { SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
 import type { SettingsDeclarationOperationInputV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
-import { isAccountEncryptionDowngradeSettingsInvocationV1, readAccountEncryptionConversionTargetV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { readAccountEncryptionConversionTargetV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { recoverHistoricalAutomationTemplates } from '@/sync/ops/account/recoverHistoricalAutomationTemplates';
 import { startAgentSignInRpc, checkAgentSignInRpc } from '@/agents/machineAgents/signIn/api';
 import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerMap } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -2392,23 +2391,13 @@ function deferActionPort<T>(create: () => T): () => T {
     buildApprovalPreview: async ({ actionId, input, context, defaultPreview }) => {
       const attached = actionId === 'session.message.send' ? opts?.sessionMessageComposerSubmission?.reviewLabel : undefined;
       if (attached) return { ...defaultPreview, summary: attached };
-      if (actionId === 'settings.invoke' && accountContext && isAccountEncryptionDowngradeSettingsInvocationV1(input)) {
-        accountContext.assertCurrent();
-        const currentness = await fetchAccountEncryptionCurrentness(accountContext.credentials, {
-          request: accountContext.request, signal: context.signal,
-        });
-        accountContext.assertCurrent();
-        if (currentness.rotatedContentKeyFingerprint) {
-          return { ...defaultPreview, accountEncryptionNotice: ROTATED_E2EE_REENABLE_UNAVAILABLE };
-        }
-      }
       if (actionId === 'settings.invoke' && accountContext && readAccountEncryptionConversionTargetV1(input) === 'e2ee') {
         accountContext.assertCurrent();
         const { credentials, request } = accountContext;
         const currentness = await fetchAccountEncryptionCurrentness(credentials, { request, signal: context.signal });
         accountContext.assertCurrent();
         try {
-          await refuseEncryptionWithoutAccountKey({ credentials, currentness, request, signal: context.signal });
+          refuseEncryptionWithoutAccountKey({ credentials, currentness });
         } catch (error) {
           if (!(error instanceof HappyError) || !error.code) throw error;
           return { ok: false, errorCode: error.code, error: error.message };

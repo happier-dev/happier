@@ -29,8 +29,6 @@ export async function buildAccountEncryptionSavedSecretResourcesDirective(
     resources: readonly SavedSecretResourceMaterialV1[];
     /** Opens the owner's source envelope; only consulted for E2EE resources. */
     openSourceDataKey: (encryptedDataKey: string) => Promise<Uint8Array | null>;
-    /** The target Account content public key; required when converting into E2EE. */
-    targetContentPublicKey: Uint8Array | null;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
   }>,
 ): Promise<

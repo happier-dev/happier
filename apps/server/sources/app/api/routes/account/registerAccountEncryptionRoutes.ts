@@ -26,7 +26,7 @@ import { inTx } from "@/storage/inTx";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionCurrentnessErrorResponseSchema, AccountEncryptionModeUpdateRequestSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountPqEnrollmentConflictResponseSchema, AccountPqEnrollmentMutationRequestV1Schema,
-    AccountPqEnrollmentMutationResponseV1Schema, ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+    AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { type Fastify } from "../../types";
 import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
@@ -304,9 +304,6 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                     const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, request.userId, body));
                     if (result.status === "encryption_inconsistent") {
                         return reply.code(409).send({ error: "recipient_key_unavailable", reason: result.status });
-                    }
-                    if (result.status === "rotated_plain") {
-                        return reply.code(409).send({ error: "account_pq_enrollment_conflict", reason: ROTATED_E2EE_REENABLE_UNAVAILABLE });
                     }
                     return result.status === "conflict"
                         ? reply.code(409).send({ error: "account_pq_enrollment_conflict" })

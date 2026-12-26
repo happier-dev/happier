@@ -3425,7 +3425,6 @@ const ja: Copy = {
     enableEncryptionConfirmTitle: "エンドツーエンド暗号化を有効にする",
     enableEncryptionConfirmSummary: "アカウントのコンテンツが暗号化されます。別のデバイスで暗号化されたコンテンツを開くには、リカバリーキーを保管してください。暗号化がオフの間にペアリングしたコンピューターは、もう一度ペアリングしてください。",
     enableEncryptionRecoveryKeyRequired: "エンドツーエンド暗号化を有効にするには、リカバリーキーを入力してください。キーはこのデバイスに留まります。",
-    rotatedE2eeReenableUnavailable: "このアカウントでは、まだエンドツーエンド暗号化を再び有効にできません。",
     encryptionStaysOnHere: "このHomeでは、暗号化を後からオフに戻すことはできません。",
     encryptionUpdateRequired: "このデバイスで Happier を更新してから、もう一度エンドツーエンド暗号化を有効にしてください。",
     encryptionSetupRequiredForSharedReaders: "エンドツーエンド暗号化を有効にしました。一部の共有相手は、暗号化の設定を完了するまで共有コンテンツを開けません。",

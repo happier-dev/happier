@@ -3480,7 +3480,6 @@ const de: Copy = {
     enableEncryptionConfirmTitle: "Ende-zu-Ende-Verschlüsselung aktivieren",
     enableEncryptionConfirmSummary: "Die Inhalte deines Kontos werden verschlüsselt. Bewahre deinen Wiederherstellungsschlüssel auf, um verschlüsselte Inhalte auf einem anderen Gerät zu öffnen. Kopple alle Computer erneut, die du bei ausgeschalteter Verschlüsselung gekoppelt hast.",
     enableEncryptionRecoveryKeyRequired: "Gib deinen Wiederherstellungsschlüssel ein, um die Ende-zu-Ende-Verschlüsselung zu aktivieren. Der Schlüssel bleibt auf diesem Gerät.",
-    rotatedE2eeReenableUnavailable: "Du kannst die Ende-zu-Ende-Verschlüsselung für dieses Konto noch nicht wieder aktivieren.",
     encryptionStaysOnHere: "Auf diesem Home kannst du die Verschlüsselung danach nicht wieder deaktivieren.",
     encryptionUpdateRequired: "Aktualisiere Happier auf diesem Gerät und aktiviere die Ende-zu-Ende-Verschlüsselung dann erneut.",
     encryptionSetupRequiredForSharedReaders: "Die Ende-zu-Ende-Verschlüsselung ist aktiv. Manche Personen müssen die Verschlüsselung noch einrichten, bevor sie geteilte Inhalte öffnen können.",

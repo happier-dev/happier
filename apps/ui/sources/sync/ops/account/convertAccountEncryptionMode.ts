@@ -1,11 +1,14 @@
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
-import { AccountPqEnrollmentConflictError, requestAccountPqEnrollmentAtHome } from '@/auth/flows/enrollCreatedAccountPq';
+import { requestAccountPqEnrollmentAtHome } from '@/auth/flows/enrollCreatedAccountPq';
+import { readOriginalRecoverySecretForModeConversion } from '@/auth/encryption/readOriginalRecoveryContentKey';
 import { authChallengeProofV3, readReportedHomeAddress } from '@/auth/flows/challenge';
 import { KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { isInitialAccountPqBindingProof, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import type { AccountRecoveryRotationBindingV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -31,7 +34,7 @@ import { getQualifiedConnectedAccountConfigurationV4, getQualifiedConnectedAccou
 import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSettingsHistoryInventoryPageSchema,
     createAccountEncryptionMigrateRequestBindingDigestV1, type AccountEncryptionMigrateRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 import { accountEncryptionSettingsHistoryUnavailable, type AccountEncryptionSettingsHistoryMigrationCandidate } from './buildAccountEncryptionSettingsHistoryDirective';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createEncryptionFromAuthCredentials, holdsReplacedAccountKeys } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { fetchLiveOwnedMachineRows } from '@/sync/engine/machines/syncMachines';
 import { fetchAccountEncryptionMigrationKvInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationKvInventory';
 import { createArtifactAccessApi, fetchArtifactBlob, stageArtifactBlobAccountEncryptionConversion, cancelArtifactBlobAccountEncryptionConversion } from '@/sync/api/artifacts/apiArtifacts';
@@ -120,34 +123,25 @@ export const AccountEncryptionModeConversionFailureSchema = z.object({
     status: z.optional(z.number()),
 });
 
-/** Plain currentness omits a rotated recipient; the Home's retained proof refusal names it before a person is asked for a different key. */
 function readRetainedRecipient(request: ServerFetch, signal?: AbortSignal) {
     return requestAccountPqEnrollmentAtHome(
         async (path, init, consume) => consume(await request(path, init, { retry: 'none' })),
         { operation: 'prepare_pq_enrollment' }, signal,
-    ).catch((error: unknown) => {
-        if (error instanceof AccountPqEnrollmentConflictError) {
-            throw new HappyError(t('settingsAccount.rotatedE2eeReenableUnavailable'), false, { code: error.code, status: 409 });
-        }
-        throw error;
-    });
+    );
 }
 
 /**
  * Turning encryption on needs the Account's key. A sign-in that holds none, on an Account that has one, can't keep it on the
  * device either: only restoring the Account brings it. That is said before the person is asked anything about the switch.
  */
-export async function refuseEncryptionWithoutAccountKey({ credentials, currentness, request, signal }: Readonly<{
+export function refuseEncryptionWithoutAccountKey({ credentials, currentness }: Readonly<{
     credentials: AuthCredentials;
     currentness: Pick<Awaited<ReturnType<typeof fetchAccountEncryptionCurrentness>>, 'mode' | 'signingKeyFingerprint' | 'contentKeyFingerprint'>;
-    request: ServerFetch;
-    signal?: AbortSignal;
-}>): Promise<void> {
+}>): void {
     const { mode, signingKeyFingerprint, contentKeyFingerprint } = currentness;
     if (mode !== 'plain') return;
     const registered = isAccountKeyRegistered(signingKeyFingerprint);
     if (registered ? !isTokenOnlyAuthCredentials(credentials) : contentKeyFingerprint === null) return;
-    if (registered) await readRetainedRecipient(request, signal);
     throw accountEncryptionRestoreRequired();
 }
 
@@ -165,6 +159,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
     const { credentials, profile, settingsScope, accountEncryptionMode } = params;
     const nextMode = params.toMode;
     let temporaryRecoverySecret: Uint8Array | undefined;
+    let temporaryOriginalProofSecret: Uint8Array | undefined;
     let targetMaterial: AccountScopedCryptoMaterial | undefined;
     let capturedRequest: Awaited<ReturnType<typeof captureAccountSettingsRequest>> = null;
     const stagedArtifactUploads: string[] = [];
@@ -262,10 +257,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         requireCurrentScope();
         let retainedRecipientPreparation: ReturnType<typeof readRetainedRecipient> | undefined;
         const prepareRetainedRecipient = () => retainedRecipientPreparation ??= readRetainedRecipient(homeRequest, params.signal);
+        const { signingKeyFingerprint: expectedSigningKeyFingerprint, contentKeyFingerprint: expectedContentKeyFingerprint } = currentness;
+        const keyParams = { credentials, expectedSigningKeyFingerprint, expectedContentKeyFingerprint };
         const prepareKey = async () => {
-            const expectedSigningKeyFingerprint = currentness.signingKeyFingerprint;
-            const expectedContentKeyFingerprint = currentness.contentKeyFingerprint;
-            const keyParams = { credentials, expectedSigningKeyFingerprint, expectedContentKeyFingerprint };
             try {
                 return await prepareAccountEncryptionMigrateToE2eeKey(keyParams);
             } catch (error) {
@@ -284,10 +278,38 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 }
             }
         };
-        if (nextMode === 'e2ee') await refuseEncryptionWithoutAccountKey({ credentials, currentness, request: homeRequest, signal: params.signal });
+        if (nextMode === 'e2ee') refuseEncryptionWithoutAccountKey({ credentials, currentness });
         requireCurrentScope();
-        const preparedE2eeKey = nextMode === 'e2ee' ? await prepareKey() : null;
-        temporaryRecoverySecret = preparedE2eeKey?.seed;
+        const expectedAudience = nextMode === 'e2ee'
+            ? resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId })
+            : null;
+        if (nextMode === 'e2ee' && !expectedAudience) throw new AccountRecipientKeyUnavailableError('update_required');
+        let rotatedRecipient: AccountRecoveryRotationBindingV1 | undefined;
+        let recoveryLocator: Uint8Array | undefined;
+        let preparedE2eeKey: Awaited<ReturnType<typeof prepareKey>> | null = null;
+        if (expectedAudience && isLegacyAuthCredentials(credentials) && credentials.recoveryLocator && holdsReplacedAccountKeys(credentials)) {
+            const response = await prepareRetainedRecipient();
+            requireCurrentScope();
+            if (response?.status !== 'enrolled' || isInitialAccountPqBindingProof(response.enrollment)) {
+                throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+            }
+            recoveryLocator = decodeBase64(credentials.recoveryLocator, 'base64url');
+            temporaryRecoverySecret = decodeBase64(credentials.secret, 'base64url');
+            const originalSecret = await readOriginalRecoverySecretForModeConversion({
+                request: homeRequest, homeId: expectedAudience.serverIdentityId, accountId,
+                locator: recoveryLocator, secret: temporaryRecoverySecret, assertCurrent: requireCurrentScope,
+            }, response.enrollment);
+            try {
+                preparedE2eeKey = await prepareAccountEncryptionMigrateToE2eeKey({ ...keyParams, recoverySecret: originalSecret });
+                temporaryOriginalProofSecret = preparedE2eeKey.seed;
+                rotatedRecipient = response.enrollment;
+            } finally {
+                originalSecret.fill(0);
+            }
+        } else if (nextMode === 'e2ee') {
+            preparedE2eeKey = await prepareKey();
+            temporaryRecoverySecret = preparedE2eeKey.seed;
+        }
         requireCurrentScope();
         const transitionPassword = accountSecurity.password.status === 'enrolled'
             ? await Modal.prompt(
@@ -337,6 +359,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 expectedCredentialRevision: transitionCredentialRevision!,
                 normalizedNativeEmail: accountSecurity.nativeEmail,
                 secret: transitionSecret,
+                ...(recoveryLocator ? { recoveryLocator } : {}),
                 expectedAudience: transitionChallengeAudience!,
                 scope: capturedRequest,
             })
@@ -351,10 +374,6 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 : null;
         requireCurrentScope();
         let recipientProof: Parameters<typeof buildAccountEncryptionMigrateToE2eeRequest>[0]['recipientProof'];
-        const expectedAudience = preparedE2eeKey
-            ? resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId })
-            : null;
-        if (preparedE2eeKey && !expectedAudience) throw new AccountRecipientKeyUnavailableError('update_required');
         if (preparedE2eeKey) {
             targetMaterial = resolveAccountScopedCryptoMaterialFromCredentials(preparedE2eeKey.credentials, true);
         }
@@ -380,16 +399,23 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 recipientProof = { targetAccountRecipient: enrollment };
             } else if (response?.status !== 'enrolled') throw new AccountRecipientKeyUnavailableError('update_required');
             else {
-                // prepareKey compared this locator to the independent Account currentness fingerprint.
-                const ed25519Pk = encodeBase64(decodeBase64(preparedE2eeKey.keyProof.publicKey), 'base64url');
-                const admitted = await verifyAccountPqEnrollmentV1(response.enrollment, { homeId: expectedAudience.serverIdentityId, accountId, ed25519Pk });
-                if (!admitted) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-                if (!targetMaterial?.contentRoot) throw new AccountRecipientKeyUnavailableError('update_required');
-                const recipientPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(targetMaterial.contentRoot), 'base64url');
-                requireCurrentScope();
-                if (recipientPublicKey !== admitted.binding.xWingDraft11Pk) {
-                    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+                let admitted: AccountPqCurrentBindingProof;
+                if (rotatedRecipient) {
+                    admitted = rotatedRecipient;
+                } else {
+                    // Key preparation compared this locator to the Account currentness fingerprint.
+                    const ed25519Pk = encodeBase64(decodeBase64(preparedE2eeKey.keyProof.publicKey), 'base64url');
+                    const initial = await verifyAccountPqEnrollmentV1(response.enrollment, { homeId: expectedAudience.serverIdentityId, accountId, ed25519Pk });
+                    if (!initial) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+                    if (!targetMaterial?.contentRoot) throw new AccountRecipientKeyUnavailableError('update_required');
+                    const recipientPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(targetMaterial.contentRoot), 'base64url');
+                    requireCurrentScope();
+                    if (recipientPublicKey !== initial.binding.xWingDraft11Pk) {
+                        throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+                    }
+                    admitted = initial;
                 }
+                const continuationSecret = transitionSecret ?? preparedE2eeKey.seed;
                 recipientProof = {
                     targetAccountRecipient: admitted,
                     signContinuation: async operation => {
@@ -403,8 +429,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                         if (!response.ok) throw new AccountRecipientKeyUnavailableError('update_required');
                         const challenge = KeyChallengeV2IssueResponseSchema.parse(await response.json());
                         requireCurrentScope();
-                        const { signature } = await authChallengeProofV3(preparedE2eeKey.seed, {
+                        const { signature } = await authChallengeProofV3(continuationSecret, {
                             proofSuite: 'ml-dsa-65', credentialKind: 'account', purpose: operation.kind,
+                            locator: recoveryLocator,
                             challenge, expectedAudience, expectedAccountId: accountId,
                             readReportedAddress: () => readReportedHomeAddress(homeRequest),
                             continuation: { operation, credentialKind: 'account' },
@@ -886,6 +913,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         throw error;
     } finally {
         temporaryRecoverySecret?.fill(0);
+        temporaryOriginalProofSecret?.fill(0);
         targetMaterial?.contentRoot?.fill(0);
         if (targetMaterial?.type === 'legacy') targetMaterial.secret.fill(0);
         if (targetMaterial?.type === 'dataKey') targetMaterial.machineKey.fill(0);

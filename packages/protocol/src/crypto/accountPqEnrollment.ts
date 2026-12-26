@@ -2,6 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 
 import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { AccountPqCurrentBindingProofSchema } from './accountPqCurrentBinding.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ACCOUNT_CONTENT_KEY_BINDING_SIGNATURE_BYTES_V1, ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1 } from './accountContentKeyBindingFormatV1.js';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65 } from './accountMlDsa65.js';
@@ -62,18 +63,15 @@ export const AccountPqEnrollmentMutationRequestV1Schema = lazyZodSchema(() => z.
 ]));
 export type AccountPqEnrollmentMutationRequestV1 = z.infer<typeof AccountPqEnrollmentMutationRequestV1Schema>;
 
-export const ROTATED_E2EE_REENABLE_UNAVAILABLE = 'rotated_e2ee_reenable_unavailable';
-
 const ACCOUNT_PQ_ENROLLMENT_CONFLICT = 'account_pq_enrollment_conflict';
 
 export const AccountPqEnrollmentConflictResponseSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal(ACCOUNT_PQ_ENROLLMENT_CONFLICT),
-  reason: z.optional(z.literal(ROTATED_E2EE_REENABLE_UNAVAILABLE)),
 }));
 
 export const AccountPqEnrollmentMutationResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ready'), ...AccountPqEnrollmentFactsV1Schema.shape }),
-  z.strictObject({ status: z.literal('enrolled'), enrollment: AccountPqEnrollmentV1Schema }),
+  z.strictObject({ status: z.literal('enrolled'), enrollment: AccountPqCurrentBindingProofSchema }),
 ]));
 export type AccountPqEnrollmentMutationResponseV1 = z.infer<typeof AccountPqEnrollmentMutationResponseV1Schema>;
 
@@ -226,22 +224,25 @@ export async function enrollAccountFromRecoverySecretV1(input: AccountPqEnrollme
       }
       return facts;
     };
-    const firstFacts = readAdmittedFacts(prepared);
+    readAdmittedFacts(prepared);
     const submit = async (predecessorInstallations: AccountPqEnrollmentFactsV1['predecessorInstallations']) => {
       const { incumbentSignature, possessionSignature } = await sign(predecessorInstallations);
       if (!await credentialIsCurrent()) return 'retired' as const;
       return await mutate({ operation: 'enroll_pq', ...keys, incumbentSignature, possessionSignature });
     };
-    let result = prepared.status === 'enrolled' ? prepared : await submit(firstFacts.predecessorInstallations);
+    let result = prepared.status === 'enrolled' ? prepared : await submit(prepared.predecessorInstallations);
     if (result === 'retired') return;
-    if (!result) {
+    if (!result && prepared.status === 'ready') {
       if (!await credentialIsCurrent()) return;
       const refreshed = await prepare();
-      const { predecessorInstallations } = readAdmittedFacts(refreshed);
-      const changed = predecessorInstallations.length !== firstFacts.predecessorInstallations.length
-        || predecessorInstallations.some((id, index) => id !== firstFacts.predecessorInstallations[index]);
+      readAdmittedFacts(refreshed);
       if (refreshed.status === 'enrolled') result = refreshed;
-      else if (changed) result = await submit(predecessorInstallations);
+      else {
+        const { predecessorInstallations } = refreshed;
+        const changed = predecessorInstallations.length !== prepared.predecessorInstallations.length
+          || predecessorInstallations.some((id, index) => id !== prepared.predecessorInstallations[index]);
+        if (changed) result = await submit(predecessorInstallations);
+      }
     }
     if (result === 'retired') return;
     if (result === null) {

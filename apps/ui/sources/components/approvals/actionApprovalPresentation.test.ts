@@ -1,7 +1,6 @@
 import { Platform } from 'react-native';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
@@ -418,14 +417,6 @@ describe('the shared Action approval presentation owner', () => {
         // A retained request keeps the localized consequence alongside its approval verb.
         expect(presentActionApproval({ actionId: 'settings.invoke', actionArgs }))
             .toMatchObject({ title: name, confirmLabel: t('approvals.approve'), summary });
-        // An Account that can't turn it on again reads so before agreeing, in the dialog and in a retained request.
-        const limit = t('settingsAccount.rotatedE2eeReenableUnavailable');
-        expect(confirmation.summary).not.toContain(limit);
-        const preview = { summary: confirmation.summary, accountEncryptionNotice: ROTATED_E2EE_REENABLE_UNAVAILABLE };
-        for (const summary of [
-            presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation', actionArgs, preview }).summary,
-            readApprovalPreviewSummary(preview, { actionId: 'settings.invoke', actionArgs }),
-        ]) expect(summary).toBe(`${confirmation.summary}\n\n${limit}`);
         // Turning it on is not this operation.
         expect(presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation',
             actionArgs: { ...actionArgs, input: { ...actionArgs.input, toMode: 'e2ee' } } }).title).not.toBe(name);
