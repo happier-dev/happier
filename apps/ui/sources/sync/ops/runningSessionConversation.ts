@@ -33,7 +33,10 @@ export function readSessionConversationLink(
     const metadata = readSessionOwnerMetadataView(session);
     const recorded = readExternalSessionLink(metadata);
     if (!metadata || session.currentStorageState !== 'machine_only') return recorded;
-    if (recorded && resolveServerScopedMachine(state, session.serverId, recorded.machineId)?.isShared !== true) return recorded;
+    if (recorded) {
+        const machine = resolveServerScopedMachine(state, session.serverId, recorded.machineId);
+        if (machine && machine.isShared !== true) return recorded;
+    }
     const known = links.get(metadata);
     if (known) return known;
     const agentId = recorded?.agentId ?? resolveAgentIdFromSessionMetadata(metadata);

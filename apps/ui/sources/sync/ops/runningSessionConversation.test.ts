@@ -23,3 +23,9 @@ it("asks the running Session for a conversation on somebody else's computer, tho
     // The same object each time: readers compare it.
     expect(readOn(true)).toBe(link);
 });
+
+it('can read a guest conversation before the computer inventory arrives', () => {
+    const firstLink = readSessionConversationLink({ machines: {} }, session);
+    expect(firstLink).toMatchObject({ remoteSessionId: session.id, source: { kind: 'runningSession' } });
+    expect(readOn(true)).toBe(firstLink);
+});
