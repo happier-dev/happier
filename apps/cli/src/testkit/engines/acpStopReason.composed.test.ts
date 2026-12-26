@@ -3,9 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry.testkit';
 
 import { withCustomAcpEngine } from './acp';
-import { openSession, startRun } from './host';
+import { createRunParentSession, openSession, startRun } from './host';
 
-describe.each([['Session', openSession], ['kept Run', startRun]] as const)('ACP stop reasons in a %s', (surface, start) => {
+describe.each([
+  ['Session', openSession],
+  ['detached kept Run', startRun],
+  ['one-time Run', (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text, { bounded: true })],
+] as const)('ACP stop reasons in a %s', (surface, start) => {
   it('explains a provider refusal', () => withCustomAcpEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
@@ -30,6 +34,31 @@ describe.each([['Session', openSession], ['kept Run', startRun]] as const)('ACP 
     } finally { await conversation.dispose(); }
   }));
 });
+
+it('completes silent turns without an answer in a Session-owned kept ACP Run', () => withCustomAcpEngine(async engine => {
+  const conversation = await startRun(engine, 'First message', { attached: createRunParentSession(engine) });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.say('The first answer');
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: 'The first answer' });
+
+    await conversation.send('Finish silently');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.readRun()).toMatchObject({ status: 'running', inputTurns: { last: { state: 'completed' } } });
+    expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: '' });
+
+    await conversation.send('Answer again');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(3));
+    await engine.vendor.say('The next answer');
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: 'The next answer' });
+  } finally { await conversation.dispose(); }
+}));
 
 it('explains when the ACP Agent ends the Session turn itself', () => withCustomAcpEngine(async engine => {
   const conversation = await openSession(engine, 'First message');

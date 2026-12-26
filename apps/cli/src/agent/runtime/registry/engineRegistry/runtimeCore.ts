@@ -976,6 +976,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             signal,
                                             isCurrent: nativeIdentity.isCurrent,
                                             services: invocationServices,
+                                            executionRunId: runId,
                                             resolveMemberTranscriptFilesystem: readRunnerDaemonMemberTranscriptFilesystem(operationServices),
                                             nativeLaunch,
                                             interactions: currentSession.interactions,

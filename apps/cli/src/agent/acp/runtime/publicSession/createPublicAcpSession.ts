@@ -153,6 +153,7 @@ export type PublicAcpComposerDependencies = Readonly<{
   signal: AbortSignal;
   isCurrent(): boolean;
   readOnlyPermissionModeConfigOptionId?: string;
+  executionRunId?: string;
   attachedRunPermissionMode?: string;
   systemTools: PublicAcpSystemTools;
   managedDependencies?: PublicAcpManagedDependencies;
@@ -699,6 +700,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   awaitableAdapter: PublicAcpAwaitableAdapter,
 ): Promise<PublicAcpSessionRuntime | PublicAcpConversationRuntime> {
   const executionRunRequest = 'runId' in request ? request : null;
+  const showEmptyAnswerNotice = !executionRunRequest && !dependencies.executionRunId;
   if (request.configuration?.workspaceWrites === 'deny') {
     throw Object.assign(new Error(AGENT_STARTUP_FAILURE_PREVIEWS.role_policy_unenforceable), { code: 'role_policy_unenforceable' });
   }
@@ -1704,7 +1706,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: lengthStop });
         } else {
           // A Run hands its last text on as the result, so a sentence of ours must not stand there.
-          if (!executionRunRequest && stopReason === 'end_turn' && !current.hasVisibleOutput) {
+          if (showEmptyAnswerNotice && stopReason === 'end_turn' && !current.hasVisibleOutput) {
             publish({ kind: 'transcript-message-committed', role: 'assistant', turnId: turn.turnId,
               messageId: `${turn.turnId}:acp-empty-answer`, text: 'The agent finished without returning an answer.' });
           }

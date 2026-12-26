@@ -76,6 +76,8 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
   nativeLaunch?: PublicAcpComposerDependencies['nativeLaunch'];
   interactions?: HostCurrentSessionInteractionsService;
   media?: SessionMediaService;
+  /** Run identity also applies when an attached Run opens through the Session protocol. */
+  executionRunId?: string;
   /** The Run's image reader, which also verifies the images its Workflow step captured. */
   executionRunInputFiles?: PublicAcpComposerDependencies['inputFiles'];
   models?: AgentSessionHostServices['models'];
@@ -110,6 +112,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
     signal: params.signal,
     isCurrent: params.isCurrent,
     readOnlyPermissionModeConfigOptionId: params.readOnlyPermissionModeConfigOptionId,
+    executionRunId: params.executionRunId,
     ...(scope === 'session' && params.attachedRunPermissionMode !== undefined
       ? { attachedRunPermissionMode: params.attachedRunPermissionMode } : {}),
     exec: params.services.exec,
