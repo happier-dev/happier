@@ -113,6 +113,26 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
         }
     }
 
+    async function readMessages(sessionId: string, after: string | null, signal?: AbortSignal) {
+        const path = `${retainedPath(sessionId)}/messages`;
+        const messages: ReturnType<typeof readDevinRestMessagePage>['messages'] = [];
+        let cursor = after;
+        for (;;) {
+            const query = cursor ? '?' + new URLSearchParams({ after: cursor }) : '';
+            const page = readDevinRestMessagePage(await request(path + query, { method: 'GET' }, signal));
+            messages.push(...page.messages);
+            const nextCursor = page.nextCursor ?? cursor;
+            if (!page.hasMore) {
+                // A missing final cursor can only mark the tail when this page added no messages.
+                return { messages, nextCursor, tailCursor: page.nextCursor ?? (page.messages.length === 0 ? cursor : null) };
+            }
+            if (nextCursor === cursor) {
+                throw new PluginError({ code: 'devin_cloud_cursor_stalled', message: 'Devin did not advance its transcript cursor.' });
+            }
+            cursor = nextCursor;
+        }
+    }
+
     return {
         async start(input: Readonly<{ text: string; repo: string }>, signal?: AbortSignal) {
             return readSession(await request(sessions, { method: 'POST', body: { prompt: input.text, repos: [input.repo] } }, signal), orgId);
@@ -128,9 +148,6 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
         async read(sessionId: string, signal?: AbortSignal) {
             return readSession(await request(retainedPath(sessionId), { method: 'GET' }, signal), orgId, sessionId);
         },
-        async readMessages(sessionId: string, after?: string, signal?: AbortSignal) {
-            const query = after ? '?' + new URLSearchParams({ after }) : '';
-            return readDevinRestMessagePage(await request(`${retainedPath(sessionId)}/messages${query}`, { method: 'GET' }, signal));
-        },
+        readMessages,
     };
 }

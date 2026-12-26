@@ -21,6 +21,16 @@ import {
 } from './selection.js';
 
 type RestSession = Awaited<ReturnType<ReturnType<typeof createDevinRestSessionClient>['read']>>;
+type MessageHistory = Awaited<ReturnType<ReturnType<typeof createDevinRestSessionClient>['readMessages']>>;
+type TurnEnd = Parameters<typeof describeTurnEnd>[1];
+
+type TurnPrompt = {
+    /** The last event before the POST and Devin's cursor directly after it, when supplied. */
+    afterEventId: string | null;
+    afterCursor: string | null;
+    /** A later cursor and whether the last prompt at that point belonged to us. */
+    scanned?: { cursor: string; sawPrompt: boolean };
+};
 
 type ActiveTurn = {
     id: string;
@@ -32,8 +42,12 @@ type ActiveTurn = {
      * Null for a Session's first prompt, and once Devin has shown anything of this turn.
      */
     endedBefore: Pick<RestSession, 'status' | 'statusDetail'> | null;
-    /** The pool's account that sent this prompt, until the pool has heard that it is used up. */
-    sentBy: ConnectedAccountRef | null;
+    /** Timestamp-only IDs from earlier versions lack a prompt boundary. */
+    prompt?: TurnPrompt;
+    /** The pool member that sent this prompt. */
+    sentBy: string | null;
+    staleKeyLimit: boolean;
+    end?: TurnEnd;
     /** The person asked to stop, so a pause is their Stop. */
     stopAsked?: boolean;
 };
@@ -43,15 +57,45 @@ const KEY_USED_UP = 'user_usage_limit_exceeded';
 const USED_UP = new Set([KEY_USED_UP, 'usage_limit_exceeded', 'out_of_credits', 'out_of_quota', 'no_quota_allocation', 'payment_declined',
     'org_usage_limit_exceeded', 'total_session_limit_exceeded', 'contract_expired']);
 
-/** Devin names no turn, so a later runtime goes on from when the prompt was sent and, for a follow-up, what Devin's receipt said. */
-function formatAgentTurnId({ submittedAt, endedBefore }: Pick<ActiveTurn, 'submittedAt' | 'endedBefore'>): string {
-    return [submittedAt, ...(endedBefore ? [endedBefore.status, endedBefore.statusDetail ?? ''] : [])].join(':');
+function formatAgentTurnId({ submittedAt, endedBefore, prompt, sentBy, staleKeyLimit }: ActiveTurn): string {
+    return [submittedAt, endedBefore?.status ?? '', endedBefore?.statusDetail ?? '',
+        encodeURIComponent(JSON.stringify([prompt?.afterEventId ?? null, sentBy, staleKeyLimit]))].join(':');
 }
 
-/** Earlier versions saved only the time. */
-function parseAgentTurnId(agentTurnId: string): Pick<ActiveTurn, 'submittedAt' | 'endedBefore'> {
-    const [submittedAt, status, statusDetail] = agentTurnId.split(':');
-    return { submittedAt: Number(submittedAt), endedBefore: status ? { status, statusDetail: statusDetail || null } : null };
+/** Earlier versions saved the time, optionally followed by the POST status and detail. */
+function parseAgentTurnId(agentTurnId: string): Omit<ActiveTurn, 'id' | 'replied'> {
+    const [submittedAt, status, statusDetail, boundary] = agentTurnId.split(':');
+    const state = { submittedAt: Number(submittedAt), endedBefore: status ? { status, statusDetail: statusDetail || null } : null };
+    if (boundary) {
+        try {
+            const fields: unknown = JSON.parse(decodeURIComponent(boundary));
+            if (Array.isArray(fields)) {
+                const [event, account, stale] = fields;
+                return { ...state, prompt: { afterEventId: typeof event === 'string' ? event : null, afterCursor: null },
+                    sentBy: typeof account === 'string' ? account : null, staleKeyLimit: stale === true };
+            }
+        } catch { /* Older IDs still have the timestamp prefix. */ }
+    }
+    return { ...state, sentBy: null, staleKeyLimit: false };
+}
+
+function readTurnReply(active: ActiveTurn, history: MessageHistory, after: string | null) {
+    if (active.replied) return true;
+    const { prompt } = active;
+    if (!prompt) return history.messages.some(message => message.source === 'devin' && message.createdAt >= active.submittedAt);
+
+    const scanned = after !== null && after === prompt.scanned?.cursor ? prompt.scanned : undefined;
+    let sawPrompt = scanned?.sawPrompt ?? false;
+    const afterBoundary = scanned || (after !== null && after === prompt.afterCursor) || prompt.afterEventId === null;
+    const start = afterBoundary ? 0 : history.messages.findIndex(message => message.eventId === prompt.afterEventId) + 1;
+    if (!afterBoundary && start === 0) return false;
+    for (let index = start; index < history.messages.length; index += 1) {
+        const message = history.messages[index]!;
+        if (message.source === 'user') sawPrompt ||= message.throughApi;
+        else if (sawPrompt) return true;
+    }
+    if (history.tailCursor) prompt.scanned = { cursor: history.tailCursor, sawPrompt };
+    return false;
 }
 
 const issue = (code: string, message: string): PluginDiagnosticData => ({ code, message, severity: 'error' });
@@ -156,16 +200,23 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                 return !named && account !== undefined && readVendorStatus(error) === 401 && await turn.leaveRefusedAccount(context,
                     { purpose: DEVIN_REST_PURPOSE, account, refusal: { kind: 'auth_expired' }, ...(whileReading ? { whileReading } : {}) }, signal);
             }
-            async function leaveUsedUpKey(ended: ActiveTurn, end: Parameters<typeof describeTurnEnd>[1], signal: AbortSignal) {
-                const account = ended.sentBy;
-                if (end.outcome !== 'used-up' || end.reason !== KEY_USED_UP || !account) return;
-                ended.sentBy = null;
+            async function leaveUsedUpKey(ended: ActiveTurn, end: TurnEnd, account: ConnectedAccountRef, signal: AbortSignal) {
+                if (end.outcome !== 'used-up' || end.reason !== KEY_USED_UP || ended.sentBy !== account.accountId) return;
+                lastKeyLimit = account.accountId;
                 await turn.leaveRefusedAccount(context, { purpose: DEVIN_REST_PURPOSE, account, refusal: { kind: 'usage_limit' } }, signal);
             }
             const { emit } = turn;
             const { explicitTurnCancellationSupported: _, ...runtime } = turn.runtime;
             let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
             let activeTurn: ActiveTurn | null = null;
+            let lastKeyLimit: string | null = null;
+            let transcriptTail: { cursor: string; eventId: string | null } | null = null;
+
+            function rememberTranscriptTail(after: string | null, history: MessageHistory) {
+                if (history.tailCursor && (after === null || after === transcriptTail?.cursor)) {
+                    transcriptTail = { cursor: history.tailCursor, eventId: history.messages.at(-1)?.eventId ?? (after === null ? null : transcriptTail?.eventId ?? null) };
+                }
+            }
 
             return {
                 runtimeDescriptorV1: buildDevinCloudDescriptor(environment),
@@ -179,12 +230,23 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         issue('provider_request_rejected', 'Devin Cloud requires a text message in the admitted Session.'));
                     if (refusal) return reject(refusal);
                     let account: ConnectedAccountRef | undefined;
+                    let sending = false;
                     try {
                         const effect = await clientForEffect(signal);
                         const { client } = effect;
                         account = effect.account;
-                        const submittedAt = Math.floor(Date.now() / 1000);
                         const followsUp = providerSessionId !== null;
+                        let prompt: TurnPrompt = { afterEventId: null, afterCursor: null };
+                        if (providerSessionId) {
+                            // POST returns a Session, with no message receipt. Record the end of
+                            // Devin's existing conversation before the follow-up can appear.
+                            const tail = transcriptTail;
+                            const before = await client.readMessages(providerSessionId, tail?.cursor ?? null, signal);
+                            prompt = { afterEventId: before.messages.at(-1)?.eventId ?? tail?.eventId ?? null, afterCursor: before.tailCursor };
+                            rememberTranscriptTail(tail?.cursor ?? null, before);
+                        }
+                        const submittedAt = Math.floor(Date.now() / 1000);
+                        sending = true;
                         const session = providerSessionId
                             ? await client.send(providerSessionId, input.input.text, signal)
                             : await client.start({ text: input.input.text, repo: environment.repo }, signal);
@@ -204,24 +266,26 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
                         const id = input.delivery.turnId;
                         activeTurn = {
-                            id, submittedAt, replied: false,
+                            id, submittedAt, replied: false, prompt,
                             endedBefore: followsUp ? { status: session.status, statusDetail: session.statusDetail } : null,
-                            sentBy: named ? null : account,
+                            sentBy: named ? null : account.accountId,
+                            staleKeyLimit: lastKeyLimit !== null && lastKeyLimit !== account.accountId,
                         };
                         emit({ kind: 'turn-start', startedBy: 'host', turnId: id, agentTurnId: formatAgentTurnId(activeTurn) });
                         // A new Session has only this prompt, so its end is this turn's end.
-                        if (!followsUp && state.kind === 'terminal') {
-                            await leaveUsedUpKey(activeTurn, state, signal);
+                        if (!followsUp && state.kind === 'terminal' && !(state.outcome === 'paused' && state.reason === null)) {
+                            activeTurn.end = state;
+                            await leaveUsedUpKey(activeTurn, state, account, signal);
                             emit(describeTurnEnd(id, state));
                         }
                     } catch (error) {
                         const unsent = turn.readUnsentPrompt(error);
                         if (unsent) return reject(unsent);
                         const status = readVendorStatus(error);
-                        if (isPluginError(error) && (error.data.effectAttempted === false
-                            || (status !== null && status >= 400 && status < 500 && status !== 408))) {
+                        if (!sending || (isPluginError(error) && (error.data.effectAttempted === false
+                            || (status !== null && status >= 400 && status < 500 && status !== 408)))) {
                             await leaveRefusedKey(error, account, signal);
-                            return reject(!named && providerSessionId !== null && error.code === 'devin_cloud_organization_mismatch'
+                            return reject(!named && providerSessionId !== null && isPluginError(error) && error.code === 'devin_cloud_organization_mismatch'
                                 ? buildAgentResumeStateMissingDiagnostic({ providerErrorCode: error.code,
                                     message: "The pool's current key belongs to another Devin organization, which can't open this Session. Start a new Session to go on." })
                                 : providerFailure(error));
@@ -238,7 +302,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                 async cancel({ turnId, reason }, options) {
                     if (reason !== 'user') return { status: 'unsupported' };
                     const stopped = activeTurn;
-                    if (!stopped || stopped.id !== turnId || !providerSessionId) return { status: 'notRunning' };
+                    if (!stopped || stopped.end || stopped.id !== turnId || !providerSessionId) return { status: 'notRunning' };
                     const signal = turn.signalFor(options?.signal);
                     try {
                         const { client } = await clientForEffect(signal);
@@ -246,7 +310,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         stopped.stopAsked = true;
                         stopped.endedBefore = null;
                         // Otherwise the next reading that finds Devin paused ends the turn.
-                        if (session.status === 'suspended' && stopped === activeTurn) {
+                        if (session.status === 'suspended' && stopped === activeTurn && !stopped.end) {
                             activeTurn = null;
                             emit(describeTurnEnd(turnId, { outcome: 'stopped' }));
                         }
@@ -258,7 +322,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     return { status: 'requested', turnId };
                 },
                 takeUpCloudTurn({ turnId, agentTurnId }) {
-                    activeTurn = { id: turnId, ...parseAgentTurnId(agentTurnId), replied: false, sentBy: null };
+                    activeTurn = { id: turnId, ...parseAgentTurnId(agentTurnId), replied: false };
                     emit({ kind: 'turn-start', startedBy: 'provider', turnId, agentTurnId });
                 },
                 async readCloudTranscript({ after, signal: demand }) {
@@ -271,27 +335,21 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         const effect = await clientForEffect(signal);
                         const { client } = effect;
                         account = effect.account;
-                        const [session, page] = await Promise.all([
+                        const [session, history] = await Promise.all([
                             client.read(sessionId, signal),
-                            client.readMessages(sessionId, after ?? undefined, signal),
+                            client.readMessages(sessionId, after, signal),
                         ]);
                         turn.readingAnswered();
-                        const history = page.messages.slice();
-                        let cursor = page.nextCursor ?? after;
-                        let hasMore = page.hasMore;
-                        while (hasMore && cursor !== null) {
-                            const next = await client.readMessages(sessionId, cursor, signal);
-                            if (next.hasMore && next.nextCursor === cursor) {
-                                return { status: 'unavailable', diagnostic: issue('devin_cloud_cursor_stalled', 'Devin did not advance its transcript cursor.') };
-                            }
-                            history.push(...next.messages);
-                            cursor = next.nextCursor ?? cursor;
-                            hasMore = next.hasMore;
-                        }
-                        if (observedTurn) observedTurn.replied ||= history.some(message => message.source === 'devin' && message.createdAt >= observedTurn.submittedAt);
+                        rememberTranscriptTail(after, history);
+                        if (observedTurn && !observedTurn.end) observedTurn.replied = readTurnReply(observedTurn, history, after);
                         // Devin waits for the person after every reply. The next message goes to the same Session, so
                         // the turn is over; an approval is given only in Devin.
                         const observed = readSessionState(session);
+                        const keyLimit = observed.kind === 'terminal' && observed.outcome === 'used-up' && observed.reason === KEY_USED_UP;
+                        if (observedTurn?.staleKeyLimit && (observedTurn.replied || (!keyLimit && (session.status === 'running' || session.statusDetail !== null)))) {
+                            observedTurn.staleKeyLimit = false;
+                            lastKeyLimit = null;
+                        }
                         if (observedTurn?.endedBefore) {
                             // Devin documents the detail only for reads, so without one in the receipt its status decides.
                             const { status, statusDetail } = observedTurn.endedBefore;
@@ -301,14 +359,15 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         const paused = observed.kind === 'terminal' && observed.outcome === 'paused' ? observed : null;
                         // An idle Devin falls asleep by itself, also when it answered before anybody looked.
                         const answered = observedTurn?.replied === true && (observed.kind === 'waiting' || paused?.reason === 'inactivity');
-                        const state = observedTurn?.endedBefore ? { kind: 'pending' } as const
+                        const usedUp = observed.kind === 'terminal' && observed.outcome === 'used-up';
+                        const state = (keyLimit && observedTurn?.staleKeyLimit) || (!usedUp && observedTurn?.endedBefore) ? { kind: 'pending' } as const
                             : observedTurn?.stopAsked && paused ? { kind: 'terminal', outcome: 'stopped' } as const
                             : answered ? { kind: 'terminal', outcome: 'complete' } as const : observed;
-                        const end = state.kind === 'terminal' && observedTurn && observedTurn === activeTurn ? state : null;
+                        const end = observedTurn && observedTurn === activeTurn ? observedTurn.end ?? (state.kind === 'terminal' ? state : null) : null;
                         const text = renderVendorResult(session, environment.organizationId, state);
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
                         // Happier sends through the API and already holds what it sent, also from before this runtime opened.
-                        const events = [...history.filter(message => message.source === 'devin' || !message.throughApi).map(message => ({
+                        const events = [...history.messages.filter(message => message.source === 'devin' || !message.throughApi).map(message => ({
                             ...turn.stamp({
                                 kind: 'transcript-message-committed',
                                 messageId: message.eventId, text: message.text,
@@ -327,7 +386,10 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             }),
                             emittedAtMs,
                         }])];
-                        if (end && observedTurn) await leaveUsedUpKey(observedTurn, end, signal);
+                        if (end && observedTurn && !observedTurn.end) {
+                            observedTurn.end = end;
+                            await leaveUsedUpKey(observedTurn, end, account, signal);
+                        }
                         const terminalTurn = end && observedTurn ? {
                             ...turn.stamp(describeTurnEnd(observedTurn.id, end)),
                             emittedAtMs,
@@ -335,7 +397,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         return {
                             status: 'replay',
                             events,
-                            nextCursor: cursor,
+                            nextCursor: history.nextCursor,
                             ...(terminalTurn ? { terminalTurn } : {}),
                         };
                     } catch (error) {

@@ -4,6 +4,7 @@ import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { expect, it, vi } from 'vitest';
 
+import { createCloudTranscriptObservation } from '../../../../../agent-session-host/src/cloudTranscriptObservation.js';
 import { createDevinCloudRuntime } from './runtime.js';
 
 const malformedSelections: ReadonlyArray<Record<string, string | number | null>> = [
@@ -71,6 +72,8 @@ it.each(['create', 'resume'] as const)('reports the scope of a lost %s receipt b
     const signal = new AbortController().signal;
     const posts: Array<{ path: string; text: string }> = [];
     const request: HttpService['request'] = async (input) => {
+        if (input.method === 'GET') return { status: 200, headers: {}, finalUrl: input.url,
+            body: new TextEncoder().encode(JSON.stringify({ items: [], has_next_page: false })) };
         expect(input.method).toBe('POST');
         const body = JSON.parse(new TextDecoder().decode(input.body));
         posts.push({ path: new URL(input.url).pathname, text: body.prompt ?? body.message });
@@ -188,6 +191,11 @@ async function openOnPool(kind: 'create' | 'resume') {
     const sleeps: string[] = [];
     let sleepAnswer = { status: 200 };
     const history: Array<Record<string, string | number>> = [];
+    let deferPrompt = false;
+    let paginated = false;
+    const addMessage = (source: 'devin' | 'user', message: string, origin?: string) => {
+        history.push({ event_id: `event-${history.length}`, source, message, created_at: Math.floor(Date.now() / 1000), ...(origin ? { origin } : {}) });
+    };
     const request: HttpService['request'] = async (input) => {
         const key = input.headers!.authorization!;
         const reply = (status: number, body: unknown) => ({ status, headers: {}, finalUrl: input.url, body: new TextEncoder().encode(JSON.stringify(body)) });
@@ -195,8 +203,16 @@ async function openOnPool(kind: 'create' | 'resume') {
         if (input.method === 'POST' && input.url.endsWith('/sessions/devin-retained/sleep')) {
             sleeps.push(key);
             if (sleepAnswer.status !== 200) return reply(sleepAnswer.status, {});
-        } else if (input.method === 'POST') accepted.push(key);
-        return reply(200, input.method === 'GET' && input.url.includes('/messages') ? { items: history, has_next_page: false } : {
+        } else if (input.method === 'POST') {
+            accepted.push(key);
+            if (!deferPrompt) addMessage('user', 'Go on', 'api');
+        }
+        if (input.method === 'GET' && input.url.includes('/messages')) {
+            const after = new URL(input.url).searchParams.get('after');
+            const offset = after ? Number(after.slice('cursor-'.length)) : 0;
+            return reply(200, { items: history.slice(offset), has_next_page: false, end_cursor: paginated ? `cursor-${history.length}` : null });
+        }
+        return reply(200, {
             session_id: 'devin-retained', org_id: 'org', url: 'https://app.devin.ai/sessions/devin-retained', acus_consumed: 0, pull_requests: [], ...state,
             // Devin fills the detail only when a Session is read, not in its answer to a message.
             ...(input.method === 'POST' ? { status_detail: null } : {}),
@@ -222,12 +238,103 @@ async function openOnPool(kind: 'create' | 'resume') {
         sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed', connectedAccounts: [],
         runtimeDescriptorV1: { v: 1, agentId: 'devin', agent: { source: 'cloud', organizationId: 'org', repo: 'fixture/repo' } } }, context);
     const session = await open(kind);
-    return { session, accepted, sleeps, answerSleep: (status: number) => { sleepAnswer = { status }; }, reopen: () => open('resume'),
-        say: (message: string) => { history.push({ event_id: `reply-${history.length}`, source: 'devin', message, created_at: Math.floor(Date.now() / 1000) }); }, refreshRuntimeAuth, setState: (next: typeof state) => { state = next; },
+    function observeWithCore(runtimeSession = session) {
+        const projected: AgentSessionRuntimeEvent[] = [];
+        const terminal: AgentSessionRuntimeEvent[] = [];
+        const reader = createCloudTranscriptObservation({
+            lifetime: signal, committedLocalIds: new Set(), readCloudTranscript: runtimeSession.readCloudTranscript!,
+            projectReplayEvent: async event => { projected.push(event); return true; },
+            observeTerminalTurn: event => { terminal.push(event); },
+        });
+        return { read: () => reader.observe(), projected, terminal };
+    }
+    return { session, accepted, sleeps, answerSleep: (status: number) => { sleepAnswer = { status }; }, reopen: () => open('resume'), observeWithCore,
+        say: (message: string) => addMessage('devin', message),
+        askInDevin: () => addMessage('user', 'Asked in Devin', 'webapp'),
+        delayPrompt: () => { deferPrompt = true; },
+        publishPrompt: () => addMessage('user', 'Go on', 'api'),
+        useCursors: () => { paginated = true; },
+        refreshRuntimeAuth, setState: (next: typeof state) => { state = next; },
         refuse: (key: string, status: number) => { refusal = { key, status }; },
         send: (id: string) => session.send({ inputIds: [id], input: { text: 'Go on' }, delivery: { kind: 'newTurn', turnId: id } }),
-        read: () => session.readCloudTranscript!({ after: null, signal }) };
+        read: (after: string | null = null) => session.readCloudTranscript!({ after, signal }) };
 }
+
+it.each(['user_usage_limit_exceeded', 'org_usage_limit_exceeded'])('ends a follow-up when Devin reports %s while it is still suspended', async detail => {
+    const { session, accepted, refreshRuntimeAuth, send, observeWithCore, setState, delayPrompt } = await openOnPool('resume');
+    const core = observeWithCore();
+    try {
+        delayPrompt();
+        setState({ status: 'suspended', status_detail: detail });
+        await send('depleted');
+        expect(await core.read()).toEqual({ status: 'observed' });
+        expect(core.terminal).toMatchObject([{ kind: 'turn-failed', turnId: 'depleted', diagnostic: { code: 'provider_usage_limit' } }]);
+        if (detail === 'user_usage_limit_exceeded') {
+            expect(refreshRuntimeAuth).toHaveBeenCalledTimes(1);
+            await send('new-key');
+            expect(accepted).toEqual(['first-key', 'second-key']);
+            await core.read();
+            expect(core.terminal).toHaveLength(1);
+            expect(refreshRuntimeAuth).toHaveBeenCalledTimes(1);
+            setState({ status: 'running' });
+            await core.read();
+            setState({ status: 'suspended', status_detail: detail });
+            await core.read();
+            expect(core.terminal.at(-1)).toMatchObject({ kind: 'turn-failed', turnId: 'new-key' });
+            expect(refreshRuntimeAuth).toHaveBeenLastCalledWith(expect.objectContaining({ classification: expect.objectContaining({ profileId: 'second-key' }) }), expect.anything());
+        } else {
+            expect(refreshRuntimeAuth).not.toHaveBeenCalled();
+        }
+    } finally { await session.dispose(); }
+});
+
+it('ends the first turn with the quota reason when the creation receipt only says suspended', async () => {
+    const { session, delayPrompt, refreshRuntimeAuth, send, observeWithCore, setState } = await openOnPool('create');
+    const core = observeWithCore();
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    try {
+        delayPrompt();
+        setState({ status: 'suspended', status_detail: 'user_usage_limit_exceeded' });
+        await send('first');
+        await core.read();
+        expect(core.terminal).toMatchObject([{ kind: 'turn-failed', diagnostic: { code: 'provider_usage_limit' } }]);
+        expect(events.filter(event => event.kind === 'turn-failed')).toEqual([]);
+        expect(refreshRuntimeAuth).toHaveBeenCalledTimes(1);
+    } finally { await session.dispose(); }
+});
+
+it('uses Devin message order when the follow-up prompt is delayed and an old reply shares its second', async () => {
+    const { session, sleeps, say, askInDevin, delayPrompt, publishPrompt, useCursors, send, read, setState, observeWithCore } = await openOnPool('resume');
+    const core = observeWithCore();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        useCursors();
+        say('Previous answer');
+        await core.read();
+        setState({ status: 'suspended', status_detail: 'inactivity' });
+        delayPrompt();
+        await send('second');
+        expect(await read()).not.toHaveProperty('terminalTurn');
+        askInDevin();
+        say('Answer in Devin');
+        await core.read();
+        expect(core.projected.slice(-2)).toMatchObject([{ role: 'user', text: 'Asked in Devin' }, { role: 'assistant', text: 'Answer in Devin' }]);
+        expect(core.terminal).toEqual([]);
+        publishPrompt();
+        await core.read();
+        expect(core.terminal).toEqual([]);
+        say('Current answer');
+        await core.read();
+        expect(core.projected.at(-1)).toMatchObject({ text: 'Current answer' });
+        expect(core.terminal).toMatchObject([{ kind: 'turn-complete', turnId: 'second' }]);
+        expect(await session.cancel!({ turnId: 'second', reason: 'user' })).toEqual({ status: 'notRunning' });
+        expect(sleeps).toEqual([]);
+    } finally {
+        vi.useRealTimers();
+        await session.dispose();
+    }
+});
 
 it.each(['create', 'resume'] as const)('moves the pool on when Devin refuses the current key at a %s, and sends the message once', async (kind) => {
     const { session, accepted, refreshRuntimeAuth, refuse, send } = await openOnPool(kind);
@@ -297,33 +404,31 @@ it.each([
     ['finished', { status: 'running', status_detail: 'finished' }],
     ['paused', { status: 'suspended', status_detail: 'inactivity' }],
 ] as const)('ends a follow-up to a %s Session only with its own answer, also after a restart', async (_name, before) => {
-    const { session, reopen, say, send, setState } = await openOnPool('resume');
+    const { session, reopen, say, send, setState, observeWithCore } = await openOnPool('resume');
     vi.useFakeTimers({ toFake: ['Date'] });
-    const signal = new AbortController().signal;
     let reopened: typeof session | undefined;
     try {
         say('The first answer');
-        vi.setSystemTime(Date.now() + 5_000);
         const events: AgentSessionRuntimeEvent[] = [];
         session.watch(event => events.push(event));
         setState(before);
         await send('second');
         const start = events.find(event => event.kind === 'turn-start');
-        expect(await session.readCloudTranscript!({ after: null, signal })).not.toHaveProperty('terminalTurn');
+        const beforeRestart = observeWithCore();
+        await beforeRestart.read();
+        expect(beforeRestart.terminal).toEqual([]);
         await session.dispose();
 
         reopened = await reopen();
         reopened.takeUpCloudTurn!({ turnId: 'second', agentTurnId: start!.agentTurnId! });
-        const read = () => reopened!.readCloudTranscript!({ after: null, signal });
-        expect(await read()).not.toHaveProperty('terminalTurn');
-        setState({ status: 'running', status_detail: 'working' });
-        expect(await read()).not.toHaveProperty('terminalTurn');
-        vi.setSystemTime(Date.now() + 5_000);
+        const afterRestart = observeWithCore(reopened);
+        // Devin's clock may even predate the clock that wrote the turn ID.
+        if (_name === 'finished') vi.setSystemTime(Date.now() - 5_000);
         say('The second answer');
-        setState({ status: 'running', status_detail: 'finished' });
-        const answered = await read();
-        expect(answered).toMatchObject({ status: 'replay', terminalTurn: { kind: 'turn-complete', turnId: 'second' } });
-        expect(JSON.stringify(answered).split('The second answer')).toHaveLength(2);
+        setState(before);
+        expect(await afterRestart.read()).toEqual({ status: 'observed' });
+        expect(afterRestart.terminal).toMatchObject([{ kind: 'turn-complete', turnId: 'second' }]);
+        expect(afterRestart.projected.filter(event => 'text' in event && event.text === 'The second answer')).toHaveLength(1);
     } finally {
         vi.useRealTimers();
         await session.dispose();
