@@ -27,6 +27,35 @@ function observeReviewPersistence(events: string[]) {
 }
 
 describe('Review roster leaves', () => {
+  it.each([false, true] as const)('retains a failed Review Workflow reference only if execution was attempted (%s)', async effectAttempted => {
+    const records = createInMemoryReviewRecordPortV1();
+    const refusal = { ok: false as const, errorCode: 'pq_account_foreign_machine', error: 'pq_account_foreign_machine', effectAttempted };
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      workflowAction: async () => refusal,
+    });
+    let reviewId: string | undefined;
+    const start = records.start;
+    const deps = { reviewRecords: () => ({ ...records, start: async (request: Parameters<typeof start>[0]) => {
+      reviewId = request.reviewId;
+      return start(request);
+    } }) } satisfies ActionExecutorDeps;
+    const input = ReviewStartInputSchema.parse({ sessionId: 'source-session', cwd: '/repo', scope: 'repository',
+      instructions: 'Review the repository.', reviewers: [
+        { kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'claude' },
+      ] });
+    const target = { kind: 'machine' as const, machineId: 'source-machine', project: { machineId: 'source-machine', directory: '/repo' } };
+    expect(await dispatchReviewDispatch2({ actionId: 'review.start', data: input, parsed: { data: input }, deps,
+      ctx: { surface: 'ui', externalActionTarget: target, defaultSessionId: input.sessionId,
+        defaultSessionMachineId: target.machineId }, workflowSessionScope: null,
+      executeHostChild: (actionId, input, context) => executor.execute(actionId, input, context),
+      startExecutionRunWithSelection: (...args) => startExecutionRunWithSelectionV1(deps, ...args),
+    })).toMatchObject(refusal);
+    if (!reviewId) throw new Error('Review was not saved');
+    const round = (await records.read(reviewId))?.rounds[0];
+    expect(round?.state).toBe('failed');
+    expect(round?.runs).toEqual(effectAttempted ? [{ kind: 'workflow', runId: expect.any(String) }] : []);
+  });
   it('keeps a saved Hunt scope refusal while the same reviewer remains available for a comparison', async () => {
     // Captured Machine inventory and Hunt inputs: QA-P04 run 958cfc2e,
     // QA-P01 hunt-scoped-engine-inventory-replay.json. Only the Machine RPC

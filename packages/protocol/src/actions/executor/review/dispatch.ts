@@ -621,7 +621,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                 finishedAt: Date.now(), runs: [],
                 reviewerOutcomes: executableReviewerIds.map(key => ({ key, ...reason,
                   outcome: ctx.signal?.aborted ? 'cancelled' as const : 'launch_failed' as const })),
-                ...(workflowLaunchAttempted ? {} : { unlaunchedWorkflowRunId: composedRunId }),
+                ...(workflowLaunchAttempted && started.effectAttempted !== false ? {} : { unlaunchedWorkflowRunId: composedRunId }),
                 ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
             } catch { /* Failure cleanup must preserve the Workflow launch refusal. */ }
             return started;

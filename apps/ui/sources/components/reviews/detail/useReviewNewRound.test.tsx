@@ -112,6 +112,7 @@ it('goes on from the last Run when the latest round never got one', async () => 
 });
 
 it.each<{ source: ScmComparisonSource; named: string }>([
+  { source: { kind: 'workingTree', area: 'both' }, named: 'Pending changes' },
   { source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/repo', number: 7 } }, named: '#7' },
   { source: { kind: 'branch', base: 'main', head: 'start-again-head' }, named: 'start-again-head' },
 ])('opens the start form for the same comparison when no round ever got a Run ($source.kind)', async ({ source, named }) => {
