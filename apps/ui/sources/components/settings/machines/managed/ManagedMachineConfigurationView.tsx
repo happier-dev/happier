@@ -99,6 +99,7 @@ import { ManagedMachineConfigurator } from './ManagedMachineConfigurator';
 import { ManagedCreationDisabledBanner } from './ManagedMachineStateRow';
 import { useManagedControllerScope } from './useManagedControllerScope';
 import { buildManagedConfigurationReceipt, describeLocalHeadroom, describeManagedConfigurationSummary, formatManagedSizeBytes, managedAgentSignInReceiptFacts, managedCredentialReceiptTargets, managedCredentialPresentations } from './managedConfigurationPresentation';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachineSetupSection, describeMachineSetup } from './MachineSetupSection';
 import { ManagedEnrollmentIdentitySection, describeManagedEnrollmentIdentityFact, isManagedEnrollmentIdentityReviewed } from './ManagedEnrollmentIdentitySection';
 import { ManagedFieldRow, managedPresetLimitRow } from './MachinePresetDetail';
@@ -571,11 +572,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A refusal stays in the sheet and names itself (lab o-fail): the step's question becomes what failed, and its
     // subtitle what that left behind. The cause and its guidance stand under the fields; the footer offers the way on.
     const flowFailure = flowHeading && !props.presetOnly && error && !(poolUnavailableAtReview && error.during === 'read') ? error : null;
-    const flowFailureTitle = !flowFailure ? null : flowFailure.during === 'create'
+    const creationOutcomeUnknown = flowFailure?.during === 'create' && isActionOutcomeUnknownErrorCodeV1(flowFailure.code);
+    const flowFailureTitle = !flowFailure ? null : creationOutcomeUnknown ? t('managedMachines.inspect.checkFailed') : flowFailure.during === 'create'
         ? t('managedOneOff.failedTitle', { provider: title, kind: presentation.kindTitle ?? '' })
         : flowFailure.during === 'save' ? t('managedMachines.options.saveFailed') : t('managedOneOff.readFailedTitle', { provider: title });
     const failureUrl = flowFailure?.openUrl;
-    const flowFailureSubtitle = !flowFailure ? undefined
+    const flowFailureSubtitle = !flowFailure || creationOutcomeUnknown ? undefined
         : t(flowFailure.during === 'create' ? 'managedOneOff.nothingCreatedOrBilled' : 'managedOneOff.nothingCreatedYet');
     // A read retries its read and a stale preset is reviewed; a refused Create or Save is retried by its own action.
     const errorRecovery = !error ? undefined : error.code === 'conflict' ? { label: t('managedMachines.actions.review'), onPress: () => presetQuery.refresh() }
@@ -812,6 +814,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         && pluginJsonValuesEqual(draft.selected.launch, captured.launch.choices) ? captured : null);
     // Agents sign in as the Account's per-agent defaults on any machine; one presenter names them beside the provider accounts.
     const agentSignInTargets = useAgentSignInTargets();
+    const receiptLaunch = receiptFacts?.launch ?? (ownPreset ? creationPreset?.launch : undefined);
     const credentialTargets = React.useMemo(() => [
         ...(credentialPurposes ?? []).flatMap(({ options }) => options.flatMap(({ value }) => 'accountId' in value ? [{
             key: `credential-choice:${actionInputOptionValueKey(value)}`,
@@ -819,12 +822,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(connectedServices, value.service, t, localizeServiceText),
         }] : [])),
         ...(!props.presetOnly ? agentSignInTargets : []),
-        ...(!props.presetOnly && receiptFacts ? managedCredentialReceiptTargets(receiptFacts.launch) : []),
-    ], [props.presetOnly, credentialPurposes, connectedServices, localizeServiceText, receiptFacts?.launch, agentSignInTargets]);
+        ...(!props.presetOnly && receiptLaunch ? managedCredentialReceiptTargets(receiptLaunch) : []),
+    ], [props.presetOnly, credentialPurposes, connectedServices, localizeServiceText, receiptLaunch, agentSignInTargets]);
     const credentialAccounts = useQualifiedConnectedAccountTargetPresentations({ binding: catalog.binding, targets: credentialTargets });
     const credentialPresentations = React.useMemo(() => managedCredentialPresentations({ credentialPurposes,
-        credentials: receiptFacts?.launch.credentials, personal: credentialAccounts.presentationsByKey }),
-    [credentialAccounts.presentationsByKey, credentialPurposes, receiptFacts?.launch.credentials]);
+        credentials: receiptLaunch?.credentials, personal: credentialAccounts.presentationsByKey }),
+    [credentialAccounts.presentationsByKey, credentialPurposes, receiptLaunch?.credentials]);
     // Choose an existing account in place. With none, the step keeps its Connect card until pressed (lab o-2none).
     React.useEffect(() => {
         if (props.presetOnly || initialConnectConsumed.current || !props.initialConnectPurpose || !catalogCurrent || !draft || !catalogProvisioner
@@ -1301,12 +1304,13 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // With cloud runs on, the Home makes this preset's computers and keeps them by its own rule.
     const keepAs = <T extends NonNullable<typeof defaultPolicy | typeof facts>>(policy: T, inherited: boolean): T => (flowSavesPreset ? createsFromSavedPreset : cloudRuns)
         ? { ...policy, retention: resolveHomeMadeMachineRetentionV1(inherited ? undefined : policy.retention, preset?.stopWhenQuiet) } : policy;
+    const receiptAtHome = homeManages || homeCreates || cloudRunsStartAccount !== null || (flowSavesPreset && createsFromSavedPreset);
     const receipt: ManagedReceiptModel = {
-        ...(receiptFacts ? buildManagedConfigurationReceipt({ caption: receiptCaption, launch: receiptFacts.launch, reviewedFacts: receiptFacts, providerTitle: title, controllerName: delegatedPreset || pooledDraft ? controllerName : knownControllerName, homeName, mark: receiptMark, localized,
+        ...(receiptFacts ? buildManagedConfigurationReceipt({ caption: receiptCaption, launch: receiptFacts.launch, reviewedFacts: receiptFacts, providerTitle: title, controllerName: receiptAtHome ? homeName : delegatedPreset || pooledDraft ? controllerName : knownControllerName, homeName, mark: receiptMark, localized,
             ...(draft?.preset && presentation.descriptor ? { savedLaunchPresentation: {
                 schema: presentation.descriptor.launchSchema, inputHints: optionPresentation.hints } } : {}),
             ...(pooledDraft ? { pooledController: { sentenceName: controllerSentence } } : {}),
-            ...(managedByAccount && !receiptController && !homeManages ? { managedBy: 'account' as const } : {}), agentSignIn,
+            ...(managedByAccount && !receiptController && !receiptAtHome ? { managedBy: 'account' as const } : {}), agentSignIn,
             credentialPresentations, keepEditedBelow: Boolean(keepPolicy && defaultPolicy),
             enrollmentIdentity: props.presetOnly ? undefined : draft?.enrollmentIdentity })
             // Before choices exist the receipt still tells the truth: a local VM bills nobody, and an unnamed draft
@@ -1314,7 +1318,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             : creationPreset && presentation.descriptor ? buildManagedConfigurationReceipt({
                 caption: receiptCaption, launch: creationPreset.launch, providerTitle: title, declaredBilling: presentation.billing,
                 savedLaunchPresentation: presentation.savedLaunchPresentation,
-                controllerName, homeName, mark: receiptMark, localized, preset: { id: creationPreset.id, revision: creationPreset.revision, name: creationPreset.name },
+                controllerName: receiptAtHome ? homeName : controllerName, homeName, mark: receiptMark, localized,
+                credentialPresentations, preset: { id: creationPreset.id, revision: creationPreset.revision, name: creationPreset.name },
             })
             : { caption: receiptCaption ?? t('managedMachines.receipt.yourNewMachine'), mark: receiptMark, name: draft?.name ?? title,
                 spec: (draft?.name ?? title) === title ? presentation.kindTitle ?? '' : title, facts: managedAgentSignInReceiptFacts(agentSignIn),
@@ -1483,9 +1488,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const savedReview = (start: Readonly<{ label: string; footnote: string; onPress: () => void; disabled?: boolean; loading?: boolean; failure?: React.ReactNode }>) => {
         const delegatedReceipt: ManagedReceiptModel = {
             ...buildManagedConfigurationReceipt({ launch: { ...creationPreset.launch, name }, providerTitle: title,
-                controllerName: creationPreset.controllerDisplayName ?? controllerName, homeName, mark: receiptMark, localized,
+                controllerName: receiptAtHome ? homeName : creationPreset.controllerDisplayName ?? controllerName, homeName, mark: receiptMark, localized,
                 declaredBilling: presentation.billing,
                 savedLaunchPresentation: presentation.savedLaunchPresentation,
+                credentialPresentations,
                 ...(pooledDraft ? { pooledController: { sentenceName: controllerSentence } } : {}),
                 preset: { id: creationPreset.id, revision: creationPreset.revision, name: creationPreset.name } }),
             ...(creationPreset.setup ? { setup: creationPreset.setup } : {}),

@@ -1243,6 +1243,12 @@ describe('mounted managed configurator', () => {
       credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
     }] }) });
     const pin = { resourceId: 'allowed', resourceRevision: 1 };
+    const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+    harness.answer(serverId, '/v1/account/profile', { body: { ...profileDefaults, id: 'owner', connectedAccountsV4: [{
+      ref: account, displayName: 'Work account', status: 'connected', authenticationModeId: 'token', configurationReady: true,
+      configurationRevision: 'selected-config', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
+    }] } });
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({
       ...saved, ...(allowed ? { hostedProviderSecretRef: pin } : {}) }) } });
     harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
@@ -1280,6 +1286,12 @@ describe('mounted managed configurator', () => {
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId(primary)?.props.disabled, screen.getTextContent()).toBe(false));
       expect(screen.getTextContent()).toContain('Cloud box');
+      const { ManagedMachineConfigurator } = await import('./ManagedMachineConfigurator');
+      const receiptFacts = () => screen.tree.findByType(ManagedMachineConfigurator).props.receipt.facts;
+      expect(receiptFacts()).toContainEqual({ id: 'controller', label: t('managedMachines.config.managedFrom'), value: 'Compute' });
+      await waitForHomeGovernance(() => expect(receiptFacts()).toContainEqual({
+        id: 'credential:0', label: t('managedMachines.receipt.account'), value: 'Work account',
+      }));
       expect(screen.findByTestId('managed-config.flow.needs-machine')).toBeNull();
       if (surface === 'flow') {
         // The sheet's own head names the preset; the step doesn't repeat a page header under it.
@@ -4229,7 +4241,7 @@ describe('mounted managed configurator', () => {
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1);
     } finally { await screen.unmount(); }
   });
-  it('closes Connect a machine over the page that opened it once its cloud machine is being made', async () => {
+  it.each(['created', 'unknown'] as const)('reports the cloud machine outcome in Connect a machine (%s)', async outcome => {
     const initial = await mountAddRoute('create-over-page');
     const serverId = route.params.serverId!;
     await initial.unmount();
@@ -4237,7 +4249,8 @@ describe('mounted managed configurator', () => {
       const authorization = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
       const request = readProvisionerRequest(authorization.envelope);
       return { body: { v: 1, actionId: 'machines.managed.acquire', requestId: request.requestId,
-        execution: { ok: true, result: { managedId: 'made-over-page' } } } };
+        execution: outcome === 'created' ? { ok: true, result: { managedId: 'made-over-page' } }
+          : { ok: false, errorCode: 'plugin_action_outcome_unknown', error: 'Outcome unknown' } } };
     } });
     harness.answer(serverId, '/v1/actions/machines.managed.get', { status: 403, body: { code: 'permission_denied' } });
     const { MachineAddSheetContent } = await import('@/components/machines/add/MachineAddSheetContent');
@@ -4247,7 +4260,8 @@ describe('mounted managed configurator', () => {
     const { t } = await import('@/text');
     const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
     const onClose = vi.fn();
-    const screen = await renderScreen(<ModalChromeHost>
+    let heading: unknown;
+    const screen = await renderScreen(<ModalChromeHost onChrome={chrome => { if (chrome?.kind === 'card') heading = chrome.title; }}>
       {setChrome => <MachineAddSheetContent purpose="machine" serverId={serverId} setChrome={setChrome} onClose={onClose}
         onUseMachine={vi.fn()} createConfiguration={{ serverId, accountId: 'owner', preset: null, startsSession: false,
           initialConfiguration: { serverId, controller: defaultController,
@@ -4263,7 +4277,12 @@ describe('mounted managed configurator', () => {
       await waitForHomeGovernance(() => expect(createDisabled(screen), screen.getTextContent()).toBe(false));
       expect(onClose).not.toHaveBeenCalled();
       await screen.pressByTestIdAsync('managed-config.create');
-      await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledOnce());
+      if (outcome === 'created') await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledOnce());
+      else {
+        await waitForHomeGovernance(() => expect(heading, screen.getTextContent()).toBe(t('managedMachines.inspect.checkFailed')));
+        expect(screen.getTextContent()).not.toContain(t('managedOneOff.nothingCreatedOrBilled'));
+        expect(onClose).not.toHaveBeenCalled();
+      }
       expect(route.replace).not.toHaveBeenCalled();
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1);
     } finally { await screen.unmount(); }
