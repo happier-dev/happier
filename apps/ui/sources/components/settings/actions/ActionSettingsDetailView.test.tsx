@@ -562,6 +562,79 @@ describe('ActionSettingsDetailView', () => {
         });
     });
 
+    it('reopens explicit Off separately from inherited approval for automatic Session responses', async () => {
+        const actionId = 'session.user_action.answer';
+        const inheritedId = 'inherited-attention-profile';
+        const configuredId = 'configured-attention-profile';
+        for (const id of [inheritedId, configuredId]) {
+            const content = ApprovalProfileArtifactV1Schema.parse({
+                kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+                profile: {
+                    name: id, approvalWaivedSurfaces: { [actionId]: ['agent'] },
+                    ...(id === configuredId ? { actions: { [actionId]: {
+                        sessionAttention: { allowedAttentionKinds: ['decision'] },
+                    } } } : {}),
+                },
+            });
+            account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+                id, isDecrypted: true, title: content.profile.name, rawHeader: buildApprovalProfileArtifactHeaderV1(content),
+                body: JSON.stringify(content), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            }, account.scope.accountId));
+        }
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { readBoundApprovalProfile } = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const { resolveActionApprovalRouting } = await import('@happier-dev/protocol/actions/actionApprovalPolicy');
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const { t } = await import('@/text');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        const input = {
+            sessionId: 'attention-session', turnId: 'attention-turn', requestId: 'attention-request',
+            answers: [{ question: 'Pick', values: ['A'] }],
+        };
+        const requiresApproval = async (id: string) => resolveActionApprovalRouting({
+            actionId, input, spec: getActionSpec(actionId), settings: account.persistedSettings.actionsSettingsV1,
+            context: {
+                surface: 'agent', authority: 'account_automation', approvalProfileId: id,
+                approvalProfile: await readBoundApprovalProfile(context, id),
+                workflowAutomationCause: {
+                    kind: 'trigger', triggerId: 'attention-trigger', triggerRevision: 1, triggerKind: 'sessionLifecycle',
+                    occurrenceKey: 'A'.repeat(43), occurredAt: 1,
+                    evidence: {
+                        event: 'userActionRequired', sourceSessionId: input.sessionId, sourceTurnId: input.turnId,
+                        requestId: input.requestId, requestKind: 'user_action', attentionKind: 'decision',
+                        policy: { kind: 'everyMatch' },
+                    },
+                },
+            },
+        }).required;
+        const prefix = 'settings-actions:session-attention';
+        const kindsSubtitle = () => renderedProps(Item).find(item => item.testID === `${prefix}:kinds`)?.subtitle;
+        const open = (id: string) => renderScreen(
+            <ActionSettingsDetailContent actionId={actionId} target={{ kind: 'profile', id }} />,
+        );
+
+        const inherited = await open(inheritedId);
+        await vi.waitFor(() => expect(kindsSubtitle()).toBeDefined());
+        const inheritedSubtitle = kindsSubtitle();
+        expect(await requiresApproval(inheritedId)).toBe(false);
+        await inherited.unmount();
+
+        const configured = await open(configuredId);
+        await vi.waitFor(() => expect(kindsSubtitle()).toBe(t('settingsActions.sessionAttention.kinds.decision')));
+        await configured.pressByTestIdAsync(`${prefix}:kinds`);
+        await vi.waitFor(() => expect(configured.findHostByTestId(`${prefix}:kind:decision`)).not.toBeNull());
+        await configured.pressByTestIdAsync(`${prefix}:kind:decision`);
+        await configured.pressByTestIdAsync(`${prefix}:kinds:done`);
+        await configured.pressByTestIdAsync('settings-actions:approval-profile-draft:save');
+        await vi.waitFor(async () => expect(await requiresApproval(configuredId)).toBe(true));
+        await configured.unmount();
+
+        const reopened = await open(configuredId);
+        await vi.waitFor(() => expect(kindsSubtitle()).toBe(t('common.off')));
+        expect(inheritedSubtitle).toBe(t('settingsActions.modes.useDefault'));
+        await reopened.unmount();
+    });
+
     // QA-B E13: a hookable Action hosts the shared Automations section, its Workflows facts inside it.
     it('hosts the shared Automations section for a hookable Action, keeping its facts in it', async () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');

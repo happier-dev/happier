@@ -419,6 +419,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                 const attentionKinds = FollowNeedsYouTypeV1Schema.options;
                 const kindOptions = attentionKinds.map(id => ({ id, title: t(`${attentionText}.kinds.${id}`) }));
                 const selectedKinds = attentionBounds ? attentionBounds.allowedAttentionKinds ?? attentionKinds : [];
+                const unselectedKindsLabel = t(attentionBounds === undefined ? 'settingsActions.modes.useDefault' : 'common.off');
                 const allProjects = t('capabilities.store.allProjects');
                 const noProjects = t(`${attentionText}.noProjects`);
                 const projectNames = new Map(attentionProjects.map(project => [project.projectKey, project.label]));
@@ -439,8 +440,8 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                             candidates={kindOptions}
                             selectedIds={selectedKinds}
                             subtitle={(_count, _total, ids) => kindOptions.filter(option => ids.has(option.id))
-                                .map(option => option.title).join(', ') || t('common.off')}
-                            emptySubtitle={t('common.off')}
+                                .map(option => option.title).join(', ') || unselectedKindsLabel}
+                            emptySubtitle={unselectedKindsLabel}
                             searchPlaceholder={t('common.search')}
                             disabled={readOnly}
                             menuChrome
