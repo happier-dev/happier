@@ -6,7 +6,7 @@ export const ApprovalStaleReasonSchema = z.enum([
   'origin_not_current', 'origin_version', 'origin_invalid', 'origin_action_changed',
   'currentness_owner_unavailable', 'currentness_read_failed',
   'home_changed', 'home_unavailable', 'machine_changed', 'account_changed', 'account_unavailable',
-  'credential_changed', 'credential_expired', 'target_unavailable', 'plugin_source_changed',
+  'credential_changed', 'credential_not_current', 'credential_expired', 'target_unavailable', 'plugin_source_changed',
   'automation_run_changed', 'session_changed', 'permission_changed', 'run_occurrence_changed',
   'requester_account_unavailable',
   'workflow_authorization_unavailable', 'workflow_authorization_changed',

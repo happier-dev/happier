@@ -1535,6 +1535,7 @@ function projectAdmittedHandoffPrincipal(binding: ExternalActionExecutionAuthori
 type SignedExecutionCurrentness = Readonly<{
     retainedRestrictedSession?: true;
     requesterSignInId?: string;
+    onApiTokenNotCurrent?: () => void;
 }>;
 
 async function readResumedSpawnCredentialInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
@@ -1646,7 +1647,11 @@ async function readCurrentExternalActionPrincipal(
     }
     if (!await hasCurrentAccountMode()) return null;
     const principal = await auth.verifyCurrentApiTokenPrincipal(binding, undefined, reader);
-    if (!principal || !isApiTokenGrantWithinV1(binding.grant, principal.grant)) return null;
+    if (!principal) {
+        currentness?.onApiTokenNotCurrent?.();
+        return null;
+    }
+    if (!isApiTokenGrantWithinV1(binding.grant, principal.grant)) return null;
     const qualifiedAction = parseQualifiedPluginActionId(binding.actionId);
     const contributedQualifiedId = qualifiedAction ? binding.actionId : binding.contributedActionId;
     if (!binding.usageCollectorParent && !evaluateApiTokenGrantV1({
@@ -3267,10 +3272,16 @@ async function verifyCommon(
 
     // One signed request admits each fact once. A change after this point applies
     // at the next request; the holder stops already-admitted work on its local signal.
+    let apiTokenNotCurrent = false;
     const currentPrincipal = await verifyCurrentExternalActionPrincipalForPurpose(binding, purpose, deploymentContinuation, retainedCreationAdmission,
-        { requesterSignInId, ...(retainedRestrictedSession ? { retainedRestrictedSession: true } : {}) });
+        { requesterSignInId, ...(retainedRestrictedSession ? { retainedRestrictedSession: true } : {}),
+            ...(proof.approvedAskReplay ? { onApiTokenNotCurrent: () => { apiTokenNotCurrent = true; } } : {}) });
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
-    if (!principal) return refuse('principal');
+    if (!principal) return apiTokenNotCurrent
+        ? refuseExternalActionExecutionRequest('principal', proof, {
+            ok: false, errorCode: 'invalid_token', error: 'invalid_token', details: { reason: 'credential_not_current' },
+        }, { rootActionId: binding.actionId, effectActionId: effectActionId.data })
+        : refuse('principal');
     const machineNpmProfileAdmission = machineNpmProfilePurpose
         ? await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: binding.accountId,
             callerAuthority: principal.authority, sessionActionOrigin: binding.sessionActionOrigin,
@@ -6475,7 +6486,10 @@ function isWorkflowStepActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
     if (!verified.signedChildPurpose.workflowStep || !verified.boundMachineSigned) return false;
     const route = proof.sessionRouteTarget;
-    if (!route) return isAccountEncryptionCurrentnessHttpRead(proof) || isAccountActionHttpOperation(verified.effectActionId, proof);
+    if (!route) return isAccountEncryptionCurrentnessHttpRead(proof)
+        || isAccountActionHttpOperation(verified.effectActionId, proof)
+        || (verified.target.kind === 'machine' && verified.target.machineId === verified.binding.machineId
+            && isExactExecutionMachineLookup(verified.binding.machineId, proof));
     return verified.target.kind === 'session' && route.sessionId === verified.target.sessionId
         && (proof.method.toUpperCase() === 'GET' && proof.body === undefined || route.actionId === verified.effectActionId);
 }

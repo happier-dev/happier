@@ -26010,6 +26010,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         notFound: '该运行已不存在，或者你没有访问权限。',
         notFoundTitle: '未找到该运行',
         accessDenied: '你没有访问权限。',
+        credentialNotCurrent: "启动此次运行的 API 令牌已失效。请停止此次运行，并自行启动一次新的运行。",
         chooseVisibleTeam: '此工作流已与团队共享。请在“可见范围”中选择哪个团队可以看到它的运行。',
         conflict: '它在别处被改动过。刷新以查看当前版本；你的本地修改会保留。',
         encryptedWorkflowPlainAccount: "作者的工作流采用端到端加密，无法用未加密的账户打开。",

@@ -26070,6 +26070,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         notFound: 'この実行はもう存在しないか、アクセス権がありません。',
         notFoundTitle: '実行が見つかりません',
         accessDenied: 'これにはアクセスできません。',
+        credentialNotCurrent: "この実行を開始した API トークンは無効になりました。この実行を停止し、ご自身で新しい実行を開始してください。",
         chooseVisibleTeam: 'このワークフローはチームと共有されています。「公開先」で、実行を見られるチームを選んでください。',
         conflict: 'これは別の場所で変更されました。更新して現在のバージョンを確認してください。ローカルの作業は残ります。',
         encryptedWorkflowPlainAccount: "作成者のワークフローはエンドツーエンドで暗号化されており、暗号化されていないアカウントでは開けません。",

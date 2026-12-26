@@ -4,14 +4,23 @@ import type { Server } from 'socket.io';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
-import { ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions';
+import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
+import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { installAxiosFastifyAdapter } from '../../../../../../cli/src/testkit/http/axiosAdapter';
+import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { ApiTokenOperationError, auth } from '@/app/auth/auth';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -112,4 +121,62 @@ it('distinguishes a typed execution authorization refusal from an unexpected exc
         });
         expect(forwarded).toBe(false);
     } finally { await instance.close(); }
+});
+
+it('reports a withdrawn PAT through Home and the daemon when its stored Ask is allowed', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const installation = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, active: true,
+      metadata: encodePlainMachineStoredContent({ host: 'local', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/local',
+        happyHomeDir: '/home/local/.happier' }),
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), installationId,
+      installationPublicKey: new Uint8Array(installation.publicKey), operationProtocolCapabilitiesRevision: 1,
+      operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+    const app = Fastify({ logger: false }) as unknown as AppFastify;
+    enableAuthentication(app);
+    registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Verification must stay at Home'); } });
+    const actionId = 'machines.command.run';
+    const target = { kind: 'machine' as const, machineId: machine.id };
+    const serverHttpBaseUrl = 'http://approval-home.test';
+    const restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    try {
+      const serverId = await getOrCreateServerIdentityId();
+      const pat = await auth.createApiToken({ accountId: owner.id, tokenId: crypto.randomUUID(),
+        label: await preparePlainAccountApiTokenLabel(owner.id, 'Commands'), grant: API_TOKEN_FULL_GRANT_V1 });
+      const input = { command: 'printf replay' };
+      const envelope = { v: 1, requestId: crypto.randomUUID(), target, input };
+      const mint = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+        headers: { authorization: `Bearer ${pat.token}` }, payload: { v: 1, machineId: machine.id, envelope } });
+      expect(mint.statusCode, mint.body).toBe(200);
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(mint.json());
+      const origin = buildApprovalExecutionOriginV1({ actionId, input, targetSessionId: null, context: {
+        surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' }, actionRequestId: envelope.requestId,
+        runtimeAccountId: owner.id, serverId, serverIdentityId: serverId, defaultSessionMachineId: machine.id,
+        externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+        externalActionCredential: { accountId: owner.id, principalId: owner.id, credentialId: pat.tokenId, grant: API_TOKEN_FULL_GRANT_V1 },
+        signExternalActionApprovalInput: request => signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
+          actionId: request.actionId, target: request.target, input: request.input, privateKey: installation.secretKey }),
+      } });
+      if (!origin) throw new Error('Missing signed approval origin');
+      const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'system' }, executionOriginV1: origin, actionId, actionArgs: input,
+        summary: 'Run a command', requestInputDigest: computeActionInputApprovalDigestV1(actionId, input) });
+      const isCurrent = createDaemonApprovalExecutionOriginCurrentness({
+        accountId: owner.id, machineId: machine.id, serverId,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId: machine.id }),
+        resolveTarget: async () => null,
+        isAccountCurrent: async () => true,
+        listAccountApiTokens: async () => { throw new Error('Signed replay verifies at Home'); },
+        externalActionMachinePublicKey: installation.publicKey,
+        verifyExternalExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+          serverHttpBaseUrl, privateKey: installation.secretKey, installationId }),
+      });
+      const reasons: string[] = [];
+      const check = () => isCurrent({ origin, request, reportStale: reason => reasons.push(reason) });
+      await expect(check()).resolves.toBe(true);
+      expect(await auth.revokeApiToken({ accountId: owner.id, tokenId: pat.tokenId })).toMatchObject({ revoked: true });
+      await expect(check()).resolves.toBe(false);
+      expect(reasons).toEqual(['credential_not_current']);
+    } finally { restore(); await app.close(); }
 });

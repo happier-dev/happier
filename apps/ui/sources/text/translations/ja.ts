@@ -3184,6 +3184,7 @@ export const ja: TranslationStructure = {
     decisionError: "承認を更新できませんでした。",
     decisionAuthorityError: "このログインではリクエストを承認できません。アカウントの復旧キーでこのHomeにログインするか、アカウントでログイン済みの別の端末から承認してください。",
     staleFailure: "依頼後に対象が変更されたため、何も実行されませんでした。",
+    staleCredentialNotCurrent: "このリクエストに使われた API トークンは無効になりました。何も実行されていません。ご自身でアクションをもう一度開始してください。",
     staleSessionChanged: "依頼したセッションが停止または変更されたため、何も実行されませんでした。",
     staleProfileChanged: "依頼後にプロファイルが変更されたため、何も実行されませんでした。新しい設定を使うには、もう一度依頼してください。",
     artifactEncryptionInconsistent: "アカウントの暗号化情報が一致しないため、承認を保存できませんでした。このアカウントの暗号化されたコンテンツを開ける別のデバイスからやり直してください。",

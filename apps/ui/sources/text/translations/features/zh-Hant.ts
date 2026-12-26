@@ -26030,6 +26030,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         notFound: '該執行已不存在，或者你沒有存取權限。',
         notFoundTitle: '找不到此執行',
         accessDenied: '你沒有存取權限。',
+        credentialNotCurrent: "啟動此次執行的 API 權杖已失效。請停止此次執行，並自行啟動一次新的執行。",
         chooseVisibleTeam: '此工作流程已與團隊共享。請在「可見範圍」中選擇哪個團隊可以看到它的執行。',
         conflict: '它在別處被改動過。重新整理以查看目前版本；你的本機修改會保留。',
         encryptedWorkflowPlainAccount: "作者的工作流程採用端對端加密，無法使用未加密的帳戶開啟。",

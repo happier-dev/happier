@@ -508,6 +508,11 @@ function settledConfidentialFill(result: unknown) {
 }
 
 describe('runtime refusal outcome', () => {
+    it('shows the withdrawn API token recovery for a stale Ask', () => {
+        expect(presentRecordedApprovalFailure({ errorCode: 'approval_stale', error: 'approval_stale',
+            details: { reason: 'credential_not_current' } }).reason).toBe(t('approvals.staleCredentialNotCurrent'));
+    });
+
     it('says the asking Session was stopped or changed when a stale approval names that reason', () => {
         expect(presentRecordedApprovalFailure({ errorCode: 'approval_stale', error: 'approval_stale',
             details: { reason: 'session_changed' } }).reason).toBe(t('approvals.staleSessionChanged'));

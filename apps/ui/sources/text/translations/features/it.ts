@@ -26134,6 +26134,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         notFound: 'Questa esecuzione non esiste più oppure non hai accesso.',
         notFoundTitle: 'Esecuzione non trovata',
         accessDenied: 'Non hai accesso a questo elemento.',
+        credentialNotCurrent: "Il token API che ha avviato questa esecuzione non è più valido. Interrompi questa esecuzione e avviane una nuova tu.",
         chooseVisibleTeam: 'Questo workflow è condiviso con un team. Scegli in “Visibile a” quale team può vedere le sue esecuzioni.',
         conflict: 'Questo è cambiato altrove. Aggiorna per vedere la versione attuale; il tuo lavoro locale resta.',
         encryptedWorkflowPlainAccount: "Il workflow dell’autore è cifrato end-to-end e non può essere aperto da un account non cifrato.",

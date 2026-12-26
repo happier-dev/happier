@@ -428,7 +428,7 @@ function resolveWorkflowProblemCopy(
     if (code === null && error instanceof WorkflowActionError && error.rawCode === 'creation_canceled')
         return { ...present(null, { ...GENERIC_SHAPE, repair: 'none', accessibilitySemantics: 'status' }), message: t('workflows.runState.cancelled') };
     const failure = error instanceof WorkflowActionError ? error.failure : null;
-    if (failure?.errorCode === 'currentness_conflict' || failure?.errorCode === 'invalid_input') {
+    if (failure?.errorCode === 'currentness_conflict' || failure?.errorCode === 'invalid_input' || failure?.errorCode === 'run_access_denied') {
         const copy = readWorkflowOperationProblemCopyV1(failure.errorCode, failure.details);
         if (copy.key !== WORKFLOW_OPERATION_PROBLEM_COPY_V1[failure.errorCode].key) {
             return present(code, { ...workflowProblemShape(failure.errorCode), messageKey: copy.key, repair: 'none' });

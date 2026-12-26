@@ -2805,6 +2805,7 @@ export const de: TranslationStructure = {
         decisionError: 'Freigabe konnte nicht aktualisiert werden.',
         decisionAuthorityError: 'Diese Anmeldung kann Anfragen nicht genehmigen. Melde dich mit dem Wiederherstellungsschlüssel deines Kontos bei diesem Home an oder genehmige die Anfrage auf einem anderen Gerät mit einer Kontoanmeldung.',
         staleFailure: "Was sie ändern würde, hat sich seit der Anfrage geändert, daher wurde nichts ausgeführt.",
+        staleCredentialNotCurrent: "Das API-Token für diese Anfrage ist nicht mehr gültig. Es wurde nichts ausgeführt. Starte die Aktion erneut selbst.",
         staleSessionChanged: "Die anfragende Session wurde gestoppt oder geändert, daher wurde nichts ausgeführt.",
         staleProfileChanged: "Das Profil wurde seit der Anfrage geändert, daher wurde nichts ausgeführt. Stelle die Anfrage erneut, um die neuen Einstellungen zu verwenden.",
         artifactEncryptionInconsistent: "Die Genehmigung konnte nicht gespeichert werden, weil die Verschlüsselungsdaten des Kontos nicht übereinstimmen. Versuche es auf einem anderen Gerät, das die verschlüsselten Inhalte dieses Kontos öffnen kann.",

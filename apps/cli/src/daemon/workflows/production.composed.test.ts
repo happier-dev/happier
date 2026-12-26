@@ -3029,6 +3029,58 @@ describe('production workflow coordinator', () => {
     expect(get.run.stepProgress).toEqual(run.stepProgress);
   });
 
+  it('reports the withdrawn starter token when the owner continues a fieldless Wait', async () => {
+    const credentialId = '8f250f0e-4f31-4f7d-8f68-61638b73b526';
+    const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'wait', id: 'release', document: { text: 'Continue', references: [], attachments: [] } },
+      ] },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'api', accountId, principalId: accountId, credentialId } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+    }));
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, acceptedEnvelope, origin: { kind: 'direct' } });
+    let revoked = false;
+    const isAcceptedAuthorizationCurrent = createWorkflowAcceptedAuthorizationCurrentness({ accountId,
+      listAccountApiTokens: async () => ({ tokens: revoked ? [] : [{
+        tokenId: credentialId, label: 'automation', displayPrefix: 'hap_v1_8f250f0e', createdAt: now,
+        lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+        grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+      }] }),
+      resolveCurrentPluginOccurrenceId: async () => null,
+      isMediatedSourceCurrent: async () => false,
+    });
+    const resolveEncryption = async () => ({ kind: 'available' as const, witness });
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+      execution: productionExecution(), resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: resolveEncryption, isAcceptedAuthorizationCurrent,
+      workspaceScm: { realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+        inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: witness })).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const hold = storage.rows().find(row => row.index.lifecycle === 'waiting_for_review');
+    if (!hold) throw new Error('Missing waiting invocation');
+    const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage,
+      definitions: { get: async () => { throw new Error('unexpected definition read'); } },
+      resolveEncryption, isAcceptedAuthorizationCurrent, normalizeAbsolutePath: path => path,
+      randomBytes: () => { throw new Error('plain account does not need keys'); },
+    });
+    revoked = true;
+    await expect(owner.execute({ actionId: 'workflow.run.invocations.complete_review',
+      input: { runId, invocation: { recordId: hold.index.id }, expectedContentRevision: hold.index.contentRevision, mode: 'use_result' },
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId, callerPermissionMode: 'yolo' },
+    })).rejects.toMatchObject({ code: 'run_access_denied', details: { reason: 'credential_not_current' } });
+    expect(storage.run().state).toBe('waiting_for_review');
+    expect(storage.rows().find(row => row.index.id === hold.index.id)?.index).toEqual(hold.index);
+  });
+
   it('carries zero observed turns from a fresh quiet Run through bodyless History and detail', async () => {
     const authored: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
       { kind: 'action', id: 'check', actionId: 'machines.list', input: {} },

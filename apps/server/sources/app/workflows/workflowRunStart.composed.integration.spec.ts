@@ -27,6 +27,12 @@ import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInst
 import { deriveAutomationAccountCurrentnessWitness } from "@/app/automations/automationAccountCurrentness";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
+import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
+import { claimAutomationRun } from "@/app/automations/automationClaimService";
+import { buildWorkflowActionContext } from "../../../../cli/src/daemon/workflows/workflowActionContext";
+import { resolveExternalActionServerRequestHeaders } from "../../../../cli/src/api/externalActionExecutionAuthorization";
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from "@happier-dev/protocol/machines/machineReadBatchV1";
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from "../../../../cli/src/api/clientCompatibility/cliClientCompatibility";
 import { verifyCurrentExternalActionPrincipal } from "@/app/auth/externalActionExecutionAuthorization";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
@@ -96,6 +102,7 @@ describe("composed saved Workflow start admission", () => {
         registerWorkflowRunStorageRoutes(app);
         registerAccountEncryptionRoutes(app);
         registerExternalActionRoutes(app);
+        machinesRoutes(app);
         const agentTarget = { kind: "agent" as const, identity: { pluginId: "external.workflow-test", localId: "agent" } };
         const document = { text: "Return the requested value.", references: [], attachments: [] };
         const childId = randomUUID();
@@ -311,9 +318,15 @@ describe("composed saved Workflow start admission", () => {
                 // New Run admission consumes the current bearer grant at Home;
                 // it is distinct from worker execution of an admitted Run.
                 const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Workflow admission"),
-                    // An Agent on the person's own computer starts only from a full token (277a8742368).
-                    grant: API_TOKEN_FULL_GRANT_V1 });
-                const patInput = { ...input, runId: randomUUID() };
+                    grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ["workflow.run.start", "workspace.files.search"] } } });
+                const patInput = { runId: randomUUID(), source: { kind: "inline" as const, definition: normalize({
+                    version: 1, inputs: [], defaults: {}, blocks: [{ kind: "action", id: "search",
+                        actionId: "workspace.files.search", input: {
+                            machineId: { kind: "literal", value: machineId },
+                            rootPath: { kind: "literal", value: "/test/repo" },
+                            query: { kind: "literal", value: "lantern" },
+                        } }],
+                }) } };
                 const admitWithPat = (nextInput: typeof patInput) => app.inject({ method: "POST",
                     url: "/v1/actions/workflow.run.start/execution-authorization",
                     headers: { authorization: `Bearer ${pat.token}` }, payload: { v: 1, machineId,
@@ -332,15 +345,37 @@ describe("composed saved Workflow start admission", () => {
                     .toMatchObject({ admission: "created", run: { id: patInput.runId, state: "queued" } });
                 expect(storageResponses.filter(response => response.operation === "admit")).toHaveLength(admitsBefore + 1);
                 const admitted = await db.automationRun.findUniqueOrThrow({ where: { id: patInput.runId } });
-                expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: "plain",
+                const acceptedPat = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: "plain",
                     envelope: parseWorkflowStoredContentEnvelopeV1(admitted.workflowAcceptedSnapshotEnvelope!),
-                    binding: { v: 1, purpose: "accepted_snapshot", accountId: account.id, runId: patInput.runId } }))
-                    .toMatchObject({ kind: "available", content: { authorization: { principal: {
+                    binding: { v: 1, purpose: "accepted_snapshot", accountId: account.id, runId: patInput.runId } });
+                expect(acceptedPat).toMatchObject({ kind: "available", content: { authorization: { principal: {
                         kind: "api", accountId: account.id, principalId: account.id, credentialId: pat.tokenId,
                     } } } });
 
+                if (acceptedPat.kind !== "available") throw new Error("Missing accepted token Run");
+                const claim = () => claimAutomationRun({ accountId: account.id, machineId,
+                    leaseDurationMs: 30_000, scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true } });
+                expect(await claim()).toMatchObject({ run: { id: runId } });
+                expect(await claim()).toMatchObject({ run: { id: patInput.runId } });
+                const step = buildWorkflowActionContext({ runId: patInput.runId, authorization: acceptedPat.content.authorization });
+                const machineLookup = async (targetMachineId: string, effectActionId = "workspace.files.search") => {
+                    const path = `/v1/machines/${targetMachineId}`;
+                    const request = resolveExternalActionServerRequestHeaders({ context: step, effectActionId,
+                        method: "GET", path, serverIdentityId: serverId, daemonToken: token, installationId, privateKey: keyPair.secretKey });
+                    if (!request.ok) throw new Error(request.reason);
+                    return app.inject({ method: "GET", url: path, headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, ...request.headers } });
+                };
+                const foreignLookup = await machineLookup(randomUUID());
+                expect(foreignLookup.statusCode, foreignLookup.payload).toBe(401);
+                const outOfScope = await machineLookup(machineId, "workspace.files.replace.preview");
+                expect(outOfScope.statusCode, outOfScope.payload).toBe(401);
+                expect(outOfScope.json()).toMatchObject({ error: "invalid_token", authorizationRefusal: "effect_family" });
+                const lookup = await machineLookup(machineId);
+                expect(lookup.statusCode, lookup.payload).toBe(200);
+                const claimed = await db.automationRun.findUniqueOrThrow({ where: { id: patInput.runId } });
+
                 expect(await auth.revokeApiToken({ accountId: account.id, tokenId: pat.tokenId })).toMatchObject({ revoked: true });
-                const nextInput = { ...input, runId: randomUUID() };
+                const nextInput = { ...patInput, runId: randomUUID() };
                 const storageBeforeRefusal = [...storageResponses];
                 const denied = await admitWithPat(nextInput);
                 expect(denied.statusCode).toBe(401);
@@ -349,7 +384,7 @@ describe("composed saved Workflow start admission", () => {
                 expect(await db.automationRun.findUnique({ where: { id: nextInput.runId } })).toBeNull();
                 expect(await db.automationRunAssignment.count({ where: { runId: nextInput.runId } })).toBe(0);
                 expect(await db.workflowRunInvocation.count({ where: { runId: nextInput.runId } })).toBe(0);
-                expect(await db.automationRun.findUniqueOrThrow({ where: { id: patInput.runId } })).toEqual(admitted);
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: patInput.runId } })).toEqual(claimed);
             }
         } finally { restoreHttp(); await app.close(); }
     });

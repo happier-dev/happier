@@ -3020,6 +3020,7 @@ export const it: TranslationStructure = {
     decisionError: "Impossibile aggiornare l'approvazione.",
     decisionAuthorityError: "Questo accesso non consente di approvare le richieste. Accedi a questo Home con la chiave di recupero del tuo account oppure approva da un altro dispositivo con un accesso account.",
     staleFailure: "Ciò che modificherebbe è cambiato dopo la richiesta, quindi non è stato eseguito nulla.",
+    staleCredentialNotCurrent: "Il token API che ha fatto la richiesta non è più valido. Non è stato eseguito nulla. Avvia di nuovo l’azione tu.",
     staleSessionChanged: "La sessione che l’ha chiesto è stata fermata o è cambiata, quindi non è stato eseguito nulla.",
     staleProfileChanged: "Il profilo è cambiato dopo la richiesta, quindi non è stato eseguito nulla. Ripeti la richiesta per usare le nuove impostazioni.",
     artifactEncryptionInconsistent: "Non è stato possibile salvare l’approvazione perché i dati di crittografia dell’account non coincidono. Riprova da un altro dispositivo che può aprire i contenuti crittografati di questo account.",

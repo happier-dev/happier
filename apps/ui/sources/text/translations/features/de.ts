@@ -25649,6 +25649,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         notFound: 'Diesen Lauf gibt es nicht mehr, oder du hast keinen Zugriff darauf.',
         notFoundTitle: 'Lauf nicht gefunden',
         accessDenied: 'Du hast darauf keinen Zugriff.',
+        credentialNotCurrent: "Das API-Token, das diesen Lauf gestartet hat, ist nicht mehr gültig. Stoppe den Lauf und starte selbst einen neuen.",
         chooseVisibleTeam: 'Dieser Workflow ist mit einem Team geteilt. Wähle unter „Sichtbar für“, welches Team seine Läufe sehen kann.',
         conflict: 'Das wurde woanders geändert. Aktualisiere, um die aktuelle Version zu sehen; deine lokale Arbeit bleibt erhalten.',
         encryptedWorkflowPlainAccount: "Der Workflow des Autors ist Ende-zu-Ende-verschlüsselt und kann mit einem unverschlüsselten Konto nicht geöffnet werden.",

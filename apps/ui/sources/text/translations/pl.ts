@@ -3038,6 +3038,7 @@ export const pl: TranslationStructure = {
     decisionError: "Nie udało się zaktualizować zatwierdzenia.",
     decisionAuthorityError: "Ten sposób logowania nie pozwala zatwierdzać żądań. Zaloguj się do tego Home kluczem odzyskiwania konta albo zatwierdź żądanie na innym urządzeniu zalogowanym do konta.",
     staleFailure: "To, co miała zmienić, zmieniło się od czasu prośby, więc nic nie zostało wykonane.",
+    staleCredentialNotCurrent: "Token API użyty do wysłania prośby jest już nieważny. Nic nie wykonano. Uruchom działanie samodzielnie.",
     staleSessionChanged: "Sesja, która o to poprosiła, została zatrzymana lub zmieniona, więc nic nie zostało wykonane.",
     staleProfileChanged: "Profil zmienił się od czasu prośby, więc nic nie zostało wykonane. Poproś ponownie, aby użyć nowych ustawień.",
     artifactEncryptionInconsistent: "Nie można było zapisać zatwierdzenia, ponieważ dane szyfrowania konta się nie zgadzają. Spróbuj ponownie na innym urządzeniu, które może otworzyć zaszyfrowaną zawartość tego konta.",

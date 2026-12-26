@@ -26151,6 +26151,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         notFound: 'Aquesta execució ja no existeix o no hi tens accés.',
         notFoundTitle: 'Execució no trobada',
         accessDenied: 'No hi tens accés.',
+        credentialNotCurrent: "El token d’API que va iniciar aquesta execució ja no és vàlid. Atura-la i inicia’n una altra tu mateix.",
         chooseVisibleTeam: 'Aquest flux de treball està compartit amb un equip. Tria a «Visible per a» quin equip en pot veure les execucions.',
         conflict: 'Això ha canviat en un altre lloc. Actualitza per veure la versió actual; la teva feina local es conserva.',
         encryptedWorkflowPlainAccount: "El flux de treball de l’autor està xifrat d’extrem a extrem i no es pot obrir amb un compte sense xifrat.",

@@ -539,6 +539,16 @@ describe('workflowProblemPresentation', () => {
             message: 'workflows.problem.eventDeclarationNotCurrent', repair: 'none', repairLabel: null });
     });
 
+    it('shows the withdrawn API token recovery for a refused Continue', () => {
+        const failure = normalizeWorkflowActionThrownError(Object.assign(new Error('run_access_denied'), {
+            code: 'run_access_denied', details: { reason: 'credential_not_current' },
+        }));
+        const error = new WorkflowActionError({ rawCode: failure.errorCode, message: failure.error, failure });
+        expect(resolveWorkflowProblemPresentation(error, 'run')).toMatchObject({
+            code: 'run_access_denied', message: 'workflows.problem.credentialNotCurrent', repair: 'none',
+        });
+    });
+
     it('explains an incompatible trigger placement with the existing trigger repair', () => {
         const failure = normalizeWorkflowActionThrownError(Object.assign(new Error('private diagnostics'), {
             code: 'invalid_input', details: { code: 'workflow_trigger_placement_mismatch' },

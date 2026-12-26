@@ -1,4 +1,4 @@
-import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { describeRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { workflowBuiltinTranslationsEnglish as workflowBuiltinTranslations } from './workflowBuiltinTranslations.shared';
@@ -1326,6 +1326,7 @@ export const en = {
         notFoundTitle: 'Run not found',
         notFound: 'This run no longer exists, or you don’t have access to it.',
         accessDenied: 'You don’t have access to this.',
+        credentialNotCurrent: readWorkflowOperationProblemCopyV1('run_access_denied', { reason: 'credential_not_current' }).text,
         chooseVisibleTeam: 'This workflow is shared with a Team. Choose under “Visible to” which Team can see its runs.',
         conflict: 'This changed somewhere else. Refresh to see the current version; your local work is kept.',
         githubWebhookHomeUnreachable: 'GitHub can’t reach this Home. Make the Home reachable, deploy manually, or ask an agent to deploy.',

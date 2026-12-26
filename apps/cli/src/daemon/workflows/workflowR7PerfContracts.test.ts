@@ -632,12 +632,13 @@ describe('W08: exact API-token currentness projection with strict per-admission 
 
       // Step 1 admission: projects exact tokenId and succeeds.
       await expect(current({ authorization })).resolves.toBe(true);
-      expect(bodies).toEqual([{ tokenId }]);
+      // A Run can be started with a limited child token, which the Home lists only on request.
+      expect(bodies).toEqual([{ includeChildren: true, tokenId }]);
 
       // Revoke between step 1 and step 2: step 2 MUST re-check and fail closed (no cross-step cache!).
       revoked = true;
       await expect(current({ authorization })).resolves.toBe(false);
-      expect(bodies).toEqual([{ tokenId }, { tokenId }]);
+      expect(bodies).toEqual([{ includeChildren: true, tokenId }, { includeChildren: true, tokenId }]);
     } finally {
       request.mockRestore();
     }
@@ -666,7 +667,7 @@ describe('W08: exact API-token currentness projection with strict per-admission 
       };
 
       await expect(current({ authorization })).resolves.toBe(true);
-      expect(bodies).toEqual([{ tokenId }, {}]);
+      expect(bodies).toEqual([{ includeChildren: true, tokenId }, {}]);
     } finally {
       request.mockRestore();
     }

@@ -3040,6 +3040,7 @@ export const ca: TranslationStructure = {
         decisionError: 'No s\'ha pogut actualitzar l\'aprovació.',
         decisionAuthorityError: 'Aquest inici de sessió no permet aprovar sol·licituds. Inicia sessió en aquest Home amb la clau de recuperació del teu compte, o aprova des d’un altre dispositiu amb una sessió de compte.',
         staleFailure: "El que canviaria ha canviat des que es va demanar, així que no s'ha executat res.",
+        staleCredentialNotCurrent: "El token d’API que va fer la sol·licitud ja no és vàlid. No s’ha executat res. Torna a iniciar l’acció tu mateix.",
         staleSessionChanged: "La sessió que ho va demanar s’ha aturat o ha canviat, així que no s’ha executat res.",
         staleProfileChanged: "El perfil ha canviat des que es va demanar, així que no s’ha executat res. Torna-ho a demanar per fer servir la configuració nova.",
         artifactEncryptionInconsistent: "No s’ha pogut desar l’aprovació perquè les dades de xifratge del compte no coincideixen. Torna-ho a provar des d’un altre dispositiu que pugui obrir el contingut xifrat del compte.",

@@ -26162,6 +26162,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         notFound: 'To uruchomienie już nie istnieje albo nie masz do niego dostępu.',
         notFoundTitle: 'Nie znaleziono uruchomienia',
         accessDenied: 'Nie masz do tego dostępu.',
+        credentialNotCurrent: "Token API użyty do rozpoczęcia tego przebiegu jest już nieważny. Zatrzymaj ten przebieg i samodzielnie rozpocznij nowy.",
         chooseVisibleTeam: 'Ten workflow jest udostępniony zespołowi. Wybierz w polu „Widoczne dla”, który zespół widzi jego uruchomienia.',
         conflict: 'To zmieniło się gdzie indziej. Odśwież, aby zobaczyć aktualną wersję; Twoja lokalna praca zostaje.',
         encryptedWorkflowPlainAccount: "Przepływ pracy autora jest szyfrowany end-to-end i nie można go otworzyć na nieszyfrowanym koncie.",

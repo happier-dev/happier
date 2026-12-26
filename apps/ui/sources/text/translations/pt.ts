@@ -3239,6 +3239,7 @@ export const pt: TranslationStructure = {
     decisionError: "Falha ao atualizar a aprovação.",
     decisionAuthorityError: "Este início de sessão não permite aprovar pedidos. Inicia sessão neste Home com a chave de recuperação da tua conta, ou aprova noutro dispositivo com uma sessão de conta.",
     staleFailure: "O que ela alteraria mudou desde o pedido, então nada foi executado.",
+    staleCredentialNotCurrent: "O token de API usado no pedido não é mais válido. Nada foi executado. Inicie a ação novamente por conta própria.",
     staleSessionChanged: "A sessão que pediu foi parada ou mudou, então nada foi executado.",
     staleProfileChanged: "O perfil mudou desde o pedido, então nada foi executado. Peça novamente para usar as novas configurações.",
     artifactEncryptionInconsistent: "Não foi possível guardar a aprovação porque os dados de encriptação da conta não correspondem. Tenta novamente noutro dispositivo que consiga abrir o conteúdo encriptado desta conta.",

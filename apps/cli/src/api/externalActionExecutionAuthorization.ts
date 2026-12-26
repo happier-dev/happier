@@ -4698,9 +4698,13 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
       validateStatus: () => true,
     });
     traceExternalActionInnerStage('requester.root_verification.http', { httpStatus: response.status });
-    if (response.status === 403) {
+    if (response.status === 401 || response.status === 403) {
       const refusal = readSignedHomeAuthorizationHttpError(response.status, response.data, path);
-      if (refusal?.code === 'present_user_required') throw refusal;
+      if (refusal?.code === 'present_user_required'
+        || (input.approvedAskReplay && (refusal?.code === 'credential_scope_denied'
+          || (refusal?.code === 'invalid_token' && refusal.authorizationRefusal === 'principal')))) {
+        throw refusal;
+      }
     }
     if (response.status === 409 && input.authorization.binding.actionId === 'workflow.run.start') {
       const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);

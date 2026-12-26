@@ -1884,6 +1884,7 @@ const enApprovals = {
   decisionAuthorityError:
     'This sign-in cannot approve requests. Sign in to this Home with your account recovery key, or approve from another device with an account sign-in.',
   staleFailure: "Its target changed after this was asked, so nothing was run.",
+  staleCredentialNotCurrent: "The API token that asked is no longer valid. Nothing ran. Start the action again yourself.",
   staleSessionChanged: "The Session that asked was stopped or changed, so nothing ran.",
   staleProfileChanged: "The Profile changed after this was asked, so nothing ran. Ask again to use the new settings.",
   artifactEncryptionInconsistent: "The approval couldn’t be saved because the Account’s encryption details don’t match. Try again from another device that can open this Account’s encrypted content.",

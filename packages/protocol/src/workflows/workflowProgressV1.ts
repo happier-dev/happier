@@ -1201,6 +1201,10 @@ const workflowProblemCopy = {
   mcpWebhookSetupFailed: { key: 'workflows.problem.mcpWebhookSetupFailed', text: 'The webhook subscription could not be set up. Retry or choose polling.' },
   notFound: { key: 'workflows.problem.notFound', text: "This run no longer exists." },
   accessDenied: { key: 'workflows.problem.accessDenied', text: "You don’t have access to this." },
+  credentialNotCurrent: {
+    key: 'workflows.problem.credentialNotCurrent',
+    text: 'The API token that started this Run is no longer valid. Stop this Run and start a new one as yourself.',
+  },
   chooseVisibleTeam: { key: 'workflows.problem.chooseVisibleTeam', text: "This workflow is shared with a Team. Choose under “Visible to” which Team can see its runs." },
   conflict: { key: 'workflows.problem.conflict', text: "This changed somewhere else. Refresh to see the current version; your local work is kept." },
   inputTooLarge: { key: 'workflows.problem.inputTooLarge', text: "That input is too large to send. Nothing was changed." },
@@ -1358,6 +1362,10 @@ export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorC
     && details.reason === 'event_contribution_not_current') {
     return workflowProblemCopy.eventDeclarationNotCurrent;
   }
+  if (code === 'run_access_denied' && details && typeof details === 'object' && 'reason' in details
+    && details.reason === 'credential_not_current') {
+    return workflowProblemCopy.credentialNotCurrent;
+  }
   return WORKFLOW_OPERATION_PROBLEM_COPY_V1[code];
 }
 
@@ -1448,7 +1456,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   }),
   z.extend(envelope, {
     errorCode: z.literal('run_access_denied'),
-    details: z.optional(z.union([AgentStartRefusalV1Schema, z.strictObject({ reason: z.literal('run_agent_start_not_granted') })])),
+    details: z.optional(z.union([AgentStartRefusalV1Schema, z.strictObject({ reason: z.enum(['run_agent_start_not_granted', 'credential_not_current']) })])),
   }),
   z.extend(envelope, {
     errorCode: z.literal('target_unavailable'),

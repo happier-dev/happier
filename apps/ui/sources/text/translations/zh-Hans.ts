@@ -3018,6 +3018,7 @@ export const zhHans: TranslationStructure = {
     decisionError: "更新审批失败。",
     decisionAuthorityError: "此登录方式无法批准请求。请使用账户恢复密钥登录此 Home，或在已登录账户的另一台设备上批准。",
     staleFailure: "请求发出后，其目标已发生变化，因此未执行任何操作。",
+    staleCredentialNotCurrent: "发出此请求的 API 令牌已失效。未执行任何操作。请自行重新发起操作。",
     staleSessionChanged: "发起请求的会话已停止或已更改，因此未执行任何操作。",
     staleProfileChanged: "请求发出后，配置文件已更改，因此未执行任何操作。请重新发起请求以使用新设置。",
     artifactEncryptionInconsistent: "帐户的加密信息不匹配，无法保存审批请求。请换一台能打开此帐户加密内容的设备重试。",

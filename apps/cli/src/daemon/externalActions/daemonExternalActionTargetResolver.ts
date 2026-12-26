@@ -38,6 +38,7 @@ import { ApprovalExecutionOriginV1Schema, isHistoricalPublishApprovalRequestV2 }
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import type { ApprovalStaleReason, ReportApprovalOriginStale } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -360,6 +361,10 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           if (!(error instanceof SignedHomeAuthorizationHttpError)
             || (error.code !== 'credential_scope_denied'
               && !(error.code === 'invalid_token' && error.authorizationRefusal === 'principal'))) throw error;
+          const details = ApprovalStaleFailureDetailsSchema.safeParse(error.failure.details);
+          if (error.code === 'invalid_token' && details.success && details.data.reason === 'credential_not_current') {
+            authorizationStaleReason = details.data.reason;
+          }
           authorizationFailureCause = error.failure.failureCause;
           return false;
         })) return stale(authorizationStaleReason, authorizationFailureCause);

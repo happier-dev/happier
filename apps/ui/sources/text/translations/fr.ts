@@ -3030,6 +3030,7 @@ export const fr: TranslationStructure = {
     decisionError: "Échec de la mise à jour de l’approbation.",
     decisionAuthorityError: "Cette connexion ne permet pas d’approuver les demandes. Connecte-toi à ce Home avec la clé de récupération de ton compte, ou approuve depuis un autre appareil connecté à ton compte.",
     staleFailure: "Ce qu'elle modifierait a changé depuis la demande, donc rien n'a été exécuté.",
+    staleCredentialNotCurrent: "Le jeton d’API à l’origine de la demande n’est plus valide. Rien n’a été exécuté. Relancez l’action vous-même.",
     staleSessionChanged: "La session qui l’a demandé a été arrêtée ou a changé, donc rien n’a été exécuté.",
     staleProfileChanged: "Le profil a changé depuis la demande, donc rien n’a été exécuté. Refaites la demande pour utiliser les nouveaux réglages.",
     artifactEncryptionInconsistent: "L’approbation n’a pas pu être enregistrée, car les données de chiffrement du compte ne correspondent pas. Réessaie depuis un autre appareil qui peut ouvrir le contenu chiffré de ce compte.",

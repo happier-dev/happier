@@ -57,6 +57,7 @@ export function presentApprovalFailure(
         const stale = ApprovalStaleFailureDetailsSchema.safeParse(typeof error === 'object' && error !== null && 'details' in error
             ? error.details : undefined);
         return { reason: t(stale.success && stale.data.reason === 'session_changed' ? 'approvals.staleSessionChanged'
+            : stale.success && stale.data.reason === 'credential_not_current' ? 'approvals.staleCredentialNotCurrent'
             : stale.success && stale.data.reason === 'launch_profile_unrecorded' ? 'approvals.staleProfileChanged' : 'approvals.staleFailure'),
             code: null };
     }

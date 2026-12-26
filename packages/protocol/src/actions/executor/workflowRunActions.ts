@@ -41,7 +41,7 @@ import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js'
 import { workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
-import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
+import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
@@ -121,6 +121,7 @@ type WorkflowMachineTarget = Extract<NonNullable<RunArgs['context']['externalAct
 type WorkflowAcceptedAuthorizationCurrentness = (input: Readonly<{
   authorization: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>['authorization'];
   signal?: AbortSignal;
+  onCredentialNotCurrent?: () => void;
 }>) => boolean | Promise<boolean>;
 
 const EXACT_RECOVERY_ACTIVE_LIFECYCLES = new Set([
@@ -634,9 +635,13 @@ async function assertAcceptedAuthorizationCurrent(
   // origin's lifetime. Independent Runs remain controllable after its deletion.
   const hasRevocableAuthority = (authorization.principal.kind !== 'host' && authorization.principal.kind !== 'session')
     || authorization.sourceAuthority !== undefined;
-  if ((isAcceptedAuthorizationCurrent && !(await isAcceptedAuthorizationCurrent({ authorization, signal })))
-    || (!isAcceptedAuthorizationCurrent && hasRevocableAuthority)) {
-    throw workflowError('run_access_denied');
+  let credentialNotCurrent = false;
+  if ((isAcceptedAuthorizationCurrent && !(await isAcceptedAuthorizationCurrent({
+    authorization, signal, onCredentialNotCurrent: () => { credentialNotCurrent = true; },
+  }))) || (!isAcceptedAuthorizationCurrent && hasRevocableAuthority)) {
+    const details = credentialNotCurrent ? { reason: 'credential_not_current' } : undefined;
+    throw workflowError('run_access_denied', details,
+      details && readWorkflowOperationProblemCopyV1('run_access_denied', details).text);
   }
 }
 

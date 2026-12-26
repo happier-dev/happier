@@ -26119,6 +26119,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         notFound: 'Esta execução já não existe ou não tens acesso a ela.',
         notFoundTitle: 'Execução não encontrada',
         accessDenied: 'Não tens acesso a isto.',
+        credentialNotCurrent: "O token de API que iniciou esta execução não é mais válido. Pare esta execução e inicie outra por conta própria.",
         chooseVisibleTeam: 'Este fluxo de trabalho está partilhado com uma equipa. Escolhe em “Visível para” que equipa pode ver as suas execuções.',
         conflict: 'Isto mudou noutro sítio. Atualiza para veres a versão atual; o teu trabalho local é mantido.',
         encryptedWorkflowPlainAccount: "O fluxo de trabalho do autor tem encriptação de ponta a ponta e não pode ser aberto por uma conta sem encriptação.",

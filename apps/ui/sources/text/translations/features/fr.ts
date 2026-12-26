@@ -26211,6 +26211,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         notFound: 'Cette exécution n’existe plus, ou tu n’y as pas accès.',
         notFoundTitle: 'Exécution introuvable',
         accessDenied: 'Tu n’as pas accès à cet élément.',
+        credentialNotCurrent: "Le jeton d’API qui a lancé cette exécution n’est plus valide. Arrêtez cette exécution et lancez-en une nouvelle vous-même.",
         chooseVisibleTeam: 'Ce workflow est partagé avec une équipe. Choisis sous « Visible par » quelle équipe peut voir ses exécutions.',
         conflict: 'Ceci a changé ailleurs. Actualise pour voir la version actuelle ; ton travail local est conservé.',
         encryptedWorkflowPlainAccount: "Le workflow de l’auteur est chiffré de bout en bout et ne peut pas être ouvert avec un compte non chiffré.",

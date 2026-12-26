@@ -197,9 +197,10 @@ export function createWorkflowAcceptedAuthorizationCurrentness(params: Readonly<
   now?: () => number;
 }>) {
   const now = params.now ?? Date.now;
-  return async ({ authorization, signal }: Readonly<{
+  return async ({ authorization, signal, onCredentialNotCurrent }: Readonly<{
     authorization: WorkflowAcceptedAuthorizationV1;
     signal?: AbortSignal;
+    onCredentialNotCurrent?: () => void;
   }>): Promise<boolean> => {
     // A failed authority read is unknown, not revocation. The new Action's
     // admission owner handles it; only verified negatives return false.
@@ -225,8 +226,10 @@ export function createWorkflowAcceptedAuthorizationCurrentness(params: Readonly<
     }
     const current = await params.listAccountApiTokens(signal, { tokenId: principal.credentialId });
     const token = current.tokens.find((candidate) => candidate.tokenId === principal.credentialId);
-    return token !== undefined
+    const isCurrent = token !== undefined
       && (token.expiresAt === null || Date.parse(token.expiresAt) > now());
+    if (!isCurrent) onCredentialNotCurrent?.();
+    return isCurrent;
   };
 }
 
@@ -248,7 +251,7 @@ export function createCredentialedWorkflowAcceptedAuthorizationCurrentness(param
       if (!list) throw new Error('workflow_api_token_currentness_unavailable');
       const tokenId = options?.tokenId;
       let result = await list({
-        input: tokenId ? { tokenId } : {},
+        input: tokenId ? { includeChildren: true, tokenId } : {},
         context: { surface: 'cli', authority: 'account_automation', serverId },
         ...(signal ? { signal } : {}),
       });
