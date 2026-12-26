@@ -12,7 +12,7 @@ import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from './test
 
 const acknowledgementMs = 1_000;
 
-it.each(['blocked', 'graceful', 'identity-changed', 'caller-cancelled', 'session-cleanup', 'logout'] as const)(
+it.each(['blocked', 'graceful', 'identity-changed', 'caller-cancelled', 'session-cleanup', 'session-cleanup-incomplete', 'logout'] as const)(
   'handles the %s stop scenario for a published daemon',
   async (scenario) => {
     await withConfiguredDaemonTestHome({ prefix: 'stop-daemon-ack-', env: {
@@ -47,6 +47,13 @@ it.each(['blocked', 'graceful', 'identity-changed', 'caller-cancelled', 'session
           request.resume();
           process.send('stop-requested');
           if (${scenario === 'identity-changed' || scenario === 'caller-cancelled'}) return;
+          if (${scenario === 'session-cleanup-incomplete'}) {
+            response.end(JSON.stringify({ status: 'session_cleanup_incomplete', sessionResults: [
+              { sessionId: 'ended-session', result: { status: 'stopped' } },
+              { sessionId: 'remaining-session', result: { status: 'incomplete', reason: 'runner_exit_timeout' } },
+            ] }));
+            return;
+          }
           setTimeout(() => {
             response.end(JSON.stringify({ status: 'stopping' }));
             setTimeout(() => {
@@ -94,7 +101,7 @@ it.each(['blocked', 'graceful', 'identity-changed', 'caller-cancelled', 'session
         const caller = new AbortController();
         // Make the baseline settle as a rejection and clean up its owned child.
         const stop = stopDaemon({
-          stopSessions: scenario === 'session-cleanup',
+          stopSessions: scenario === 'session-cleanup' || scenario === 'session-cleanup-incomplete',
           logout: scenario === 'logout',
           signal: AbortSignal.any([caller.signal, AbortSignal.timeout(8_000)]),
         });
@@ -109,6 +116,15 @@ it.each(['blocked', 'graceful', 'identity-changed', 'caller-cancelled', 'session
           await expect(stop).rejects.toMatchObject({ reason: 'process_identity_unverified', pid });
           expect(child.exitCode).toBeNull();
           expect(child.signalCode).toBeNull();
+        } else if (scenario === 'session-cleanup-incomplete') {
+          await expect(stop).rejects.toMatchObject({
+            code: 'daemon_stop_incomplete',
+            reason: 'session_cleanup_incomplete',
+            pid,
+            incompleteSessions: [{ sessionId: 'remaining-session', result: { status: 'incomplete', reason: 'runner_exit_timeout' } }],
+            message: expect.stringContaining('remaining-session'),
+          });
+          expect(process.kill(pid, 0)).toBe(true);
         } else {
           const method = scenario === 'blocked' ? 'force' : 'graceful';
           await expect(stop).resolves.toEqual({ status: 'stopped', method });

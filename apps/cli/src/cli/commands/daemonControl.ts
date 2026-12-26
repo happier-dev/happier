@@ -461,10 +461,29 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
   if (daemonSubcommand === 'stop') {
     const stopSessions = args.includes('--kill-sessions');
     const stopOptions = { stopSessions };
-    const steps = createStepPrinter({ enabled: !args.includes('--json') });
+    const jsonRequested = args.includes('--json');
+    const steps = createStepPrinter({ enabled: !jsonRequested });
+    const reportStopError = async (error: unknown): Promise<never> => {
+      const { isDaemonStopIncompleteError } = await import('@/daemon/controlClientCore');
+      if (!jsonRequested || !isDaemonStopIncompleteError(error)) throw error;
+      await printDaemonJson({
+        ok: false,
+        error: error.code,
+        reason: error.reason,
+        ...(error.pid === undefined ? {} : { pid: error.pid }),
+        ...(error.survivors?.length ? { survivors: error.survivors } : {}),
+        ...(error.incompleteSessions?.length ? { incompleteSessions: error.incompleteSessions } : {}),
+        message: error.message,
+      });
+      process.exit(1);
+    };
     if (args.includes('--all')) {
       const { stopAllDaemonsBestEffort } = await import('@/daemon/multiDaemon');
-      await steps.run('Stopping all daemons', () => stopAllDaemonsBestEffort(stopOptions), (result) => result.status === 'stopped' ? 'Stopped all daemons' : 'No daemons were running');
+      try {
+        await steps.run('Stopping all daemons', () => stopAllDaemonsBestEffort(stopOptions), (result) => result.status === 'stopped' ? 'Stopped all daemons' : 'No daemons were running');
+      } catch (error) {
+        return await reportStopError(error);
+      }
       process.exit(0);
     }
     const { hasAnyDaemonLifecycleArtifactSync, stopDaemon } = await import('@/daemon/controlClientCore');
@@ -498,7 +517,6 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         }
       }
     }
-    const jsonRequested = args.includes('--json');
     let result: Awaited<ReturnType<typeof stopDaemon>>;
     try {
       result = await steps.run('Stopping daemon', () => stopDaemon({
@@ -512,17 +530,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         return result.method === 'force' ? forcedDaemonStopMessage : 'Stopped daemon';
       });
     } catch (error) {
-      const { isDaemonStopIncompleteError } = await import('@/daemon/controlClientCore');
-      if (!jsonRequested || !isDaemonStopIncompleteError(error)) throw error;
-      await printDaemonJson({
-        ok: false,
-        error: error.code,
-        reason: error.reason,
-        ...(error.pid === undefined ? {} : { pid: error.pid }),
-        ...(error.survivors?.length ? { survivors: error.survivors } : {}),
-        message: error.message,
-      });
-      process.exit(1);
+      return await reportStopError(error);
     }
     if (jsonRequested) await printDaemonJson({ ok: true, ...result });
     process.exit(0);

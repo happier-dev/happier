@@ -501,7 +501,8 @@ async function waitForProcessDeath(observation: PublishedDaemonOwnerObservation,
   return !await observation.isPresent();
 }
 
-async function stopDaemonViaHttpBestEffort(state: NormalizedDaemonState, opts: StopDaemonOptions): Promise<boolean> {
+async function requestPublishedDaemonStop(state: NormalizedDaemonState, opts: StopDaemonOptions): Promise<DaemonStopIncompleteError | null> {
+  const { DaemonStopIncompleteError, isDaemonStopIncompleteError, throwIfDaemonStopRefused } = await import('./controlClientCore');
   try {
     const timeout = resolveDaemonStopAcknowledgementTimeoutMs();
     const headers = buildDaemonControlHttpHeaders(state.controlToken);
@@ -514,10 +515,14 @@ async function stopDaemonViaHttpBestEffort(state: NormalizedDaemonState, opts: S
       }),
       signal: AbortSignal.timeout(timeout),
     }, undefined, new Set([DAEMON_CONTROL_TOKEN_HEADER]));
-    return response.ok;
+    if (!response.ok) return new DaemonStopIncompleteError({ reason: 'control_client_failure', pid: state.pid });
+    await throwIfDaemonStopRefused(await response.json().catch(() => undefined), state.pid);
+    return null;
   } catch (error) {
     if (error instanceof CredentialRequestRedirectError) throw error;
-    return false;
+    return isDaemonStopIncompleteError(error)
+      ? error
+      : new DaemonStopIncompleteError({ reason: 'control_client_failure', pid: state.pid });
   }
 }
 
@@ -572,13 +577,8 @@ async function stopPublishedDaemonAtPath(
     return { incomplete: null, stopped: false, hidden: false };
   }
 
-  if (!await stopDaemonViaHttpBestEffort(state, opts)) {
-    return {
-      incomplete: new DaemonStopIncompleteError({ reason: 'control_client_failure', pid: state.pid }),
-      stopped: false,
-      hidden: false,
-    };
-  }
+  const refusal = await requestPublishedDaemonStop(state, opts);
+  if (refusal) return { incomplete: refusal, stopped: false, hidden: false };
 
   observation.acknowledgeStop();
   if (!await waitForProcessDeath(observation, waitForDeathMs)) {

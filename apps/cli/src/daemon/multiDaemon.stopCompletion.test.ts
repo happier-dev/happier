@@ -15,6 +15,33 @@ import {
 import { stopAllDaemonsBestEffort } from './multiDaemon';
 
 describe('stopAllDaemonsBestEffort completion', { concurrent: false }, () => {
+  it('surfaces the blocking Session when a live daemon refuses shutdown', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-multi-daemon-sessions-incomplete-' }, async ({ homeDir }) => {
+      await writeDaemonSettingsFixture(homeDir);
+      const sleepy = spawnSleepyDetachedProcess();
+      await writeDaemonStateFixture(homeDir, 'company', { pid: sleepy.pid, httpPort: 43210, controlToken: 'test-token' });
+      const result = { status: 'incomplete', reason: 'runner_exit_timeout' };
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path === '/ping') return Response.json({ status: 'ok' });
+        if (path !== '/stop') throw new Error(`unexpected daemon control request: ${path}`);
+        return Response.json({ status: 'session_cleanup_incomplete', sessionResults: [{ sessionId: 'blocking-session', result }] });
+      });
+
+      try {
+        await expect(stopAllDaemonsBestEffort({ stopSessions: true })).rejects.toMatchObject({
+          reason: 'session_cleanup_incomplete',
+          pid: sleepy.pid,
+          incompleteSessions: [{ sessionId: 'blocking-session', result }],
+        });
+        expect(() => process.kill(sleepy.pid, 0)).not.toThrow();
+      } finally {
+        fetchSpy.mockRestore();
+        await sleepy.kill();
+      }
+    });
+  });
+
   it('reports a typed incomplete stop when an acknowledged daemon remains alive', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-multi-daemon-stop-incomplete-' }, async ({ homeDir }) => {
       await writeDaemonSettingsFixture(homeDir);
