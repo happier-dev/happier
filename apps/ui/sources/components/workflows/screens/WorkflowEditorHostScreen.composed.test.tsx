@@ -3428,12 +3428,14 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect(readBodyProps()!.draftStore.get().defaults.conversation).toEqual({ kind: 'fresh' });
         });
 
-        it.each([true, false])('never starts on a computer that was removed (schedule moved to another one=%s)', async (moved) => {
+        it.each(['before', 'here', 'never'] as const)('never starts on a computer that was removed (schedule moved to another one: %s)', async (when) => {
+            const moved = when !== 'never';
             const { t } = await import('@/text');
             const gone = { machineId: 'machine-gone', directory: '/old' };
             const other = { machineId: 'machine-a', directory: '/repo' };
             const { scope } = await serveMountedDraftActionHome(undefined, true, homeId);
-            if (moved) await addDirectTrigger({ workflow: SAVED_TRIGGER_WORKFLOW_ID, project: other, trigger: everyMs(86400000) });
+            const schedule = { workflow: SAVED_TRIGGER_WORKFLOW_ID, project: other, trigger: everyMs(86400000) };
+            if (when === 'before') await addDirectTrigger(schedule);
             setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
             const rows = Object.values(getStorage().getState().machines);
             setEditorMachines([]);
@@ -3441,7 +3443,12 @@ describe('WorkflowEditorHostScreen composition', () => {
             getStorage().setState({ machineListByServerId: { [scope.serverId]: rows }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
             getStorage().getState().applyAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [SAVED_TRIGGER_WORKFLOW_ID]: gone } });
             await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-            await vi.waitFor(() => expect(readBodyProps()?.mountedDraftActions?.getSnapshot()?.settings.triggers.rows).toHaveLength(moved ? 1 : 0));
+            await vi.waitFor(() => expect(readBodyProps()?.mountedDraftActions?.getSnapshot()?.settings.triggers.rows).toHaveLength(when === 'before' ? 1 : 0));
+            if (when === 'here') {
+                await vi.waitFor(() => expect(readBodyProps()!.machineName).toBe(t('machine.removedMachine')));
+                const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+                await runDirectWorkflowAction(() => addWorkflowTrigger(schedule));
+            }
             if (moved) await vi.waitFor(() => expect(readBodyProps()!.projectTarget).toEqual(other));
             else expect(readBodyProps()!.machineName).toBe(t('machine.removedMachine'));
             expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.dirty).toBe(false);

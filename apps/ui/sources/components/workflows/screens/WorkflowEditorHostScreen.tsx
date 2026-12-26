@@ -971,10 +971,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // A saved Workflow already runs somewhere when its triggers say so; that place comes before a guess.
         if (triggers.status === 'loading') return;
         // Triggers first saved from this page follow its Where; they never set it.
-        const triggerPlace = offeredTriggerPlaceRef.current ? null : triggers.set?.project;
+        // Only a computer that is gone is followed by the place given to a trigger here.
+        const triggerPlace = offeredTriggerPlaceRef.current && removedMachineId === undefined ? null : triggers.set?.project;
         offeredTriggerPlaceRef.current = true;
         // A Pool is only its triggers' own place; the Workflow itself runs on one computer.
-        const contextual = (triggerPlace && !isWorkflowPoolProject(triggerPlace) 
+        const contextual = (triggerPlace && !isWorkflowPoolProject(triggerPlace)
             && (removedMachineId === undefined || triggerPlace.machineId !== removedMachineId) ? triggerPlace : null)
             ?? (removedMachineId !== undefined ? null : resolveContextualWorkflowProjectTarget({
                 machines,
