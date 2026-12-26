@@ -1057,6 +1057,60 @@ describe('DesignCanvasEditor', () => {
     expect(await reads({ canEdit: true })).toContain('Ask the agent');
   });
 
+  it('redraws a resized viewport in place and preserves the other viewport size', async () => {
+    const work = createPricingWork();
+    const editor = await mount({ work, chrome: 'studio' });
+    const frameRoot = (width: number) => [...editor.container.querySelectorAll<HTMLElement>('[data-dce-placement]')]
+      .map(host => host.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]'))
+      .find(root => root?.style.width === `${width}px`);
+    try {
+      const desktop = frameRoot(1440);
+      const mobile = frameRoot(390);
+      expect(desktop).toBeDefined();
+      expect(mobile).toBeDefined();
+      const resized = { ...work, viewports: work.viewports.map(view => view.id === 'desktop' ? { ...view, width: 1200 } : view) };
+      await act(async () => editor.root.render(
+        <Profiler id="Design canvas" onRender={editor.commits}><DesignCanvasEditor
+          title="Pricing hero" chrome="studio" work={resized} onEdit={editor.onEdit} readCode={async () => ''}
+        /></Profiler>,
+      ));
+      expect(frameRoot(1200)).toBe(desktop);
+      expect(frameRoot(390)).toBe(mobile);
+      expect(frameRoot(1440)).toBeUndefined();
+    } finally {
+      await editor.unmount();
+    }
+  });
+
+  it('refreshes the selection and Inspector when document fonts finish loading', async () => {
+    const work = createPricingWork();
+    const frameId = 'pricing-page';
+    const layerId = layerIdByName(work, frameId, 'Headline');
+    const fonts = new EventTarget();
+    const original = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fonts });
+    const editor = await mount({ work, chrome: 'studio', initialSelection: { frameId, layerId } });
+    try {
+      await zoomToActualSize(editor.container);
+      const host = [...editor.container.querySelectorAll('[data-dce-placement]')]
+        .map(host => host.shadowRoot?.querySelector(`[data-sc-layer="${layerId}"]`)).find(Boolean)!;
+      const bounds = vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 30, 90, 30));
+      const selection = editor.container.querySelector('.dce-selbox:not(.twin) em')!;
+      const width = editor.container.querySelector('[data-dce-resolved="width"]')!;
+      await act(async () => host.dispatchEvent(new Event('load')));
+      expect(selection.textContent).toBe('90 × 30');
+      expect(width.textContent).toBe('90');
+      bounds.mockReturnValue(new DOMRect(30, 30, 140, 45));
+      await act(async () => fonts.dispatchEvent(new Event('loadingdone')));
+      expect(selection.textContent).toBe('140 × 45');
+      expect(width.textContent).toBe('140');
+    } finally {
+      await editor.unmount();
+      if (original) Object.defineProperty(document, 'fonts', original);
+      else Reflect.deleteProperty(document, 'fonts');
+    }
+  });
+
   it('Phone tokens: the radius token is a slider that writes once, when the drag ends', async () => {
     const work = createPricingWork();
     const onSetTokens = vi.fn();

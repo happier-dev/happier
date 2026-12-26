@@ -2802,7 +2802,11 @@ function Canvas(props: CanvasProps) {
   );
 
   useLayoutEffect(() => {
-    for (const { renderer, placement } of renderers.current.values()) {
+    for (const [key, entry] of renderers.current) {
+      const placement = placementsByKey.current.get(key);
+      if (!placement) continue;
+      entry.placement = placement;
+      const { renderer } = entry;
       const frame = work.frames[placement.frameId];
       if (!frame) continue;
       const skip =
@@ -3362,11 +3366,14 @@ function Canvas(props: CanvasProps) {
     viewport.addEventListener('pointerdown', takeFocus);
     viewport.ownerDocument.addEventListener('mousedown', keepOpenedFieldFocus, true);
     viewport.addEventListener('dblclick', onDoubleClick);
+    const fonts = viewport.ownerDocument.fonts;
+    fonts?.addEventListener('loadingdone', paint);
     paint();
     return () => {
       inlineEdit?.detach();
       pinLayer.removeEventListener('pointerdown', stopPinGesture);
       pinLayer.removeEventListener('click', openPin);
+      fonts?.removeEventListener('loadingdone', paint);
       viewport.removeEventListener('dblclick', onDoubleClick);
       viewport.removeEventListener('pointerdown', takeFocus);
       viewport.ownerDocument.removeEventListener('mousedown', keepOpenedFieldFocus, true);
