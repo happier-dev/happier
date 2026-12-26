@@ -232,7 +232,11 @@ it.each([
                     expect(current).toBeDefined();
                     expect(comparison).toEqual({ startMs: 2 * current!.startMs! - current!.endMs!, endMs: current!.startMs });
 
-                    await expect.poll(() => transports.size).toBeGreaterThan(0);
+                    // Until the upgrade is done, polling keeps the App connected
+                    // and cutting the new socket is no outage.
+                    const { engine } = app.machineDaemonPresence as SocketIoServer;
+                    await expect.poll(() => Object.values((engine as unknown as { clients: Record<string, { transport: { name: string } }> }).clients)
+                        .map(client => client.transport.name), { timeout: 20_000 }).toEqual(['websocket']);
                     const initialSocketId = apiSocket.getSocketId();
                     expect(initialSocketId).toBeTruthy();
                     let reconnectObserved = false;
