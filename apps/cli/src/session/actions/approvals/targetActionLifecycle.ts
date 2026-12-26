@@ -13,13 +13,25 @@ function readTargetActionApprovalArtifact(header: Readonly<Record<string, unknow
   return parsed?.family === 'target_action' ? parsed.request : null;
 }
 
+type TargetActionApprovalCreated = Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>;
+type TargetActionApprovalWritten = Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>;
+
+type TargetActionApprovalLifecycle = Readonly<{
+  targetActionApprovalsCreate(input: Readonly<{ request: TargetActionApprovalRequestV1;
+    onReady?: (created: TargetActionApprovalCreated) => void }>): Promise<TargetActionApprovalCreated>;
+  targetActionApprovalsGet(input: Readonly<{ artifactId: string }>): Promise<TargetActionApprovalRequestV1 | null>;
+  targetActionApprovalsUpdate(input: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1;
+    transition?: TargetActionApprovalTransitionOptions }>, admittedBasis?: ArtifactUpdateBasis): Promise<TargetActionApprovalWritten>;
+  createTargetActionExecutionUpdater(artifactId: string): (request: TargetActionApprovalRequestV1) => Promise<TargetActionApprovalWritten>;
+}>;
+
 /** Target approvals share one creation, read, transition and settlement owner. */
 export function createTargetActionApprovalLifecycle(input: Readonly<{
   accountArtifactStore: ArtifactStore;
   getAccountId(): string | null;
   newId(): string;
   prepareRequesterRecipient(artifactId: string, subject: TargetActionApprovalRequestV1['requesterConfirmation']): Promise<void>;
-}>) {
+}>): TargetActionApprovalLifecycle {
   const { accountArtifactStore } = input;
   const writeTransition = async (artifactId: string, request: TargetActionApprovalRequestV1, previous?: ArtifactUpdateBasis,
     options?: TargetActionApprovalTransitionOptions) => {

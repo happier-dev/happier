@@ -69,8 +69,8 @@ const ACP_TERMINAL_PREVIEWS: Readonly<Record<string, string>> = Object.freeze({
   acp_stop_max_turn_requests: 'The agent stopped at its request limit.',
 });
 
-export function readAcpTerminalPreview(code: string | undefined): string | undefined {
-  return code && Object.hasOwn(ACP_TERMINAL_PREVIEWS, code) ? ACP_TERMINAL_PREVIEWS[code] : undefined;
+export function readAcpTerminalPreview(code: string | number | undefined): string | undefined {
+  return typeof code === 'string' && Object.hasOwn(ACP_TERMINAL_PREVIEWS, code) ? ACP_TERMINAL_PREVIEWS[code] : undefined;
 }
 
 /** The closed line for an issue without a more specific one. */

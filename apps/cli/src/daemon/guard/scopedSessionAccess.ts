@@ -15,7 +15,16 @@ import { createGuardSessionStopReceipt } from './sessionStopReceipt';
 
 type GuardAccess = Parameters<typeof withTrackedSessionRpc>[0];
 
-export async function openGuestGuardSession(access: GuardAccess) {
+type GuestGuardSession = Readonly<{
+  sessionId: string;
+  accountId: string;
+  home: string;
+  readSession(): ReturnType<typeof fetchSessionById>;
+  readDraft(): Promise<Readonly<{ status: 'present' | 'absent' | 'unknown' }>>;
+  stopReceipt(at: number, onStopped: (record: SessionStopRecordV1) => void): ReturnType<typeof createGuardSessionStopReceipt>;
+}>;
+
+export async function openGuestGuardSession(access: GuardAccess): Promise<GuestGuardSession | null> {
   const { tracked, signal, serverHttpBaseUrl, serverId } = access;
   const sessionId = tracked.happySessionId;
   const accountId = readTrackedSessionRequesterAttribution(tracked)?.accountId;
