@@ -33,7 +33,7 @@ import {
     testkitSnapshot,
     testkitViewer,
 } from '../corpus/testkit/observations.test-support.js';
-import { refreshTriageListWindow } from './window/mountedWindow.js';
+import { readTriageListWindowReadOwner, refreshTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 import { filterFacetOption } from './shell/toolbarMenus.test-support.js';
 import { buildTriageRouteSubPathV1, parseTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } from './navigation/location.js';
@@ -143,6 +143,7 @@ async function mountShell(subPath?: string, onCommit?: () => void, retainLocatio
     shell: PluginUiTestkit;
     locations: readonly string[];
     views: readonly (string | undefined)[];
+    listWindow: ReturnType<typeof readTriageListWindowReadOwner>;
     chooseTasks: () => ReturnType<typeof invokeTriageMountedUiAction>;
 }>> {
     const harness = createHarness();
@@ -182,10 +183,16 @@ async function mountShell(subPath?: string, onCommit?: () => void, retainLocatio
     await act(async () => {
         await refreshTriageListWindow('view', fixture.context.hostApi, ephemeralSharedScope);
     });
-    return { shell: fixture, locations, views, chooseTasks: () => {
-        if (tasks === undefined) throw new Error('Missing mounted Tasks command');
-        return invokeTriageMountedUiAction(ephemeralSharedScope, tasks.mountId, tasks.operation, new AbortController().signal);
-    } };
+    return {
+        shell: fixture,
+        locations,
+        views,
+        listWindow: readTriageListWindowReadOwner(fixture.context.hostApi, ephemeralSharedScope),
+        chooseTasks: () => {
+            if (tasks === undefined) throw new Error('Missing mounted Tasks command');
+            return invokeTriageMountedUiAction(ephemeralSharedScope, tasks.mountId, tasks.operation, new AbortController().signal);
+        },
+    };
 }
 
 afterEach(async () => {
@@ -310,11 +317,29 @@ describe('the page view under a slow host location write', () => {
 describe('the PRs & Issues lens controls', () => {
     it('does no extra render or host write for ten requests for the selected view', async () => {
         let commits = 0;
-        const { shell, chooseTasks, locations } = await mountShell('', () => { commits += 1; });
+        const { shell, chooseTasks, locations, listWindow } = await mountShell('', () => { commits += 1; });
+        if (listWindow === null) throw new Error('Missing mounted list window');
+        const initialPasses = listWindow.getSnapshot().passes;
         const initialCommits = commits;
         await act(async () => { await expect(chooseTasks()).resolves.toEqual({ status: 'applied' }); });
         await expect(shell.getByRole('radio', { name: 'Tasks', state: { checked: true } })).resolves.toBeDefined();
         expect(commits).toBeGreaterThan(initialCommits);
+
+        // Route acknowledgement can precede the Tasks read. Count commits only after that read settles.
+        await act(async () => {
+            const settled = () => {
+                const { passes, pending, configuredSourcesReady } = listWindow.getSnapshot();
+                return passes > initialPasses && pending === 'idle' && configuredSourcesReady === true;
+            };
+            if (settled()) return;
+            await new Promise<void>(resolve => {
+                const unsubscribe = listWindow.subscribe(() => {
+                    if (!settled()) return;
+                    unsubscribe();
+                    resolve();
+                });
+            });
+        });
         const before = commits;
         const writes = locations.length;
         expect(writes).toBe(2);
