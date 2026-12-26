@@ -57,6 +57,7 @@ export function createExternalActionRuntime(
     executionTarget?: 'account';
     operation?: PluginActionContributionV2['operation'];
     hostAccess?: readonly PluginHostAccessRequestV2[];
+    requestDataAction?: PluginActionContributionV2;
   }> = {},
 ): ResolvedExecutablePluginRuntimeRegistry & Readonly<{ manifest: LoadedPlugin['manifest'] }> {
   const localId = actionOptions.localId ?? 'inspect';
@@ -82,7 +83,7 @@ export function createExternalActionRuntime(
       entrypoints: { daemon: './daemon.mjs' },
       ...(actionOptions.hostAccess ? { hostAccess: { required: actionOptions.hostAccess } } : {}),
       contributes: {
-        actions: (actionOptions.overlappingTool ? ['inspect', 'actions/inspect'] : [localId]).map((id) => ({
+        actions: [...(actionOptions.overlappingTool ? ['inspect', 'actions/inspect'] : [localId]).map((id) => ({
           id,
           title: 'Inspect',
           ...(actionOptions.personOnly ? { personOnly: true } : {}),
@@ -111,7 +112,7 @@ export function createExternalActionRuntime(
           ...(actionOptions.confirmationWhen === undefined ? {} : { confirmationWhen: actionOptions.confirmationWhen }),
           ...(actionOptions.unavailable ? { availability: { when: { fact: 'plugin.enabled', operator: 'equals', value: false } } } : {}),
           ...(dangerLevel === 'safe' ? {} : { confirmation: actionOptions.confirmation ?? { title: 'Write', body: 'Write provider state?', confirmLabel: 'Write' } }),
-        })),
+        })), ...(actionOptions.requestDataAction ? [actionOptions.requestDataAction] : [])],
       },
     }),
   } satisfies LoadedPlugin;
@@ -154,11 +155,12 @@ export function createExternalActionRuntime(
       ? { kind: 'managed', immutableGenerationId: 'fixture-immutable-generation', installSource: 'localPath' } as const
     : { kind: 'development', registeredRootId: `fixture-root:${pluginId}` } as const);
   const fixtureOccurrenceId = actionOptions.occurrenceId ?? createPluginRuntimeOccurrenceId(pluginId);
+  const hostedActions = resolvedActions.filter(entry => entry.definition.id !== actionOptions.requestDataAction?.id);
   const targetActionInvocations = buildTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
     ...(actionOptions.executionTarget === 'account' ? { executionRealm: 'account' as const } : {}),
     ...(actionOptions.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: actionOptions.resolveEnvironmentApprovalScope } : {}),
     contributes,
-    targetRegistrations: activationOnly ? [] : resolvedActions.map((entry) => ({
+    targetRegistrations: activationOnly ? [] : hostedActions.map((entry) => ({
       pluginId,
       occurrenceId: fixtureOccurrenceId,
       registration: {
@@ -192,8 +194,8 @@ export function createExternalActionRuntime(
       platform: 'darwin',
       occurredAtMs: 1,
       status: 'active',
-      required: resolvedActions.map((entry) => ({ family: 'actions' as const, localId: entry.definition.id })),
-      bound: resolvedActions.map((entry) => ({ family: 'actions' as const, localId: entry.definition.id })),
+      required: hostedActions.map((entry) => ({ family: 'actions' as const, localId: entry.definition.id })),
+      bound: hostedActions.map((entry) => ({ family: 'actions' as const, localId: entry.definition.id })),
       diagnostics: [],
     }],
     resolveAuthorizationFacts: (resolvedAction) => ({

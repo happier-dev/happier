@@ -999,11 +999,11 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     try {
       const first = await Promise.race([created.then(() => ({ created: true as const })),
         pending.then(result => ({ created: false as const, result }))]);
-      if (waive || requester === 'unknown') {
-        expect(first).toMatchObject({ created: false, result: waive ? { ok: true }
-          : { ok: false, errorCode: 'approval_requester_unavailable' } });
+      if (requester === 'unknown') {
+        expect(first, JSON.stringify(first)).toMatchObject({ created: false,
+          result: { ok: false, errorCode: 'approval_requester_unavailable' } });
         expect(row.request).toBeNull();
-        expect(effects).toBe(waive ? 1 : 0);
+        expect(effects).toBe(0);
         expect(revalidateAccountExecution).toHaveBeenCalledTimes(0);
         return;
       }
@@ -1821,16 +1821,18 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     let approvalsCreated = 0;
     let stored: TargetActionApprovalRequestV1 | undefined;
     const needsSavedData = 'needsSavedData' in scenario;
-    const declared = createExternalActionRuntime('global', 'acme.external', () => {
+    const runtime = createExternalActionRuntime('global', 'acme.external', () => {
       // The Action itself asks nothing: only the App of the person who started the Run can open what they saved.
       if (needsSavedData && !stored) throw new PluginError({ code: 'requester_account_material_unavailable', message: 'Saved data is elsewhere' });
       effects++;
     }, undefined, () => ({ serverId: 'server-external', machineId: 'machine-local' }), undefined, undefined,
-    needsSavedData ? 'safe' : 'writesRemote', undefined, { surfaces: ['agent', 'plugin'], resultSchema: outputSchema });
-    const [inspect] = declared.contributes.actions;
-    const runtime = !needsSavedData ? declared : { ...declared, contributes: { ...declared.contributes, actions: [inspect!, { ...inspect!,
-      definition: { ...inspect!.definition, id: 'request-data', execution: { target: 'account' as const, invokingUi: true as const,
-        account: { artifactId: 'account', exportName: 'activate' }, requestDataFor: { actions: ['inspect'] } } } }] } };
+    needsSavedData ? 'safe' : 'writesRemote', undefined, { surfaces: ['agent', 'plugin'], resultSchema: outputSchema,
+      ...(needsSavedData ? { requestDataAction: {
+        id: 'request-data', title: 'Open saved data', scopes: ['global'], surfaces: ['plugin'], dangerLevel: 'safe',
+        execution: { target: 'account', invokingUi: true,
+          account: { artifactId: 'account', exportName: 'activate' }, requestDataFor: { actions: ['inspect'] } },
+      } } : {}),
+    });
     expect(runtime.contributes.actions[0]?.definition.outputSchema).toEqual(outputSchema);
     const acquire = async () => ({ registry: runtime, source: 'ephemeral' as const,
       durableRevision: runtime.durableRevision ?? -1, release: async () => {} });
