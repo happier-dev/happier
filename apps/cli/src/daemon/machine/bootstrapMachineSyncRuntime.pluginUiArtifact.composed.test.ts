@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import fs from 'fs/promises';
 import { Server } from 'node:net';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -24,6 +26,7 @@ import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/inst
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
 import { reserveEphemeralPort } from '@/testkit/http/portUtils';
+import { createActiveDaemonComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@/daemon/serverWork';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from './bootstrapMachineSyncRuntime';
 
@@ -150,6 +153,19 @@ describe('production Machine Plugin UI Artifact export composition', () => {
                     }
                 }
             });
+            // The same prepared export previews a file staged for a message.
+            const staged = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlW6UYAAAAASUVORK5CYII=', 'base64');
+            const stagedPath = join(configuration.happyHomeDir, 'incoming.png');
+            await fs.writeFile(stagedPath, staged);
+            const executionTarget = { serverId: configuration.activeServerId, machineId: 'artifact-machine' };
+            const stage = await createActiveDaemonComposerMediaStageStore(executionTarget).finalizeUpload({
+                tempPath: stagedPath, sizeBytes: staged.byteLength, sha256: createHash('sha256').update(staged).digest('hex'),
+                executionTarget, owner: { pluginId: 'com.example.media', localId: 'composer' },
+                mediaKind: 'image', mimeType: 'image/png', name: 'camera.png' });
+            if (!stage.success) throw new Error(stage.error);
+            expect(await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, {
+                t: 'composer_media_stage_inspect_v1', handle: stage.handle, offset: 2, maxBytes: 5,
+            })).toMatchObject({ success: true, name: stage.handle.name, sizeBytes: 5 });
             expect(fixture.registry.activatedPluginIds.has(author.manifest.id)).toBe(false);
             expect(await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
                 { ...request, request: { ...request.request, path: '/outside/artifact' } })).toMatchObject({ success: false });

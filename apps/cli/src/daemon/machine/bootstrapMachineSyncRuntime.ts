@@ -974,10 +974,7 @@ export async function bootstrapMachineSyncRuntime(
                   })
               : input.t === 'composer_media_stage_inspect_v1'
                     ? await resolveComposerMediaStageDownloadSource({
-                        request: {
-                          ...input,
-                          recipientPublicKeyBase64: '',
-                        },
+                        request: input,
                         deps: { store: directTransferComposerMediaStageStore },
                         sessionRpcTransferMaxBytes: null,
                       })
