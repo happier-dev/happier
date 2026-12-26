@@ -77,8 +77,6 @@ import { WorkflowWhenItRunsCard } from '../editor/WorkflowWhenItRunsCard';
 import { NO_DISCLOSURE, resolveWorkflowInspectorGroupExpanded } from '../editor/workflowInspectorGroup';
 import { formatWorkflowSummaryLine } from '../presentation/workflowSummaryLine';
 import {
-    isWorkflowProjectTarget,
-    isWorkflowSandboxSessionPlacement,
     type WorkflowAuthoringTarget,
 } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -111,10 +109,8 @@ import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import type { WorkflowProjectTargetControlHandle } from '../editor/WorkflowProjectTargetControl';
 import { useWorkflowPlace, WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
 import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
-import { WorkflowStepIoBlockTab, workflowBlockHasStepTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
+import { workflowBlockHasStepTab, workflowStepIoEditorTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
 import { WorkflowStepIoOverlay, type WorkflowStepIoTab, type WorkflowTestStepRequest, type WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
-import { WorkflowStepIoCodeTab } from '../editor/stepIo/WorkflowStepIoCodeTab';
-import { WorkflowStepIoStepTab } from '../editor/stepIo/WorkflowStepIoStepTab';
 import { useWorkflowLibrarySummaries } from '../library/useWorkflowLibrarySummaries';
 import {
     WorkflowSaveStatus,
@@ -1616,47 +1612,22 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             editable={documentEditable}
             compact={compactLayout}
             anchorRef={settingsPopover.anchorRef}
-            renderStepTab={settingsBlockKind === 'step' ? () => (
-                <WorkflowStepIoStepTab
-                    draftStore={draftStore}
-                    blockId={settingsPopover.blockId}
-                    onChange={onChange}
-                    {...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange })}
-                    readValidation={readValidation}
-                    revealIssues={!hasPageCommands || issuesRevealed}
-                    composerCustody={composerCustody}
-                    composerScope={props.composerScope}
-                    inspector={buildSettingsProps(settingsPopover.blockId)}
-                    editable={documentEditable}
-                    testIDPrefix={`${testIDPrefix}-step-io`}
-                />
-            ) : settingsBlockKind === 'code' ? () => (
-                <WorkflowStepIoCodeTab
-                    draftStore={draftStore}
-                    blockId={settingsPopover.blockId}
-                    onChange={onChange}
-                    editable={documentEditable}
-                    placement={props.projectTarget && isWorkflowProjectTarget(props.projectTarget)
-                        && isWorkflowSandboxSessionPlacement(props.projectTarget.sessionPlacement)
-                        ? 'sandbox'
-                        : 'machine'}
-                    machineLabel={props.machineName}
-                    testIDPrefix={`${testIDPrefix}-step-io`}
-                />
-            ) : workflowBlockHasStepTab(settingsBlockKind) ? () => (
-                <WorkflowStepIoBlockTab
-                    draftStore={draftStore}
-                    blockId={settingsPopover.blockId}
-                    onChange={onChange}
-                    readValidation={readValidation}
-                    revealIssues={!hasPageCommands || issuesRevealed}
-                    composerCustody={composerCustody}
-                    composerScope={props.composerScope}
-                    {...(props.resolveActionFieldOptions === undefined ? {} : { resolveActionFieldOptions: props.resolveActionFieldOptions })}
-                    editable={documentEditable}
-                    testIDPrefix={`${testIDPrefix}-step-io`}
-                />
-            ) : null}
+            renderStepTab={workflowStepIoEditorTab(settingsBlockKind, {
+                draftStore,
+                blockId: settingsPopover.blockId,
+                onChange,
+                ...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange }),
+                readValidation,
+                revealIssues: !hasPageCommands || issuesRevealed,
+                composerCustody,
+                composerScope: props.composerScope,
+                readInspector: () => buildSettingsProps(settingsPopover.blockId),
+                projectTarget: props.projectTarget,
+                machineLabel: props.machineName,
+                ...(props.resolveActionFieldOptions === undefined ? {} : { resolveActionFieldOptions: props.resolveActionFieldOptions }),
+                editable: documentEditable,
+                testIDPrefix: `${testIDPrefix}-step-io`,
+            })}
             settings={({ onShowResult }) => (
                 <WorkflowEditorInspector
                     {...buildSettingsProps(settingsPopover.blockId)}

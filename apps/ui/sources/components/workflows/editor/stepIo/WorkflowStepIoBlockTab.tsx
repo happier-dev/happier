@@ -15,6 +15,11 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { workflowIssuesForBlock, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import {
+    isWorkflowSandboxSessionPlacement,
+    isWorkflowTriggerProject,
+    type WorkflowAuthoringTarget,
+} from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 
 import { WorkflowActionBlockEditor } from '../WorkflowActionBlockEditor';
@@ -24,6 +29,9 @@ import { collectWorkflowFieldIssueTexts, formatWorkflowIssueText } from '../work
 import { WorkflowNestedWorkflowBlockEditor } from '../WorkflowNestedWorkflowBlockEditor';
 import { WorkflowWaitBlockEditor } from '../WorkflowWaitBlockEditor';
 
+import { WorkflowStepIoCodeTab } from './WorkflowStepIoCodeTab';
+import { WorkflowStepIoStepTab } from './WorkflowStepIoStepTab';
+
 const readDraft = (draft: WorkflowEditorDraft) => draft;
 const NO_ACTIONS: readonly WorkflowBlockAction[] = Object.freeze([]);
 
@@ -32,12 +40,43 @@ export function workflowBlockHasStepTab(kind: WorkflowBlock['kind'] | null | und
     return kind === 'step' || kind === 'code' || kind === 'action' || kind === 'workflow' || kind === 'wait';
 }
 
+type WorkflowStepIoEditorTabProps = Omit<React.ComponentProps<typeof WorkflowStepIoStepTab>, 'inspector'> & Readonly<{
+    readInspector: () => React.ComponentProps<typeof WorkflowStepIoStepTab>['inspector'];
+    projectTarget?: WorkflowAuthoringTarget | null | undefined;
+    machineLabel?: string | null | undefined;
+    resolveActionFieldOptions?: ResolveSessionActionFieldOptions;
+}>;
+
+/** Both authoring surfaces offer the same editor for the same block kind. */
+export function workflowStepIoEditorTab(
+    kind: WorkflowBlock['kind'] | null,
+    props: WorkflowStepIoEditorTabProps,
+): (() => React.ReactElement) | null {
+    if (!workflowBlockHasStepTab(kind)) return null;
+    if (kind === 'step') return () => <WorkflowStepIoStepTab {...props} inspector={props.readInspector()} />;
+    if (kind === 'code') {
+        const { projectTarget, machineLabel, draftStore, blockId, onChange, editable, testIDPrefix } = props;
+        const sandbox = projectTarget != null && isWorkflowTriggerProject(projectTarget)
+            && isWorkflowSandboxSessionPlacement(projectTarget.sessionPlacement);
+        return () => <WorkflowStepIoCodeTab
+            draftStore={draftStore}
+            blockId={blockId}
+            onChange={onChange}
+            editable={editable}
+            placement={sandbox ? 'sandbox' : 'machine'}
+            machineLabel={machineLabel ?? null}
+            testIDPrefix={testIDPrefix}
+        />;
+    }
+    return () => <WorkflowStepIoBlockTab {...props} />;
+}
+
 /**
  * The Step I/O overlay's centre tab for an Action, a Run a workflow step and a Wait (lab wcv2 `io-blocks-action`,
  * `io-blocks-workflow`, `io-blocks-wait`): what the List writes in the block's row, through the same editors. The
  * overlay's head names the block, so no heading, number or menu repeats here.
  */
-export function WorkflowStepIoBlockTab(props: Readonly<{
+function WorkflowStepIoBlockTab(props: Readonly<{
     draftStore: WorkflowEditorDraftStore;
     blockId: string;
     onChange: (next: WorkflowEditorDraft) => void;

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { findWorkflowBlock, findWorkflowStepFailureOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { readWorkflowWorkspaceReferenceDescriptorV1, type WorkflowInvocationPathV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -158,7 +158,7 @@ function formatValue(value: JsonValue | undefined, selectedRun = false): string 
  * (earlier results, the trigger's payload, inputs, the item and round), never a value that runs later or on another
  * lane. Search and a step filter narrow it; each source group folds; `Schema | Values` switches what a row says beside
  * its name: its type, or the value this device has pinned for it. Pressing a row on a prompt step inserts it as a
- * typed reference through the same binding the '@' list uses.
+ * typed reference through the same binding the '@' list uses. On a Code step it toggles that input.
  */
 export function WorkflowStepIoInputPane(
   props: Readonly<{
@@ -172,13 +172,15 @@ export function WorkflowStepIoInputPane(
     runHistory?: WorkflowRunInvocationHistoryRead;
     runLifetime?: ServerAccountScopeLifetime | null;
     occurrencePath?: WorkflowInvocationPathV1;
-    /** A prompt step's insertion; absent where the block has no prompt or the document is read-only. */
+    /** An editable block's input action. */
     onInsert?: (option: WorkflowConditionValueOption) => void;
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
   const { testIDPrefix } = props;
   const draft = useWorkflowReferenceDraft(props.draftStore);
+  const block = findWorkflowBlock(draft, props.blockId);
+  const codeInputs = block?.kind === 'code' ? block.input : undefined;
   const [mode, setMode] = React.useState<InputMode>('schema');
   const selectedRun = props.runId != null;
   const recordedDraft = React.useMemo(() => !selectedRun || props.runDefinition == null ? null
@@ -404,15 +406,13 @@ export function WorkflowStepIoInputPane(
                         {...(detail === undefined ? {} : { detail })}
                         density="compact"
                         showChevron={false}
-                        {...(insert === undefined
-                          ? {}
-                          : {
-                              onPress: () => insert(option),
-                              accessibilityHint: t(
-                                'workflows.run.stepIo.insertValue',
-                                { label },
-                              ),
-                            })}
+                        {...(codeInputs === undefined ? {} : {
+                          selected: codeInputs.some(reference => sameStrictJsonValue(reference, option.reference)),
+                        })}
+                        {...(insert === undefined ? {} : { onPress: () => insert(option) })}
+                        {...(insert !== undefined && codeInputs === undefined
+                          ? { accessibilityHint: t('workflows.run.stepIo.insertValue', { label }) }
+                          : {})}
                         testID={`${testIDPrefix}-input-option-${option.id}`}
                       />
                     );

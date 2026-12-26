@@ -784,6 +784,35 @@ it('shows Code and Finish steps in the List and opens each from its own control'
 });
 
 it.each([
+    { name: 'controller', projectTarget: { machineId: 'machine-1', directory: '/repo' }, label: 'Mac Studio' },
+    { name: 'cloud-only preset', projectTarget: { directory: '/repo',
+        sessionPlacement: { kind: 'preset', homeId: 'home-cloud', presetId: 'cloud' } },
+      label: 'workflows.run.stepIo.codeSandbox' },
+    { name: 'configured Sandbox', projectTarget: { machineId: 'machine-1', directory: '/repo',
+        sessionPlacement: { kind: 'machine', target: { machineId: 'machine-1', serverId: 'home-cloud' },
+            configuredSandbox: { kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'shared-kept',
+                provisioner: { pluginId: 'happier.machine.test', localId: 'sandbox' }, presetId: 'development' } } },
+      label: 'workflows.run.stepIo.codeSandbox' },
+    { name: 'accepted managed workspace', projectTarget: { machineId: 'machine-1', directory: '/repo',
+        sessionPlacement: { kind: 'in_place', workspace: { v: 2, kind: 'managed', serverId: 'home-cloud',
+            workspaceId: 'ws', managedId: 'sandbox', rootPath: '/repo',
+            controller: { machineId: 'machine-1', installationId: 'installation' } } } },
+      label: 'workflows.run.stepIo.codeSandbox' },
+] as const)('shows Code compute placement for $name', async ({ projectTarget, label }) => {
+    const harness = await loadHarness();
+    const draft = buildDraft(harness);
+    const screen = await renderBody(harness, { projectTarget, view: 'steps', draft: { ...draft, blocks: [
+        { kind: 'code', id: 'check-place', code: 'return 1;', input: [] },
+    ] } });
+    try {
+        await screen.pressByTestIdAsync('workflow-editor-code-check-place-open');
+        expect(screen.findByTestId('workflow-editor-step-io-code-placement')?.props.children).toBe(label);
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it.each([
     ['flow', 'workflow-editor-flow-node-analyze-actions'],
     ['steps', 'workflow-editor-step-analyze-actions'],
 ] as const)('copies only the authored block as YAML from %s without changing the draft', async (view, menuId) => {

@@ -312,6 +312,71 @@ it('opens both conditional Sentence branches in their existing cards and retains
     }
 });
 
+it('edits both a Check first script and another Code step from Quick Sentence', async () => {
+    const home = await sourceHome();
+    const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const { buildCheckFirstSugar } = await import('../editor/checkFirstSugar');
+    const { WorkflowNumberField } = await import('../editor/WorkflowNumberField');
+    const { CodeEditor } = await import('@/components/ui/code/editor/CodeEditor');
+    const { WorkflowStepIoInputPane } = await import('../editor/stepIo/WorkflowStepIoInputPane');
+    const { findWorkflowBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+    const starter = buildCheckFirstSugar(new Set());
+    const check = starter.blocks[0];
+    if (check?.kind !== 'code') throw new Error('Expected the Check first Code step');
+    const definition = WorkflowDefinitionV1Schema.parse({
+        version: 1,
+        ...starter,
+        inputs: [{ name: 'findings', valueType: 'json', required: true }],
+        blocks: [...starter.blocks, { kind: 'code', id: 'later-code', code: 'return 1;', input: [] }],
+    });
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={{ name: 'Check work', definition, trigger }} accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        try {
+            const editorId = 'workflow-builder-step-io-code-editor';
+            const source = () => screen.findAllByType(CodeEditor).find(node => node.props.testID === editorId);
+            const openCode = async (id: string) => {
+                await screen.pressByTestIdAsync(`workflow-builder-sentence-step:${id}`);
+                await screen.pressByTestIdAsync(`workflow-builder-code-${id}-options`);
+                await screen.pressByTestIdAsync('workflow-builder-step-io-centre-tabs:step');
+            };
+            await openCode(check.id);
+            expect(source()?.props.value).toBe(check.code);
+            const configured = check.code.replace('const findings = null;', 'const findings = input;');
+            await act(async () => source()!.props.onChange(configured));
+            const timeout = () => screen.findAllByType(WorkflowNumberField)
+                .find(node => node.props.testID === 'workflow-builder-step-io-code-timeout');
+            await act(async () => timeout()!.props.onChange(45_000));
+            const findings = { kind: 'input', name: 'findings' };
+            const inputId = `workflow-builder-step-io-input-option-${JSON.stringify(findings)}`;
+            const draftStore = screen.findAllByType(WorkflowStepIoInputPane)[0]!.props.draftStore;
+            await screen.pressByTestIdAsync(inputId);
+            expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [findings] });
+            expect(findWorkflowBlock(draftStore.get(), 'later-code')).toMatchObject({ input: [] });
+            await screen.pressByTestIdAsync('workflow-builder-step-io-close');
+            await openCode('later-code');
+            expect(source()?.props.value).toBe('return 1;');
+            await screen.pressByTestIdAsync('workflow-builder-step-io-close');
+            await openCode(check.id);
+            expect(source()?.props.value).toBe(configured);
+            expect(timeout()?.props.value).toBe(45_000);
+            expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [findings] });
+            await screen.pressByTestIdAsync(inputId);
+            expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [] });
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        restorePopover();
+    }
+});
+
 it('opens inherited placement in Quick Sentence and remembers it for that step only', async () => {
     const home = await sourceHome();
     const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');

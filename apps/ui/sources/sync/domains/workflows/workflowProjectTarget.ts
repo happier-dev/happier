@@ -94,7 +94,8 @@ export function isWorkflowSandboxSessionPlacement(
     placement: WorkflowProjectTargetV1['sessionPlacement'] | undefined,
 ): boolean {
     if (!placement) return false;
-    return placement.kind === 'preset'
+    return placement.kind === 'in_place'
+        || placement.kind === 'preset'
         || (placement.kind === 'machine' && placement.configuredSandbox !== undefined);
 }
 

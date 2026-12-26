@@ -3,6 +3,7 @@ import { Platform, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
@@ -38,7 +39,7 @@ import { WorkflowBlockListEditor } from '../editor/WorkflowBlockListEditor';
 import { WorkflowEventValueContext } from '../editor/WorkflowEventValueContext';
 import { WorkflowInspector } from '../editor/WorkflowInspector';
 import { WorkflowStepIoOverlay } from '../editor/stepIo/WorkflowStepIoOverlay';
-import { WorkflowStepIoStepTab } from '../editor/stepIo/WorkflowStepIoStepTab';
+import { workflowStepIoEditorTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
 import { useWorkflowRunInvocationHistory } from '../run/useWorkflowRunInvocationHistory';
 import { useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { renderWorkflowCardFieldRow } from '../editor/workflowCardFieldRow';
@@ -400,18 +401,21 @@ function WorkflowSentenceBuilderBody(
               editable
               compact={props.sheet}
               anchorRef={stepOptions.anchorRef}
-              renderStepTab={() => <WorkflowStepIoStepTab
-                draftStore={draftStore}
-                blockId={stepOptions.blockId}
-                onChange={onChange}
-                readValidation={readValidation}
-                revealIssues={false}
-                composerCustody={composerCustody}
-                composerScope={host.composerScope}
-                inspector={inspector}
-                editable
-                testIDPrefix={`${TEST_ID}-step-io`}
-              />}
+              renderStepTab={workflowStepIoEditorTab(findWorkflowBlock(readDraft(), stepOptions.blockId)?.kind ?? null, {
+                draftStore,
+                blockId: stepOptions.blockId,
+                onChange,
+                readValidation,
+                revealIssues: false,
+                composerCustody,
+                composerScope: host.composerScope,
+                readInspector: () => inspector,
+                projectTarget: project,
+                machineLabel: machineName,
+                resolveActionFieldOptions,
+                editable: true,
+                testIDPrefix: `${TEST_ID}-step-io`,
+              })}
               settings={({ onShowResult }) => <WorkflowInspector
                 {...inspector}
                 onShowResult={onShowResult}

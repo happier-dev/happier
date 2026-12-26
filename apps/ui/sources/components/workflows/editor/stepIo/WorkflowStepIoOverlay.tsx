@@ -249,11 +249,22 @@ export function WorkflowStepIoOverlay(
 
   if (facts === null) return null;
 
-  const insert =
-    kind === 'step' && renderStepTab !== null && props.editable
-      ? (option: WorkflowConditionValueOption) =>
-          props.onInsertPromptValue(blockId, option.reference, formatWorkflowValueOptionLabel(option))
-      : undefined;
+  const insert = renderStepTab !== null && props.editable
+    ? (option: WorkflowConditionValueOption) => {
+        if (kind === 'step') {
+          props.onInsertPromptValue(blockId, option.reference, formatWorkflowValueOptionLabel(option));
+        } else if (kind === 'code') {
+          props.onChange(updateWorkflowBlock(draftStore.get(), blockId, block => {
+            if (block.kind !== 'code') return block;
+            const matches = (reference: WorkflowValueReference) => sameStrictJsonValue(reference, option.reference);
+            const input = block.input.some(matches)
+              ? block.input.filter(reference => !matches(reference))
+              : [...block.input, option.reference];
+            return { ...block, input };
+          }));
+        }
+      }
+    : undefined;
 
   const inputPane = (
     <WorkflowStepIoInputPane
@@ -269,7 +280,7 @@ export function WorkflowStepIoOverlay(
       {...(props.valueContext === undefined
         ? {}
         : { valueContext: props.valueContext })}
-      {...(insert === undefined ? {} : { onInsert: insert })}
+      {...(insert !== undefined && (kind === 'step' || kind === 'code') ? { onInsert: insert } : {})}
       testIDPrefix={id}
     />
   );

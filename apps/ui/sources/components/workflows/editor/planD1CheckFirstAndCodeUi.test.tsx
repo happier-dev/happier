@@ -130,7 +130,7 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
                 managedId: 'managed-1', controller: { machineId: 'm-1', installationId: 'installation-1' },
                 rootPath: '/project',
             },
-        })).toBe(false);
+        })).toBe(true);
         expect(isWorkflowSandboxSessionPlacement({
             kind: 'machine',
             target: { serverId: 'srv-1', machineId: 'm-1' },
