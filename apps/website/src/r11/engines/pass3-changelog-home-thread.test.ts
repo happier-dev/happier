@@ -546,7 +546,12 @@ describe('Pass 3 contracts for changelog.js, home-long.js, and thread.js', () =>
             return w;
         };
         const tree = createEl('div');
-        const treeLines = createEl('svg');
+        const treeChildren = new Map([
+            ['.tr__bg', createFakeCanvas()],
+            ['[data-tree-name]', createEl('span')],
+            ['[data-tree-line]', createEl('span')],
+        ]);
+        tree.querySelector = (selector: string) => treeChildren.get(selector) ?? null;
 
         const bySel: Record<string, any> = {
             '#pill': pill,
@@ -563,8 +568,7 @@ describe('Pass 3 contracts for changelog.js, home-long.js, and thread.js', () =>
             '#pairWinShot': makeShotWrap(),
             '#pairPhoneShot': makeShotWrap(),
             '#pairNarrowShot': makeShotWrap(),
-            '#tree': tree,
-            '#treeLines': treeLines,
+            '[data-tree]': tree,
         };
 
         const genericSection = createEl('section');
