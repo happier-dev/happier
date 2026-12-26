@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 const LOCAL_PORT = 49_161;
 // The device's certificate store and the local endpoint it dials with: held outside the App.
@@ -86,8 +87,8 @@ it('keeps the active Iroh socket and draft when the Home gains an HTTPS certific
     } satisfies import('@happier-dev/protocol/auth/accountDirectory').HomeConnectionDescriptorV1;
     await adoptHomeProfile({ source: 'url', descriptor });
     const httpsTrial = vi.fn();
-    const heldReadStarted = Promise.withResolvers<void>();
-    const finishHeldRead = Promise.withResolvers<Response>();
+    const heldReadStarted = createDeferred<void>();
+    const finishHeldRead = createDeferred<Response>();
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
         if (url.origin === `http://127.0.0.1:${LOCAL_PORT}`) httpsTrial(url.pathname);
