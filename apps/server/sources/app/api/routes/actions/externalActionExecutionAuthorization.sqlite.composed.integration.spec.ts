@@ -17893,6 +17893,42 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('requires a connected assistant to have both computers in scope for Project copy', async () => {
+        const receiver = await createFixture({ qualifiedPat: false });
+        const source = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: receiver.account.id, metadata: receiver.machine.metadata,
+            metadataVersion: 1, dataEncryptionKey: receiver.machine.dataEncryptionKey,
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey),
+        } });
+        const serverId = await getOrCreateServerIdentityId();
+        const target = { kind: 'machine' as const, machineId: receiver.machine.id };
+        const checkout = { serverId, workspaceId: 'copy-source', machineId: source.id, rootPath: '/source' };
+        const input = OpenProjectInputV1Schema.parse({ serverId, machineId: target.machineId,
+            source: { kind: 'workspace', workspaceId: checkout.workspaceId, checkout },
+            materialization: { kind: 'sync', targetPath: '/target', workspaceAction: createFixtureCopyOnceWorkspaceAction() } });
+        const authorize = async (machines: string[]) => {
+            const { token } = await auth.createApiToken({ accountId: receiver.account.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(receiver.account.id, 'Project copy'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { machines, sessions: [] },
+                    oauth: { resource: 'https://copy.example/mcp', scope: 'mcp:tools' } } });
+            const principal = (await auth.verifyTokenForRoute(token))?.apiTokenPrincipal;
+            if (!principal) throw new Error('Missing connected assistant principal');
+            const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+            return auth.mintExternalActionExecutionAuthorization({
+                homeMcp: true, serverIdentityId: serverId, machineId: target.machineId, actionId: 'projects.open',
+                accountId: principal.accountId, principalId: principal.principalId, credentialId: principal.credentialId,
+                grant: principal.grant, requestId: envelope.requestId, target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            }, { input, requestEnvelope: envelope });
+        };
+
+        await expect(authorize([target.machineId])).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        const authorized = await authorize([target.machineId, source.id]);
+        expect(authorized.binding).toMatchObject({ homeMcp: true, machineId: target.machineId,
+            workspaceSyncAdmission: { source: { machineId: source.id } } });
+    });
+
     it.each(['projects.open', 'projects.trust.list'] as const)('permits only the original projects.open purpose to read a Source with %s', async actionId => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });

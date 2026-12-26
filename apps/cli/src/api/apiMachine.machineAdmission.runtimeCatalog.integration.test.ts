@@ -465,6 +465,8 @@ describe('ApiMachineClient machine admission transport', () => {
     'owned source with an Agent one-time copy to an owned computer',
     'owned source with a CLI link to an owned computer',
     'owned source with a full token one-time copy to an owned computer',
+    'owned source with a full token link to an owned computer',
+    'owned source with a full token Project metadata request',
     'owned source with refused destination admission'] as const)(
     'opens Project Sync across two installed computers: %s', async targetKind => {
     const { logger } = await import('@/ui/logger');
@@ -493,7 +495,8 @@ describe('ApiMachineClient machine admission transport', () => {
     const ownSource = targetKind.startsWith('owned source');
     const agentOpen = targetKind === 'owned source with an Agent one-time copy to an owned computer';
     const cliOpen = targetKind === 'owned source with a CLI link to an owned computer';
-    const tokenOpen = targetKind === 'owned source with a full token one-time copy to an owned computer';
+    const tokenOpen = targetKind.startsWith('owned source with a full token');
+    const tokenMetadataOnly = targetKind === 'owned source with a full token Project metadata request';
     const refusedDestination = targetKind === 'owned source with refused destination admission';
     const nativeOwnOpen = agentOpen || cliOpen || tokenOpen || refusedDestination;
     const copyToOwnComputer = nativeOwnOpen || targetKind.endsWith('to an owned computer');
@@ -504,7 +507,7 @@ describe('ApiMachineClient machine admission transport', () => {
     const withoutConfirmation = targetKind === 'owned source without device confirmation' || targetKind.endsWith('no device confirmation');
     const withoutContext = targetKind === 'owned source with a link and no requester context'
       || targetKind === 'owned source with a one-time copy and no requester context';
-    const copyExpected = cliOpen || targetKind === 'owned source with device confirmation'
+    const copyExpected = cliOpen || tokenOpen && !tokenMetadataOnly || targetKind === 'owned source with device confirmation'
       || oneTimeCopy && !withoutContext && !withoutConfirmation;
     const sourceCustodian = ownSource ? 'project-owner' : 'owner';
     const encryptedGuest = ownSource || targetKind === 'encrypted requester with Can use' || copyToOwnComputer;
@@ -544,6 +547,7 @@ describe('ApiMachineClient machine admission transport', () => {
     const sourceDiagnostics: Array<{ message: string; method?: string; error?: string; outcomeCode?: string; admissionPredicate?: string }> = [];
     const forbiddenParentReads: string[] = [];
     let custodianProjectRowMutationRequests = 0;
+    let signedProjectOrganizationWrites = 0;
     const custodianMutationDiagnostics: Array<{ path: string; sourcePacketReceived: boolean; signedRequester: boolean;
       workspaces: Array<{ machineId: string; rootPath: string }> }> = [];
     const settingsContent = settings.prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: actorCredentials, raw: {}, envelopeKind: encryptedGuest ? 'encrypted' : 'plain' });
@@ -617,6 +621,12 @@ describe('ApiMachineClient machine admission transport', () => {
         }
         if (url.includes('/v1/account/project-rows/')) {
           const http = readHttpHeaders(config?.headers);
+          if (tokenOpen && url.endsWith('/mutate')
+            && ProjectAccountRowMutationRequestV1Schema.parse(body).mutations.some(row => row.key.kind === 'project-organization')) {
+            expect(http.get(headers.EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)).toBe(root.token);
+            expect(http.has('Authorization')).toBe(false);
+            signedProjectOrganizationWrites += 1;
+          }
           if (url.endsWith('/mutate') && http.get('Authorization') === `Bearer ${fixture.credentials.token}` && !ownSource) {
             custodianProjectRowMutationRequests += 1;
             const mutation = ProjectAccountRowMutationRequestV1Schema.parse(body);
@@ -810,7 +820,7 @@ describe('ApiMachineClient machine admission transport', () => {
     const confirmationInput = targetKind === 'owned source with a changed folder' && input.source.kind === 'workspace' && input.source.checkout
       ? { ...input, source: { ...input.source, checkout: { ...input.source.checkout, rootPath: join(fixture.sourcePath, 'other') } } }
       : ownSource && !withoutConfirmation && !nativeOwnOpen ? input : undefined;
-    const sealed = sealAtTarget(root, input, confirmationInput);
+    const sealed = tokenOpen ? root : sealAtTarget(root, input, confirmationInput);
     const replaceSourceConfirmation = (signed: ReturnType<typeof ExternalActionMachineRpcExecutionV1Schema.parse>, call: {
       method: string; requestId: string; params: unknown; routing: ReturnType<typeof WorkspaceSyncSourceRoutingV1Schema.parse>;
     }) => {
@@ -933,9 +943,50 @@ describe('ApiMachineClient machine admission transport', () => {
     const machineAdmission = { actorAccountId: 'project-owner', custodianAccountId: targetCustodian,
       machineId: fixture.targetChildRef.machineId, installationId: fixture.targetChildInstallationId,
       role: targetCustodian === 'project-owner' ? 'manage' as const : 'use' as const, encryptionMode: 'plain' as const };
-    const response = await chosenTarget.handleRequest({ method: publicMethod, requestId: 'public-project-transport', params: input,
+    const response = await (async () => {
+      if (!tokenOpen) return chosenTarget.handleRequest({ method: publicMethod, requestId: 'public-project-transport', params: input,
         originalActionEnvelope: envelope, callerInputAuthorization: sealed, callerAuthority, machineAdmission,
         sessionActionOrigin: root.binding.sessionActionOrigin });
+      const signal = new AbortController().signal;
+      const current = async () => execution.verifyExternalActionExecutionAuthorizationCurrent({ authorization: root,
+        effectActionId: 'projects.open', target: root.binding.target, installationId: fixture.targetChildInstallationId,
+        privateKey: targetKey.secretKey, serverHttpBaseUrl: 'https://bind-child-home.invalid' });
+      expect(await current()).toBe(true);
+      const projected = await execution.projectExternalActionRequesterHttpAuthorization({ authorization: root,
+        serverId: fixture.serverId, serverIdentityId: fixture.serverId, serverHttpBaseUrl: 'https://bind-child-home.invalid',
+        target: root.binding.target, installationId: fixture.targetChildInstallationId, privateKey: targetKey.secretKey,
+        rootAdmitted: true, resolvedTargetAdmitted: true, isCurrent: current, signal });
+      if (!projected || !actorCredentials.encryption) throw new Error('Expected the admitted token and its opened Account');
+      // Start at the installed Action ingress's handoff after opening the request.
+      const authorization = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));
+      const admitted = await requester.prepareApiTokenDeploymentAccountProjection(authorization, signal,
+        tokenMetadataOnly ? { metadataOnly: true }
+          : { openedOwnAccountRoot: { encryption: actorCredentials.encryption } });
+      if (!admitted) throw new Error('Expected the requester Account projection');
+      onTestFinished(admitted.dispose);
+      if (tokenMetadataOnly) {
+        const projectedOpen = await requester.projectInstalledProjectOpenAuthorization({
+          authorization, admission: machineAdmission, installedAccountId: 'project-owner',
+          readCredentials: async () => { throw new Error('Project metadata does not open installed Account credentials'); },
+          signal,
+        });
+        expect(projectedOpen.requesterAccountProjection?.projectAccountRowCipher?.seal).toBeUndefined();
+        expect(projectedOpen.requesterAccountProjection?.sealRequesterAccountContext).toBeUndefined();
+        return;
+      }
+      const context = { signal, callerAuthority, machineAdmission, verifyMachineAdmissionCurrent: current,
+        callerInputAuthorization: authorization, originalActionEnvelope: envelope,
+        callerInputConstraints: { models: tokenPrincipal.grant.models, permissionModes: tokenPrincipal.grant.permissionModes } };
+      return chosenTarget.invokeLocal(RPC_METHODS.PROJECTS_OPEN, input, { signal, admissionResult: { ok: true },
+        localActionContext: { ...context, authority: callerAuthority, externalActionExecutionAuthorization: authorization },
+        rpcContext: context });
+    })();
+    if (tokenMetadataOnly) {
+      expect(signedProjectOrganizationWrites).toBe(0);
+      expect(sourcePacketReceived).toBe(false);
+      await expect(readFile(join(fixture.targetPath, 'payload.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+      return;
+    }
     if (refusedDestination) {
       expect(response).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
       expect(chosenRequesterPrepared).toBe(false);
@@ -943,7 +994,7 @@ describe('ApiMachineClient machine admission transport', () => {
       await expect(readFile(join(fixture.targetPath, 'payload.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
       return;
     }
-    expect(chosenRequesterPrepared, JSON.stringify({ response, forbiddenParentReads,
+    if (!tokenOpen) expect(chosenRequesterPrepared, JSON.stringify({ response, forbiddenParentReads,
       chosenRequesterEntered, requesterAdmissionReads })).toBe(true);
     if (targetKind === 'source admission refused') {
       expect(sourceAdmissionRefused).toBe(true);
@@ -999,6 +1050,11 @@ describe('ApiMachineClient machine admission transport', () => {
     expect(response).toMatchObject({ kind: 'opened', workspace: { machineId: fixture.targetChildRef.machineId, rootPath: fixture.targetPath } });
     expect(targetTransport?.observed.releaseReasons).toEqual([copyExpected && !oneTimeCopy ? 'relationship_committed' : 'copy_committed']);
     expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+    if (tokenOpen) {
+      const row = actorRows.find(row => row.key.kind === 'project-organization');
+      expect(signedProjectOrganizationWrites).toBeGreaterThan(0);
+      expect(row && actorCipher.open(row.key, row.content).value).toMatchObject({ hidden: false });
+    }
     if (!copyExpected) {
       for (const probe of [fixture.probeSource, fixture.probeTarget]) {
         const loan = await probe();

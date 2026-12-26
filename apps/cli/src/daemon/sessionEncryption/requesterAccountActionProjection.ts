@@ -662,6 +662,56 @@ export async function projectRequesterAccountActionAuthorization(
   return await projectAdmittedAccountCustody(input);
 }
 
+export async function projectInstalledProjectOpenAuthorization(input: Readonly<{
+  authorization: ExternalActionExecutionAuthorizationV1;
+  admission: NonNullable<RpcHandlerContext['machineAdmission']>;
+  installedAccountId: string;
+  readCredentials(): Promise<StoredCredentials | null>;
+  signal: AbortSignal;
+}>): Promise<ExternalActionExecutionAuthorizationV1> {
+  const { authorization, admission, installedAccountId, signal } = input;
+  const { binding, requesterAccountProjection: account, requesterHttpProjection: http } = authorization;
+  if (!isProjectWorkspaceSyncOpenActionV1(binding.actionId) || !('credentialId' in binding)
+    || binding.sessionActionOrigin || binding.workflowActionOrigin || binding.accountEncryptionMode !== 'e2ee'
+    || binding.accountId !== installedAccountId || binding.custodianAccountId !== installedAccountId
+    || admission.actorAccountId !== installedAccountId || admission.custodianAccountId !== installedAccountId
+    || binding.machineId !== admission.machineId || binding.installationId !== admission.installationId
+    || !http || http.accountId !== installedAccountId || http.serverIdentityId !== binding.serverIdentityId
+    || !account || !hasAdmittedRequesterApiTokenContentCustody(authorization)
+    || readSignedRequesterContentRefusal(authorization)
+    || (!binding.homeMcp && isApiTokenGrantRestrictedV1(binding.grant))) {
+    return authorization;
+  }
+  const credentials = await input.readCredentials();
+  if (!credentials || !admitOwnMachineAccount(credentials, installedAccountId, admission.custodianAccountId)) return authorization;
+  const installed = (await projectRequesterAccountActionAuthorization({
+    authorization, serverIdentityId: http.serverIdentityId, signal,
+    bootstrap: {
+      credentials, serverHttpBaseUrl: http.serverHttpBaseUrl,
+      attribution: { accountId: installedAccountId, serverId: http.serverId,
+        machineId: admission.machineId, installationId: admission.installationId },
+      isCurrent: async () => hasAdmittedRequesterApiTokenContentCustody(authorization)
+        && (await input.readCredentials())?.token === credentials.token,
+    },
+  }))?.requesterAccountProjection;
+  const seal = installed?.sealRequesterAccountContext;
+  if (!installed?.projectAccountRowCipher || !seal) return authorization;
+
+  const projection = Object.freeze(Object.defineProperties({ ...account }, {
+    ...Object.getOwnPropertyDescriptors(account),
+    projectAccountRowCipher: { value: installed.projectAccountRowCipher, enumerable: true },
+    isCurrent: { value: async () => await account.isCurrent() && await installed.isCurrent(), enumerable: true },
+    sealRequesterAccountContext: { value: (request: Parameters<typeof seal>[0]) =>
+      request.purpose.kind === 'workspace_sync_prepare' && request.authorization.token === authorization.token
+        && sameStrictJsonValue(request.authorization.binding, binding) ? seal(request) : Promise.resolve(null),
+    enumerable: true },
+  }));
+  return Object.freeze(Object.defineProperties({ ...authorization }, {
+    ...Object.getOwnPropertyDescriptors(authorization),
+    requesterAccountProjection: { value: projection, enumerable: false },
+  }));
+}
+
 function isRequesterAccountActionAuthorizationBound(
   input: RequesterAccountActionAuthorizationInput,
   custody: 'origin' | 'effect' = 'origin',

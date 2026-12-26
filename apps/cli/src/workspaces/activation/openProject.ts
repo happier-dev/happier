@@ -61,6 +61,7 @@ import { logger } from '@/ui/logger';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { doesWorkspaceSyncProjectSourceRequestMatchRouting } from '@/api/machine/machineRpcAuthorization';
+import { projectInstalledProjectOpenAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 type Opened = Extract<OpenProjectResultV1, { kind: 'opened' }>;
 
@@ -152,8 +153,12 @@ async function resolveProjectRequester(runtime: ProjectOpenRuntime, context: Rpc
     return { rows: { ...context.sessionProjectOpenRows, signal: context.signal },
       credentials: context.sessionProjectOpenRows.credentials, sessionProjectFiles: true };
   }
-  const authorization = context.callerInputAuthorization;
-  if (authorization) {
+  const signedAuthorization = context.callerInputAuthorization;
+  if (signedAuthorization) {
+    const authorization = from === 'own_computer' ? signedAuthorization : await projectInstalledProjectOpenAuthorization({
+      authorization: signedAuthorization, admission, installedAccountId: runtime.accountId,
+      readCredentials: () => runtime.readCredentials(), signal: context.signal,
+    });
     const account = authorization.requesterAccountProjection;
     const http = authorization.requesterHttpProjection;
     if (!account) return fail('requester_authority_unavailable', 'requester_account_projection_missing');
@@ -718,7 +723,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         effectsIssued = true;
         const sourceMaterialization = await (requester.rows.authorization
           ? runtime.callWorkspaceSource!({ machineId: remoteSyncSource, operationId: sync!.request.operationId,
-            sourceWorkspace: admittedSyncSource!, request: input, context })
+            sourceWorkspace: admittedSyncSource!, request: input,
+            context: { ...context, callerInputAuthorization: requester.rows.authorization } })
           : callExactMachineRpc({
           credentials: credentials!, serverUrl: runtime.serverHttpBaseUrl, machineId: remoteSyncSource,
           ...(requester.externalAction ? { externalAction: requester.externalAction } : {}),
