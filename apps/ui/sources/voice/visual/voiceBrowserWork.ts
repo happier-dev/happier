@@ -233,7 +233,9 @@ export function createVoiceBrowserWork(host: Readonly<{
         if (controller && controller.controller !== 'human' && refused.success && controller.controlEpoch > refused.data.controlEpochAfter) {
             resumeBrowserWork();
         }
-        return { ...failure, details: { artifactId: reviewId, explanation: t('voicePresence.browserWork.youHaveControl') } };
+        return { ...failure, details: { artifactId: reviewId, explanation: t('voicePresence.browserWork.youHaveControl'),
+            // The App asks by itself then, so this is where the model learns what an answer belongs to.
+            nextStep: 'When the person hands the page back, the App reads this form out by itself and asks. Pass their answer to approval_request_decide with this artifactId. Another click only asks again.' } };
     }
 
     /** The mounted Browser publishes every way the Machine hands back control. A form read also refreshes the Machine's view. */

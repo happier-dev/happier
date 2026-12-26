@@ -169,7 +169,8 @@ describe('a Browser review in a Hosted call', () => {
                     if (alreadyHeld) {
                         await machine.service.recordHumanInput(person);
                         const refused = await askToSend();
-                        expect(refused).toMatchObject({ ok: false, errorCode: 'human_interrupted', details: { artifactId: expect.any(String) } });
+                        expect(refused).toMatchObject({ ok: false, errorCode: 'human_interrupted',
+                            details: { artifactId: expect.any(String), nextStep: expect.stringContaining('approval_request_decide') } });
                         artifactId = refused.details.artifactId;
                     } else {
                         const asked = await askToSend();
