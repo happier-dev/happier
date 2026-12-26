@@ -1310,7 +1310,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             turnId: 'quota-turn', inputIds: ['quota-input'], state: 'failed', error: { code: 'usage_limit', runtimeIssueV1: {
                 v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1, code: 'usage_limit', source: 'usage_limit', agentId: 'codex',
                 sanitizedPreview: 'Usage limit reached',
-                usageLimit: { v: 1, recoverability: 'wait', quotaScope: 'account', resetAtMs: 1794056400000, retryAfterMs: null,
+                usageLimit: { v: 1, recoverability: 'wait', quotaScope: 'account', resetAtMs: Date.now() + 3_600_000, retryAfterMs: null,
                     connectedService: { serviceId: 'openai-codex', profileId: 'quota-profile', groupId: null } },
                 failureCause: { phase: 'turn', failureReason: 'usage_limit', requestId: 'req-quota-fixture', retryable: false },
             } },
@@ -1391,7 +1391,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         runState = createRun({ status: 'failed', finishedAtMs: 2, error: { code: 'usage_limit', message: preview, runtimeIssueV1: {
             v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1, code: 'usage_limit', source: 'usage_limit', agentId: 'codex',
             sanitizedPreview: preview,
-            usageLimit: { v: 1, recoverability: 'switch_account', quotaScope: 'account', resetAtMs: 1794056400000, retryAfterMs: null,
+            usageLimit: { v: 1, recoverability: 'switch_account', quotaScope: 'account', resetAtMs: Date.now() + 3_600_000, retryAfterMs: null,
                 connectedService: { serviceId: 'openai-codex', profileId: 'quota-profile', groupId: null } } } } });
         latestToolResult = preview;
         await mount({ presentation: 'screen' }); await loaded();

@@ -26,7 +26,12 @@ const initial = getStorage().getState();
 beforeEach(async () => { await homes.reset(); installHomeGovernanceBoundaries(boundary); rpc.mockReset(); });
 afterEach(() => { getStorage().setState(initial, true); standardCleanup(); });
 
-it.each([false, true])('settles the Agents roster when an exact retained Run read discovers its lost host (List in flight: %s)', async (inFlight) => {
+it.each([
+    { found: 'a lost host', inFlight: false, end: { status: 'failed', error: { code: 'execution_run_host_lost', message: 'Execution host lost' } } },
+    { found: 'a lost host', inFlight: true, end: { status: 'failed', error: { code: 'execution_run_host_lost', message: 'Execution host lost' } } },
+    { found: 'a success', inFlight: false, end: { status: 'succeeded' } },
+    { found: 'a success', inFlight: true, end: { status: 'succeeded' } },
+] as const)('settles the Agents roster when an exact Run read finds $found (List in flight: $inFlight)', async ({ inFlight, end }) => {
     const serverId = await homes.addHome({ name: 'Run Home', serverUrl: 'https://run-home.test', accountId: 'alice', currentAccount: true });
     const address = { serverId, sessionId: 'run-session' };
     const running = {
@@ -35,14 +40,13 @@ it.each([false, true])('settles the Agents roster when an exact retained Run rea
         retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
         status: 'running', startedAtMs: 1, turnInFlight: true,
     } as const;
-    const lost = { ...running, status: 'failed', finishedAtMs: 2, turnInFlight: false,
-        error: { code: 'execution_run_host_lost', message: 'Execution host lost' } } as const;
+    const finished = { ...running, ...end, finishedAtMs: 2, turnInFlight: false } as const;
     let finishStaleList: (rows: [typeof running]) => void = () => {};
     const staleList = new Promise<[typeof running]>((resolve) => { finishStaleList = resolve; });
-    const list = vi.fn<() => Promise<Array<typeof running | typeof lost>>>()
+    const list = vi.fn<() => Promise<Array<typeof running | typeof finished>>>()
         .mockResolvedValueOnce([running])
         .mockReturnValueOnce(staleList)
-        .mockResolvedValue([lost]);
+        .mockResolvedValue([finished]);
     const observed: string[] = [];
     const unsubscribe = subscribeRunningExecutionRunRoster(address, () => {
         const snapshot = readRunningExecutionRunRosterSnapshot(address);
@@ -51,18 +55,18 @@ it.each([false, true])('settles the Agents roster when an exact retained Run rea
     try {
         await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).runs).toEqual([running]));
         if (inFlight) refreshRunningExecutionRunRoster(address);
-        rpc.mockResolvedValue({ run: lost });
+        rpc.mockResolvedValue({ run: finished });
         const details = await sessionExecutionRunGet(address.sessionId, { runId: running.runId, includeStructured: true }, { serverId });
-        expect(details).toMatchObject({ run: lost });
+        expect(details).toMatchObject({ run: finished });
         expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject({
-            runs: [], finishedRuns: [{ runId: running.runId, status: 'failed', finishedAtMs: 2 }],
+            runs: [], finishedRuns: [{ runId: running.runId, status: end.status, finishedAtMs: 2 }],
         });
         if (inFlight) {
             finishStaleList([running]);
             await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
-            const firstFailed = observed.indexOf('failed');
-            expect(firstFailed).toBeGreaterThan(-1);
-            expect(observed.slice(firstFailed)).not.toContain('running');
+            const firstSettled = observed.indexOf(end.status);
+            expect(firstSettled).toBeGreaterThan(-1);
+            expect(observed.slice(firstSettled)).not.toContain('running');
         } else {
             expect(list).toHaveBeenCalledOnce();
         }

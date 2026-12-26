@@ -170,8 +170,8 @@ export function refreshRunningExecutionRunRoster(address: SessionAddress): void 
     if (roster) refreshRoster(key, roster);
 }
 
-/** A retained read can discover a lost host after its last Session socket update. */
-export function settleObservedLostRunHost(address: SessionAddress, state: ExecutionRunPublicState): void {
+/** An exact read can find a Run finished whose last Session socket update never arrived. */
+export function settleObservedFinishedRun(address: SessionAddress, state: ExecutionRunPublicState): void {
     const roster = rostersBySessionAddress.get(sessionAddressKey(address));
     if (!roster || !roster.snapshot.runs.some(run => run.runId === state.runId && run.startedAtMs === state.startedAtMs
         && run.callId === state.callId)) return;

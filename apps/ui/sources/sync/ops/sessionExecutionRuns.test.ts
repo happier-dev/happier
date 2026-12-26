@@ -48,7 +48,8 @@ vi.mock('./sessionMachineTarget', () => ({
         readMachineControlTargetMock(...args),
 }));
 
-vi.mock('@/sync/runtime/executionRuns/executionRunActivityBus', () => ({
+vi.mock('@/sync/runtime/executionRuns/executionRunActivityBus', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/runtime/executionRuns/executionRunActivityBus')>(),
     notifyExecutionRunActivity: (...args: Parameters<typeof notifyExecutionRunActivityMock>) =>
         notifyExecutionRunActivityMock(...args),
 }));
