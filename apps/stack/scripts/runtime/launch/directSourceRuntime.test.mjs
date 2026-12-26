@@ -135,6 +135,7 @@ test('a direct Home start deploys committed SQLite migrations and refreshes the 
   const catalog = 'apps/server/prisma/sqlite/migrations';
   await mkdir(fixture.path(`${catalog}/20260101000000_base`), { recursive: true });
   await writeFile(fixture.path(`${catalog}/20260101000000_base/migration.sql`), 'CREATE TABLE "A" ("id" TEXT);\n');
+  await writeFile(fixture.path(`${catalog}/migration_lock.toml`), 'provider = "sqlite"\n');
   await writeFile(fixture.path('apps/server/prisma/schema.prisma'), 'model A { id String @id }\n');
   const git = (...args) => execFileSync('git', ['-C', fixture.root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
   git('add', '-A');
@@ -157,7 +158,7 @@ test('a direct Home start deploys committed SQLite migrations and refreshes the 
     dbProvider: 'sqlite', env: {} }, boundaries);
 
   await prepare();
-  assert.deepEqual(deployed, [['20260101000000_base']]);
+  assert.deepEqual(deployed, [['20260101000000_base', 'migration_lock.toml']], 'an empty database needs the lock file too');
   assert.deepEqual(generated, [fixture.path('apps/server')]);
 
   await prepare();
@@ -170,7 +171,7 @@ test('a direct Home start deploys committed SQLite migrations and refreshes the 
   git('add', `${catalog}/20260103000000_pools`, 'apps/server/prisma/schema.prisma');
   git('commit', '-qm', 'pools');
   await prepare();
-  assert.deepEqual(deployed.at(-1), ['20260101000000_base', '20260103000000_pools']);
+  assert.deepEqual(deployed.at(-1), ['20260101000000_base', '20260103000000_pools', 'migration_lock.toml']);
   assert.equal(generated.length, 2);
 });
 

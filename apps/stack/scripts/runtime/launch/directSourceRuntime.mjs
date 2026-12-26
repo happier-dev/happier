@@ -92,6 +92,8 @@ export async function prepareDirectSourceServerDatabase({ repoDir, serverDir, db
   try {
     await Promise.all(selection.allowedFolders.filter(folder => folder.startsWith(SQLITE_MIGRATIONS))
       .map(folder => cp(join(repoDir, folder), join(staged, basename(folder)), { recursive: true })));
+    // The deploy of an empty database stages this catalog again and needs its provider lock.
+    await cp(join(repoDir, SQLITE_MIGRATIONS, 'migration_lock.toml'), join(staged, 'migration_lock.toml'));
     await deployMigrations({ serverDir, dbProvider, env: { ...env, HAPPIER_SQLITE_MIGRATIONS_DIR: staged } });
   } finally {
     await rm(staged, { recursive: true, force: true });
