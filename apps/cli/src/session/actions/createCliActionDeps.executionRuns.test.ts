@@ -4,6 +4,7 @@ import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { accountSettingsParse, buildBackendTargetKeyV2, createActionExecutor, readBackendTargetRefV2, ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema, ScmDiffSummaryGenerateInputSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { EXECUTION_RUN_CAPABILITY_ID } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -45,6 +46,7 @@ import { createCapabilitiesService } from '@/capabilities/service';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
+import { encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 
@@ -1731,6 +1733,30 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       request: { capabilityId: EXECUTION_RUN_CAPABILITY_ID },
     }));
     expect(executionRunStart).not.toHaveBeenCalled();
+    expect(callSessionRpc).not.toHaveBeenCalled();
+  });
+
+  it.each(['plain', 'e2ee'] as const)('explains why a guest cannot start a Run when the Session computer is not shared (%s)', async (mode) => {
+    const token = serveEmptyExecutionRunAutomationIndex();
+    const keyPair = tweetnacl.box.keyPair();
+    const encryption = mode === 'e2ee' ? { type: 'dataKey' as const, publicKey: keyPair.publicKey, machineKey: keyPair.secretKey } : null;
+    const sessionKey = tweetnacl.randomBytes(32);
+    const readHome = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, ...args) => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+      ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) }
+      : readHome(url, ...args));
+    fetchSessionById.mockResolvedValue(createSessionRecordFixture({ id: 'guest-shared-session',
+      active: true, encryptionMode: mode, metadataLayoutVersion: 1,
+      metadata: encryption ? encryptStoredSessionPayload({ mode: 'e2ee', ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' }, payload: { v: 1 } }) : '{"v":1}',
+      dataEncryptionKey: encryption ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
+        dataKey: sessionKey, recipientPublicKey: encryption.publicKey, randomBytes: tweetnacl.randomBytes })).toString('base64') : null,
+      share: { accessLevel: 'edit', canApprovePermissions: false } }));
+    const deps = createCliActionDeps({ token, credentials: { token, encryption }, sessionId: 'cli-global', mode, ctx: null });
+    await expect(deps.executionRunStart('guest-shared-session', { instructions: 'Summarize.' },
+      { exactMachineId: 'capable-machine' })).resolves.toMatchObject({ ok: false, code: 'session_machine_not_shared',
+      message: 'This runs on the Session owner’s computer, which isn’t shared with you. Ask the Session owner to do it.',
+      details: { executionRunStart: { runCreation: 'noRunCreated' } },
+    });
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
 

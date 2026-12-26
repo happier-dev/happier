@@ -33,6 +33,7 @@ import { describeExecutionRunTransportNextStep, startsRunOnAgentDefaultAccountV1
 import type { ExecutionRunStartRequest } from '@happier-dev/protocol/execution/runs/startRequest';
 import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { isSessionMachineNotSharedV1, readSessionAccessProjectionRoleV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readBackgroundRunAccountsV1, selectRunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
@@ -736,17 +737,20 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
         };
       }
-      const sendWithItsContent = () => sendRunWithItsContent('execution.run.start', readExecutionRunTransportMachineId(transport), transport.sessionId, request, opts);
+      const machineId = readExecutionRunTransportMachineId(transport);
+      if (isSessionMachineNotSharedV1({ role: readSessionAccessProjectionRoleV1(transport.rawSession), machineId })) {
+        const refusal = refuseSessionMachineNotSharedV1();
+        return { ok: false, code: refusal.errorCode, message: refusal.error,
+          details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+      }
+      const sendWithItsContent = () => sendRunWithItsContent('execution.run.start', machineId, transport.sessionId, request, opts);
       const review = request.intent === 'review' ? await sendWithItsContent() : null;
       if (review) return review.result;
-      if (localActionContext && readExecutionRunTransportMachineId(transport) !== params.machineActionDirectTargetTransport?.machineId) {
+      if (localActionContext && machineId !== params.machineActionDirectTargetTransport?.machineId) {
         return unavailable('direct_machine_mismatch');
       }
       const admittedMachineId = normalizeStringValue(opts?.exactMachineId);
-      if (
-        admittedMachineId
-        && readExecutionRunTransportMachineId(transport) !== admittedMachineId
-      ) {
+      if (admittedMachineId && machineId !== admittedMachineId) {
         return unavailable('admitted_machine_mismatch');
       }
       const resumed = await resumeInactiveSessionTransport({
@@ -783,10 +787,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         request: localActionContext ? withoutInheritedProfile(request, opts) as typeof request : request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       }), request);
-      if (started.ok && opts?.onStartMachine) {
-        const machineId = readExecutionRunTransportMachineId(transport);
-        if (machineId) opts.onStartMachine(machineId);
-      }
+      if (started.ok && machineId) opts?.onStartMachine?.(machineId);
       return started;
     },
     executionRunList: async (sessionId, request, opts) => {
