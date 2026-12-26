@@ -543,6 +543,11 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     // The transport sets this fact only after consuming Home's confirmed rollback.
     if (details.requiredFact === 'transaction_commit') return transactionRollbackRecovery;
     const failure = isRecord(details.failure) ? details.failure : undefined;
+    const authored = failure ?? details;
+    if ((errorCode ?? authored.code) === 'provider_request_failed' && authored.requiredFact === 'deploymentActionResult'
+        && typeof authored.remedy === 'string' && authored.remedy.trim() && authored.remedy !== fallback.remedy) {
+        return { ...fallback, remedy: authored.remedy, remedyIsCause: true };
+    }
     const activation = DeploymentNativeActivationFailureV1Schema.safeParse(failure?.nativeActivation ?? details.nativeActivation).data;
     if (activation) {
         return activation.missingVariable

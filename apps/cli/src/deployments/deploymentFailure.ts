@@ -126,7 +126,8 @@ export function projectDeploymentReceiptFailure(result: ActionExecuteFailure,
         authorDetails && typeof authorDetails === 'object' && 'phase' in authorDetails ? authorDetails.phase : undefined);
     const sourceAdmission = DeploymentSourceAdmissionFailureV1Schema.safeParse(authorDetails);
     const validation = readDeploymentOutputValidation(result);
-    const recovery = DeploymentFailureRecoveryV1Schema.safeParse(result.details).data;
+    const recovery = DeploymentFailureRecoveryV1Schema.safeParse(result.details).data
+        ?? (result.errorCode === 'provider_request_failed' ? DeploymentFailureRecoveryV1Schema.safeParse(authorDetails).data : undefined);
     const rawNativeCompose = recovery?.nativeCompose
         ?? (isRecord(result.details) ? DeploymentNativeComposeFailureV1Schema.safeParse(result.details.nativeCompose).data : undefined);
     const nativeCompose = rawNativeCompose ? stripDeploymentNativeComposeStderrTail(rawNativeCompose) : undefined;

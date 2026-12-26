@@ -1,3 +1,4 @@
+import { projectPluginFailureText } from '@happier-dev/plugin-sdk';
 import { readMachineProvisionerCredentialRefusal, projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 
 // Railway Public API: https://docs.railway.com/integrations/api
@@ -5,9 +6,17 @@ export const RAILWAY_ORIGIN = 'https://backboard.railway.com';
 export const RAILWAY_API = RAILWAY_ORIGIN + '/graphql/v2';
 
 export class NativeError extends Error {
-  constructor(readonly code: string, readonly status?: number, readonly nativeErrorCode?: string) {
+  constructor(readonly code: string, readonly status?: number, readonly nativeErrorCode?: string, readonly validationMessage?: string) {
     super(code);
   }
+}
+
+function readValidationMessage(message: unknown): string | undefined {
+  if (typeof message !== 'string') return undefined;
+  const text = message.trim();
+  // Accept a diagnostic line, excluding request dumps and inline assignments.
+  if (!text || /[\r\n\u2028\u2029{}=]|\b(?:headers?|variables?|authorization|cookie)\s*:/iu.test(text)) return undefined;
+  return projectPluginFailureText(new Error(text)) === text ? text : undefined;
 }
 
 export function railwayErrorCode(error: unknown): string {
@@ -33,7 +42,10 @@ function readGraphqlFailure(errors: unknown, status: number, hasData: boolean): 
     const extensions = 'extensions' in error ? error.extensions : undefined;
     if (extensions && typeof extensions === 'object' && 'code' in extensions && typeof extensions.code === 'string'
       && /^(?:BAD_USER_INPUT|INTERNAL_SERVER_ERROR|PROJECT_LIMIT_REACHED|ENVIRONMENT_LIMIT_REACHED|ALREADY_EXISTS|CONFLICT|FORBIDDEN|UNAUTHENTICATED)$/.test(extensions.code)) {
-      if (!hasData && entries.length === 1 && extensions.code === 'BAD_USER_INPUT') code = 'railway_invalid_request';
+      if (!hasData && entries.length === 1 && extensions.code === 'BAD_USER_INPUT') {
+        return new NativeError('railway_invalid_request', status, extensions.code,
+          readValidationMessage('message' in error ? error.message : undefined));
+      }
       return new NativeError(code, status, extensions.code);
     }
   }
@@ -61,7 +73,7 @@ export function createRailwayGraphqlClient(request: typeof fetch, signal?: Abort
         throw new NativeError('railway_invalid_response', response.status);
       }
       if (!body || typeof body !== 'object') throw new NativeError('railway_invalid_response');
-      // HTTP 200 does not establish GraphQL success. Never forward vendor error prose.
+      // HTTP 200 does not establish GraphQL success.
       if ('errors' in body && (!Array.isArray(body.errors) || body.errors.length > 0)) {
         throw readGraphqlFailure(body.errors, response.status, 'data' in body && body.data !== null);
       }

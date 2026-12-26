@@ -66,7 +66,11 @@ export function projectRailwayFailure(
     ? { ...projectActionFailureCauseV1(error, `deployment.railway.${phase}`, { allowUnknownErrorCode: native !== null }),
         ...(native?.nativeErrorCode === undefined ? {} : { nativeErrorCode: native.nativeErrorCode }) }
     : undefined;
-  if (refusal) throw new PluginError({ code: refusal, retryable: false, details: { phase }, failureCause });
+  if (refusal) {
+    const remedy = phase === 'send' ? native?.validationMessage : undefined;
+    throw new PluginError({ code: refusal, retryable: false,
+      details: remedy ? { requiredFact: 'deploymentActionResult', remedy } : { phase }, failureCause });
+  }
   if (effectAttempted) throw new PluginError({ code: 'outcome_unknown', retryable: false, details: { phase }, failureCause });
   const code = native?.code === 'railway_invalid_response' ? 'provider_response_invalid'
     : phase === 'options' && native?.code === 'railway_graphql_unavailable' && graphqlCode === 'INTERNAL_SERVER_ERROR'

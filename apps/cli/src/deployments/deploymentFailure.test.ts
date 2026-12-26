@@ -16,8 +16,23 @@ import { ManagedMachineControllerError } from '@/machines/managed/controllerErro
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 
 describe('deployment failure diagnostics', () => {
+    it('keeps an authored provider refusal as the receipt and operation reason', () => {
+        const code = 'provider_request_failed';
+        const remedy = 'The build command is invalid.';
+        const failureCause = { phase: 'deployment.railway.send', errorClass: 'Error', errorCode: 'railway_invalid_request',
+            nativeErrorCode: 'BAD_USER_INPUT', httpStatus: 200 } as const;
+        const result = projectContributedActionFailure({ errorCode: code, error: code,
+            data: { details: { requiredFact: 'deploymentActionResult', remedy }, failureCause } });
+        const receipt = projectDeploymentReceiptFailure(result, 'send');
+        expect(receipt).toMatchObject({ code, phase: 'send', remedy, failureCause });
+        expect(readDeploymentRefusalRecoveryV1(code, receipt)).toMatchObject({ remedy, remedyIsCause: true });
+        expect(readDeploymentRefusalRecoveryV1(code, { failure: receipt }, undefined, result.failureCause))
+            .toMatchObject({ remedy, remedyIsCause: true });
+    });
+
     it('keeps the emitting service when native storage refuses before activation', async () => {
         const refusal = await inspectNativeComposeStorage({
             model: { services: { app: {}, database: {} } },

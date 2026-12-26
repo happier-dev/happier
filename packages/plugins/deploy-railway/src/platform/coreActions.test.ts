@@ -120,15 +120,34 @@ it.each([
   [{ serviceInstanceDeployV2: nativeDeploymentId }, 'outcome_unknown', 'railway_graphql_unavailable'],
 ])('distinguishes Railway deploy validation refusal from partial data %j', (data, code, errorCode) => withVendor(() => ({
   data,
-  errors: [{ message: 'Invalid input', extensions: { code: 'BAD_USER_INPUT' } }],
+  errors: [{ message: 'The build command is invalid.', extensions: { code: 'BAD_USER_INPUT' } }],
 }), async (kit, requests) => {
-  await expect(kit.invokeAction('deploy', deploy)).rejects.toMatchObject({
+  const refusal = await kit.invokeAction('deploy', deploy).catch((error: unknown) => error);
+  expect(refusal).toMatchObject({
     code,
     data: { retryable: false, failureCause: {
       phase: 'deployment.railway.send', errorCode, nativeErrorCode: 'BAD_USER_INPUT', httpStatus: 200,
     } },
   });
+  if (data === null) {
+    expect(refusal).toMatchObject({
+      data: { details: { remedy: 'The build command is invalid.' } },
+    });
+  } else {
+    expect(refusal).not.toHaveProperty('data.details.remedy');
+  }
   expect(requests).toHaveLength(1);
+}));
+
+it('omits sensitive response text from a Railway deploy refusal', () => withVendor(() => ({
+  data: null, errors: [{
+    message: 'Invalid input. Authorization: Bearer credential-fixture',
+    extensions: { code: 'BAD_USER_INPUT', headers: { authorization: 'header-fixture' }, variables: { PORT: 'value-fixture' } },
+  }],
+}), async kit => {
+  const refusal = await kit.invokeAction('deploy', deploy).catch((error: unknown) => error);
+  expect(refusal).toMatchObject({ code: 'provider_request_failed' });
+  expect(JSON.stringify(refusal)).not.toMatch(/credential-fixture|header-fixture|value-fixture/);
 }));
 
 it('preserves uncertainty when the exact deployment response exceeds the host limit', () => withVendor(() => {
