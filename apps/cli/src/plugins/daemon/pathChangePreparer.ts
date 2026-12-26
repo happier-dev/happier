@@ -33,7 +33,8 @@ import {
 } from '@/plugins/store/install/trustIdentity';
 import { join, relative } from 'node:path';
 import type { PluginStateRecord } from '@/plugins/store/state';
-import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import { mapDaemonModuleLoadErrorToDiagnostic, projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import { findPluginModuleLoadError, PluginDiagnosticError } from '@/plugins/runtime/moduleFailure';
 import { readPluginManifest, readAdmittedGenerationNpmPackageName } from '@/plugins/manifest/read';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
@@ -278,7 +279,14 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
           : await evaluateManifestPluginDevelopmentCandidate({
               source: developmentAuthoringSource.source,
               sourceAuthority,
-            }));
+            })).catch((error: unknown) => {
+              const moduleError = findPluginModuleLoadError(error);
+              if (!moduleError) throw error;
+              const diagnostic = mapDaemonModuleLoadErrorToDiagnostic(moduleError, {
+                localDevelopmentSourceRoot: preparedRoot.rootPath,
+              });
+              throw Object.assign(new PluginDiagnosticError(diagnostic), { cause: error });
+            });
         const authored = developmentAuthoringSource.kind === 'code'
           ? projectEvaluatedPluginDevelopmentSource(evaluated.evaluated)
           : evaluated.evaluated;

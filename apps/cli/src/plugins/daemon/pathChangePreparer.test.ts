@@ -1,4 +1,4 @@
-import { cp, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, cp, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -13,6 +13,7 @@ import type {
 import { createDaemonPathPluginChangePreparer as createBaseDaemonPathPluginChangePreparer } from './pathChangePreparer';
 import { derivePluginInstallReviewPrincipal } from './installReviewPrincipal';
 import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
+import { scaffoldLocalPlugin } from '@/plugins/scaffold/scaffold';
 import { createPluginStateStore } from '@/plugins/store/state.testkit';
 import {
   createPluginRegistryStateStore,
@@ -317,6 +318,36 @@ async function loadCurrentDevelopmentSentinel(input: Readonly<{
 }
 
 describe('createDaemonPathPluginChangePreparer', () => {
+  it('reports the source location of a scaffolded development plugin syntax error', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-plugin-development-typo-'));
+    roots.push(root);
+    const sourceRootPath = join(root, 'my-plugin');
+    const scaffold = await scaffoldLocalPlugin({
+      targetDir: sourceRootPath,
+      pluginId: 'local.my-plugin',
+      displayName: 'My plugin',
+    });
+    expect(scaffold.ok).toBe(true);
+    await appendFile(join(sourceRootPath, 'src', 'ui', 'surfaces.ts'), '\nexport const qaTypo = ;\n');
+
+    const service = createBaseDaemonPluginChangeService({
+      prepare: createDaemonPathPluginChangePreparer({
+        happyHomeDir: join(root, 'home'),
+        runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+        runManagedPluginPnpm: successfulManagedPnpmBoundary,
+      }),
+    });
+    const result = await service.requestPluginChange({ kind: 'development', sourceRootPath, observedRevision: 1 });
+
+    expect(result).toMatchObject({
+      kind: 'failed',
+      code: 'plugin_daemon_module_load_failed',
+      message: expect.stringMatching(/^src\/ui\/surfaces\.ts:28:22: .*ParseError: Unexpected token/u),
+      details: { cause: { phase: 'transpile', code: 'ParseError' } },
+    });
+    expect(JSON.stringify(result)).not.toContain(root);
+  }, 120_000);
+
   it.each([false, true])('preserves the bundled plugin uninstall refusal (deleteData: %s)', async (deleteData) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bundled-uninstall-'));
     roots.push(happyHomeDir);
