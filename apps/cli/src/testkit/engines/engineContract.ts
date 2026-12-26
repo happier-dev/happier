@@ -340,8 +340,12 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await vendor.finishTurn();
       await conversation.outcome();
       vendor.loseNextAnswer();
-      await conversation.send('Do this once').catch(() => undefined);
-      expect((await conversation.outcome()).status).not.toBe('completed');
+      const sendFailure = await conversation.send('Do this once').then(() => null, (error: unknown) => error);
+      if (sendFailure) {
+        expect(sendFailure).toMatchObject({ message: expect.stringMatching(/^(execution_run_send_outcome_unknown|pi_input_outcome_unknown):/) });
+      } else {
+        expect((await conversation.outcome()).status).not.toBe('completed');
+      }
       const reopened = await conversation.reopen('And now this');
       try {
         await vi.waitFor(() => expect(vendor.prompts.at(-1)!.text).toContain('And now this'), { timeout: 5_000 });
