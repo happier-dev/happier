@@ -403,7 +403,7 @@ export async function executeContributedAction(params: Readonly<{
   /** Set only by the daemon host that retains the approval waiter. */
   daemonHoldsApprovalWaiter?: true;
   /** Private admitted host context; never supplied through Action input. */
-  approvalContext?: ActionExecutorContext & Partial<Pick<RpcActionExecutorContext, 'callerInputAuthorization'>>;
+  approvalContext?: ActionExecutorContext & Pick<RpcActionExecutorContext, 'callerInputAuthorization' | 'requesterSessionBootstrap'>;
   /** Exact native review; consumed only after target admission, without granting role-policy admission. */
   reviewedChild?: HostReviewedChildPortV1;
   /** Equality-only precondition from ActionsService.executeWithExecutionOrigin only. */
@@ -1276,7 +1276,6 @@ export async function executeContributedAction(params: Readonly<{
       ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
       ?? params.context.operationRpcContext?.callerInputAuthorization;
     let asksForSavedData = false;
-    let asksOnlyForSavedData = false;
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
       ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
@@ -1388,12 +1387,10 @@ export async function executeContributedAction(params: Readonly<{
             const writes = !pluginActionDeclarationIsReadOnlyForInput(action.definition, parsedInput);
             const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, writes, environmentAdmission);
             approvalProfileSource = approval.routing.approvalProfileSource;
-            asksOnlyForSavedData = asksForSavedData && !approval.required;
-            return asksForSavedData || approval.required || (approval.routing.answeredBySavedAllow ? 'answeredBySavedAllow' : false);
+            return approval.required || (approval.routing.answeredBySavedAllow ? 'answeredBySavedAllow' : false);
           },
         } : {}),
-      ...(requestCurrentIntent ? { requestCurrentIntent: async (request: TargetActionCurrentIntentRequest) => await requestCurrentIntent(
-        asksOnlyForSavedData ? { ...request, action: { ...request.action, askedForSavedData: true as const } } : request) } : {}),
+      ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
     } as const;
     type TargetResult = Awaited<ReturnType<typeof targetActionInvocations.invoke>>;
     /**
@@ -1402,8 +1399,9 @@ export async function executeContributedAction(params: Readonly<{
      */
     const becomesAskForSavedData = (result: TargetResult): boolean => {
       if (asksForSavedData || result.status !== 'failed' || result.code !== 'requester_account_material_unavailable'
-        || !requestCurrentIntent || !resolveContributedApproval || invocationSurface === 'ui' || actionSurface === 'plugin'
-        || readRequestPluginData(requesterAuthorization).some(sent => sent.pluginId === pluginId)
+        || !requestCurrentIntent || invocationSurface === 'ui' || actionSurface === 'plugin'
+        || readRequestPluginData(requesterAuthorization, params.approvalContext?.requesterSessionBootstrap)
+          .some(sent => sent.pluginId === pluginId)
         || !(contributes.actions ?? []).some(({ pluginId: owner, admittedTarget }) => {
           const execution = admittedTarget?.declaration.execution;
           return owner === pluginId && execution?.target === 'account' && execution.requestDataFor?.actions?.includes(action.definition.id);
@@ -1531,7 +1529,7 @@ export async function executeContributedAction(params: Readonly<{
             const operationContext = { signal, operationProgress, operationAcceptance, operationOwnerUpdate };
             const ran = await prepared.run(operationContext);
             if (!becomesAskForSavedData(ran)) return await projectTargetResult(ran);
-            const asked = await targetActionInvocations.prepare({ ...targetInvocation, signal });
+            const asked = await targetActionInvocations.prepare({ ...targetInvocation, askedForSavedData: true, signal });
             return await projectTargetResult(asked.kind === 'settled' ? asked.result : await asked.run(operationContext));
           }
           finally { await release?.(); }
@@ -1543,7 +1541,8 @@ export async function executeContributedAction(params: Readonly<{
       return { matched: true, result: observed.ok ? { ok: true, result: AgentRuntimeJsonValueV1Schema.parse(observed.result) } : observed };
     }
     const invokeTarget = () => runTracedExternalActionStage('action.invoke', params.approvalContext?.actionRequestId,
-      'contributed.target_invoke', () => targetActionInvocations.invoke(targetInvocation));
+      'contributed.target_invoke', () => targetActionInvocations.invoke(asksForSavedData
+        ? { ...targetInvocation, askedForSavedData: true } : targetInvocation));
     const targetResult = await invokeTarget();
     return {
       matched: true,

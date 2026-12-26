@@ -99,17 +99,25 @@ export function readRequesterWorkspaceSyncRows(authorization?: ExternalActionExe
   return authorization && (readRequesterAccountActionContext(authorization)?.workspaceSyncRows ?? codecWorkspaceSyncRows.get(authorization));
 }
 
-const approvedAskPluginData = new WeakMap<ExternalActionExecutionAuthorizationV1, readonly RequestPluginDataV1[]>();
+type ApprovedAskRequester = ExternalActionExecutionAuthorizationV1 | AdmittedRequesterSessionBootstrap;
+
+const approvedAskPluginData = new WeakMap<ApprovedAskRequester, readonly RequestPluginDataV1[]>();
 /** An approved Ask runs under the request that asked. What the same person's App sent with their yes goes along. */
-export function retainApprovedAskPluginData(asked: ExternalActionExecutionAuthorizationV1, decided: ExternalActionExecutionAuthorizationV1): void {
-  if (asked.binding.accountId === decided.binding.accountId && asked.binding.serverIdentityId === decided.binding.serverIdentityId) {
+export function retainApprovedAskPluginData(asked: ApprovedAskRequester, decided: ExternalActionExecutionAuthorizationV1): void {
+  const accountId = 'binding' in asked ? asked.binding.accountId : asked.attribution.accountId;
+  const homeId = 'binding' in asked ? asked.binding.serverIdentityId : asked.homeServerIdentityId;
+  if (accountId === decided.binding.accountId && homeId === decided.binding.serverIdentityId) {
     approvedAskPluginData.set(asked, readRequestPluginData(decided));
   }
 }
 
 /** What plugins saved in the person's Account, opened by their own App for this one request. Every reader gets the same objects. */
-export function readRequestPluginData(authorization?: ExternalActionExecutionAuthorizationV1): readonly RequestPluginDataV1[] {
+export function readRequestPluginData(
+  authorization?: ExternalActionExecutionAuthorizationV1,
+  bootstrap?: AdmittedRequesterSessionBootstrap,
+): readonly RequestPluginDataV1[] {
   return (authorization && approvedAskPluginData.get(authorization))
+    ?? (bootstrap && approvedAskPluginData.get(bootstrap))
     ?? readRequesterAccountActionContext(authorization)?.invocation?.requesterPolicy?.pluginData ?? [];
 }
 
@@ -146,12 +154,13 @@ function readRequesterAccountCarrierContext(authorization?: ExternalActionExecut
  * A service can use only the ports present on that carrier.
  */
 export function readPluginInvocationRequester(
-  approvalContext?: Pick<RpcActionExecutorContext, 'externalActionExecutionAuthorization' | 'callerInputAuthorization'>,
+  approvalContext?: Pick<RpcActionExecutorContext, 'externalActionExecutionAuthorization' | 'callerInputAuthorization' | 'requesterSessionBootstrap'>,
   externalAuthorization?: ExternalActionExecutionAuthorizationV1,
 ) {
   const authorization = externalAuthorization ?? approvalContext?.externalActionExecutionAuthorization
     ?? approvalContext?.callerInputAuthorization;
-  return { authorization, carried: readRequesterAccountCarrierContext(authorization) };
+  return { authorization, carried: readRequesterAccountCarrierContext(authorization),
+    bootstrap: approvalContext?.requesterSessionBootstrap };
 }
 
 /** Both issuer and installed ingress expose the same admitted transport custody. */

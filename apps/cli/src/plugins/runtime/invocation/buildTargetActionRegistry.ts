@@ -306,7 +306,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 handler: (actionDefinition.execution.target === 'daemon' ? params.bindNativeDaemonAction?.({
                     pluginId: entry.pluginId, localId: entry.registration.localId, sourceCustody,
                 }) : undefined) ?? (async (input, context, admitted) => {
-                    const sent = readRequestPluginData(readPluginInvocationRequester(admitted).authorization)
+                    const { authorization, bootstrap } = readPluginInvocationRequester(admitted);
+                    const sent = readRequestPluginData(authorization, bootstrap)
                         .find(({ pluginId }) => pluginId === entry.pluginId);
                     return sent?.result !== undefined ? sent.result : await invokeCapturedActionHandler(
                         capturedHandler,

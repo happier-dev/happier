@@ -421,7 +421,8 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
         createUnavailable: PLUGIN_SERVICE_DEFAULTS.secrets,
         createAvailable({ seed, params }): SecretsService | null {
             if (!params.secrets || !params.secretRedactor) return null;
-            const sentSavedSecrets = readRequestPluginData(readPluginInvocationRequester(seed.approvalContext).authorization)
+            const { authorization, bootstrap } = readPluginInvocationRequester(seed.approvalContext);
+            const sentSavedSecrets = readRequestPluginData(authorization, bootstrap)
                 .find(data => data.pluginId === seed.plugin.id)?.secrets;
             return params.secrets.bind({
                 pluginId: seed.plugin.id,

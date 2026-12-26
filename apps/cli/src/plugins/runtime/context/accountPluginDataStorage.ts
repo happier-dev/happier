@@ -1607,7 +1607,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             prepareCollectionWriterClaim,
             post,
             request,
-            sentPluginData: readRequestPluginData(authorization).find(data => data.pluginId === lifecycle.pluginId),
+            sentPluginData: readRequestPluginData(authorization, context?.requesterSessionBootstrap)
+                .find(data => data.pluginId === lifecycle.pluginId),
         });
     };
 

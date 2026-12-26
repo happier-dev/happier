@@ -9,7 +9,7 @@ import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workf
 import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { admitHeldWorkflowRunEncryptionV1, resolveWorkflowRunDataKeyV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { admitHeldWorkflowRunEncryptionV1, resolveWorkflowRunDataKeyV1, type HeldWorkflowRunV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
@@ -267,6 +267,7 @@ export type WorkflowActionAdmission = Readonly<{
 export function createCredentialedWorkflowActionAdmissionReader(params: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
+  heldWorkflowRun?: HeldWorkflowRunV1;
 }>): ReturnType<typeof createWorkflowActionAdmissionReader> {
   return createWorkflowActionAdmissionReader({
     nativeAccountId: readAccountIdFromToken(params.credentials.token) ?? undefined,
@@ -279,6 +280,7 @@ export function createCredentialedWorkflowActionAdmissionReader(params: Readonly
 export function createCredentialedWorkflowRunEncryptionResolver(params: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
+  heldWorkflowRun?: HeldWorkflowRunV1;
 }>): WorkflowActionAdmissionReaderParams['resolveEncryption'] {
   return async context => {
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
@@ -289,7 +291,7 @@ export function createCredentialedWorkflowRunEncryptionResolver(params: Readonly
           serverBaseUrl: params.serverHttpBaseUrl, signal: currentnessSignal }),
       resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials),
     });
-    const admitted = admitHeldWorkflowRunEncryptionV1(resolved, params.credentials.heldWorkflowRun);
+    const admitted = admitHeldWorkflowRunEncryptionV1(resolved, params.credentials.heldWorkflowRun ?? params.heldWorkflowRun);
     return admitted.kind === 'available' ? admitted : null;
   };
 }

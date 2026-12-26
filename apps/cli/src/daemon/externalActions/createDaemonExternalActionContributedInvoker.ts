@@ -371,7 +371,6 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               target: Object.freeze({ ...storedAuthorization.binding.target }),
             }),
           });
-          if (context?.externalActionExecutionAuthorization) retainApprovedAskPluginData(authorization, context.externalActionExecutionAuthorization);
           const externalActionCredential = 'grant' in authorization.binding && origin.principalId && origin.credentialId ? Object.freeze({
             accountId: origin.accountId,
             principalId: origin.principalId,
@@ -400,6 +399,10 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
           });
         }
       }
+      const asksRequester = externalActionContext?.externalActionExecutionAuthorization
+        ?? workflowRequester?.context.requesterSessionBootstrap;
+      const decisionAuthorization = context?.externalActionExecutionAuthorization;
+      if (asksRequester && decisionAuthorization) retainApprovedAskPluginData(asksRequester, decisionAuthorization);
       const invocationSignal = signal ?? new AbortController().signal;
       if (executionResult === undefined) {
         try {

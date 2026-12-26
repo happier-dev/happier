@@ -271,6 +271,8 @@ export type InvokeTargetActionParams = Readonly<{
     replayPlacement?: TargetActionApprovalReplayPlacementV1;
     /** Require consent for this admission even when the initial policy does not ask. */
     requireCurrentIntent?: true;
+    /** Only the requester App can open this Action's saved data. Prior review cannot supply it. */
+    askedForSavedData?: true;
     approvedEnvironmentScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
     /** Current host Action-settings policy, retaining a person-only approval when required. */
     isApprovalRequiredByActionSettings?: (manifestDefault: boolean, input?: unknown,
@@ -1440,7 +1442,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 });
                 let approvalByActionSettings: ReturnType<NonNullable<InvokeTargetActionParams['isApprovalRequiredByActionSettings']>> | undefined;
                 try {
-                    approvalByActionSettings = invocation
+                    approvalByActionSettings = invocation.askedForSavedData ? 'person' : invocation
                         .isApprovalRequiredByActionSettings?.(pluginActionRequiresPresentUserIntent(
                             registration.definition,
                             invocation.invocationSurface ?? invocation.surface,
@@ -1589,7 +1591,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             });
             // A shared save needs consent even when the Action's own policy needs none.
             const proposesSharedSave = readReviewedSharedSaveAdmission(preparedInput.input, () => {}) !== undefined;
-            const requiresIntentRound = invocation.requireCurrentIntent === true
+            const requiresIntentRound = invocation.requireCurrentIntent === true || invocation.askedForSavedData === true
                 || invocation.approvalContext?.actionAutomationAdmission?.selection.before.length
                 || [...(invocation.approvalContext?.actionAutomationAdmission?.selection.before ?? []),
                     ...(invocation.approvalContext?.actionAutomationAdmission?.selection.after ?? [])]
@@ -1609,6 +1611,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     signal: lifetime.signal,
                     ...(invocation.replayPlacement ? { replayPlacement: invocation.replayPlacement } : {}),
                     ...(requireCurrentIntent ? { requireCurrentIntent } : {}),
+                    ...(invocation.askedForSavedData ? { askedForSavedData: true } : {}),
                     ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
                     ...(invocation.requestCurrentIntent ? {
                         requestCurrentIntent: async (request: TargetActionCurrentIntentRequest) => {

@@ -374,6 +374,7 @@ export function createTargetActionExecutor(deps: Readonly<{
     replayPlacement?: TargetActionApprovalReplayPlacementV1;
     /** Require consent when the initial policy does not ask. */
     requireCurrentIntent?: true | 'ifUnreviewed';
+    askedForSavedData?: true;
     approvalContext?: ActionExecutorContext;
     requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
   }>;
@@ -527,10 +528,14 @@ export function createTargetActionExecutor(deps: Readonly<{
             requestCurrentIntent: async (request) => {
               const automaticChecks = args.approvalContext?.actionAutomationAdmission
                 ? createApprovalAutomaticChecksV1(args.approvalContext.actionAutomationAdmission.selection,
-                  !request.reviewedChild && pluginActionRequiresPresentUserIntent(request.action.action, invocationSurface, args.input, args.invocationAuthority))
+                  args.askedForSavedData === true || (!request.reviewedChild
+                    && pluginActionRequiresPresentUserIntent(request.action.action, invocationSurface, args.input, args.invocationAuthority)))
                 : undefined;
               const intent = await (args.requestCurrentIntent ?? deps.requestCurrentIntent)!({
-                action: bindResolvedPolicy(request.action.action),
+                action: {
+                  ...bindResolvedPolicy(request.action.action),
+                  ...(args.askedForSavedData ? { askedForSavedData: true } : {}),
+                },
                 fingerprint: request.fingerprint,
                 surface: request.surface,
                 invocationSurface: request.invocationSurface,

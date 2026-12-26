@@ -53,7 +53,7 @@ import { readWorkflowStepSecretsFact } from '../workflows/workflowStepSecrets';
 import { readWorkflowActionInvocationEffect } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import type { WorkflowDiscussionModelReservationCustody } from '../workflows/recovery';
 import { createWorkflowRunStorageClient } from '../workflows/workflowRunStorageClient';
-import { acquireWorkflowApprovalRequester, readAdmittedWorkflowApprovalRequester,
+import { acquireWorkflowApprovalRequester, readAdmittedWorkflowApprovalRequester, readHeldWorkflowRun,
   type AdmittedWorkflowApprovalRequester } from '../workflows/requesterCustody';
 
 export type { AdmittedWorkflowApprovalRequester } from '../workflows/requesterCustody';
@@ -514,7 +514,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           || onVerifiedCanvasDiscussionReplay && request.actionId === DISCUSSION_CREATE_ACTION_ID_V1)) {
         const runId = origin.caller.runId;
         const approved = await readApprovedWorkflowInvocation(runId, { runtimeAccountId: origin.accountId,
-          actionCaller: origin.caller, executionRunWorkflowRunId: runId }, request.actionId);
+          serverIdentityId: origin.serverIdentityId, actionCaller: origin.caller, executionRunWorkflowRunId: runId }, request.actionId);
         if (approved ? !admitApprovedWorkflow(approved, origin.caller) : retainedInvocationRecordId !== undefined) {
           return stale('workflow_authorization_changed');
         }
@@ -653,8 +653,20 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
       acquireWorkflowApprovalRequester({ requester, serverHttpBaseUrl: input.serverApiUrl, installedCredentials: input.credentials,
         happyHomeDir: input.currentMachineHomeDir ?? configuration.happyHomeDir, installationId: installationIdentity.installationId, signal }),
     } : {}),
-    readWorkflowActionAdmission: request => createCredentialedWorkflowActionAdmissionReader({
-      credentials: input.credentials, serverHttpBaseUrl: input.serverApiUrl })(request),
+    readWorkflowActionAdmission: async request => {
+      const { context, phase, runId } = request;
+      // The decision opens the Ask. The accepted Run and its pending invocation
+      // use the separate Run key already kept for the original requester here.
+      const retained = phase === 'approval_replay' && installationIdentity && !input.credentials.encryption
+        && !input.credentials.heldWorkflowRun && !context.externalActionExecutionAuthorization
+        && context.runtimeAccountId === accountId && context.serverIdentityId
+        ? await readHeldWorkflowRun({ happyHomeDir: configuration.happyHomeDir, serverId: input.serverId,
+            machineId: input.machineId, installationId: installationIdentity.installationId, scopeId: runId,
+            accountId, homeServerIdentityId: context.serverIdentityId, signal: context.signal })
+        : undefined;
+      return createCredentialedWorkflowActionAdmissionReader({ credentials: input.credentials, serverHttpBaseUrl: input.serverApiUrl,
+        ...(retained ? { heldWorkflowRun: { runId, birth: retained.birth } } : {}) })(request);
+    },
     resolveCurrentPermissionMode: input.resolveCurrentPermissionMode ?? (async (origin, signal, answeredAsk) => {
       const transport = await readCurrentSession(origin, signal);
       if (!transport) return null;

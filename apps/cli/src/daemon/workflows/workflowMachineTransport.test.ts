@@ -1,17 +1,21 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
+import { randomBytes } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   AccountSettingsSchema,
   createActionExecutor,
   FeaturesResponseSchema,
+  DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+  DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
   getActionSpec,
 } from '@happier-dev/protocol';
-import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
@@ -34,6 +38,12 @@ import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/proje
 import { ListAccountSessionFollowsResponseV1Schema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { bindHeldRunKey } from './restrictedWorkflowRunClaimPlaintext';
+import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
 import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
@@ -41,7 +51,7 @@ import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import * as databaseWorkbench from '../../../../../packages/plugins/database-workbench/src/index';
 import { DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
@@ -49,8 +59,21 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createCommittedContributedActionInvoker, createCommittedContributedActionSchemaReader,
   listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createMachineAccessReadFixture } from './machineAccessRead.testkit';
+import { retainWorkflowRequesterCredentials } from './requesterCustody';
+import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { createWorkflowCoordinator } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from './workflowRunStorageClient';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
 // Socket.IO is the Account currentness observation transport boundary.
 const mocks = vi.hoisted(() => ({ io: vi.fn() }));
@@ -489,10 +512,16 @@ describe('Workflow Run native Machine admission', () => {
     },
   );
 
-  it.each(['plain', 'e2ee'] as const)('uses the guest Account for a Workflow database step (%s)', async mode => {
+  it.each([
+    { mode: 'plain', decision: 'none' },
+    { mode: 'e2ee', decision: 'reject' },
+    { mode: 'e2ee', decision: 'approve' },
+    { mode: 'e2ee', decision: 'other requester' },
+  ] as const)('settles a shared Workflow database step ($mode, $decision)', async ({ mode, decision }) => {
     const accountId = 'database-guest';
     const machineId = 'shared-machine';
-    const installationId = 'shared-installation';
+    const installation = await readOrCreateInstallationIdentity();
+    const { installationId } = installation;
     const runId = crypto.randomUUID();
     const home = 'http://127.0.0.1:43196';
     const homeId = 'srv_workflow_guest_database';
@@ -507,16 +536,28 @@ describe('Workflow Run native Machine admission', () => {
     })).toString('base64url')}.signature`;
     const credentials = { token: tokenFor(accountId), encryption: null, credentialProvenance: 'stored_session' as const };
     const installed = { token: tokenFor('machine-owner'), encryption: null };
+    const app = { ...credentials, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(5) } };
+    const recipient = mode === 'e2ee' ? await readOwnAccountXWingPublicKey(app) : null;
+    const sealCurrentness = mode === 'e2ee' ? await createAccountSealCurrentnessFixture(app, homeId) : undefined;
+    const launchFacts = { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+      allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 };
     const encryptionCurrentness = createAccountEncryptionCurrentnessFixture(mode === 'plain' ? { version: 1, settingsVersion: 1, updatedAt: 1 } : {
       mode: 'e2ee', contentKeyFingerprint: '00'.repeat(32),
     });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
       features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
     })), { status: 200 }));
+    let publishedApproval: ({ id: string } & Record<string, unknown>) | undefined;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-      const path = new URL(String(url)).pathname;
+      const target = new URL(String(url));
+      const path = target.pathname;
+      if (publishedApproval && path === `/v1/artifacts/${publishedApproval.id}`) return { status: 200, data: publishedApproval };
+      if (path === `/v1/machines/${machineId}/access`) return { status: 200, data: createMachineAccessReadFixture({
+        machineId, custodianAccountId: 'machine-owner', effectiveAccessClass: 'full',
+      }) };
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+      if (`${path}${target.search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return { status: 200, data: sealCurrentness };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: encryptionCurrentness };
       if (path === '/v2/account/settings' && mode === 'plain') {
         return { status: 200, data: { content: { t: 'plain', v: AccountSettingsSchema.parse({}) }, version: 1 } };
@@ -532,7 +573,7 @@ describe('Workflow Run native Machine admission', () => {
       runId, credentials, requesterWorkAttributionV1, isCurrent: async () => true,
       boundary: { serverId, serverHttpBaseUrl: home, happyHomeDir: directory, getObservedServerIdentityId: () => homeId },
       machineAdmission: { actorAccountId: accountId, custodianAccountId: 'machine-owner', machineId,
-        installationId, role: 'use', encryptionMode: 'plain' },
+        installationId, role: 'use', encryptionMode: mode },
       transport: { machineId, invoke: async () => { throw new Error('List databases is local to the Workflow host'); } },
     });
     onTestFinished(() => transport.dispose());
@@ -570,46 +611,158 @@ describe('Workflow Run native Machine admission', () => {
       },
     });
     onTestFinished(() => mounted.dispose());
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const runDataKey = Buffer.alloc(32, 1);
+    const sealedRunKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
+      contentRoot: app.encryption.secret, dataKey: runDataKey, randomBytes: length => Buffer.alloc(length, 19) })).toString('base64');
+    const runCrypto = mode === 'e2ee' ? { mode, runDataKey, randomBytes } as const : { mode } as const;
+    let runStorage: ReturnType<typeof createWorkflowRunStorageTestkit>;
     const listDefinitions: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['listContributedActionDefinitions']> =
       selection => listRuntimeContributedActionDefinitions(mounted.registry, selection);
-    const asks: unknown[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/artifacts/read') {
+        return artifactReadResponse(body, id => publishedApproval?.id === id ? publishedApproval : null);
+      }
+      if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
+        expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+        if (body.operation === 'get') return { status: 200, data: await runStorage.execute(body) };
+        if (body.operation === 'invocations.get') {
+          const row = await store.readInvocationBindingRow(body.invocationId);
+          if (!row) throw new Error('Expected the saved invocation');
+          const { id: recordId, sequence, parentRecordId, memberOrdinal, attempt } = row.index;
+          const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            ...runCrypto, binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+              recordId, sequence, parentRecordId, memberOrdinal, attempt }, progress: row.progress,
+          }));
+          return { status: 200, data: { invocation: { index: row.index, contentEnvelope } } };
+        }
+        throw new Error(`Unexpected Home storage operation ${body.operation}`);
+      }
+      if (path !== '/v1/artifacts') throw new Error(`Unexpected Home POST ${path}`);
+      expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      publishedApproval = { ...body, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+        encryptionMode: mode, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      return { status: 200, data: { ...publishedApproval, created: true } };
+    });
+    const approvalCredentials = recipient ? bindHeldRunKey(credentials, {
+      runId, accountXWingPublicKey: recipient,
+      birth: {
+        runDataKey: runDataKey.toString('base64'),
+        questionKey: Buffer.alloc(32, 2).toString('base64'),
+        dataEncryptionKey: sealedRunKey,
+        launchFacts,
+      },
+    }) : credentials;
+    const approvals = createCliApprovalsArtifactStore({
+      credentials: approvalCredentials, serverId, serverIdentityId: homeId, serverHttpBaseUrl: home,
+    });
+    const appCatalogue = { targets: [], completeness: { complete: false, reason: 'transport_unproven' } };
+    const acquireRuntimeRegistryLease = async () => {
+      const lease = mounted.controller.tryAcquireRuntimeRegistry();
+      if (!lease) throw new Error('Workbench registry unavailable');
+      return lease;
+    };
+    const invoke = createCommittedContributedActionInvoker({
+      acquireRuntimeRegistryLease,
+      daemonHoldsApprovalWaiter: true,
+      requestCurrentIntent: createCredentialedTargetActionCurrentIntent(approvalCredentials),
+    });
+    let storedDecision: TargetActionApprovalRequestV1 | null = null;
+    const observer = createCliActionExecutorHarness({
+      token: credentials.token, credentials: approvalCredentials, mode: 'plain', ctx: null, sessionId: 'cli-global',
+      serverId, serverIdentityId: homeId, serverHttpBaseUrl: home,
+    }, { approvalsGet: async () => storedDecision });
+    const retained = await retainWorkflowRequesterCredentials({
+      happyHomeDir: configuration.happyHomeDir, scopeId: runId, credentials: approvalCredentials,
+      attribution: requesterWorkAttributionV1, homeServerIdentityId: homeId, fromRunClaim: true,
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: 'machine-owner', role: 'use', encryptionMode: mode },
+    });
+    onTestFinished(retained.cleanup);
+    const replay = createDaemonExternalActionContributedApprovalReplay({
+      credentials: installed, readInstallationIdentity: () => installation, acquireRuntimeRegistryLease,
+      isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+        credentials, machineId, serverId, serverApiUrl: home,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeId }),
+      }),
+      targetActionApprovals: {
+        targetActionApprovalsGet: async () => storedDecision,
+        targetActionApprovalsUpdate: async ({ request, transition }) => {
+          if (!storedDecision) throw new Error('Missing published Ask');
+          const admission = admitTargetActionApprovalTransition(storedDecision, request, transition);
+          if (!admission.ok) return admission;
+          storedDecision = request;
+          return { ok: true };
+        },
+      },
+    });
     const executor = createActionExecutor({
       ...createUnavailableActionTransportDeps(),
       listContributedActionDefinitions: listDefinitions,
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
-      invokeContributedAction: createCommittedContributedActionInvoker({
-        acquireRuntimeRegistryLease: async () => {
-          const lease = mounted.controller.tryAcquireRuntimeRegistry();
-          if (!lease) throw new Error('Workbench registry unavailable');
-          return lease;
-        },
-        requestCurrentIntent: async request => {
-          asks.push(request.action.askedForSavedData);
-          return { status: 'rejected', code: 'approval_denied' };
-        },
+      // Supply the exact continuation issued when the Run's stored review admits this leaf.
+      invokeContributedAction: request => invokeHostReviewedChildV1({
+        parent: { actionId: 'workflow.run.start', input: {} },
+        child: { action: request.action, input: { scope: { kind: 'catalog' } }, role: 'list' },
+        context: request.context,
+        approvedBy: { accountId },
+        admittedReview: { action: request.action, role: 'list', surface: 'agent' },
+        execute: (_input, context) => invoke({ ...request, context }),
       }),
     });
     const workspace = { machineId, directory, checkoutRootPath: directory };
     const actionId = DATABASE_TARGETS_LIST_ACTION_ID_V1;
-    const store = createInMemoryWorkflowCoordinatorStore();
     // Only the Agent-start materializer is irrelevant to this Action-only Workflow.
     const resolveContext = createWorkflowActionContextResolver(async () => ({
-      agentStartPolicySnapshot: { policy: { kind: 'allow_all' }, workDepthLimit: 3, allowLists: {} },
+      agentStartPolicySnapshot: launchFacts,
     }) as Awaited<ReturnType<Parameters<typeof createWorkflowActionContextResolver>[0]>>,
       requesterWorkAttributionV1, transport.resolveActionRequesterContext);
     const coordinator = createWorkflowCoordinator({
       store, resolveWorkspace: async () => ({ ok: true, workspace }),
       executeStep: async () => { throw new Error('No Session step in this Workflow'); },
       action: { executor, buildContext: async execution => ({
-        ...await resolveContext(execution), serverId, serverIdentityId: homeId,
-      }), observeRun: async () => { throw new Error('No child Run in this Workflow'); } },
+        ...await resolveContext(execution), serverId, serverIdentityId: homeId, runtimeAccountId: accountId,
+      }), observeRun: async () => { throw new Error('No child Run in this Workflow'); },
+      observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
+        storedDecision = await approvals.targetActionApprovalsGet({ artifactId });
+        expect(storedDecision).toMatchObject({
+          status: 'open', askedForSavedData: true,
+          replayPlacement: { machineId },
+          executionOriginV1: { accountId, caller: { kind: 'workflowRun', runId } },
+        });
+        // The signed App ingress has opened only the catalogue result and sent it with the decision.
+        const decidingAccountId = decision === 'other requester' ? 'other-account' : accountId;
+        const result = await replay({ artifactId, decision: decision === 'reject' ? 'reject' : 'approve',
+          context: { surface: 'ui', authority: 'present_user', runtimeAccountId: decidingAccountId, serverIdentityId: homeId,
+            externalActionExecutionAuthorization: {
+              binding: { accountId: decidingAccountId, serverIdentityId: homeId,
+                authentication: { kind: 'account', actorAccountId: decidingAccountId }, actionId: 'approval.request.decide' },
+              requesterAccountProjection: {
+                [requesterActionContext]: {
+                  savedSecretOperationContext: {},
+                  invocation: {
+                    requesterPolicy: { pluginData: [{ pluginId: databaseWorkbench.manifest.id, kv: [], result: appCatalogue }] },
+                  },
+                },
+              },
+            } as NonNullable<import('@happier-dev/protocol').ActionExecutorContext['externalActionExecutionAuthorization']>,
+          },
+        });
+        if (!result) throw new Error('Missing approval replay result');
+        if (!result.ok) return result;
+        return await observer.observeRecordedApprovalExecution({
+          artifactId, signal,
+          expectedOrigin: { actionId: actionId ?? 'action.invoke', requestId: actionRequestId, accountId,
+            serverIdentityId: homeId, machineId },
+        });
+      } },
     });
     const accepted = await materializeWorkflowAcceptedSnapshotV1({
       definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'list', actionId,
         input: { scope: { kind: 'literal', value: { kind: 'catalog' } } } }] },
       context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
         workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
-        origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'app-run-now',
+        origin: { kind: 'direct', actionPolicy: { surface: 'ui', authority: 'present_user' }, authenticatedStarterV1: { requestRef: 'app-run-now',
           requester: { serverId: homeId, accountId } } } },
       admission: { kind: 'user' },
       effects: { resolveTargetAvailability: async () => true, readActionContract: async id => {
@@ -618,16 +771,31 @@ describe('Workflow Run native Machine admission', () => {
       } },
     });
     if (!accepted.ok) throw new Error(accepted.error.code);
+    const census = createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
+    runStorage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'paused', origin: { kind: 'direct' },
+      acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...runCrypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+      })),
+      keyCensus: mode === 'e2ee' ? { ...census, encryptionMode: mode,
+        ownerAccountCurrentness: { mode, version: 1, contentKeyFingerprint: '00'.repeat(32) },
+        dataEncryptionKey: sealedRunKey, callerDataEncryptionKey: sealedRunKey,
+      } : census,
+    });
     const settled = await coordinator.run({ ...accepted.snapshot, runId });
     const leaf = store.list().find(row => row.blockId === 'list');
-    if (mode === 'plain') {
+    if (decision === 'none') {
       expect(settled, JSON.stringify(leaf)).toMatchObject({ state: 'succeeded' });
       expect(leaf?.result).toMatchObject({ targets: [] });
       expect(new Set(catalogueReads)).toEqual(new Set([`Bearer ${credentials.token}`]));
     } else {
-      expect(asks, JSON.stringify(leaf)).toEqual([true]);
-      expect(settled).toMatchObject({ state: 'interrupted' });
-      expect(leaf?.reason).toBe('approval_denied');
+      expect(publishedApproval, JSON.stringify(leaf)).toBeDefined();
+      if (decision === 'approve') {
+        expect(settled, JSON.stringify(leaf)).toMatchObject({ state: 'succeeded' });
+        expect(leaf?.result).toEqual(appCatalogue);
+      } else {
+        expect(settled, JSON.stringify(leaf)).toMatchObject({ state: 'interrupted' });
+        expect(leaf?.reason, JSON.stringify(leaf)).toBe(decision === 'reject' ? 'approval_rejected' : 'present_user_required');
+      }
       expect(catalogueReads).toEqual([]);
     }
   });
