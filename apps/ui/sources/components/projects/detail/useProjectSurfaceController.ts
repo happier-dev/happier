@@ -111,6 +111,11 @@ export function useProjectSurfaceController(params: Readonly<{
     }, [params.activeRootPath, params.activeWorktreeId, params.workspaceRef.id, params.workspaceRef.rootPath,
         params.workspaceRef.serverId, routeParams, routerRef, setActiveGitSubTab, setPersistedReviewTabState]);
     const navigateToSurface = React.useCallback((surface: ProjectMobileSurface) => navigate(surface, page, undefined, selection), [navigate, page, selection]);
+    const openRepositoryCommit = React.useCallback(() => {
+        setPersistedReviewTabState({ projectChangesMode: 'git' });
+        setActiveGitSubTab('commit');
+        navigateToPage('changes');
+    }, [navigateToPage, setActiveGitSubTab, setPersistedReviewTabState]);
     const selectDashboard = React.useCallback((layoutId: string | null) => {
         navigate(normalizeProjectMobileSurface(readProjectRouteStringParam(routeParams.mobileSurface)) ?? page, page, layoutId);
     }, [navigate, page, routeParams.mobileSurface]);
@@ -169,6 +174,7 @@ export function useProjectSurfaceController(params: Readonly<{
         codeLocation,
         navigateCodeLocation,
         openCodeHistory,
-    }), [activeTab, checkoutWorkspace, codeLocation, navigateCodeLocation, openCodeHistory, navigateToPage, navigateToSurface, page,
+        openRepositoryCommit,
+    }), [activeTab, checkoutWorkspace, codeLocation, navigateCodeLocation, openCodeHistory, openRepositoryCommit, navigateToPage, navigateToSurface, page,
         selectDashboard, setActiveTab, syncSurface, workspaceScope]);
 }

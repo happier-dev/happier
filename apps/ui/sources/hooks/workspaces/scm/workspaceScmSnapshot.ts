@@ -1,4 +1,9 @@
-import { scmPathMatchesScopePath } from '@happier-dev/protocol/scm/pathScope';
+import {
+    isWorkspacePathWithinRootV1,
+    resolveWorkspaceSubpathV1,
+} from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { retainScmEntriesDemand } from '@/scm/refresh/scmEntriesDemand';
+import { scmStatusSync } from '@/scm/scmStatusSync';
 import { scmRepositoryService, snapshotToScmStatus } from '@/scm/scmRepositoryService';
 import { selectScmChangedPaths } from '@/scm/scmStatusFiles';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -24,25 +29,40 @@ export async function refreshWorkspaceScmSnapshot(scope: WorkspaceScopeBase): Pr
     return next;
 }
 
-/** Commit from a document opens with only that document's changed files selected; the person can still add others. */
+/** Replace the selection with the opened folder's current changes, including when there are none. */
 export async function selectWorkspaceFolderForCommit(scope: WorkspaceScopeBase, folderPath: string): Promise<void> {
-    let snapshot: ScmWorkingSnapshot | null;
+    const repositoryRoot = storage.getState().getWorkspaceScmSnapshot(scope)?.repo.rootPath;
+    const releaseEntries = retainScmEntriesDemand({ kind: 'workspace', scope });
+    // The existing refresh queue reads list demand at the repository root once it knows that root.
+    const releaseRepositoryEntries = repositoryRoot && repositoryRoot !== scope.rootPath
+        ? retainScmEntriesDemand({ kind: 'workspace', scope: { ...scope, rootPath: repositoryRoot } })
+        : undefined;
     try {
-        snapshot = await refreshWorkspaceScmSnapshot(scope);
-    } catch {
-        // Source Control reads the checkout itself when it opens and shows why it could not.
-        return;
+        await scmStatusSync.invalidateFromUserAndAwait(scope);
+        const state = storage.getState();
+        state.clearWorkspaceScmCommitSelectionPaths(scope);
+        state.clearWorkspaceScmCommitSelectionPatches(scope);
+        if (state.getWorkspaceScmSnapshotError(scope)) return;
+        const snapshot = state.getWorkspaceScmSnapshot(scope);
+        if (!snapshot || snapshot.detail || snapshot.entriesPage?.nextCursor != null) return;
+        const includesCommitPath = createWorkspaceCommitFolderMatcher(scope.rootPath, snapshot.repo.rootPath, folderPath);
+        const paths = selectScmChangedPaths(snapshot).filter(includesCommitPath);
+        if (paths.length > 0) state.markWorkspaceScmCommitSelectionPaths(scope, paths);
+    } finally {
+        releaseRepositoryEntries?.();
+        releaseEntries();
     }
-    const root = snapshot?.repo.rootPath;
-    if (!snapshot || !root) return;
-    // Changed paths start at the repository root, which can lie above the opened folder.
-    const parent = root.endsWith('/') ? root : `${root}/`;
-    const nested = scope.rootPath.startsWith(parent) ? `${scope.rootPath.slice(parent.length)}/` : '';
-    const paths = selectScmChangedPaths(snapshot)
-        .filter(changedPath => scmPathMatchesScopePath({ changedPath, scopePath: nested + folderPath }));
-    if (!paths.length) return;
-    const state = storage.getState();
-    state.clearWorkspaceScmCommitSelectionPaths(scope);
-    state.clearWorkspaceScmCommitSelectionPatches(scope);
-    state.markWorkspaceScmCommitSelectionPaths(scope, paths);
+}
+
+export function createWorkspaceCommitFolderMatcher(
+    workspaceRoot: string,
+    repositoryRoot: string | null | undefined,
+    folderPath: string | undefined,
+): (changedPath: string) => boolean {
+    if (folderPath === undefined) return () => true;
+    if (!repositoryRoot) return () => false;
+    const folder = resolveWorkspaceSubpathV1(workspaceRoot, folderPath);
+    if (!folder.ok || !isWorkspacePathWithinRootV1(folder.path, repositoryRoot)) return () => false;
+    const prefix = repositoryRoot.endsWith('/') || repositoryRoot.endsWith('\\') ? repositoryRoot : repositoryRoot + '/';
+    return changedPath => isWorkspacePathWithinRootV1(prefix + changedPath, folder.path);
 }

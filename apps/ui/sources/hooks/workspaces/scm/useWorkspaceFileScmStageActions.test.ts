@@ -124,17 +124,44 @@ describe('useWorkspaceFileScmStageActions', () => {
         expect(storage.getState().getWorkspaceScmInFlightOperation(scope)).toBeNull();
         expect(hook.getCurrent().isApplyingStage).toBe(false);
     });
-    it.each([{ repo: '/stage-repo', prefix: '' }, { repo: '/', prefix: 'stage-repo/' }])(
-        'commits only the opened folder\'s changed files from repository $repo', async ({ repo, prefix }) => {
-            const base = snapshot();
-            const inside = `${prefix}designs/pricing/work.json`;
-            const changed = ['src/a.ts', inside, `${prefix}designs/pricing-2/work.json`];
-            rpc.mockImplementation(async request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT
-                ? { success: true, snapshot: { ...base, repo: { ...base.repo, rootPath: repo },
-                    entries: changed.map(path => ({ ...base.entries[0]!, path })) } }
-                : { success: true, capabilities });
-            storage.getState().markWorkspaceScmCommitSelectionPaths(scope, ['src/a.ts']);
-            await selectWorkspaceFolderForCommit(scope, 'designs/pricing');
-            expect(storage.getState().getWorkspaceScmCommitSelectionPaths(scope)).toEqual([inside]);
+    it.each(['clean', 'unreadable'] as const)('leaves no previous selection when the Design is %s', async state => {
+        storage.getState().markWorkspaceScmCommitSelectionPaths(scope, ['src/a.ts']);
+        storage.getState().upsertWorkspaceScmCommitSelectionPatch(scope, {
+            path: 'src/second.ts', patch: 'an earlier selection',
         });
+        const base = snapshot();
+        rpc.mockImplementation(async request => {
+            if (request.method !== RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, capabilities };
+            if (state === 'unreadable') throw new Error('Checkout is offline');
+            return { success: true, snapshot: {
+                ...base, entries: [base.entries[0]!, { ...base.entries[0]!, path: 'src/second.ts' }],
+            } };
+        });
+        await selectWorkspaceFolderForCommit(scope, 'designs/pricing');
+        expect({
+            paths: storage.getState().getWorkspaceScmCommitSelectionPaths(scope),
+            patches: storage.getState().getWorkspaceScmCommitSelectionPatches(scope),
+        }).toEqual({ paths: [], patches: [] });
+    });
+    it.each([
+        { root: '/stage-repo', repo: '/stage-repo', prefix: '' },
+        { root: '/stage-repo', repo: '/', prefix: 'stage-repo/' },
+        { root: 'C:/Source/Stage-Repo', repo: 'c:/source', prefix: 'Stage-Repo/' },
+    ])('selects only the opened folder in a known repository at $repo', async ({ repo, prefix, root }) => {
+        const requestedScope = { ...scope, rootPath: root };
+        const base = snapshot();
+        const inside = `${prefix}designs/pricing/work.json`;
+        const changed = ['src/a.ts', inside, `${prefix}designs/pricing-2/work.json`];
+        const repoSnapshot = { ...base, repo: { ...base.repo, rootPath: repo } };
+        storage.getState().updateWorkspaceScmSnapshot(requestedScope, repoSnapshot);
+        rpc.mockImplementation(async request => {
+            if (request.method !== RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, capabilities };
+            const summary = (request.payload as { detail?: string }).detail === 'summary';
+            const entries = summary ? [] : changed.map(path => ({ ...base.entries[0]!, path }));
+            return { success: true, snapshot: { ...repoSnapshot, entries, ...(summary ? { detail: 'summary' } : {}) } };
+        });
+        storage.getState().markWorkspaceScmCommitSelectionPaths(requestedScope, ['src/a.ts']);
+        await selectWorkspaceFolderForCommit(requestedScope, 'designs/pricing');
+        expect(storage.getState().getWorkspaceScmCommitSelectionPaths(requestedScope)).toEqual([inside]);
+    });
 });

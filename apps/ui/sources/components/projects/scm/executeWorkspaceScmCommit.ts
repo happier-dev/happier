@@ -47,6 +47,7 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
     commitMessage: string;
     scmCommitStrategy: ScmCommitStrategy;
     commitSelectionPaths: string[];
+    commitRequiresSelection?: boolean;
     commitSelectionPatches: ScmCommitSelectionPatch[];
     refreshScmData: () => Promise<void>;
     setScmOperationBusy: (busy: boolean) => void;
@@ -54,6 +55,14 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
     tracking: ScmOperationTracker | null;
     shouldContinue?: () => boolean;
 }>): Promise<{ ok: boolean }> {
+    const scopeRequest = resolveCommitScopeForStrategy(input.scmCommitStrategy, {
+        selectedPaths: input.commitSelectionPaths,
+        requireSelection: input.commitRequiresSelection,
+    });
+    const includePatches = isAtomicCommitStrategy(input.scmCommitStrategy) && input.commitSelectionPatches.length > 0;
+    if (input.commitRequiresSelection && !scopeRequest && !includePatches) return { ok: false };
+    const requestScope = includePatches ? undefined : scopeRequest;
+
     let didSucceed = false;
     let operationFailure: ReturnType<typeof readUiScmActionFailure> = null;
     const lockResult = await withWorkspaceScmOperationLock({
@@ -63,12 +72,6 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
         run: async () => {
             input.setScmOperationBusy(true);
             try {
-                const scopeRequest = resolveCommitScopeForStrategy(input.scmCommitStrategy, {
-                    selectedPaths: input.commitSelectionPaths,
-                });
-                const includePatches = isAtomicCommitStrategy(input.scmCommitStrategy) && input.commitSelectionPatches.length > 0;
-                const requestScope = includePatches ? undefined : scopeRequest;
-
                 const options = { serverId: input.scope.serverId, workspace: input.scope.workspace };
                 const createCommit = () => machineScmCommitCreate(input.scope.machineId, {
                     cwd: input.scope.rootPath,

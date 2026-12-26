@@ -10,6 +10,7 @@ import { SourceControlBranchSummary } from '@/components/workspaces/scm/SourceCo
 import { buildWorkspaceChangedFilesData } from '@/hooks/workspaces/scm/buildWorkspaceChangedFilesData';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Text } from '@/components/ui/text/Text';
+import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
@@ -39,6 +40,8 @@ import { activeReviewFileKeyForWorkspace, openChangedFileFromList, useActiveRevi
 
 export type WorkspaceSourceControlViewProps = WorkspaceScopeBase & Readonly<{
     onOpenFile: (path: string) => void;
+    commitFolder?: string;
+    onShowAllChanges?: () => void;
     onOpenFilePinned?: (path: string) => void;
     onOpenReviewAllChanges?: () => void;
     onOpenStashDetails?: () => void;
@@ -80,9 +83,9 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
         snapshot, loading, error, refresh,
         commitDraftMessage, setCommitDraftMessage, scmOperationBusy, scmOperationStatus,
         commitSelectionPaths, commitSelectionPatches, scmCommitStrategy, scmWriteEnabled,
-        commitAllowed, commitBlockedMessage, handleCommitFromMessage, handleClearSelection, commitAdjacentPushAction,
+        commitAllowed, commitBlockedMessage, handleCommitFromMessage, handleClearSelection, commitAdjacentPushAction, includesCommitPath,
         commitMessageGeneratorEnabled, generateCommitMessageSuggestion, cancelCommitMessageSuggestion, suggestionContextKey,
-    } = useWorkspaceScmCommitControls(scope);
+    } = useWorkspaceScmCommitControls(scope, props.commitFolder);
     const activeReviewFileKey = activeReviewFileKeyForWorkspace(scope);
     const activeReviewPath = useActiveReviewFilePath(activeReviewFileKey);
     const listRef = React.useRef<VirtualizedListRef | null>(null);
@@ -90,10 +93,13 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
         () => ({ paddingBottom: theme.space.s12 }),
         [theme.space.s12],
     );
-    const { scmStatusFiles, allRepositoryChangedFiles } = React.useMemo(
-        () => buildWorkspaceChangedFilesData({ scmSnapshot: snapshot }),
-        [snapshot],
-    );
+    const { scmStatusFiles, allRepositoryChangedFiles } = React.useMemo(() => {
+        const changes = buildWorkspaceChangedFilesData({ scmSnapshot: snapshot });
+        return props.commitFolder === undefined ? changes : {
+            ...changes,
+            allRepositoryChangedFiles: changes.allRepositoryChangedFiles.filter(file => includesCommitPath(file.fullPath)),
+        };
+    }, [includesCommitPath, props.commitFolder, snapshot]);
 
     const openFile = React.useCallback((file: ScmFileStatus) => {
         openChangedFileFromList(activeReviewFileKey, file.fullPath, props.onOpenFile);
@@ -436,29 +442,44 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
         theme,
     ]);
 
-    if (error && !snapshot) {
+    const showAllChanges = React.useCallback(() => {
+        handleClearSelection?.();
+        props.onShowAllChanges?.();
+    }, [handleClearSelection, props.onShowAllChanges]);
+    const folderHeader = props.commitFolder === undefined ? null : (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, padding: theme.space.s12 }}>
+            <Text variant="meta" style={{ flex: 1 }} numberOfLines={1}>{props.commitFolder}</Text>
+            {props.onShowAllChanges ? (
+                <ToolbarButton label={t('files.toolbar.allRepositoryFiles')} onPress={showAllChanges} />
+            ) : null}
+        </View>
+    );
+    if (error && (!snapshot || props.commitFolder !== undefined)) {
         return (
-            <SourceControlUnavailableState
-                details={error.message}
-                errorCode={error.errorCode}
-                workspaceScope={scope}
-                onRetry={() => {
-                    void refresh();
-                }}
-            />
+            <>
+                {folderHeader}
+                <SourceControlUnavailableState
+                    details={error.message}
+                    errorCode={error.errorCode}
+                    failure={error.failure}
+                    workspaceScope={scope}
+                    onRetry={() => { void refresh(); }}
+                />
+            </>
         );
     }
 
     if (loading && !snapshot) {
-        return <PaneLoadingFallback />;
+        return <>{folderHeader}<PaneLoadingFallback /></>;
     }
 
-    if (snapshot && snapshot.repo.isRepo === false) {
-        return <NotSourceControlRepositoryState />;
+    if ((snapshot && !snapshot.repo.isRepo) || (!snapshot && props.commitFolder !== undefined)) {
+        return <>{folderHeader}<NotSourceControlRepositoryState /></>;
     }
 
     return (
         <View style={{ flex: 1, minHeight: 0 }}>
+            {folderHeader}
             {!props.hideOutcomeLine ? (
                 <WorkspaceScmOutcomeLine
                     scope={scope}

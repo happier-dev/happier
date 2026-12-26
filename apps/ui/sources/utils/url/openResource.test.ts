@@ -157,7 +157,13 @@ describe('open resource intent', () => {
     const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface, deviceScope: scope });
     try {
       expect(await host.openResource!(request)).toBeNull();
-      expect(router.push).toHaveBeenCalledWith('/projects/release%20checkout/changes?right=git&worktreeId=%40root&serverId=home');
+      const scopedHref = vi.mocked(router.push).mock.calls[0]?.[0];
+      expect(typeof scopedHref).toBe('string');
+      const scopedRoute = new URL(String(scopedHref), 'https://app.test');
+      expect(scopedRoute.pathname).toBe('/projects/release%20checkout/changes');
+      expect(Object.fromEntries(scopedRoute.searchParams)).toEqual({
+        commitFolder: '.happier/designs/launch', worktreeId: '@root', serverId: 'home',
+      });
       const wrongMachine = await host.openResource!({ ...request, payload: { ...request.payload, machineId: 'machine-1' } });
       expect(readPluginSurfaceHostApiErrorPayload(wrongMachine)).toMatchObject({ code: 'unavailable' });
       const other = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface, deviceScope: { ...scope, accountId: 'other' } });

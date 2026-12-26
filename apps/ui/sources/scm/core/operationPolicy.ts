@@ -54,6 +54,7 @@ export function evaluateScmOperationPreflight(input: {
     snapshot: ScmWorkingSnapshot | null | undefined;
     commitStrategy?: ScmCommitStrategy;
     commitSelectionPaths?: string[] | null;
+    commitRequiresSelection?: boolean;
     sourceRef?: string | null;
     operation?: ScmOperationState['kind'] | null;
     remotePolicy?: ScmRemotePolicy;
@@ -105,7 +106,7 @@ export function evaluateScmOperationPreflight(input: {
     if (intent === 'commit') {
         if (isAtomicCommitStrategy(commitStrategy)) {
             const hasSelection = hasSelectedPendingChanges(snapshot, commitSelectionPaths);
-            if (hasSelection === false) {
+            if (hasSelection === false || (hasSelection === null && input.commitRequiresSelection)) {
                 return blocked('included_changes_required', t('files.sourceControlOperations.preflightReasons.noSelectedChanges'));
             }
             if (hasSelection === null && !hasAnyPendingChanges(snapshot)) {

@@ -143,7 +143,7 @@ vi.mock('@/hooks/workspaces/scm/useWorkspaceScmSnapshotController', () => ({
     useWorkspaceScmSnapshotController: () => ({
         snapshot: workspaceSnapshotMock,
         loading: false,
-        error: null,
+        error: workspaceSnapshotErrorMock,
         refresh: refreshSpy,
     }),
 }));
@@ -153,6 +153,7 @@ let commitSelectionPatches: Array<{ path: string; patch: string }> = [];
 let scmCommitStrategySetting: string | null = 'atomic';
 let scmPushRejectPolicySetting = 'manual';
 let workspaceSnapshotMock: ScmWorkingSnapshot | null = null;
+let workspaceSnapshotErrorMock: { message: string; errorCode: string } | null = null;
 let scmWriteEnabledMock = true;
 
 vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
@@ -330,6 +331,7 @@ describe('WorkspaceSourceControlView', () => {
         modalConfirmSpy.mockClear();
         modalAlertAsyncSpy.mockClear();
         scmPushRejectPolicySetting = 'manual';
+        workspaceSnapshotErrorMock = null;
         scmWriteEnabledMock = true;
     });
 
@@ -650,6 +652,53 @@ describe('WorkspaceSourceControlView', () => {
         expect(removeWorkspaceScmCommitSelectionPatchSpy).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['clean', 'unreadable', 'changed'] as const)('keeps a %s folder commit scoped while other changes are pending', async (state) => {
+        const base = createMultiFileSnapshot();
+        const inside = { ...base.entries[0]!, path: 'designs/pricing/work.json' };
+        workspaceSnapshotMock = state === 'changed' ? { ...base, entries: [...base.entries, inside] } : base;
+        workspaceSnapshotErrorMock = state === 'unreadable' ? { message: 'Checkout cannot be read', errorCode: 'COMMAND_FAILED' } : null;
+        scmCommitStrategySetting = 'git_staging';
+        commitSelectionPaths = state === 'changed' ? ['src/a.ts', inside.path] : ['src/a.ts'];
+        commitSelectionPatches = [];
+        const props = { serverId: 'server', machineId: 'm1', rootPath: '/repo', onOpenFile: () => {} };
+        const screen = await renderScreen(<WorkspaceSourceControlView {...props} commitFolder="designs/pricing" />);
+        expect(screen.getTextContent()).toContain('designs/pricing');
+        if (state === 'unreadable') {
+            expect(screen.findByTestId('source-control-unavailable')).toBeTruthy();
+            expect(screen.findByTestId('scm-commit-submit')).toBeNull();
+        } else {
+            if (state === 'clean') expect(screen.getTextContent()).toContain('files.noChanges');
+            await act(async () => screen.changeTextByTestId('scm-commit-message', 'Save the Design'));
+            const submit = screen.tree.findByProps({ testID: 'scm-commit-submit' });
+            expect(submit.props.disabled).toBe(state === 'clean');
+            await act(async () => submit.props.onPress());
+            if (state === 'changed') {
+                expect(machineScmCommitCreateSpy).toHaveBeenCalledWith('m1', expect.objectContaining({
+                    scope: { kind: 'paths', include: [inside.path] },
+                }), expect.anything());
+            }
+        }
+        expect(machineScmCommitCreateSpy).toHaveBeenCalledTimes(state === 'changed' ? 1 : 0);
+    });
+
+    it('clears the folder selection when the person asks for all repository files', async () => {
+        const base = createMultiFileSnapshot();
+        const inside = { ...base.entries[0]!, path: 'designs/pricing/work.json' };
+        workspaceSnapshotMock = { ...base, entries: [...base.entries, inside] };
+        commitSelectionPaths = [inside.path];
+        const onShowAllChanges = vi.fn();
+        const screen = await renderScreen(<WorkspaceSourceControlView serverId="server" machineId="m1"
+            rootPath="/repo" onOpenFile={() => {}} commitFolder="designs/pricing" onShowAllChanges={onShowAllChanges} />);
+        const allFiles = screen.tree.findAllByProps({ accessibilityLabel: 'files.toolbar.allRepositoryFiles' })
+            .find(node => typeof node.props.onPress === 'function');
+        expect(allFiles).toBeDefined();
+        await act(async () => allFiles?.props.onPress());
+        expect(onShowAllChanges).toHaveBeenCalledOnce();
+        expect(clearWorkspaceScmCommitSelectionPathsSpy).toHaveBeenCalledOnce();
+        expect(clearWorkspaceScmCommitSelectionPatchesSpy).toHaveBeenCalledOnce();
+        expect(machineScmCommitCreateSpy).not.toHaveBeenCalled();
+    });
+
     it('creates a commit via machine RPC and clears workspace selection', async () => {
         workspaceSnapshotMock = createSnapshot();
         commitSelectionPaths = [];
@@ -680,7 +729,7 @@ describe('WorkspaceSourceControlView', () => {
         expect(machineScmCommitCreateSpy).toHaveBeenCalledTimes(1);
         const [machineId, request] = machineScmCommitCreateSpy.mock.calls[0]!;
         expect(machineId).toBe('m1');
-        expect(request).toMatchObject({ cwd: '/repo', message: 'Test commit' });
+        expect(request).toMatchObject({ cwd: '/repo', message: 'Test commit', scope: { kind: 'all-pending' } });
         expect(refreshSpy).toHaveBeenCalled();
         expect(clearWorkspaceScmCommitSelectionPathsSpy).toHaveBeenCalled();
         expect(clearWorkspaceScmCommitSelectionPatchesSpy).toHaveBeenCalled();

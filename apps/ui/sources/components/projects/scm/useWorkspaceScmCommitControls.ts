@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
+import { createWorkspaceCommitFolderMatcher } from '@/hooks/workspaces/scm/workspaceScmSnapshot';
 import { evaluateScmOperationPreflight } from '@/scm/core/operationPolicy';
 import { resolveCommitAdjacentPushActionState } from '@/scm/operations/commitAdjacentPushAction';
 import { buildCommitSelectionPathHints } from '@/scm/operations/commitSelectionHints';
@@ -32,23 +33,34 @@ import { executeWorkspaceScmRemoteOperation } from './executeWorkspaceScmRemoteO
  * canonical workspace SCM executors. The Project Git pane and the Overview's Local changes widget
  * (plan 14 §2) both draw from it, so the two can never disagree about what Commit or Push would do.
  */
-export function useWorkspaceScmCommitControls(scope: WorkspaceScopeBase) {
+export function useWorkspaceScmCommitControls(scope: WorkspaceScopeBase, commitFolder?: string) {
     const [commitDraftMessage, setCommitDraftMessage] = React.useState('');
     const [localScmOperationBusy, setScmOperationBusy] = React.useState(false);
     const [scmOperationStatus, setScmOperationStatus] = React.useState<string | null>(null);
     const inFlightOperation = useWorkspaceScmInFlightOperation(scope);
     const scmOperationBusy = localScmOperationBusy || Boolean(inFlightOperation);
     const { snapshot, loading, error, refresh } = useWorkspaceScmSnapshotController(scope);
-    const commitSelectionPaths = useWorkspaceScmCommitSelectionPaths(scope);
-    const commitSelectionPatches = useWorkspaceScmCommitSelectionPatches(scope);
+    const selectedPaths = useWorkspaceScmCommitSelectionPaths(scope);
+    const selectedPatches = useWorkspaceScmCommitSelectionPatches(scope);
+    const commitRequiresSelection = commitFolder !== undefined;
+    const repositoryRoot = snapshot?.repo.rootPath;
+    const includesCommitPath = React.useMemo(
+        () => createWorkspaceCommitFolderMatcher(scope.rootPath, repositoryRoot, commitFolder),
+        [scope.rootPath, repositoryRoot, commitFolder],
+    );
+    const commitSelectionPaths = React.useMemo(() => commitRequiresSelection ? selectedPaths.filter(includesCommitPath) : selectedPaths,
+        [commitRequiresSelection, includesCommitPath, selectedPaths]);
+    const commitSelectionPatches = React.useMemo(() => commitRequiresSelection
+        ? selectedPatches.filter(patch => includesCommitPath(patch.path)) : selectedPatches,
+    [commitRequiresSelection, includesCommitPath, selectedPatches]);
     const scmCommitStrategySetting = useSetting('scmCommitStrategy');
     const scmPushRejectPolicySetting = useSetting('scmPushRejectPolicy');
     const scmCommitStrategy: ScmCommitStrategy = React.useMemo(() => {
-        if (typeof scmCommitStrategySetting !== 'string') return 'atomic';
+        if (commitRequiresSelection || typeof scmCommitStrategySetting !== 'string') return 'atomic';
         return SCM_COMMIT_STRATEGIES.includes(scmCommitStrategySetting as ScmCommitStrategy)
             ? (scmCommitStrategySetting as ScmCommitStrategy)
             : 'atomic';
-    }, [scmCommitStrategySetting]);
+    }, [commitRequiresSelection, scmCommitStrategySetting]);
     const normalizedPushRejectPolicy: ScmPushRejectPolicy = React.useMemo(() => {
         return scmPushRejectPolicySetting === 'auto_fetch'
             || scmPushRejectPolicySetting === 'prompt_fetch'
@@ -84,8 +96,9 @@ export function useWorkspaceScmCommitControls(scope: WorkspaceScopeBase) {
             snapshot,
             commitStrategy: scmCommitStrategy,
             commitSelectionPaths: commitSelectionPathHints,
+            commitRequiresSelection,
         });
-    }, [commitSelectionPathHints, scmCommitStrategy, scmWriteEnabled, scope.rootPath, snapshot]);
+    }, [commitRequiresSelection, commitSelectionPathHints, scmCommitStrategy, scmWriteEnabled, scope.rootPath, snapshot]);
     const pushPreflight = React.useMemo(() => {
         return evaluateScmOperationPreflight({
             intent: 'push',
@@ -105,19 +118,20 @@ export function useWorkspaceScmCommitControls(scope: WorkspaceScopeBase) {
 
     const handleCommitFromMessage = React.useCallback((message: string) => {
         const trimmed = String(message ?? '').trim();
-        if (!trimmed) return;
+        if (!trimmed || (commitRequiresSelection && (error || !commitAllowed))) return;
         void executeWorkspaceScmCommit({
             scope,
             commitMessage: trimmed,
             scmCommitStrategy,
             commitSelectionPaths: [...commitSelectionPaths],
+            commitRequiresSelection,
             commitSelectionPatches: [...commitSelectionPatches],
             refreshScmData: refresh,
             setScmOperationBusy,
             setScmOperationStatus,
             tracking: null,
         });
-    }, [commitSelectionPatches, commitSelectionPaths, refresh, scmCommitStrategy, scope]);
+    }, [commitAllowed, commitRequiresSelection, commitSelectionPatches, commitSelectionPaths, error, refresh, scmCommitStrategy, scope]);
 
     const commitAdjacentPushState = React.useMemo(() => {
         return resolveCommitAdjacentPushActionState({
@@ -175,7 +189,7 @@ export function useWorkspaceScmCommitControls(scope: WorkspaceScopeBase) {
         snapshot, loading, error, refresh,
         commitDraftMessage, setCommitDraftMessage, scmOperationBusy, scmOperationStatus,
         commitSelectionPaths, commitSelectionPatches, scmCommitStrategy, scmWriteEnabled,
-        commitAllowed, commitBlockedMessage, handleCommitFromMessage, commitAdjacentPushAction,
+        commitAllowed, commitBlockedMessage, handleCommitFromMessage, commitAdjacentPushAction, includesCommitPath,
         handleClearSelection: isAtomicCommitStrategy(scmCommitStrategy) ? handleClearSelection : undefined,
         commitMessageGeneratorEnabled: commitMessageSuggestion.enabled,
         generateCommitMessageSuggestion: commitMessageSuggestion.generate,

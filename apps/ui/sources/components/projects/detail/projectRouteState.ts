@@ -295,6 +295,7 @@ export function buildProjectRouteHref(input: Readonly<{
     sourceSurface?: ProjectDetailsSourceSurface | null;
     initialResource?: ProjectInitialResource | null;
     codeLocation?: WorkspaceCodeLocation;
+    commitFolder?: string;
     companion?: PluginUiNewSessionSeedOriginV1['companion'] | null;
     /** A newly selected Details destination replaces the old Details and initial-resource intent. */
     details?: SessionPaneUrlDetailsTarget | null;
@@ -312,6 +313,8 @@ export function buildProjectRouteHref(input: Readonly<{
     const resourceParams: Record<string, string> = {};
     if (input.showWorktrees) resourceParams.showWorktrees = '1';
     const routeParams = { ...input.routeParams };
+    delete routeParams.commitFolder;
+    if (input.commitFolder !== undefined) resourceParams.commitFolder = input.commitFolder;
     if (input.companion !== undefined) {
         delete routeParams.right;
         delete routeParams.rightDestination;

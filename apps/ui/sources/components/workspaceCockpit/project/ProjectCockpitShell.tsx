@@ -6,6 +6,8 @@ import { ProjectDetailsMainPanel } from '@/components/projects/detail/ProjectDet
 import { ProjectOverviewWidgets } from '@/components/projects/detail/ProjectOverviewWidgets';
 import { ProjectBrowseFilesSurface } from '@/components/projects/detail/surfaces/ProjectBrowseFilesSurface';
 import { ProjectGitSurface } from '@/components/projects/detail/surfaces/ProjectGitSurface';
+import { WorkspaceSourceControlView } from '@/components/projects/scm/WorkspaceSourceControlView';
+import { useDestinationParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { ProjectTerminalSurface } from '@/components/projects/detail/surfaces/ProjectTerminalSurface';
 import { ProjectRightPanelBrowserView } from '@/components/projects/detail/browser/ProjectRightPanelBrowserView';
 import { ProjectRightPanelServicesView } from '@/components/projects/detail/services/ProjectRightPanelServicesView';
@@ -72,7 +74,7 @@ const selectNoPaneScopeState = () => null;
 
 const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
     usePublishProjectUiContext(props.workspaceRef, props.activeWorktreeId);
-    const { navigateToSurface, navigateToPage, selectDashboard, checkoutWorkspace, workspaceScope, codeLocation, navigateCodeLocation, openCodeHistory } = useProjectSurfaceController({
+    const { navigateToSurface, navigateToPage, selectDashboard, checkoutWorkspace, workspaceScope, codeLocation, navigateCodeLocation, openCodeHistory, openRepositoryCommit } = useProjectSurfaceController({
         scopeId: props.scopeId,
         workspaceRef: props.workspaceRef,
         activeRootPath: props.activeRootPath,
@@ -137,7 +139,7 @@ const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
             (and the large-repository model behind them) without reading, so a return draws the same list. */}
         <RetainedPanelSurface isActive={isChangesSurface(props.surface)}>
             <ProjectChangesScreen scopeId={props.scopeId} workspaceScope={workspaceScope}
-                onSelectRootPath={props.onSelectRootPath} actions={actions} />
+                onSelectRootPath={props.onSelectRootPath} actions={actions} onShowAllChanges={openRepositoryCommit} />
         </RetainedPanelSurface>
         {props.surface === 'code' || isChangesSurface(props.surface) ? null : <ProjectCockpitPage {...props} workspaceScope={workspaceScope}
             checkoutWorkspace={checkoutWorkspace} navigateToSurface={navigateToSurface} navigateToPage={navigateToPage}
@@ -164,18 +166,33 @@ function PresentedProjectFilesScreen(props: ProjectFilesScreenProps) {
 
 const isChangesSurface = (surface: ProjectMobileSurface) => surface === 'changes' || surface === 'git';
 
+const selectCommitFolder = (params: Readonly<Record<string, string | string[] | undefined>>): string | undefined =>
+    Array.isArray(params.commitFolder) ? params.commitFolder[0] : params.commitFolder;
+
 function ProjectChangesScreen(props: Readonly<{
     scopeId: string;
     workspaceScope: WorkspaceScopeBase;
     onSelectRootPath: (path: string) => void;
     actions: ReturnType<typeof useProjectSurfaceActions>;
+    onShowAllChanges: ProjectSurfaceController['openRepositoryCommit'];
 }>) {
+    const commitFolder = useDestinationParamsSelector(selectCommitFolder);
     const { openFileInDetails, openFileInDetailsPinned, openReviewAllChanges, openStashDetails, openCreateWorktreeFlow,
         openCommitInDetails, revealInFilesTree } = props.actions;
     return (
         <View testID="project-git-screen" style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             <React.Suspense fallback={<PaneLoadingFallback />}>
-                <ProjectGitSurface
+                {commitFolder !== undefined ? (
+                    <WorkspaceSourceControlView
+                        key={commitFolder}
+                        {...props.workspaceScope}
+                        commitFolder={commitFolder}
+                        onShowAllChanges={props.onShowAllChanges}
+                        onOpenFile={openFileInDetails}
+                        onOpenFilePinned={openFileInDetailsPinned}
+                        onRevealInFilesTree={revealInFilesTree}
+                    />
+                ) : <ProjectGitSurface
                     scopeId={props.scopeId}
                     {...props.workspaceScope}
                     onOpenFile={openFileInDetails}
@@ -186,7 +203,7 @@ function ProjectChangesScreen(props: Readonly<{
                     onSelectWorkspacePath={props.onSelectRootPath}
                     onRequestCreateWorktreeFromAnotherBranch={openCreateWorktreeFlow}
                     onRevealInFilesTree={revealInFilesTree}
-                />
+                />}
             </React.Suspense>
         </View>
     );
