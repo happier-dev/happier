@@ -1269,6 +1269,14 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         expect(records[0]?.input).toMatchObject({ artifactIds: [definitionId, secondId], projection: 'headers' });
     });
 
+    it('names a repository Workflow by its file, without a read', async () => {
+        await storage.getState().activateSettingsScope({ serverId, accountId });
+        const ref = 'repo:.happier/workflows/review.yaml';
+        const refs = [ref];
+        const titles = await renderHook(() => useWorkflowReferenceTitles(refs));
+        expect(titles.getCurrent()(ref)).toBe('review.yaml');
+    });
+
     it('keeps admitted shared titles on the first cached render and withdraws locked, removed, or foreign-scope facts', async () => {
         await storage.getState().activateSettingsScope({ serverId, accountId });
         await saved(definitionId, 'Shared scheduled title');

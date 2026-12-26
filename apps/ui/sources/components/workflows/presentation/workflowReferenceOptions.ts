@@ -23,6 +23,7 @@ import { workflowReferenceHeaderTitle, readWorkflowReferenceHeaderTitles } from 
 import { isArtifactOnlyHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { sync } from '@/sync/sync';
+import { repositoryWorkflowTitle } from './repositoryWorkflowPresentation';
 
 /** A workflow a Run a workflow step can name, as the picker and the block both present it. */
 export type WorkflowReferenceOption = Readonly<{
@@ -202,6 +203,7 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
     const pluginTitles = React.useSyncExternalStore(subscribeInputs, readTitles, readTitles);
     const titles = React.useMemo(() => {
         const result = new Map(listBuiltinWorkflowReferenceOptions().map(option => [option.ref, option.title]));
+        for (const { ref, parsed } of requested) if (parsed?.kind === 'repo') result.set(ref, repositoryWorkflowTitle(parsed.path));
         artifactIds.forEach((id, index) => {
             const title = addressedReadEnabled ? addressedTitles?.[index] : workflowReferenceHeaderTitle(headers[index]);
             if (title !== undefined) result.set(id, title ?? t('common.unavailable'));
@@ -213,7 +215,7 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
             });
         }
         return result;
-    }, [addressedReadEnabled, addressedTitles, artifactIds, headers, language, lifetime, pluginTitles, pluginRefs, pluginsEnabled]);
+    }, [addressedReadEnabled, addressedTitles, artifactIds, headers, language, lifetime, pluginTitles, pluginRefs, pluginsEnabled, requested]);
     const title = React.useCallback((ref: string) => titles.get(ref) ?? null, [titles]);
     const isPending = React.useCallback((ref: string) => {
         if (titles.has(ref)) return false;
