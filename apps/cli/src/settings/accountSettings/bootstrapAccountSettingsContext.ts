@@ -139,7 +139,7 @@ function createAccountSettingsScopeChangedError(
   branch: 'live_lifetime_before_commit' | 'live_scope_before_commit' | 'live_unscoped_before_commit'
     | 'live_side_effects_before' | 'live_side_effects_after'
     | 'bootstrap_side_effects_before' | 'bootstrap_side_effects_after'
-    | 'bootstrap_lifetime_before_commit' | 'bootstrap_scope_before_commit'
+    | 'bootstrap_lifetime_before_commit' | 'bootstrap_scope_before_commit' | 'bootstrap_custody_after_commit'
     | 'bootstrap_reuse' | 'bootstrap_cache_write',
   message: string,
 ) {
@@ -814,7 +814,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     }, openedEncryptedNetworkContent);
     if (!sameAccountSettingsReadCustody(committed.snapshot, custody)) {
       throw createAccountSettingsScopeChangedError(
-        'bootstrap_scope_before_commit',
+        'bootstrap_custody_after_commit',
         'The current Account Settings require different encryption material.',
       );
     }

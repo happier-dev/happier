@@ -618,6 +618,7 @@ describe('plugin install approval Artifact rejoin', () => {
 
   it.each(['archive', 'cold-dev', 'typed-dev'] as const)('installs %s from a saved Home through daemon review and one approval without a Machine flag', async (entry) => {
     const development = entry !== 'archive';
+    const settingsVersion = development ? 1 : 2;
     accountMode = development ? 'e2ee' : 'plain';
     const root = await mkdtemp(join(tmpdir(), 'happier-saved-home-install-'));
     const happyHomeDir = join(root, 'home');
@@ -724,9 +725,10 @@ describe('plugin install approval Artifact rejoin', () => {
     const reloadController = createPluginReloadController({ happyHomeDir });
     const previousConfiguration = { happyHomeDir: configuration.happyHomeDir,
       settingsFile: configuration.settingsFile, serversDir: configuration.serversDir,
-      installationIdentityFile: configuration.installationIdentityFile };
+      activeServerDir: configuration.activeServerDir, installationIdentityFile: configuration.installationIdentityFile };
+    const serversDir = join(happyHomeDir, 'servers');
     Object.assign(configuration, { happyHomeDir, settingsFile: join(happyHomeDir, 'settings.json'),
-      serversDir: join(happyHomeDir, 'servers'), installationIdentityFile });
+      serversDir, activeServerDir: join(serversDir, configuration.activeServerId), installationIdentityFile });
     onTestFinished(installAxiosRequestMethodAdapter());
     const accountChanges = await createRequesterCurrentnessSocketHarness();
     const canonical = await seedTestServerProfile({ id: 'env-home', homeId: origin.serverIdentityId,
@@ -856,10 +858,10 @@ describe('plugin install approval Artifact rejoin', () => {
       if (url.endsWith('/v1/account/profile')) return { status: 200,
         data: AccountSelfProfileV1Schema.parse({ id: 'account-1' }) };
       if (!encryption && url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
-        data: createAccountEncryptionCurrentnessFixture({ mode: accountMode, settingsVersion: 1 }) };
+        data: createAccountEncryptionCurrentnessFixture({ mode: accountMode, settingsVersion }) };
       if (new URL(url).pathname === '/v2/changes') return { status: 200,
         data: ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }) };
-      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: settingsContent, version: 1 } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: settingsContent, version: settingsVersion } };
       if (url.endsWith(`/v1/machines/${origin.machineId}`)) return { status: 200, data: {
         machine: { ...ExternalActionMachineBootstrapV1Schema.parse({ id: origin.machineId,
           managedMachineRef: null, active: true, revokedAt: null, replacedByMachineId: null,
