@@ -683,7 +683,7 @@ describe('W69 Mobile Pass 9 — Skia, Reanimated, WebView & RN Motion Cost Contr
             pillTree.unmount();
         });
 
-        // 2. SelectionListSearchHeader + LeadingSlot: 6 keystroke renders -> 3 Animated.Values (vs 18 before).
+        // 2. The search field owns one Animated.Value. The leading slot uses Reanimated for width and opacity.
         mocks.animatedValueAllocCalls = 0;
         let searchTree!: renderer.ReactTestRenderer;
         act(() => {
@@ -696,6 +696,7 @@ describe('W69 Mobile Pass 9 — Skia, Reanimated, WebView & RN Motion Cost Contr
                 />,
             );
         });
+        expect(mocks.animatedValueAllocCalls).toBe(1);
         for (const text of ['a', 'ab', 'abc', 'abcd', 'abcde']) {
             act(() => {
                 searchTree.update(
@@ -708,7 +709,7 @@ describe('W69 Mobile Pass 9 — Skia, Reanimated, WebView & RN Motion Cost Contr
                 );
             });
         }
-        expect(mocks.animatedValueAllocCalls).toBe(3);
+        expect(mocks.animatedValueAllocCalls).toBe(1);
         act(() => {
             searchTree.unmount();
         });
