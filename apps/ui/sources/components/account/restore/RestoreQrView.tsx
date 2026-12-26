@@ -319,11 +319,13 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         pairing.phase === 'target_failure' ? pairing.certificateFailure?.code : null,
         () => { void reversePairing.start(); },
     );
-    const recoveryButton = certificate?.action ? {
+    const certificateButton = certificate?.action ? {
         testID: certificate.action.testID,
         title: certificate.action.label,
         action: certificate.action.onPress,
-    } : presentation.recoveryAction === 'retry_retained_home' && targetLabel
+    } : null;
+    const repairAlongsideRetry = pairing.phase === 'target_failure' && pairing.certificateFailure?.code === 'http_bad_request';
+    const recoveryButton = certificateButton && !repairAlongsideRetry ? certificateButton : presentation.recoveryAction === 'retry_retained_home' && targetLabel
         ? {
             testID: 'restore-requester-retry-retained-home',
             title: linkedAddress ? t('common.retry') : t('connect.retryRetainedHome', { home: targetLabel }),
@@ -334,6 +336,8 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
             : presentation.recoveryAction === 'create_new_qr' && !makingAccount
                 ? { testID: 'restore-requester-create-new-qr', title: t('connect.generateNewQrCode'), action: reversePairing.start }
                 : null;
+    const recoveryButtons = [...(recoveryButton ? [recoveryButton] : []),
+        ...(repairAlongsideRetry && certificateButton ? [certificateButton] : [])];
     const scrollViewStyle: StyleProp<ViewStyle> = embedded
         ? [styles.scrollView, { backgroundColor: 'transparent' }]
         : styles.scrollView;
@@ -522,11 +526,11 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                     <View style={styles.embeddedActions} pointerEvents={approvalVisible ? 'none' : 'auto'}
                         aria-hidden={approvalVisible || undefined} accessibilityElementsHidden={approvalVisible}
                         importantForAccessibility={approvalVisible ? 'no-hide-descendants' : 'auto'}>
-                        {recoveryButton ? (
-                            <View style={styles.embeddedPrimary}>
-                                <RoundButton {...recoveryButton} size="large" />
+                        {recoveryButtons.map((button) => (
+                            <View key={button.testID} style={styles.embeddedPrimary}>
+                                <RoundButton {...button} size="large" />
                             </View>
-                        ) : null}
+                        ))}
                         {/* The ways row (owner 2026-11-19): Back on a computer, the recovery key (its own step), the
                             code's pairing link, then the model's ways with "New account" last. Leaving cancels the code. */}
                         {(() => {
@@ -572,14 +576,14 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                             <View style={styles.footerButtonSpacer} />
                         </>
                     ) : null}
-                    {recoveryButton ? (
-                        <>
+                    {recoveryButtons.map((button) => (
+                        <React.Fragment key={button.testID}>
                             <View style={styles.footerButton}>
-                                <RoundButton {...recoveryButton} size="small" display="inverted" />
+                                <RoundButton {...button} size="small" display="inverted" />
                             </View>
                             <View style={styles.footerButtonSpacer} />
-                        </>
-                    ) : null}
+                        </React.Fragment>
+                    ))}
                     {canOpenScanner ? (
                         <>
                             <View style={styles.footerButton}>

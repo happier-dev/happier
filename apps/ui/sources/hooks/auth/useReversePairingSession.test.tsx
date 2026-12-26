@@ -280,6 +280,22 @@ describe('useReversePairingSession', () => {
         await hook.unmount();
     });
 
+    it('keeps an unclear gateway reply recoverable for the requested Home', async () => {
+        http.features.mockResolvedValue(new Response(null, { status: 400 }));
+        const hook = await mount();
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).not.toBe('generating'));
+        expect(hook.getCurrent().presentation).toMatchObject({
+            phase: 'target_failure', reason: 'network', certificateFailure: { code: 'http_bad_request' },
+        });
+        expect(requestsFor('/v2/auth/account/request')).toEqual([]);
+
+        http.features.mockImplementation(async () => json(200, features));
+        await act(async () => { void hook.getCurrent().start(); });
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
+        expect(hook.getCurrent().presentation).toMatchObject({ descriptor });
+        await hook.unmount();
+    });
+
     it('shows a non-retryable Home failure when the requested Home answers with another identity', async () => {
         features.capabilities.serverIdentity.serverIdentityId = 'srv_other_home';
         http.features.mockImplementation(async () => json(200, features));

@@ -64,7 +64,7 @@ type TargetFailure = Readonly<{ reason: ReversePairingHomeFailure; certificateFa
 
 /** The gateway turned this device's certificate away before the Home was reached. A bare 400 names no cause. */
 function certificateTargetFailure(certificateFailure: HomeClientCertificateFailure | undefined): TargetFailure | undefined {
-    return certificateFailure && certificateFailure.code !== 'http_bad_request' ? { reason: 'network', certificateFailure } : undefined;
+    return certificateFailure ? { reason: 'network', certificateFailure } : undefined;
 }
 
 function readTargetProbeFailure(snapshot: ServerFeaturesSnapshot): TargetFailure | undefined {
