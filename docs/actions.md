@@ -12083,14 +12083,14 @@ defaults nor an outdated copy stands in for the choice. A start its host has
 already decided goes on. On a held or stored copy, reading, continuing or
 stopping a Run goes on.
 
-The defaults never decide a change in place of settings that could not be read.
-When the first read fails and no copy is stored, every host that uses the CLI's
-Action executor or the Run dispatcher refuses the change with
-`server_unreachable`, including continuing a Run. The next call after the short
-retry pause reads again. A stored copy is good enough (only an encrypted Account
-keeps one on disk). Reads, a call the host has already decided and an answer to
-an Ask go on. So does stopping a Session, a turn, a Run or a workflow Run; a
-known Off or Ask still holds for it.
+`ensureCliActionPolicySettings` waits for the settings bootstrap, which can return
+with cached settings or defaults when the read fails. The CLI Action executor
+and Run dispatcher enforce the policy decision. A change that still needs a
+decision, including continuing a Run, returns `server_unreachable` if the read
+failed and no settings copy is available. The next call after the retry pause
+can read again. Reads, admitted calls, answers to Ask, and requests to
+stop a Session, a turn, a Run or a Workflow Run can proceed with unread settings.
+Any known Off or Ask still applies.
 
 Profile rows are written by `actions.policy.set` `profileChange` (`create`,
 `update`, `delete`). Updates and deletes carry the expected Artifact header/body

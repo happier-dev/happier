@@ -49,13 +49,25 @@ Workflows. In **Runs**, use search, filters or Spaces to narrow the history.
 Before **Start**, the Run composer identifies the selected shared Machine and
 who owns it. Check that disclosure before sending your work and sign-in there.
 
-In unreleased 0.3 development, you can also choose a Machine shared with you
-with **Can use** access for a Workflow or schedule. The review explains that
-your full Happier sign-in is stored on that Machine: for a direct Run, while it
-runs; for a schedule, while its trigger exists. Disabling or deleting the trigger
-retires the sign-in after admitted Runs finish. People with terminal or Agent
-access there may use it to access your Account; read the
-[Machine-sharing disclosure](/accounts/session-sharing) before continuing.
+In 0.3 development, you can choose a shared Machine with **Can use** and
+**Full** Account access for a Workflow or schedule. The review shows what
+Happier sends for the Run or keeps for the schedule.
+
+With or without Account encryption, your Home makes a Happier sign-in for your
+Account on that computer. For an encrypted Account, Happier also sends the
+keys the Workflow needs and keeps your Account's encryption key out of the
+handoff. People with terminal or Agent access there may use the sign-in to
+access your Happier Account. See
+[Full and Restricted Account access](/accounts/session-sharing#full-and-restricted-account-access).
+
+For a Workflow you start yourself, the sign-in stays on the computer while the
+Run is active. For a schedule, the computer keeps it while the trigger is enabled.
+When you disable or delete the trigger, Happier removes its copy after any Runs
+it already accepted finish.
+
+If you schedule a Workflow on someone else's Machine with an encrypted Account,
+Happier names any steps that will fail because they need your private Projects,
+such as **List projects**.
 
 Choose your own Connected Account credentials for the Agent. The Machine owner's
 profile and native login are refused with a typed message; select a profile in
@@ -2062,11 +2074,6 @@ Workflow, not active work.
 A stopped Run can be deleted once its Machine has confirmed the stop. If that
 Machine is offline or asleep, start or connect it first. If the Machine was
 removed or deleted, nothing is left to confirm and you can delete the Run.
-
-In unreleased 0.3 development source, Runs recorded before the development
-history-format cut show **History not readable**: “This run was recorded by an
-earlier development build of Happier, so its history cannot be opened. Start a
-new run to continue.”
 
 Every automatic Run records the stable trigger identity and revision plus an
 immutable bounded cause. Editing or removing the current trigger therefore does

@@ -69,6 +69,9 @@ session so waiting messages can continue. If you ended the machine's sign-in
 yourself, the messages stay queued with the sign-in reason. Use **Resume** or
 send a message when you're ready to bring your sign-in again.
 
+If the owner removed and then restored your access, use **Resume** once in the
+CLI after the shared Machine comes online to bring your sign-in back.
+
 In 0.3 development builds, Machine Guard stops eligible sessions without
 warning after 15 minutes of inactivity by default. When you send your next
 message, Happier applies the automatic-resume setting below to the same
@@ -78,12 +81,11 @@ Under **Settings → Sessions → Composer and sending**, **Inactive sessions** 
 
 Modern unattended activation requires Pending Input V2 on the server and activation capability from the exact target machine. Older or mixed components keep the existing direct-wake fallback. Only the owning daemon performs unattended starts, and external or Direct sessions keep their existing takeover safeguards.
 
-In unreleased 0.3 development source, **Stop session** from session Info and CLI
-Stop keep the session from starting again on its own. Sending it a message
-resumes it and delivers the message, whoever sends it: you, the CLI, another
-agent, an automation or a workflow. An agent or automation that keeps sending can
-therefore resume a session you stopped. Daemon restarts, machine reconnects and
-other automatic recovery never restart it.
+In 0.3 development, **Stop session** in Session Info and CLI Stop keep the
+Session from starting again on its own. Choose **Resume** or send a new message
+to continue it. When a message you send after stopping is queued to start the
+Session, it can clear that Stop once the Machine is ready. A reconnect alone
+or previously queued work leaves the Stop in place.
 If that resume fails, your message stays queued, you see the reason, and
 **Resume** or your next message tries again. Stops from machine resource controls—Processes,
 widgets, Guard, Storage holder cleanup and the machine's Runs section—leave the

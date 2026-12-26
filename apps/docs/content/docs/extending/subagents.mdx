@@ -191,13 +191,19 @@ The launcher supports:
 
 Backend selection uses the same current Agent catalog and launch options as the rest of Happier. Inspect the action spec and resolve its options at launch time for the accepted targets, models, configuration, accounts, connected services, and field names. Do not rely on a fixed provider/model recipe from documentation.
 
+If you start a Run in someone else's Session without naming an account, Happier keeps the Session's model if it needs no account, Provider connection or Team access and uses the Agent's default model otherwise.
+
 For an in-session agent or action start, omit `sessionId` to host the run in the invoking session. An explicit `sessionId` remains supported when you deliberately target another authorized session. To create a separate top-level session instead, use `session.spawn_new`; that is an independent workflow, not routine delegation.
+
+If a Run asks about Project setup steps, open the Run to answer. A wait for the Run to finish continues while the question is open.
+
+If a Run stops because its connected account pool is empty, choose **Resume** after adding an account to the pool.
 
 You can observe a run with a bounded wait. A wait timeout is nonterminal: the run may still be active, and the timeout does not stop or fail it. Retry a start only when the returned provider evidence marks the cause as retryable, such as a typed transient rate limit; other backend failures need their reported remedy rather than an assumed retry or backend switch.
 
 In 0.3 development builds, a Claude review waits for Claude’s follow-up answer when it delegates part of that review to a native background agent. The initial progress message stays visible while the review continues.
 
-A review, plan or delegated task always reports its result back to the session that started it. The **Side conversations report back** setting covers only long-lived background runs (side conversations), and it is off unless you turn it on. In Happier 0.2 the same setting decided this for every background run, so reviews, plans and delegated tasks now report back even when it is off.
+In a Happier Session, a review, plan or delegated task reports its result back to the session that started it. The **Side conversations report back** setting covers long-lived background Runs and is off unless you turn it on. In Happier 0.2, the setting decided whether every background Run reported back. In a [Direct Session](/sessions/direct-sessions), open the Run to see its messages and any result it keeps.
 
 If the session already has agents, the launch section stays collapsed by default so the roster remains visible first.
 

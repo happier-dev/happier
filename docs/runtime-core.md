@@ -438,6 +438,12 @@ the existing access-loss cleanup remains responsible for live-work retirement.
 
 ## Session input and inline references
 
+In a Direct Session, the native Agent transcript is authoritative on the
+computer. Home holds new inputs in Pending until delivery and keeps Session
+metadata. The native transcript and attached Run messages stay on the
+computer. An attached Run keeps its own result, separate from the Session
+transcript.
+
 In 0.3 development, native Action schema and options discovery use the native
 executor; contributed Action metadata uses the plugin placement owner. Session
 send preserves an explicit Session-input rejection code as a `rejected` domain

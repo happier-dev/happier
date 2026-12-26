@@ -40,14 +40,14 @@ In 0.3 development builds, your Home stores no messages of a conversation that
 stays with the agent. It stores the session's title and state, as for any other
 session.
 
-A message you send waits on your Home until the agent has it; if your account is
-encrypted, it waits there sealed. Then its text is removed. A fingerprint of it
-stays, so the same message is never delivered twice. On an account without
-encryption, someone who can read the Home's database could use that fingerprint
-to confirm a guess of a short message.
+A message you send waits on your Home until the agent has it. If your Account
+uses encryption, the message waits there sealed. Happier then removes the
+message text and keeps a fingerprint on your Home to prevent duplicate
+delivery. On an Account without encryption, someone who can read the Home's
+database could use that fingerprint to confirm a guess of a short message.
 
-The same holds for a [Run](/extending/subagents) started in a direct session:
-your Home stores no messages of it. Its state and result stay on the computer.
+Messages from a [background Run](/extending/subagents) started in a Direct Session
+also stay on the computer. Open the Run to see its messages and any result it keeps.
 
 Sessions started as **Direct** in released 0.2 did store messages. See
 [Delete the messages released 0.2 stored on your Home](/sessions/direct-sessions#delete-the-messages-released-02-stored-on-your-home).
