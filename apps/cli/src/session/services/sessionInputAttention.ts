@@ -3,10 +3,11 @@ import { readSessionProjectedPendingRequestCount } from '@/session/query/detectS
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 
 export type SessionInputAttention = 'permission' | 'user_action' | null;
+type PendingRequestCounts = Readonly<{ pendingPermissionRequestCount?: number; pendingUserActionRequestCount?: number }>;
 
 export function createSessionInputAttentionPublisher(onAttentionRequired: (attention: SessionInputAttention) => Promise<void>) {
   let published: SessionInputAttention | undefined;
-  return async (pendingRequests: Parameters<typeof readSessionProjectedPendingRequestCount>[0]) => {
+  return async (pendingRequests: PendingRequestCounts) => {
     const count = readSessionProjectedPendingRequestCount(pendingRequests);
     if (count === null) return;
     const attention = (pendingRequests.pendingPermissionRequestCount ?? 0) > 0 ? 'permission'
@@ -27,7 +28,7 @@ export function createSessionInputAttentionObserver(params: Readonly<{
   resolveAuthorizationHeaders?: Parameters<typeof fetchSessionById>[0]['resolveAuthorizationHeaders'];
   onAttentionRequired: (attention: SessionInputAttention) => Promise<void>;
 }>) {
-  let pendingRequests: Readonly<{ pendingPermissionRequestCount?: number; pendingUserActionRequestCount?: number }> = {};
+  let pendingRequests: PendingRequestCounts = {};
   // The socket may have been connected for a while: a request can precede this observer.
   let refresh = true;
   const publishAttention = createSessionInputAttentionPublisher(params.onAttentionRequired);
