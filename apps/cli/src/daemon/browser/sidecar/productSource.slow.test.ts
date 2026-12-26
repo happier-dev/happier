@@ -175,7 +175,7 @@ describe('managed browser live Session execution', () => {
                         contextId: `screenshot_${++request}` } });
             }
             expect(await screenshot('live_session_a')).toMatchObject({ kind: 'browserScreenshot', lifecycleState: 'available', media: { mediaKind: 'image' } });
-            expect(await screenshot('live_session_b')).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+            expect(await screenshot('live_session_b')).toMatchObject({ ok: false, errorCode: 'permission_denied' });
             async function nativePageCount() {
                 const handle = capture.resolvePageHandle(view);
                 if (!handle) throw new Error('The ordinary Browser page is missing.');
@@ -241,6 +241,15 @@ describe('managed browser live Session execution', () => {
             expect(await execute(retryArgs)).toMatchObject({ status: 'dispatched' });
             await runtime.dispose?.();
             runtime = undefined;
+            // Runtime disposal settles the engines. Session deletion owns profile purge.
+            const retainedProfiles = profiles.listProfiles();
+            expect(retainedProfiles.map(profile => profile.owner.id).sort()).toEqual(['live_session_b', 'live_session_c']);
+            expect(capture.resolvePageHandle({ browserSessionId: 'live_session_c', viewId: 'view' })).toBeNull();
+            for (const profile of retainedProfiles) {
+                expect(await profiles.purgeForSessionDeleted({ sessionId: profile.owner.id })).toEqual({
+                    purgedProfileIds: [profile.profileId], failedProfileIds: [],
+                });
+            }
             expect(profiles.listProfiles()).toEqual([]);
         } finally {
             resourcesPolicy.stop();
