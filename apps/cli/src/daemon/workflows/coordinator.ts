@@ -2235,6 +2235,25 @@ async function executeBlock(
     return;
   }
   if (current?.lifecycle === 'completed' && current.containerResult) return;
+  const execute = (bodyContext: ExecutionContext) =>
+    executeBlockBody(block, scope, frame, bodyContext, parentKey, memberOrdinal, alwaysCleanupFollows, current);
+  if (block.kind === 'step' || block.kind === 'action' || block.kind === 'code' || block.kind === 'wait' || block.kind === 'workflow') {
+    await executeLeafWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, execute);
+    return;
+  }
+  await execute(context);
+}
+
+async function executeBlockBody(
+  block: WorkflowBlock,
+  scope: WorkflowInvocationPath['scope'],
+  frame: Frame,
+  context: ExecutionContext,
+  parentKey: string | undefined,
+  memberOrdinal: string,
+  alwaysCleanupFollows: boolean,
+  current: WorkflowCoordinatorInvocation | undefined,
+): Promise<void> {
   const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
   let deliveredAlertState: WorkflowAlertConditionStateV1 | undefined;
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
@@ -2336,11 +2355,9 @@ async function executeBlock(
     throw new WorkflowFinishNoWorkTermination(block.outcome, persistedSummary);
   }
   if (block.kind === 'step' || block.kind === 'action' || block.kind === 'code' || block.kind === 'wait' || block.kind === 'workflow') {
-    await executeLeafWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, async (bodyContext) => {
-      if (block.kind === 'wait') await executeWaitBlock(block, scope, frame, bodyContext, parentKey, memberOrdinal);
-      else if (block.kind === 'workflow') await executeWorkflowBlock(block, scope, frame, bodyContext, parentKey, memberOrdinal);
-      else await executePublishedLeaf(block, scope, frame, bodyContext, parentKey, memberOrdinal);
-    });
+    if (block.kind === 'wait') await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
+    else if (block.kind === 'workflow') await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal);
+    else await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal);
     if (block.kind === 'action' && deliveredAlertState && current?.lifecycle !== 'completed') {
       const completed = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
         ...(parentKey ? { parentKey } : {}) });

@@ -1569,6 +1569,34 @@ describe('workflow coordinator', () => {
       ? { lifecycle: 'completed' } : { lifecycle: 'failed', reason: 'referenced_step_did_not_run' });
   });
 
+  it.each(['input', 'onlyWhen'] as const)('recovers when a skipped Result is required by %s', async use => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const reference = { kind: 'result', producer: { blockId: 'source', scope: { kind: 'current' } }, path: [] } satisfies WorkflowValueReference;
+    const workflow = definition([
+      { ...freshStep('source'), onlyWhen: { kind: 'compare', operator: 'eq',
+        left: { kind: 'literal', value: false }, right: { kind: 'literal', value: true } } },
+      { ...freshStep('reader'),
+        ...(use === 'input' ? { input: [reference] } : { onlyWhen: { kind: 'compare', operator: 'eq',
+          left: reference, right: { kind: 'literal', value: 'ready' } } }),
+        onFailure: { then: 'continue', steps: [freshStep('recover')] },
+      },
+      freshStep('after'),
+    ]);
+    expect(validateWorkflowDefinition(workflow)).toMatchObject({ valid: true });
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current }) => {
+      executed.push(current.id);
+      return { kind: 'completed', result: current.id };
+    } });
+    const outcome = await coordinator.run({ runId: `recover-skipped-${use}`, definition: workflow, inputs: {},
+      executionTarget, authorization });
+    expect(store.list().find(row => row.blockId === 'reader')).toMatchObject({
+      lifecycle: 'failed', reason: 'referenced_step_did_not_run',
+    });
+    expect(outcome).toMatchObject({ state: 'succeeded' });
+    expect(executed).toEqual(['recover', 'after']);
+  });
+
   it('omits optional Results whose producer was never reached in On Failure and Always', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];
