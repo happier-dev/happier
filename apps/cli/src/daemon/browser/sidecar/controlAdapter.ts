@@ -30,12 +30,14 @@ export type BrowserSidecarCdpPageHandle = Readonly<{
 }>;
 
 export type BrowserSidecarCdpCommandScope = BrowserCommandScope;
+export type BrowserCdpInputPoint = Readonly<{ x: number; y: number }>;
 
 export type BrowserSidecarCdpControlTransport = Readonly<{
     openPage(input: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean }>): Promise<BrowserSidecarCdpPageHandle>;
     dispatchPageCommand(input: BrowserSidecarCdpCommandScope & BrowserSidecarCdpPageHandle & Readonly<{
         method: string;
         params?: Record<string, unknown>;
+        agentPointer?: BrowserCdpInputPoint;
     }>): Promise<unknown>;
     dispatchBrowserCommand(input: BrowserSidecarCdpCommandScope & Readonly<{
         method: string;

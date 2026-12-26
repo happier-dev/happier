@@ -9,6 +9,7 @@ import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import type { ConfidentialSecretFillTarget } from '../../../surfaces/confidentialSecretFill';
 
 import type {
+  BrowserCdpInputPoint,
   BrowserSidecarCdpPageHandle,
   BrowserSidecarContextCaptureSurface,
 } from '../../sidecar/controlAdapter';
@@ -163,7 +164,7 @@ function selectOptionExpression(selector: string | ParsedLocator, value: string)
   })()`;
 }
 
-function readPoint(value: unknown): Readonly<{ x: number; y: number }> | null {
+function readPoint(value: unknown): BrowserCdpInputPoint | null {
   const r = record(value);
   if (!r) return null;
   const x = r.x;
@@ -478,6 +479,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     method: string,
     params?: Record<string, unknown>,
     context: BrowserAutomationAdapterExecutionContext = {},
+    agentPointer?: BrowserCdpInputPoint,
   ): Promise<unknown> {
     if (!contextCapture) return undefined;
     if (context.signal?.aborted) throw new DOMException('Browser automation canceled', 'AbortError');
@@ -494,6 +496,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
       method,
       ...(params ? { params } : {}),
+      ...(agentPointer ? { agentPointer } : {}),
     });
   }
 
@@ -785,7 +788,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const heldInput: { mouse: Record<string, unknown> | null; key: Record<string, unknown> | null } = { mouse: priorPointer?.mouse ?? null, key: null };
     let uncertainEffect = false;
     let cleanupFailed = false;
-    const send = async (method: string, params?: Record<string, unknown>) => {
+    const send = async (method: string, params?: Record<string, unknown>, agentPointer?: BrowserCdpInputPoint) => {
       command.signal?.throwIfAborted();
       const previousMouse = heldInput.mouse;
       const previousKey = heldInput.key;
@@ -797,7 +800,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       try {
         // Once sent, an abort cannot retract CDP input. Await its acknowledgement, then stop at
         // the next checkpoint. Dropping this promise on abort would free admission too early.
-        const result = await dispatchPageCommand(handle, method, params, effectScope);
+        const result = await dispatchPageCommand(handle, method, params, effectScope, agentPointer);
         if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') heldInput.mouse = null;
         if (method === 'Input.dispatchKeyEvent' && params?.type === 'keyUp') heldInput.key = null;
         return result;
@@ -919,12 +922,10 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         }
         case 'type': {
           // Optionally focus a target selector first, then insert text at the focused element.
-          if (selector) {
-            const point = await targetPoint(selector, true, true);
-            if (!point) return { ok: false, errorCode: 'selector_not_found' };
-          }
+          const point = selector ? await targetPoint(selector, true, true) : null;
+          if (selector && !point) return { ok: false, errorCode: 'selector_not_found' };
           const text = typeof command.payload.text === 'string' ? command.payload.text : '';
-          await send('Input.insertText', { text });
+          await send('Input.insertText', { text }, point ?? undefined);
           return { ok: true };
         }
         case 'setValue': {

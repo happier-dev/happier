@@ -2374,8 +2374,8 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
       event: 'overlay_skipped',
       targetId,
       errorCode: 'overlay_skipped',
-      error: expect.stringContaining('chrome://'),
     });
+    expect(skippedDiagnostic).not.toHaveProperty('error');
 
     // Closing tab removes pointer via Runtime.evaluate BEFORE debugger.detach, never chrome.scripting
     const callOrder: string[] = [];

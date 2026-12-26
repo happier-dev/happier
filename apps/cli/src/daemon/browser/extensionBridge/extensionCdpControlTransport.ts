@@ -3,6 +3,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { BrowserBridgeTabGroupSummaryV1Schema, type BrowserBridgeTabGroupSummaryV1, type BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 
+import { logger } from '@/ui/logger';
 import { createPendingCdpRequests } from '../pendingCdpRequests';
 import { BrowserSidecarCdpTransportError } from '../sidecar/cdpTransport';
 import type {
@@ -511,6 +512,11 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       return;
     }
 
+    if (kind === 'overlay_diagnostic' && message.event === 'overlay_skipped') {
+      logger.debug('[browser-extension] Agent pointer overlay skipped');
+      return;
+    }
+
     if (kind === 'cdp_event' && typeof message.method === 'string') {
       const notification: BrowserSidecarCdpEventNotification = {
         method: message.method,
@@ -639,6 +645,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           ...(input.sessionId ? { sessionId: input.sessionId } : {}),
           method: input.method,
           ...(params ? { params } : {}),
+          ...(input.agentPointer ? { agentPointer: input.agentPointer } : {}),
         },
         { ...input, targetId },
       );

@@ -1,6 +1,8 @@
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
+import { logger } from '@/ui/logger';
+import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
 import { createMockChrome } from './extension.testkit';
 import { browserCommandScope } from '../control/types';
 import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandler';
@@ -415,6 +417,60 @@ describe('browser extension tab groups', () => {
       await vi.waitFor(() => expect(updates.at(-1)?.status.consoleErrorCount).toBe(2));
       expect((await ext.popup()).consoleErrorCount).toBe(2);
     } finally { ext.dispose(); }
+  });
+
+  it.each([false, true])('uses the focused typing point without a mouse event (overlay failure: %s)', async (overlayFails) => {
+    const ext = await connectExtension();
+    const log = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    const adapter = createExtensionBridgeControlAdapter({ bridge: ext.bridge, custodianAccountId: ACCOUNT });
+    try {
+      const view = { browserSessionId: 'sess-auth', viewId: 'view-1' };
+      const opened = await adapter.dispatchCommand({
+        ...view, kind: 'openView', commandId: 'open-1', platform: 'web', focus: false,
+        target: { kind: 'externalUrl', targetId: 'target-1', url: 'https://example.test/login' },
+      }, browserCommandScope({ defaultSessionId: 'sess-auth', authenticatedLocalRootCustody: {
+        accountId: ACCOUNT, machineId: 'm', installationId: 'i', serverIdentityId: 'h' } }));
+      expect(opened).toMatchObject({ status: 'dispatched' });
+      const automation = createControlAdapterAutomationTransport({ adapter, contextCapture: adapter.contextCapture });
+      const points = [{ x: 23, y: 54 }, { x: 81, y: 30 }];
+      const pointerCalls: string[] = [];
+      ext.mock.chrome.debugger.sendCommand.mockImplementation(async (...[, method, params]: unknown[]) => {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame' } } };
+        if (method === 'Page.createIsolatedWorld') {
+          ext.mock.emitDebuggerEvent(10, 'Runtime.executionContextCreated', {
+            context: { id: 71, uniqueId: 'pointer-world-71', name: 'happier-agent-pointer' },
+          });
+          return { executionContextId: 71 };
+        }
+        if (method === 'Runtime.evaluate') {
+          const { expression, uniqueContextId } = params as { expression: string; uniqueContextId?: string };
+          if (!uniqueContextId) return { result: { value: points.shift() } };
+          if (expression.includes('renderHappierAgentPointerInPage')) {
+            pointerCalls.push(expression);
+            if (overlayFails) return { exceptionDetails: { text: 'page-controlled diagnostic text' } };
+          }
+        }
+        return {};
+      });
+      const type = (selector: string) => automation.dispatchInputCommand!({
+        ...view, actionKind: 'type', navigationGeneration: 1, payload: { selector, text: 'hello' }, requester: ext.requester,
+      });
+      await expect(type('#name')).resolves.toEqual({ ok: true });
+      if (overlayFails) {
+        expect(log.mock.calls).toContainEqual(['[browser-extension] Agent pointer overlay skipped']);
+        expect(JSON.stringify(log.mock.calls)).not.toContain('page-controlled diagnostic text');
+      }
+      expect(pointerCalls).toEqual([expect.stringMatching(/\(23, 54, false\)$/)]);
+      await ext.mock.sendPopupMessage({ kind: 'popup_set_agent_pointer', visible: false });
+      await expect(type('#city')).resolves.toEqual({ ok: true });
+      expect(pointerCalls).toHaveLength(1);
+      const inputCalls = ext.mock.chrome.debugger.sendCommand.mock.calls
+        .filter(([, method]) => String(method).startsWith('Input.'));
+      expect(inputCalls.map(([, method, params]) => [method, params])).toEqual([
+        ['Input.insertText', { text: 'hello' }],
+        ['Input.insertText', { text: 'hello' }],
+      ]);
+    } finally { log.mockRestore(); adapter.dispose?.(); ext.dispose(); }
   });
 
   it('hides the agent pointer when the person turns it off, and keeps that on this device', async () => {

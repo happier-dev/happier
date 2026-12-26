@@ -987,18 +987,15 @@ export function createExtensionController(chromeApi) {
           replyError('debugger_detached', 'Target tab is not attached.');
           return;
         }
-        if (
-          message.method === 'Input.dispatchMouseEvent' &&
-          message.params &&
-          typeof message.params.x === 'number' &&
-          typeof message.params.y === 'number'
-        ) {
-          const pressed = message.params.type === 'mousePressed';
+        const mouse = message.method === 'Input.dispatchMouseEvent' ? message.params : undefined;
+        const point = mouse ?? (message.method === 'Input.insertText' ? message.agentPointer : undefined);
+        if (Number.isFinite(point?.x) && Number.isFinite(point?.y)) {
+          const pressed = mouse?.type === 'mousePressed';
           const overlayResult = agentPointerVisible
-            ? await showPointerOverlay(cdpTarget.tabId, message.params.x, message.params.y, pressed)
+            ? await showPointerOverlay(cdpTarget.tabId, point.x, point.y, pressed)
             : { ok: true };
           if (pressed) recordStep(cdpTarget, 'click', overlayResult.target);
-          else if (message.params.type === 'mouseWheel') recordStep(cdpTarget, 'scroll');
+          else if (mouse?.type === 'mouseWheel') recordStep(cdpTarget, 'scroll');
           if (!overlayResult.ok) {
             if (isPendingDebuggerDetach(cdpTarget, overlayResult.error)) return;
             postToNativeHost({
@@ -1006,8 +1003,7 @@ export function createExtensionController(chromeApi) {
               event: 'overlay_skipped',
               targetId: cdpTarget.targetId,
               sessionId: cdpTarget.sessionId,
-              errorCode: overlayResult.errorCode,
-              error: overlayResult.error,
+              errorCode: 'overlay_skipped',
             });
           }
         }
