@@ -3332,6 +3332,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.accept'
     | 'plugins.design.ui.acceptTheModelLicenseIn'
     | 'plugins.design.ui.acceptingSavesRevision'
+    | 'plugins.design.ui.access'
     | 'plugins.design.ui.accountWorks'
     | 'plugins.design.ui.actions'
     | 'plugins.design.ui.actions2'
@@ -4303,6 +4304,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.oneWorkPerRow'
     | 'plugins.design.ui.onlineIconSearchIsOff'
     | 'plugins.design.ui.onlyPeopleWhoCanEdit'
+    | 'plugins.design.ui.onlyYou'
     | 'plugins.design.ui.onlyYouSeeHowYou'
     | 'plugins.design.ui.opacity'
     | 'plugins.design.ui.opacity2'
@@ -4672,6 +4674,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.shapes'
     | 'plugins.design.ui.share'
     | 'plugins.design.ui.shareWork'
+    | 'plugins.design.ui.shared'
     | 'plugins.design.ui.sharedFolders'
     | 'plugins.design.ui.sharedFoldersCouldNotBe'
     | 'plugins.design.ui.sharedFoldersCouldNotBeListed'
@@ -5036,6 +5039,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.undoEdit'
     | 'plugins.design.ui.undoZ'
     | 'plugins.design.ui.unit'
+    | 'plugins.design.ui.unknown'
     | 'plugins.design.ui.unlock'
     | 'plugins.design.ui.unlock2'
     | 'plugins.design.ui.unlocked'
@@ -15045,6 +15049,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.accept",
   "plugins.design.ui.acceptTheModelLicenseIn",
   "plugins.design.ui.acceptingSavesRevision",
+  "plugins.design.ui.access",
   "plugins.design.ui.accountWorks",
   "plugins.design.ui.actions",
   "plugins.design.ui.actions2",
@@ -16016,6 +16021,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.oneWorkPerRow",
   "plugins.design.ui.onlineIconSearchIsOff",
   "plugins.design.ui.onlyPeopleWhoCanEdit",
+  "plugins.design.ui.onlyYou",
   "plugins.design.ui.onlyYouSeeHowYou",
   "plugins.design.ui.opacity",
   "plugins.design.ui.opacity2",
@@ -16385,6 +16391,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.shapes",
   "plugins.design.ui.share",
   "plugins.design.ui.shareWork",
+  "plugins.design.ui.shared",
   "plugins.design.ui.sharedFolders",
   "plugins.design.ui.sharedFoldersCouldNotBe",
   "plugins.design.ui.sharedFoldersCouldNotBeListed",
@@ -16749,6 +16756,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.undoEdit",
   "plugins.design.ui.undoZ",
   "plugins.design.ui.unit",
+  "plugins.design.ui.unknown",
   "plugins.design.ui.unlock",
   "plugins.design.ui.unlock2",
   "plugins.design.ui.unlocked",
