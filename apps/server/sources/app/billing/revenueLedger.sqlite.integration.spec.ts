@@ -7,7 +7,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { billingRoutes } from './registerBillingRoutes';
-import { recordRevenueCatEvent, recordVerifiedPolarOrdersInTx, recordVerifiedPolarTeamOrders } from './revenueLedger';
+import { recordRevenueCatEvent, recordVerifiedPolarOrdersInTx, recordVerifiedPolarRefund, recordVerifiedPolarTeamOrders } from './revenueLedger';
 
 const signingKey = Buffer.from('revenue-ledger-polar-fixture-key');
 
@@ -166,8 +166,30 @@ describe('verified revenue movements on SQLite', () => {
         // Without a proof only the stale external ID is known, so the order is recorded without a payer.
         await recordVerifiedPolarTeamOrders(teamId, [teamOrder, unprovenTeamOrder], env);
         await expect(entry(teamOrder.id)).resolves.toEqual({ accountId: null });
+        const refund = {
+            id: randomUUID(), order_id: teamOrder.id, status: 'succeeded' as const,
+            amount: 300, currency: 'usd', created_at: '2026-03-06T12:00:00.000Z',
+        };
+        const reversal = { ...refund, status: 'failed' as const, modified_at: '2026-03-07T12:00:00.000Z' };
+        const correctionEntries = () => db.billingRevenueEntry.findMany({
+            where: { externalId: refund.id }, orderBy: { grossCents: 'asc' },
+            select: { accountId: true, grossCents: true },
+        });
+        await recordVerifiedPolarRefund(teamOrder, refund, 'refund.created', env);
+        await recordVerifiedPolarRefund(teamOrder, reversal, 'refund.updated', env);
+        const anonymous = [{ accountId: null, grossCents: -300 }, { accountId: null, grossCents: 300 }];
+        expect(await correctionEntries()).toEqual(anonymous);
+
         await recordVerifiedPolarTeamOrders(teamId, [teamOrder, unprovenTeamOrder], env, undefined, proof(`team:${teamId}`));
         await expect(entry(teamOrder.id)).resolves.toEqual({ accountId: payer.id });
+        const attributed = anonymous.map(row => ({ ...row, accountId: payer.id }));
+        expect(await correctionEntries()).toEqual(attributed);
+        await recordVerifiedPolarRefund(teamOrder, refund, 'refund.created', env);
+        expect(await correctionEntries()).toEqual(attributed);
+        await db.account.delete({ where: { id: payer.id } });
+        await recordVerifiedPolarTeamOrders(teamId, [teamOrder, unprovenTeamOrder], env, undefined, proof(`team:${teamId}`));
+        await expect(entry(teamOrder.id)).resolves.toEqual({ accountId: null });
+        expect(await correctionEntries()).toEqual(anonymous);
         await expect(entry(unprovenTeamOrder.id)).resolves.toEqual({ accountId: null });
 
         await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [accountOrder], buyer.id, env));
@@ -243,6 +265,31 @@ describe('verified revenue movements on SQLite', () => {
                 ['revenuecat:event:renewal-one', 299, null],
                 ['revenuecat:event:renewal-two', 399, null],
             ]);
+
+            for (const refundArrivesFirst of [true, false]) {
+                const transaction_id = randomUUID();
+                const renewal = (id: string, purchased_at_ms: number) => ({
+                    ...base, id, transaction_id, type: 'RENEWAL', price_in_purchased_currency: 3.99,
+                    purchased_at_ms, event_timestamp_ms: purchased_at_ms,
+                });
+                const first = renewal(randomUUID(), firstAt);
+                const second = renewal(randomUUID(), secondAt);
+                const refund = { ...secondRefund, id: randomUUID(), transaction_id, purchased_at_ms: undefined };
+                expect((await send(first)).statusCode).toBe(200);
+                if (refundArrivesFirst) expect((await send(refund)).statusCode).toBe(200);
+                expect((await send(second)).statusCode).toBe(200);
+                if (!refundArrivesFirst) expect((await send(refund)).statusCode).toBe(200);
+                const readCorrection = () => db.billingRevenueEntry.findUniqueOrThrow({
+                    where: { id: `revenuecat:event:${refund.id}` },
+                });
+                await expect(readCorrection()).resolves.toMatchObject({ relatedEntryId: null, grossCents: -399 });
+                for (let replay = 0; replay < 2; replay++) {
+                    expect((await send({ ...refund, purchased_at_ms: secondAt })).statusCode).toBe(200);
+                    await expect(readCorrection()).resolves.toMatchObject({
+                        relatedEntryId: `revenuecat:event:${second.id}`, grossCents: -399,
+                    });
+                }
+            }
         } finally { await app.close(); }
     });
 });

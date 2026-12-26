@@ -44,7 +44,7 @@ import { countEffectiveAccountPlansInTx, readAccountEntitlementSqlRowsInTx, read
 import { readAccountQuotaSnapshotInTx, resolveAccountQuotaOwner } from "@/app/plans/planQuotaSnapshot";
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
 import { activePlanGrantWhere, readActivePlanGrantInTx, reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
-import { readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
+import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
 import { pickAccountBillingPlan, pickActiveProviderBillingPlan } from "@/app/billing/billingFacts";
 import { readBillingQueueFactsInTx, readBillingQueueIssueFactsInTx } from "@/app/billing/billingQueueFacts";
 import { readPlansConfig } from "@/app/plans/plansConfig";
@@ -553,8 +553,8 @@ export async function grantHomeBillingResetInTx(tx: Tx, input: Readonly<{
     return { status: "ok", result: { grantId: grant.id, expiresAt: grant.expiresAt!.getTime() } };
 }
 
-/** Local grant and effective Billing state are one Account transaction. */
-export async function setHomeBillingPlanGrantInTx(tx: Tx, input: Readonly<{
+/** Admit the Polar change or apply a local grant and its effective billing state in one transaction. */
+export async function prepareHomeBillingPlanSetInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     accountId: string;
     planId: string;
@@ -563,7 +563,8 @@ export async function setHomeBillingPlanGrantInTx(tx: Tx, input: Readonly<{
     endsAt?: number | null;
     env: NodeJS.ProcessEnv;
     now: Date;
-}>): Promise<HomeGovernanceResult<Readonly<{ kind: "grant"; grantId: string; providerRecoveryNeeded: boolean }>>> {
+}>): Promise<HomeGovernanceResult<Readonly<{ kind: "grant"; grantId: string; providerRecoveryNeeded: boolean }>
+    | Readonly<{ kind: "polar"; accountId: string }>>> {
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
         return { status: "rejected", code: "home_governance_forbidden" };
@@ -574,16 +575,16 @@ export async function setHomeBillingPlanGrantInTx(tx: Tx, input: Readonly<{
         return { status: "rejected", code: "home_billing_invalid_plan" };
     }
     const target = await tx.account.findUnique({ where: { id: input.accountId },
-        select: { id: true, planSource: true } });
+        select: { id: true, ...providerPlanProjectionSelect } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
-    if (input.effectiveAt === "renewal" && target.planSource !== "polar") {
-        return { status: "rejected", code: "home_billing_provider_managed" };
+    const provider = await readProviderPlanCandidatesInTx(tx, target.id, input.now, target);
+    if (provider.candidates.some((candidate) => candidate.source === "polar")
+        || (!provider.verified && target.planSource === "polar")) {
+        return input.endsAt == null
+            ? { status: "ok", result: { kind: "polar", accountId: target.id } }
+            : { status: "rejected", code: "home_billing_provider_managed" };
     }
-    const provider = await readProviderPlanCandidatesInTx(tx, target.id, input.now);
-    if (provider.candidates.some((candidate) => candidate.source === "polar")) {
-        return { status: "rejected", code: "home_billing_provider_managed" };
-    }
-    if (!provider.verified && target.planSource === "polar") {
+    if (input.effectiveAt === "renewal") {
         return { status: "rejected", code: "home_billing_provider_managed" };
     }
     if (!provider.verified && (target.planSource === "app_store" || target.planSource === "play"
@@ -695,12 +696,6 @@ export async function adjustHomeBillingCreditsInTx(tx: Tx, input: Readonly<{
     return { status: "ok", result: { balance: await readPrepaidBalanceInTx(tx, {
         accountId: input.accountId, meter: input.meter,
     }) } };
-}
-
-/** Called only after an authorized plan mutation reports provider management. */
-export async function hasHomeBillingPolarPayerInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
-    const account = await tx.account.findUnique({ where: { id: accountId }, select: { planSource: true } });
-    return account?.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, accountId, now);
 }
 
 async function hasPolarProviderCandidateInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {

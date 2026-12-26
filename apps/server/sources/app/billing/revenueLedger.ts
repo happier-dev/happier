@@ -241,8 +241,26 @@ async function recordVerifiedPayersBatchInTx(tx: Tx, entries: readonly VerifiedP
         (entry): entry is VerifiedPolarOrderEntry & { accountId: string } => Boolean(entry.accountId),
     );
     if (valid.length === 0) return;
+    const payerEntries: Array<{ id: string; accountId: string }> = [...valid];
+    const payerByOrderId = new Map<string | null, string>(valid.map(entry => [entry.id, entry.accountId]));
+    // Corrections inherit the payer of the verified order, including reversals linked through a refund.
+    for (const orderIds of portableQueryChunks({ values: valid.map(entry => entry.id), bindingsPerValue: 1, fixedBindings: 3 })) {
+        // oxlint-disable-next-line perf-wall/no-prisma-await-in-loop -- One indexed read per provider bind-limit chunk.
+        const corrections = await tx.billingRevenueEntry.findMany({
+            where: { provider: 'polar', relatedEntryId: { in: [...orderIds] } },
+            select: { id: true, accountId: true, relatedEntryId: true, corrections: {
+                where: { provider: 'polar', kind: 'refund_reversed', accountId: null }, select: { id: true },
+            } },
+        });
+        for (const correction of corrections) {
+            const accountId = payerByOrderId.get(correction.relatedEntryId);
+            if (!accountId) continue;
+            if (correction.accountId === null) payerEntries.push({ id: correction.id, accountId });
+            for (const reversal of correction.corrections) payerEntries.push({ id: reversal.id, accountId });
+        }
+    }
     const payerEntryIdsByAccount = new Map<string, string[]>();
-    for (const entry of valid) {
+    for (const entry of payerEntries) {
         const ids = payerEntryIdsByAccount.get(entry.accountId);
         if (ids) ids.push(entry.id);
         else payerEntryIdsByAccount.set(entry.accountId, [entry.id]);
@@ -256,7 +274,7 @@ async function recordVerifiedPayersBatchInTx(tx: Tx, entries: readonly VerifiedP
         const updatedAtCol = identifier('updatedAt');
         const updatedAtSql = sqlTimestampParam(sql, dialect, new Date());
         // Per entry: 2 accountId CASE + 1 IN = 3 binds; +1 fixed (updatedAt).
-        for (const chunk of portableQueryChunks({ values: valid, bindingsPerValue: 3, fixedBindings: 2 })) {
+        for (const chunk of portableQueryChunks({ values: payerEntries, bindingsPerValue: 3, fixedBindings: 2 })) {
             const accountCases = sql.join(chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.accountId}`), ' ');
             const idList = sql.join(chunk.map(entry => sql.sql`${entry.id}`));
             await rawTx.$executeRaw(sql.sql`
@@ -495,7 +513,10 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
         }
         if (absoluteCents === 0) return;
         const transaction = { provider: 'revenuecat', providerTransactionId: transactionId, currency };
-        const relatedEntryId = isPurchase ? null : await findRevenueCatPurchaseInTx(tx, transaction, purchaseTime);
+        // A transaction ID can be reused by a later renewal, even when only one charge is known today.
+        const relatedEntryId = !isPurchase && purchaseTime
+            ? await findRevenueCatPurchaseInTx(tx, transaction, purchaseTime)
+            : null;
         const grossCents = isRefund ? -absoluteCents : absoluteCents;
         const deductionRate = (event.tax_percentage ?? 0) + (event.commission_percentage ?? 0);
         const validRates = [event.tax_percentage, event.commission_percentage]
@@ -559,9 +580,9 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
 
 async function findRevenueCatPurchaseInTx(tx: Tx, transaction: Readonly<{
     provider: string; providerTransactionId: string; currency: string;
-}>, purchasedAt: Date | null): Promise<string | null> {
+}>, purchasedAt: Date): Promise<string | null> {
     const purchases = await tx.billingRevenueEntry.findMany({ where: {
-        ...transaction, kind: SETTLED_REVENUECAT_PURCHASE, ...(purchasedAt ? { occurredAt: purchasedAt } : {}),
+        ...transaction, kind: SETTLED_REVENUECAT_PURCHASE, occurredAt: purchasedAt,
     }, take: 2, select: { id: true } });
     return purchases.length === 1 ? purchases[0]!.id : null;
 }

@@ -4,7 +4,7 @@ import { HomeBillingPeopleListInputV1Schema, HomeBillingPeopleListResultV1Schema
 import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
-import { adjustHomeBillingCreditsInTx, applyHomeBillingBulk, grantHomeBillingResetInTx, hasHomeBillingPolarPayerInTx, listHomeBillingPeopleInTx, listHomeBillingQueueInTx, prepareHomeBillingPlanCancellationInTx, previewHomeBillingBulkInTx, readHomeBillingPersonInTx, setHomeBillingPlanGrantInTx } from '@/app/home/governance/homeGovernanceService';
+import { adjustHomeBillingCreditsInTx, applyHomeBillingBulk, grantHomeBillingResetInTx, listHomeBillingPeopleInTx, listHomeBillingQueueInTx, prepareHomeBillingPlanCancellationInTx, prepareHomeBillingPlanSetInTx, previewHomeBillingBulkInTx, readHomeBillingPersonInTx } from '@/app/home/governance/homeGovernanceService';
 import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription } from '@/app/billing/accountPlanSubscription';
 import { createPolarClient, PolarRequestError } from '@/app/billing/polarClient';
 import { createRevenueCatClient, RevenueCatRequestError } from '@/app/billing/revenueCatClient';
@@ -263,12 +263,12 @@ export function registerHomeBillingRoutes(app: Fastify): void {
         const env = await readRequestHomeEnv(request);
         if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const now = new Date();
-        const outcome = await inTx((tx) => setHomeBillingPlanGrantInTx(tx, {
+        const outcome = await inTx((tx) => prepareHomeBillingPlanSetInTx(tx, {
             actorAccountId: request.userId, ...request.body, env, now,
         }));
-        if (outcome.status === 'rejected' && outcome.code === 'home_billing_provider_managed') {
-            const polarPayer = await inReadSnapshot((tx) => hasHomeBillingPolarPayerInTx(tx, request.body.accountId, now));
-            if (!polarPayer || request.body.endsAt != null) return await reply.code(409).send({ error: outcome.code });
+        if (outcome.status === 'rejected') return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
+        if (outcome.result.kind === 'polar') {
+            const { accountId } = outcome.result;
             const config = readPlansConfig(env);
             const plan = config.ok ? config.config?.plans.find((item) => item.id === request.body.planId) : null;
             const productId = plan?.prices.find((price) => price.interval === 'month')?.polarProductId;
@@ -280,7 +280,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             const polar = createPolarClient(polarConfig);
             let mutation: Awaited<ReturnType<typeof changePolarAccountPlanSubscription>>;
             try {
-                mutation = await changePolarAccountPlanSubscription(polar, request.body.accountId, config.config, productId, env,
+                mutation = await changePolarAccountPlanSubscription(polar, accountId, config.config, productId, env,
                     request.body.effectiveAt ?? 'now');
             } catch (error) {
                 if (error instanceof PolarRequestError) {
@@ -295,7 +295,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             let providerRecoveryNeeded = false;
             try {
                 const revenueCat = billingConfig.revenueCat ? createRevenueCatClient(billingConfig.revenueCat.secret) : null;
-                const reconciled = await reconcileBillingForRef(request.body.accountId, { env, polar, revenueCat });
+                const reconciled = await reconcileBillingForRef(accountId, { env, polar, revenueCat });
                 providerRecoveryNeeded = reconciled.providerRecoveryNeeded === true;
             } catch (error) {
                 if (!(error instanceof PolarRequestError || error instanceof RevenueCatRequestError)) throw error;
@@ -303,7 +303,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             }
             await inTx((tx) => recordHomeAdministrationEventInTx(tx, {
                 actor: { kind: 'account', accountId: request.userId },
-                target: { kind: 'account', id: request.body.accountId },
+                target: { kind: 'account', id: accountId },
                 detail: { action: 'billing.plan.set', summary: {
                     planId: request.body.planId, reason: request.body.reason, subscriptionId: mutation.subscriptionId,
                     effectiveAt: request.body.effectiveAt ?? 'now',
@@ -311,7 +311,6 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             }));
             return await reply.send({ kind: 'polar' as const, subscriptionId: mutation.subscriptionId, providerRecoveryNeeded });
         }
-        if (outcome.status === 'rejected') return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
         return await reply.send(outcome.result);
     });
 

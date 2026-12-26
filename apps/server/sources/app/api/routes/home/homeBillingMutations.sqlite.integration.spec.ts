@@ -654,6 +654,18 @@ describe("Home billing mutations", () => {
             });
             expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
             expect(fetchImpl).not.toHaveBeenCalled();
+            // The stored effective projection still says Polar, but verified provider facts only name a store payer.
+            await inTx(tx => writeProviderPlanCandidatesInTx(tx, target.id, [{
+                planId: "pro", source: "app_store", endsAt: null, renews: true, voiceBillingBlocked: false,
+            }], true));
+            const storeRefusal = await post(await token(owner.id));
+            expect(storeRefusal.statusCode).toBe(409);
+            expect(storeRefusal.json()).toEqual({ error: "home_billing_provider_managed" });
+            expect(liveProduct).toBe(plusProduct);
+            expect(fetchImpl).not.toHaveBeenCalled();
+            await inTx(tx => writeProviderPlanCandidatesInTx(tx, target.id, [{
+                planId: "plus", source: "polar", endsAt: null, renews: true, voiceBillingBlocked: false,
+            }], true));
             expect((await post(await token(owner.id))).statusCode).toBe(200);
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "PATCH")).toBe(true);
             expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);

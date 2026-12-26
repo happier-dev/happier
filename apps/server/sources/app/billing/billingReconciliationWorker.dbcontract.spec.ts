@@ -54,7 +54,7 @@ it("restores the verified paid floor at a non-midnight grant expiry without prov
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }));
     await inTx(tx => writeProviderPlanCandidatesInTx(tx, account.id, []));
     const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: "owner", encryptionMode: "plain" } });
-    const { setHomeBillingPlanGrantInTx } = await import("@/app/home/governance/homeGovernanceService");
+    const { prepareHomeBillingPlanSetInTx } = await import("@/app/home/governance/homeGovernanceService");
     const readAccount = () => db.account.findUniqueOrThrow({ where: { id: account.id } });
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.setSystemTime(now);
@@ -64,7 +64,7 @@ it("restores the verified paid floor at a non-midnight grant expiry without prov
         await vi.waitFor(() => {
             expect(timers.mock.calls.some(([, delayMs]) => (delayMs ?? 0) > DAY_MS / 2)).toBe(true);
         });
-        expect(await inTx(tx => setHomeBillingPlanGrantInTx(tx, {
+        expect(await inTx(tx => prepareHomeBillingPlanSetInTx(tx, {
             actorAccountId: owner.id, accountId: account.id, planId: "plus", endsAt: endsAt.getTime(),
             now: new Date(), env: localEnv,
         }))).toMatchObject({ status: "ok" });
