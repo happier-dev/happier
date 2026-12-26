@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { startSessionLaunchPhase, type SessionLaunchPhaseStatus } from '@/session/creation/sessionLaunchTiming';
+import { configuration } from '@/configuration';
 
 import { buildChildExitBeforeWebhookFailure, sanitizeChildStderrTail, type CapturedChildStderr } from './childStderrDiagnostic';
 
@@ -279,15 +280,19 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       : undefined,
   };
   let startupLaunchCancellation: ReturnType<CancelStartupLaunch> | null = null;
-  let hostedStartupEndRequest: ReturnType<HostedSessionHandle['end']> | undefined;
+  let hostedStartupEndRequest: { outcome: ReturnType<HostedSessionHandle['end']>; signal: AbortSignal } | undefined;
   const cancelStartupLaunch: CancelStartupLaunch = async (intent) => {
     if (started.hosted) {
       const hosted = started.hosted;
       if (!hosted.hasReportedCommandEnd()) {
         let issuedRequest: typeof hostedStartupEndRequest;
         const request = () => {
-          issuedRequest = hostedStartupEndRequest ??= hosted.end();
-          return issuedRequest;
+          if (!hostedStartupEndRequest) {
+            const signal = AbortSignal.timeout(configuration.daemonStopSessionWaitForExitMs);
+            hostedStartupEndRequest = { outcome: hosted.end(undefined, undefined, signal), signal };
+          }
+          issuedRequest = hostedStartupEndRequest;
+          return issuedRequest.outcome;
         };
         const releaseRequest = () => {
           if (hostedStartupEndRequest === issuedRequest) hostedStartupEndRequest = undefined;
@@ -297,7 +302,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
           if (outcome.status !== 'termination_requested') {
             releaseRequest();
             if (!hosted.hasReportedCommandEnd()) return { status: 'incomplete', reason: 'process_still_running' };
-          } else if (!await hosted.waitForCommandEnd()) {
+          } else if (!await hosted.waitForCommandEnd(issuedRequest?.signal)) {
             releaseRequest();
             return { status: 'incomplete', reason: 'exit_cleanup_incomplete' };
           }

@@ -801,6 +801,7 @@ export function createStopSession(params: Readonly<{
     let stoppedAny = false;
     let signalFailureCause: ActionFailureCauseV1 | undefined;
     const signaledPids: number[] = [];
+    const hostedStopSignals = new Map<number, AbortSignal>();
     const confirmedExitedPids: number[] = runnersAlreadyExited ? [...pidsToStop] : [];
     for (const pid of runnersAlreadyExited ? [] : signalEligiblePids) {
       const session = currentTrackedForCapturedPid(pid);
@@ -824,8 +825,9 @@ export function createStopSession(params: Readonly<{
             confirmedExitedPids.push(pid);
             continue;
           }
+          const signal = AbortSignal.timeout(configuration.daemonStopSessionWaitForExitMs);
           const end = await observeStopPhase('signal_request', () =>
-            requestHostedStop(session, () => hosted.end(options?.lifecycleStateReason, stoppedByPerson)));
+            requestHostedStop(session, () => hosted.end(options?.lifecycleStateReason, stoppedByPerson, signal)));
           if (end.status !== 'termination_requested') {
             // The exact end report can arrive before an unavailable endpoint responds to Stop.
             if (hosted.hasReportedCommandEnd()) confirmedExitedPids.push(pid);
@@ -833,6 +835,7 @@ export function createStopSession(params: Readonly<{
           }
           stoppedAny = true;
           signaledPids.push(pid);
+          hostedStopSignals.set(pid, signal);
           continue;
         }
         const runner = expectedRunnerIdentities.get(pid);
@@ -924,9 +927,9 @@ export function createStopSession(params: Readonly<{
         expectedTrackedSessionsByPid.get(pid)!.stopRequestedAtMs ??= Date.now();
       }
     }
-    for (const pid of signaledPids) {
+    for (const [pid, signal] of hostedStopSignals) {
       const hosted = hostedSessionForPid(pid)?.hosted;
-      if (hosted && !await hosted.waitForCommandEnd()) {
+      if (hosted && !await hosted.waitForCommandEnd(signal)) {
         return incompleteStopSession('runner_exit_observer_unavailable');
       }
     }

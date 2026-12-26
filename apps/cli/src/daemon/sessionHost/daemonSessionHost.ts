@@ -60,13 +60,13 @@ export type HostedSessionHandle = Readonly<{
    */
   ended: Promise<HostedSessionEnd>;
   /** False if Stop lost its observer. The Session itself may still be running. */
-  waitForCommandEnd(): Promise<boolean>;
+  waitForCommandEnd(signal?: AbortSignal): Promise<boolean>;
   /** The exact Session command's end was reported over its host connection, or its Stop ended a host nobody can reach. */
   hasReportedCommandEnd(): boolean;
   /** Physical host absence observed by the daemon's process census. */
   reportHostMissing(): void;
   /** Signal only this command. A request is not an observed exit. */
-  end(lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): Promise<LocalSessionHostEndResult>;
+  end(lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true, signal?: AbortSignal): Promise<LocalSessionHostEndResult>;
 }>;
 
 export type HostedSessionEnd = Readonly<{ exitCode: number | null; signal: NodeJS.Signals | null; hostLost: boolean; failureCause?: SessionHostCommandEnd['failureCause'] }>;
@@ -268,32 +268,41 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
     if (!active) settleHostLoss();
   });
   void end.promise.then(unsubscribe);
+  const waitForStop = <T>(operation: Promise<T>, signal?: AbortSignal): Promise<T | undefined> =>
+    raceWithAbort(operation, signal).catch((error: unknown) => {
+      if (!signal?.aborted || !(error instanceof Error) || error.name !== 'AbortError') throw error;
+      return undefined;
+    });
   return {
     hostPid: host.pid,
     hasReportedCommandEnd: () => reportedCommandEnd,
     ended: end.promise,
     reportHostMissing: host.reportMissing,
-    waitForCommandEnd: () => active?.completion ?? Promise.resolve(hostExit !== undefined),
-    end: async (lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): Promise<LocalSessionHostEndResult> => {
+    waitForCommandEnd: async signal => active ? (await waitForStop(active.completion, signal) ?? reportedCommandEnd) : hostExit !== undefined,
+    end: async (lifecycleStateReason, stoppedByPerson, stopSignal): Promise<LocalSessionHostEndResult> => {
       if (!active && !host.isRunning()) return { status: 'host_unavailable' };
       if (await endHostWithoutEndpoint(host)) {
         reportedCommandEnd = true;
         return { status: 'termination_requested' };
       }
+      const signal = stopSignal ?? AbortSignal.timeout(configuration.daemonStopSessionWaitForExitMs);
       const { stream } = active ??= observe(watch());
-      if (!await stream.admitted) {
-        const refusal = await stream.ended;
+      const admitted = await waitForStop(stream.admitted, signal);
+      if (admitted === undefined) return { status: 'host_unavailable' };
+      if (!admitted) {
+        const refusal = await waitForStop(stream.ended, signal);
+        if (!refusal) return { status: 'host_unavailable' };
         if (refusal.admissionFailure?.code === LOCAL_SESSION_PEER_REFUSED) return { status: 'peer_refused' };
         return { status: refusal.notHosted ? 'not_hosted' : 'termination_unavailable' };
       }
-      const result = await endLocalSessionHostSession({ hostPid: host.pid, trackingKey,
+      const result = await endLocalSessionHostSession({ hostPid: host.pid, trackingKey, signal,
         ...(lifecycleStateReason ? { lifecycleStateReason } : {}), ...(stoppedByPerson ? { stoppedByPerson } : {}) });
       if (result.status !== 'termination_requested') {
         logger.warn('[DAEMON STOP] Hosted Session end refused', { hostPid: host.pid, trackingKey, status: result.status });
       }
       return result;
     },
-  };
+  } satisfies HostedSessionHandle;
 }
 
 /**

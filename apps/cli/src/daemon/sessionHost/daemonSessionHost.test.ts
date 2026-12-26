@@ -1038,6 +1038,43 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     }
   });
 
+  it('releases Stop when a live host does not answer End', async () => {
+    const releaseAdmission = Promise.withResolvers<void>();
+    const admissionPending = Promise.withResolvers<void>();
+    const stop = new AbortController();
+    let holdPeer = false;
+    const harness = await createHarness(undefined, async () => {
+      if (holdPeer) {
+        admissionPending.resolve();
+        await releaseAdmission.promise;
+        return null;
+      }
+      return captureProcessBirthWitness(process.pid);
+    });
+    try {
+      const trackingKey = 'end-unresponsive-host';
+      const added = await harness.sessionHost.addSession({ trackingKey, argv: ['codex'], env: {}, cwd: testHome });
+      if (added.status !== 'added') throw new Error('Expected Session admission');
+
+      holdPeer = true;
+      let outcome: unknown;
+      const ending = added.session.end(undefined, undefined, stop.signal).then(result => { outcome = result; });
+      await admissionPending.promise;
+      stop.abort();
+      await vi.waitFor(() => expect(outcome).toEqual({ status: 'host_unavailable' }));
+      await ending;
+      expect(harness.hosts[0]!.host.watchSession(trackingKey)).not.toBeNull();
+
+      holdPeer = false;
+      releaseAdmission.resolve();
+      await expect(added.session.end()).resolves.toEqual({ status: 'termination_requested' });
+      await expect(added.session.ended).resolves.toMatchObject({ exitCode: 0, hostLost: false });
+    } finally {
+      releaseAdmission.resolve();
+      harness.releaseAll();
+    }
+  });
+
   it('preserves a peer refusal for both End requests sharing one replacement Watch', async () => {
     const refuseWatch = Promise.withResolvers<void>();
     let peerAdmission: 'accept' | 'reject' | 'hold_first' = 'accept';

@@ -1605,10 +1605,10 @@ export function holdLocalSessionHost(input: Readonly<{ hostPid: number; kind?: '
 
 /** Ask the session host to end one Session, retaining its refusal or transport outcome. */
 export async function endLocalSessionHostSession(input: Readonly<{ hostPid: number; trackingKey: string;
-  lifecycleStateReason?: SessionLifecycleStateReason; stoppedByPerson?: true }>): Promise<LocalSessionHostEndResult> {
+  lifecycleStateReason?: SessionLifecycleStateReason; stoppedByPerson?: true; signal?: AbortSignal }>): Promise<LocalSessionHostEndResult> {
   const result = await callLocalSessionHost(input.hostPid, HOST_END_PATH, { trackingKey: input.trackingKey,
     ...(input.lifecycleStateReason ? { lifecycleStateReason: input.lifecycleStateReason } : {}),
-    ...(input.stoppedByPerson ? { stoppedByPerson: true } : {}) });
+    ...(input.stoppedByPerson ? { stoppedByPerson: true } : {}) }, input.signal);
   if (result?.errorCode === LOCAL_SESSION_PEER_REFUSED) return { status: 'peer_refused' };
   const status = result?.status;
   if (status === 'termination_requested' || status === 'not_hosted' || status === 'termination_unavailable') return { status };
@@ -1648,9 +1648,9 @@ export async function handOverLocalSessionHost(input: Readonly<{ hostPid: number
 }
 
 /** One short request on the host endpoint; null when the host is unreachable or refused it. */
-async function callLocalSessionHost(hostPid: number, path: string, body: unknown): Promise<Record<string, unknown> | null> {
+async function callLocalSessionHost(hostPid: number, path: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
   const descriptor = readHostDescriptor(hostPid);
-  return descriptor ? await callSessionHostEndpoint(descriptor.endpoint.path, path, body) : null;
+  return descriptor ? await callSessionHostEndpoint(descriptor.endpoint.path, path, body, signal) : null;
 }
 
 async function callSessionHostEndpoint(socketPath: string, path: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
