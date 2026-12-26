@@ -187,7 +187,7 @@ export async function sweepUsageHistory(reads: UsageHistoryReads, accountId: str
             if (dialect === 'postgres') {
                 for await (const ids of readLinkedPostgresIds(reads, accountId, conversations, [{ startMs: -Infinity, endMs }], true)) {
                     const identities: ReplayIdentity[] = [];
-                    for (const chunk of eventIdChunks(ids.map(({ id }) => id))) identities.push(...await readIdentities({ id: { in: [...chunk] } }));
+                    for (const chunk of eventIdChunks(ids)) identities.push(...await readIdentities({ id: { in: [...chunk] } }));
                     yield readByIds(identities.filter(admits).map(({ id }) => id));
                 }
             } else {
@@ -269,7 +269,7 @@ export async function sweepUsageHistory(reads: UsageHistoryReads, accountId: str
     if (gaps.length && dialect === 'postgres') {
         const olderBodies = async function* () {
             for await (const ids of readLinkedPostgresIds(reads, accountId, conversations, gaps)) {
-                yield readByIds(ids.map(({ id }) => id));
+                yield readByIds(ids);
             }
         };
         for await (const rows of keepInstantsTogether(olderBodies())) {
@@ -341,9 +341,13 @@ async function* keepInstantsTogether(pages: AsyncIterable<ScopedUsageEventRow[]>
     if (pending.length) yield pending;
 }
 
-/** Match UsageEvent_account_native_subject_idx, UsageEvent_account_producer_key_idx and UsageEvent_account_string_metadata_idx. */
-function readLinkedPostgresIds(reads: UsageHistoryReads, accountId: string, { sessions, natives, producers }: Conversations,
-    spans: readonly Span[], sessionScoped = false): AsyncGenerator<EventCursor[]> {
+/**
+ * Match UsageEvent_account_native_subject_idx, UsageEvent_account_producer_key_idx and UsageEvent_account_string_metadata_idx.
+ * One search for all ids, delivered in portions in the order of time, with one look-up per conversation: for a list of
+ * thousands of keys, or for the next portion in the order of time, PostgreSQL passes the whole older history instead.
+ */
+async function* readLinkedPostgresIds(reads: UsageHistoryReads, accountId: string, { sessions, natives, producers }: Conversations,
+    spans: readonly Span[], sessionScoped = false): AsyncGenerator<string[]> {
     const { sql, join, raw, empty } = prismaRuntime;
     const at = (ms: number) => sql`CAST(${new Date(ms).toISOString()} AS timestamp)`;
     const dates = join(spans.map(({ startMs, endMs }) => sql`(TRUE
@@ -355,21 +359,21 @@ function readLinkedPostgresIds(reads: UsageHistoryReads, accountId: string, { se
     const object = raw(`jsonb_typeof(e."metadata") = 'object'`);
     const producer = raw(`COALESCE('key:' || (e."metadata" #>> '{usageAccounting,nativeSessionKey}'),
         'id:' || regexp_replace(e."metadata" #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g'))`);
-    const predicates = [
-        sql`e."sessionId" = ANY(CAST(${[...sessions]} AS text[]))`,
-        ...(natives.size ? [sql`${object} AND (e."metadata" #>> '{accountingSubject,sourceRootKey}') IS NOT NULL
-            AND (e."metadata" #>> '{accountingSubject,nativeSessionKey}') = ANY(CAST(${[...natives]} AS text[]))`] : []),
-        ...(producers.size ? [sql`${object} AND ((e."metadata" #>> '{usageAccounting,nativeSessionKey}') IS NOT NULL
-            OR (e."metadata" #>> '{usageAccounting,nativeSessionId}') IS NOT NULL) AND ${producer} = ANY(CAST(${[...producers]} AS text[]))`] : []),
-        ...(!sessionScoped || natives.size || producers.size ? [raw(`jsonb_typeof(e."metadata") = 'string'`)] : []),
-        ...(!sessionScoped ? [boundary] : []),
+    const linkedTo = (keys: ReadonlySet<string>, predicate: Prisma.Sql) => sql`SELECT linked.* FROM unnest(CAST(${[...keys]} AS text[])) AS conversation(key)
+        CROSS JOIN LATERAL (SELECT e."id", e."observedAt" FROM "UsageEvent" e WHERE ${scope} AND ${predicate} OFFSET 0) linked`;
+    const every = (predicate: Prisma.Sql) => sql`SELECT e."id", e."observedAt" FROM "UsageEvent" e WHERE ${scope} AND ${predicate}`;
+    const arms = [
+        linkedTo(sessions, sql`e."sessionId" = conversation.key`),
+        ...(natives.size ? [linkedTo(natives, sql`${object} AND (e."metadata" #>> '{accountingSubject,sourceRootKey}') IS NOT NULL
+            AND (e."metadata" #>> '{accountingSubject,nativeSessionKey}') IS NOT NULL
+            AND (e."metadata" #>> '{accountingSubject,nativeSessionKey}') = conversation.key`)] : []),
+        ...(producers.size ? [linkedTo(producers, sql`${object} AND ((e."metadata" #>> '{usageAccounting,nativeSessionKey}') IS NOT NULL
+            OR (e."metadata" #>> '{usageAccounting,nativeSessionId}') IS NOT NULL) AND ${producer} = conversation.key`)] : []),
+        ...(!sessionScoped || natives.size || producers.size ? [every(raw(`jsonb_typeof(e."metadata") = 'string'`))] : []),
+        ...(!sessionScoped ? [every(boundary)] : []),
     ];
-    return cursorPages(cursor => {
-        const after = cursor ? sql`AND (e."observedAt", e."id") > (${at(cursor.observedAt.getTime())}, ${cursor.id})` : empty;
-        // A row outside the first page of any arm cannot be in the first page of their distinct union.
-        const arms = predicates.map(predicate => sql`(SELECT e."id", e."observedAt" FROM "UsageEvent" e
-            WHERE ${scope} ${after} AND ${predicate} ORDER BY e."observedAt", e."id" LIMIT ${portionRows})`);
-        return reads(tx => tx.$queryRaw<EventCursor[]>(sql`SELECT "id", "observedAt" FROM (${join(arms, ' UNION ')}) linked
-            ORDER BY "observedAt", "id" LIMIT ${portionRows}`));
-    });
+    const portions = await reads(tx => tx.$queryRaw<{ ids: string[] }[]>(sql`SELECT array_agg("id" ORDER BY "observedAt", "id") AS "ids" FROM (
+        SELECT "id", "observedAt", (row_number() OVER (ORDER BY "observedAt", "id") - 1) / ${raw(String(portionRows))} AS "portion"
+        FROM (${join(arms, ' UNION ')}) linked) numbered GROUP BY "portion" ORDER BY "portion"`));
+    for (const { ids } of portions) yield ids;
 }

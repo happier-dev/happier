@@ -108,7 +108,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
         }
     });
 
-    it('pages linked older IDs even when they share an instant, preserving the replay order', async () => {
+    it('finds linked older rows in one search even when they share an instant, preserving the replay order', async () => {
         const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
         const { id: sessionId } = await db.session.create({ data: { accountId, tag: 'older-pages', encryptionMode: 'plain', metadata: '{}' } });
         const seed = { accountId, sessionId, agentId: 'codex', source: 'codex_app_server', scope: 'session_cumulative', isCumulative: true };
@@ -125,7 +125,8 @@ describe('Usage analytics PostgreSQL event transport', () => {
         let next = steps.next();
         while (!next.done) next = steps.next();
         expect.soft(next.value[0]?.totalContributions.map(row => row.tokens.total)).toEqual([7]);
-        expect(count.rowCounts).toEqual([1_000, 200]);
+        // One search finds all of them, in two portions.
+        expect(count.rowCounts).toEqual([2]);
     });
 
     // First: the next test replaces `db.$transaction`, after which a savepoint opens on the client instead.
