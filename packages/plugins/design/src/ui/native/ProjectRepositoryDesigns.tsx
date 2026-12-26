@@ -17,8 +17,9 @@ function retainRows(previous: readonly RepoWork[], next: readonly RepoWork[]): r
   const byPath = new Map(previous.map((work) => [work.ref.path, work]));
   const rows = next.map((work) => {
     const prior = byPath.get(work.ref.path);
-    const same = 'title' in work ? prior && 'title' in prior && prior.title === work.title
-      : prior && 'errorCode' in prior && prior.errorCode === work.errorCode;
+    if (!prior) return work;
+    const same = 'title' in work ? 'title' in prior && prior.title === work.title
+      : 'errorCode' in prior && prior.errorCode === work.errorCode;
     return same ? prior : work;
   });
   return rows.length === previous.length && rows.every((row, index) => row === previous[index]) ? previous : rows;
