@@ -4,6 +4,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
+import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -40,10 +41,9 @@ const stylesheet = StyleSheet.create((theme) => ({
 }));
 
 function useComparisonText() {
-    const [expanded, setExpanded] = React.useState(false);
     const [previewHeight, setPreviewHeight] = React.useState(0);
     const [fullHeight, setFullHeight] = React.useState(0);
-    return { expanded, setExpanded, previewHeight, setPreviewHeight, fullHeight, setFullHeight };
+    return { previewHeight, setPreviewHeight, fullHeight, setFullHeight };
 }
 
 export function SessionDraftConflictComparison(props: Readonly<{
@@ -54,7 +54,10 @@ export function SessionDraftConflictComparison(props: Readonly<{
     otherText: React.ReactNode;
     otherFullText?: React.ReactNode;
 }>) {
-    const { height } = useWindowDimensions();
+    const { height, width } = useWindowDimensions();
+    const compact = isMobileLayoutWidth(width);
+    const [opened, setOpened] = React.useState<readonly string[]>([]);
+    const expandedSides = compact ? opened.slice(0, 1) : opened;
     const sides = [
         { id: 'draft', label: props.draftLabel, preview: props.draftText, full: props.draftFullText, state: useComparisonText() },
         { id: 'other', label: props.otherLabel, preview: props.otherText, full: props.otherFullText, state: useComparisonText() },
@@ -62,13 +65,14 @@ export function SessionDraftConflictComparison(props: Readonly<{
     return (
         <View style={stylesheet.comparison}>
             {sides.map(({ id, label, preview, full, state }) => {
-                const { expanded, previewHeight, fullHeight } = state;
+                const { previewHeight, fullHeight } = state;
+                const expanded = expandedSides.includes(id);
                 // The difference preview can omit the beginning even when all its remaining lines fit.
                 const clipped = full !== undefined || (previewHeight > 0 && fullHeight > previewHeight);
                 const testID = `draft-comparison-${id}`;
                 const text = (
                     <Text selectable style={stylesheet.valueText} testID={`${testID}-preview`}
-                        numberOfLines={expanded ? undefined : 4}
+                        numberOfLines={expanded ? undefined : compact && expandedSides.length > 0 ? 2 : 4}
                         onLayout={expanded || full !== undefined ? undefined : e => state.setPreviewHeight(e.nativeEvent.layout.height)}>
                         {expanded ? full ?? preview : preview}
                     </Text>
@@ -82,12 +86,13 @@ export function SessionDraftConflictComparison(props: Readonly<{
                                 onLayout={e => state.setFullHeight(e.nativeEvent.layout.height)}>{preview}</Text>
                         )}
                         {clipped ? (
-                            <ScrollView nestedScrollEnabled style={expanded ? { maxHeight: height / 6 } : undefined}>
+                            <ScrollView nestedScrollEnabled style={expanded ? { maxHeight: compact ? height / 10 : height / 6 } : undefined}>
                                 <HappierPressable testID={testID} expanded={expanded}
                                     accessibilityHint={expanded ? t('common.collapse') : t('common.expand')}
                                     onPress={() => {
                                         if (typeof document !== 'undefined' && document.getSelection?.()?.isCollapsed === false) return;
-                                        state.setExpanded(!expanded);
+                                        setOpened(expanded ? expandedSides.filter(side => side !== id)
+                                            : compact ? [id] : [id, ...opened]);
                                     }}>
                                     {text}
                                 </HappierPressable>

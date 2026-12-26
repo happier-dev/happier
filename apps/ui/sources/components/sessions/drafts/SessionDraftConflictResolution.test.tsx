@@ -9,7 +9,10 @@ import { ComposerBannerCollapseProvider, useComposerBannerCollapse } from '@/com
 
 const repositoryMocks = vi.hoisted(() => ({ resolve: vi.fn(async () => undefined) }));
 const clipboardMocks = vi.hoisted(() => ({ copy: vi.fn(async (_text: string) => true) }));
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    useWindowDimensions: () => viewport,
+}));
 beforeEach(() => installBrowserClipboardBoundary(async text => { await clipboardMocks.copy(text); }));
 
 function readText(node: ReactTestInstance): string {
@@ -35,6 +38,7 @@ vi.mock('react-native-unistyles', async () => {
 describe('SessionDraftConflictResolution', () => {
     afterEach(() => {
         standardCleanup();
+        Object.assign(viewport, { width: 1440, height: 900 });
         repositoryMocks.resolve.mockClear();
         clipboardMocks.copy.mockClear();
     });
@@ -166,6 +170,23 @@ describe('SessionDraftConflictResolution', () => {
         }
         await act(async () => screen.findByTestId('session-draft-conflict-action:composer.text:copy-mine')?.props.onPress());
         expect(clipboardMocks.copy).toHaveBeenLastCalledWith(mine);
+        await screen.unmount();
+    });
+
+    it('keeps only the selected version open when switching long drafts on a phone', async () => {
+        Object.assign(viewport, { width: 390, height: 844 });
+        const { SessionDraftConflictResolution } = await import('./SessionDraftConflictResolution');
+        const shared = 'Unser Frühlingsgarten\n' + 'Eine Reihe Salbei am Brunnen.\n'.repeat(12);
+        const screen = await renderScreen(<SessionDraftConflictResolution
+            scope={{ serverId: 'server-a', accountId: 'account-a' }} address={{ kind: 'session', sessionId: 'session-a' }}
+            conflict={{ fields: [{ fieldId: 'composer.text', path: { kind: 'composer', field: 'text' },
+                mine: shared + 'Sonntag', synced: shared + 'Samstag' }] }} />);
+        const toggle = (side: string) => screen.findByTestId(`draft-comparison-${side}`)!;
+        for (const [open, closed] of [['draft', 'other'], ['other', 'draft'], ['draft', 'other']] as const) {
+            await act(async () => toggle(open).props.onPress());
+            expect(readText(toggle(open))).toContain(shared);
+            expect(toggle(closed).props.accessibilityState).toMatchObject({ expanded: false });
+        }
         await screen.unmount();
     });
 
