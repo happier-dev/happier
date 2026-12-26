@@ -24,6 +24,7 @@ import { CLAUDE_MCP_CONFIG_UNAVAILABLE_CODE, readClaudeMcpStartupFailure } from 
 import { parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildClaudeMcpConfigArgs, materializeClaudeMcpConfigArgsForSpawn } from '../../../mcp/materializeConfigArgs.js';
 import {
+    projectPluginFailureText,
     redactBugReportSensitiveText,
     PluginError,
     type JsonValue,
@@ -393,6 +394,11 @@ function sanitizeProviderErrorPreview(value: unknown): string | null {
         : redacted;
 }
 
+function readProviderErrorFirstLine(value: unknown): string | null {
+    const firstLine = sanitizeProviderErrorPreview(readString(value)?.split(/\r?\n/u, 1)[0]);
+    return firstLine ? projectPluginFailureText(new Error(firstLine)) : null;
+}
+
 function summarizeFailureStderr(stderr: string | undefined): string | null {
     if (!stderr?.trim()) return null;
     // Native stderr can echo prompts as well as credentials. Emit only a bounded
@@ -489,7 +495,7 @@ function readStructuredProviderRefusal(
     }
     // The vendor types an empty balance as an invalid request; Claude itself says that it is billing.
     const billing = record.error === 'billing_error';
-    const said = billing ? null : sanitizeProviderErrorPreview(isSdkAssistantMessage(message) ? readAssistantText(message) : record.result);
+    const said = billing ? null : readProviderErrorFirstLine(isSdkAssistantMessage(message) ? readAssistantText(message) : record.result);
     return {
         code: normalizeClaudeProviderErrorCode(billing ? 'billing_error' : providerErrorCode),
         occurredAtMs,
@@ -513,7 +519,7 @@ function readSdkProviderRefusal(
     }
     if (!failure) return null;
     const text = isSdkAssistantMessage(message) ? readAssistantText(message) : message.result;
-    const preview = sanitizeProviderErrorPreview(text);
+    const preview = readProviderErrorFirstLine(text);
     const permissionRefusal = failure.failureCause.failureReason === 'unclassified_provider_error';
     const billing = permissionRefusal && 'error' in message && message.error === 'billing_error';
     return {
@@ -542,11 +548,13 @@ function readProviderFailureEvidence(
     const usageLimit = readSdkFailureUsageLimit(message, rejectedAllowance);
     const failure = readSdkProviderRefusal(message, usageLimit, usesConfiguredProvider);
     if (failure) return failure;
-    const preview = sanitizeProviderErrorPreview(readAssistantText(message));
-    const failureCause: ClaudeProviderFailureEvidence['failureCause'] = preview && !usageLimit
-        && (providerErrorCode === 'max_output_tokens' || message.message.stop_reason === 'refusal')
-        ? { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: preview }
-        : undefined;
+    const preview = readProviderErrorFirstLine(readAssistantText(message));
+    const failureCause: ClaudeProviderFailureEvidence['failureCause'] = preview && usageLimit?.limitCategory !== 'usage_limit'
+        ? {
+            phase: 'turn', failureReason: usageLimit?.limitCategory === 'rate_limit' ? 'rate_limit' : 'unclassified_provider_error',
+            ...(providerErrorCode ? { providerErrorCode: normalizeClaudeProviderErrorCode(providerErrorCode) } : {}),
+            providerErrorMessage: preview,
+        } : undefined;
     return {
         code: normalizeClaudeProviderErrorCode(providerErrorCode ?? 'provider_error'),
         occurredAtMs: readClaudeJsonlRowTimestampMs(record) ?? Date.now(),
@@ -565,7 +573,7 @@ function buildResultFailureEvidence(
     const usageLimit = readSdkFailureUsageLimit(message, rejectedAllowance);
     const failure = readSdkProviderRefusal(message, usageLimit, usesConfiguredProvider);
     if (failure) return failure;
-    const preview = sanitizeProviderErrorPreview(readClaudeAgentSdkResultFailure(message) ?? message.result);
+    const preview = readProviderErrorFirstLine(readClaudeAgentSdkResultFailure(message) ?? message.result);
     const code = normalizeClaudeProviderErrorCode(readClaudeAgentSdkResultFailureCode(message));
     // Without words of its own, Claude names only the kind of error.
     const said = preview?.replace(/^error_[a-z_]+(?:: |$)/u, '');
@@ -727,9 +735,10 @@ function mapSdkTranscriptEvent(params: Readonly<{
     sessionId: string;
     sequence: number;
     turnId: string | null;
+    providerFailurePreview?: string;
 }>): ProviderEventMessage | null {
     const peerMessage = readClaudeNativePeerMessage(params.message);
-    const text = peerMessage?.text
+    const text = params.providerFailurePreview ?? peerMessage?.text
         ?? (isSdkAssistantMessage(params.message) ? readAssistantText(params.message) : null);
     if (!text) return null;
     const record = params.message as Readonly<Record<string, unknown>>;
@@ -2701,6 +2710,7 @@ export function createClaudeAgentSdkTurnOperations(
                         sessionId: transcriptSessionId,
                         sequence: messageSequence,
                         turnId: readForegroundTurnId(),
+                        ...(nextProviderFailure?.preview ? { providerFailurePreview: nextProviderFailure.preview } : {}),
                     });
                     if (transcriptEvent) {
                         if (isSdkAssistantMessage(message) && !isReplayClaudeAgentSdkMessage(message)
