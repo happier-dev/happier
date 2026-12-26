@@ -427,6 +427,43 @@ it('browses, installs, updates and reports the same Community Workflow through i
     expect(receivedReports).toEqual([report]);
 });
 
+it('sends a report for the Home’s advertised public catalog through the authenticated Home Action', async () => {
+    const publicOrigin = 'https://store-reports-public.test';
+    const foreignOrigin = 'https://store-reports-other.test';
+    const { createEmptyActionAutomationIndexHttpResponse } = await import('@/dev/testkit/fixtures/actionAutomationIndex');
+    const reports: { authorized: boolean; body: unknown }[] = [];
+    async function handleReport(path: string, init?: RequestInit) {
+        if (path !== '/v1/community-index/listings/hello/reports' || init?.method !== 'POST') return null;
+        reports.push({ authorized: new Headers(init.headers).has('authorization'), body: JSON.parse(String(init.body)) });
+        return Response.json({ id: 'report-home-hello' }, { status: 201 });
+    }
+    const { serverUrl, serverIdentityId, serve } = await setup('report-alias', 'asset', async (url, init) => {
+        const requested = new URL(url);
+        if (requested.origin !== publicOrigin) return null;
+        return await handleReport(requested.pathname, init) ?? createEmptyActionAutomationIndexHttpResponse(requested.pathname);
+    });
+    serve(handleReport);
+    const { reconcileServerProfileHomeConnectionDescriptor } = await import('@/sync/domains/server/serverProfiles');
+    expect((await reconcileServerProfileHomeConnectionDescriptor({
+        serverUrl, observedServerIdentityId: serverIdentityId,
+        descriptor: { v: 1, revision: 1, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: serverUrl, endpoints: [{ kind: 'https', url: publicOrigin }] },
+    })).kind).toBe('applied');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const recipient = captureActiveServerAccountScopeLifetime();
+    if (!recipient) throw new Error('Expected the reporting Account');
+    const { resolveCommunityReportTarget } = await import('./community/useCommunityReportScope');
+    const { reportCommunityListing } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
+    const target = resolveCommunityReportTarget(`${publicOrigin}/v1/community-index/catalog.json`, recipient.scope);
+    expect(target).toEqual({ kind: 'governed', scope: recipient.scope });
+    if (!target) throw new Error('Expected the report target');
+    const report = { kind: 'abuse' as const, details: 'Unexpected advertising.' };
+    expect(await reportCommunityListing(target, 'hello', report)).toEqual({ ok: true, value: { id: 'report-home-hello' } });
+    expect(reports).toEqual([{ authorized: true, body: report }]);
+    const foreign = `${foreignOrigin}/v1/community-index/catalog.json`;
+    expect(resolveCommunityReportTarget(foreign, recipient.scope)).toEqual({ kind: 'public', catalogUrl: foreign });
+});
+
 it('updates the copy a person already has from its listing, and asks before losing their changes', async () => {
     const { answer, fixture, sourceId } = await setup('prompt-update', 'workflow', undefined, undefined, ['prompt']);
     const itemId = 'release-review';

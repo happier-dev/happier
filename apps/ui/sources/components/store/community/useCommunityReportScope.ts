@@ -2,19 +2,12 @@ import * as React from 'react';
 import { isCommunityIndexCatalogUrlV1 } from '@happier-dev/protocol/registries';
 
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { describeHomeCommunitySource } from '@/registries/homeCommunitySource';
+import { subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { CommunityIndexReportTarget } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 
-function originOf(url: string | undefined): string | null {
-  if (!url) return null;
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
-}
 
 /** The matched Home Action or this admitted Community catalog's public report endpoint. */
 export function useCommunityReportTarget(
@@ -25,16 +18,23 @@ export function useCommunityReportTarget(
   const scope = useAccountSettingsScope();
   const serverId = scope?.serverId;
   const accountId = scope?.accountId;
-  return React.useMemo(() => resolveCommunityReportTarget(sourceUrl,
-    serverId && accountId ? { serverId, accountId } : null), [accountId, serverId, sourceUrl]);
+  const readHomeUrl = React.useCallback(() => serverId ? describeHomeCommunitySource(serverId)?.url : undefined, [serverId]);
+  const homeUrl = React.useSyncExternalStore(subscribeServerProfiles, readHomeUrl, readHomeUrl);
+  return React.useMemo(() => classifyReportTarget(sourceUrl,
+    serverId && accountId ? { serverId, accountId } : null, homeUrl), [accountId, homeUrl, serverId, sourceUrl]);
 }
 
 export function resolveCommunityReportTarget(
   sourceUrl: string | undefined, scope: ServerAccountScope | null,
 ): CommunityIndexReportTarget | null {
+  return classifyReportTarget(sourceUrl, scope, scope ? describeHomeCommunitySource(scope.serverId)?.url : undefined);
+}
+
+function classifyReportTarget(
+  sourceUrl: string | undefined, scope: ServerAccountScope | null, homeUrl: string | undefined,
+): CommunityIndexReportTarget | null {
   if (!sourceUrl || !isCommunityIndexCatalogUrlV1(sourceUrl)) return null;
-  const home = scope ? originOf(getServerProfileById(scope.serverId)?.serverUrl) : null;
-  return scope && home !== null && home === originOf(sourceUrl)
+  return scope && new URL(sourceUrl).href === homeUrl
     ? { kind: 'governed', scope }
     : { kind: 'public', catalogUrl: sourceUrl };
 }
