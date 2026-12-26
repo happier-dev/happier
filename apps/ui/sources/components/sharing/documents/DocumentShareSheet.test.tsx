@@ -698,11 +698,12 @@ describe('DocumentShareSheet', () => {
 
     it('starts a new shared folder in the Project the document belongs to', async () => {
         host.sharedFolderCreates = [];
-        vi.mocked(renderedModalHost.prompt).mockResolvedValueOnce('Launch');
         try {
             const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" projectKey="project-checkout" />);
             await settle();
             await screen.pressByTestIdAsync('document-shared-folder.create');
+            await act(async () => screen.changeTextByTestId('document-shared-folder.create.name', 'Launch'));
+            await screen.pressByTestIdAsync('document-shared-folder.create.save');
             await settle();
             expect(host.sharedFolderCreates).toEqual([{ name: 'Launch', projectKey: 'project-checkout' }]);
         } finally { host.sharedFolderCreates = null; }

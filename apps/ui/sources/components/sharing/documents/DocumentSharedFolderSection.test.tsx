@@ -24,7 +24,7 @@ vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
 const modal = vi.hoisted(() => ({ confirm: true, lastTitle: '', lastBody: '',
-  lastFacts: [] as readonly Readonly<{ label: string; value: string }>[], promptAnswer: null as string | null }));
+  lastFacts: [] as readonly Readonly<{ label: string; value: string }>[] }));
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock({
@@ -36,7 +36,6 @@ vi.mock('@/modal', async () => {
         modal.lastBody = [body ?? '', ...(options?.facts ?? []).map((fact) => `${fact.label}: ${fact.value}`)].join('\n');
         return modal.confirm;
       },
-      prompt: async () => modal.promptAnswer,
     },
   }).module;
 });
@@ -74,7 +73,6 @@ afterEach(async () => {
   modal.lastTitle = '';
   modal.lastBody = '';
   modal.lastFacts = [];
-  modal.promptAnswer = null;
   retirePresentationNotice();
   await standardCleanup();
 });
@@ -698,8 +696,14 @@ describe('DocumentSharedFolderSection', () => {
     try {
       // First use: no folder exists yet, and the section still offers to make one.
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.create')).not.toBeNull());
-      modal.promptAnswer = '  Q4 launch ';
       await screen.pressByTestIdAsync('document-shared-folder.create');
+      // The name is asked in the panel, under the row; Cancel closes it and nothing is made.
+      await act(async () => screen.changeTextByTestId('document-shared-folder.create.name', 'Draft'));
+      await screen.pressByTestIdAsync('document-shared-folder.create.cancel');
+      expect(screen.findByTestId('document-shared-folder.create.name')).toBeNull();
+      await screen.pressByTestIdAsync('document-shared-folder.create');
+      await act(async () => screen.changeTextByTestId('document-shared-folder.create.name', '  Q4 launch '));
+      await screen.pressByTestIdAsync('document-shared-folder.create.save');
       await vi.waitFor(() => expect(writes).toHaveLength(2));
       expect(writes[0]!.body).toEqual({ name: 'Q4 launch' });
       expect(writes[1]!.body).toEqual({ folderId: 'folder-q4' });

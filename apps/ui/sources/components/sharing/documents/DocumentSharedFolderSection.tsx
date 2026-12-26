@@ -6,6 +6,8 @@ import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/tea
 
 import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
@@ -64,6 +66,7 @@ export function useDocumentSharedFolderSections(
     failure?: ArtifactSharedFolderFailure;
   }> | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [namingFolder, setNamingFolder] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
   const noticeKey = `document-shared-folder:${JSON.stringify([serverId, accountId, artifactId])}`;
@@ -80,6 +83,7 @@ export function useDocumentSharedFolderSections(
     const requestScope: ServerAccountScope = { serverId, accountId };
     const controller = new AbortController();
     setLoaded(false);
+    setNamingFolder(false);
     setErrorMessage(null);
     showKeyPreparation();
     void readArtifactSharedFolderPlacement(requestScope, artifactId, controller.signal).then((placement) => {
@@ -184,13 +188,8 @@ export function useDocumentSharedFolderSections(
     [artifactId, busy, currentFolder, noticeKey, scope, showKeyPreparation],
   );
 
-  const createFolder = React.useCallback(async () => {
+  const createFolder = React.useCallback(async (name: string) => {
     if (busy) return;
-    const name = (await Modal.prompt(t('shareSheet.folders.newFolderTitle'), t('shareSheet.folders.newFolderMessage'), {
-      placeholder: t('shareSheet.folders.namePlaceholder'),
-      confirmText: t('shareSheet.folders.create'),
-    }))?.trim();
-    if (!name) return;
     setBusy(true);
     setErrorMessage(null);
     const created = await createArtifactSharedFolder(scope, { name, ...(projectKey ? { projectKey } : {}) });
@@ -199,6 +198,7 @@ export function useDocumentSharedFolderSections(
       setErrorMessage(presentSharedFolderFailure(created.code).message);
       return;
     }
+    setNamingFolder(false);
     setFolders((previous) => ({ ...previous, items: [...(previous?.items ?? []), created.value] }));
     await moveTo(created.value.id);
   }, [busy, moveTo, projectKey, scope]);
@@ -239,7 +239,11 @@ export function useDocumentSharedFolderSections(
         testID: `document-shared-folder.option.${folder.id}`, label: folder.name, icon: folderMark,
         disabled: busy, onSelect: () => void moveTo(folder.id) })),
       ...(!currentFolder ? [{ id: 'shared-folder-create', testID: 'document-shared-folder.create', label: t('shareSheet.folders.newFolder'),
-        icon: createFolderMark, disabled: busy, onSelect: () => void createFolder() }] : []),
+        icon: createFolderMark, disabled: busy, disclosure: true, onSelect: () => setNamingFolder((open) => !open),
+        // The name is asked under the row: nothing opens a dialog over a panel (owner, 2026-11-01).
+        ...(namingFolder ? { expandedContentVisibility: 'always' as const, expandedContentInset: 'text' as const,
+          expandedContent: () => <NewSharedFolderName busy={busy} onCancel={() => setNamingFolder(false)}
+            onCreate={(name) => void createFolder(name)} /> } : {}) }] : []),
       ...(issue ? [{ id: 'shared-folder-error', label: issue, disabled: true,
         content: <SurfaceStateCard kind="error" size="line" testID="document-shared-folder.error" title={issue} /> }] : []),
       ...(!busy && keyPreparationNotice ? [sharedFolderKeyPreparationOption(
@@ -250,8 +254,27 @@ export function useDocumentSharedFolderSections(
       // Its own sharing opens from the section's head, the way a section names its one destination.
       ...(currentFolder && canManageCurrent ? { action: { label: t('shareSheet.folders.changeOnFolder'),
         testID: 'document-shared-folder.change-on-folder', onPress: () => openCurrentFolderSharing() } } : {}) }];
-  }, [available, busy, canManageCurrent, createFolder, createFolderMark, currentFolder, editable, errorMessage, folderMark, folders, keyPreparationNotice, loaded, moveTo,
+  }, [available, busy, canManageCurrent, createFolder, createFolderMark, currentFolder, editable, errorMessage, folderMark, folders, keyPreparationNotice, loaded, moveTo, namingFolder,
     openCurrentFolderSharing, sharedFolderTitle]);
+}
+
+const NO_INSET = { paddingHorizontal: 0, paddingTop: 0 } as const;
+
+/** The new folder's name under its row; a refusal keeps what was typed. */
+function NewSharedFolderName(props: Readonly<{ busy: boolean; onCreate: (name: string) => void; onCancel: () => void }>) {
+  const [draft, setDraft] = React.useState('');
+  const name = draft.trim();
+  const create = () => {
+    if (name && !props.busy) props.onCreate(name);
+  };
+  return <InlineAddExpander isOpen trigger={null} title={t('shareSheet.folders.newFolderTitle')} helpText={t('shareSheet.folders.newFolderMessage')}
+    onOpenChange={props.onCancel} onCancel={props.onCancel} onSave={create} saveDisabled={!name} saving={props.busy}
+    saveLabel={t('shareSheet.folders.create')} cancelLabel={t('common.cancel')} expandedContainerStyle={NO_INSET}
+    saveTestID="document-shared-folder.create.save" cancelTestID="document-shared-folder.create.cancel">
+    <FieldTextInput testID="document-shared-folder.create.name" accessibilityLabel={t('shareSheet.folders.newFolderTitle')}
+      placeholder={t('shareSheet.folders.namePlaceholder')} value={draft} onChangeText={setDraft} autoFocus editable={!props.busy}
+      onSubmitEditing={create} />
+  </InlineAddExpander>;
 }
 
 const NO_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);
