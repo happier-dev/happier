@@ -59,7 +59,8 @@ function transactionReader() {
         async $queryRaw(query: TemplateStringsArray | { strings: readonly string[]; values?: readonly unknown[] }, ...values: unknown[]) {
             const sql = 'strings' in query ? query.strings.join('?') : query.join('?');
             if (sql.includes('FROM "UsageEvent"')) {
-                if (/\)\s+linked\s+ORDER BY "observedAt"/.test(sql)) return [];
+                // The linked-history query returns ID portions. This fixture has no older rows.
+                if (sql.includes('AS "ids" FROM (')) return [];
                 usageEventReads.push(readingInTransaction);
                 const rows = await readUsageRows() as object[];
                 const payload = /json_build_array\('body', (.*?)\)::text AS payload/s.exec(sql);
