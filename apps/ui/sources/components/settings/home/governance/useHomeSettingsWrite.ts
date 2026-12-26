@@ -140,6 +140,10 @@ export function useHomeSettingsWrite(
           request.onMappingReview(review);
           return false;
         }
+        if (review?.impact.teamRequiresCertificate && request.key) {
+          onFieldError(request.key, t('homeGovernance.certificate.mappingReview.teamRequired'));
+          return false;
+        }
         const invalid = homeSettingsFieldFailure(outcome.failure);
         if (invalid) {
           const entry = current.entries.find(

@@ -384,6 +384,30 @@ describe('HomeAdministrationServerSettingsScreen', { timeout: 180_000 }, () => {
         expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(1);
     });
 
+    it('explains why a proxy edit cannot remove a Team’s certificate sign-in', async () => {
+        const home = await addHome();
+        const key = 'HAPPIER_SERVER_TRUST_PROXY';
+        const entry = homeSettingEntryFixture(key, {
+            value: '10.0.0.4', declaration: { type: 'string', section: 'server', group: 'process' },
+        });
+        harness.answer(home, SETTINGS_GET, { body: serverProjection({ entries: [metricsPort(), entry] }) });
+        harness.answer(home, SETTINGS_SET, { status: 409, body: {
+            error: 'home_mtls_mapping_review',
+            confirmation: null,
+            impact: { counts: { automatic: 0, needsAttention: 0, blocked: 0 }, items: [], nextCursor: null, teamRequiresCertificate: true },
+        } });
+        const screen = await renderServerSettings(home);
+        await screen.pressByTestIdAsync('home-server-settings-more:process.header');
+        const input = `home-server-setting:${key}.input`;
+        expect(screen.findByTestId(input)?.props.value).toBe('10.0.0.4');
+        await typeAndLeave(screen, input, 'false');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(textUnder(screen.findByTestId(`${input}.error`)))
+            .toContain('homeGovernance.certificate.mappingReview.teamRequired'));
+        expect(screen.findByTestId(input)?.props.value).toBe('false');
+        expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(1);
+    });
+
     it('applies a live switch at once', async () => {
         const home = await addHome();
         harness.answer(home, SETTINGS_GET, { body: serverProjection() });
