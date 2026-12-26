@@ -20,7 +20,7 @@ const nodeSchema = z.object({ ref_id: z.optional(z.string()), role: z.string(), 
   bounds: z.optional(boundsSchema), states: z.optional(z.array(z.string())), children: z.optional(z.array(z.unknown())) });
 const dispositionSchema = z.object({ delivery: z.enum(['unknown', 'not_delivered', 'delivery_uncertain', 'delivered_unverified', 'delivered_verified']),
   retry: z.enum(['unknown', 'safe', 'unsafe']) });
-const envelopeSchema = z.object({ version: z.literal('2.5'), ok: z.boolean(), data: z.optional(z.unknown()),
+const envelopeSchema = z.object({ version: z.string().check(z.regex(/^2\.\d+$/)), ok: z.boolean(), data: z.optional(z.unknown()),
   error: z.optional(z.object({ code: z.string(), disposition: dispositionSchema })) });
 type Envelope = z.infer<typeof envelopeSchema>;
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -39,7 +39,7 @@ function refusal(result: Envelope): ComputerDriverError {
       : code === 'PERM_DENIED' ? 'input_permission_denied' : code?.toLowerCase() ?? 'driver_result_invalid');
 }
 
-/** Pinned v1.0.2 CLI/JSON 2.5 boundary. The CLI owns ref identity and native delivery. */
+/** CLI JSON 2.x boundary. Each command validates its payload; the CLI owns ref identity and native delivery. */
 export async function createAgentDesktopComputerDriver(params: Readonly<{ displayId: string; executablePath: string;
   environment?: Readonly<Record<string, string>> }>): Promise<ManagedComputerDriver> {
   if (!isAbsolute(params.executablePath)) throw new ComputerDriverError('driver_executable_invalid');
@@ -290,9 +290,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
           if (!result.success) return { ok: false, code: 'driver_result_invalid' };
           return result.data.text === undefined ? { ok: false, code: 'clipboard_text_unavailable' } : { ok: true, text: result.data.text };
         }
-        // Pinned 1.0.2 only accepts text in argv. Resolve an existing native
-        // stdin tool instead, on this exact desktop; never install or cross
-        // from a selected Wayland connection to an unrelated X11 clipboard.
+        // Write over stdin on the selected desktop using its existing native tool.
         const command = process.platform === 'darwin' ? 'pbcopy'
           : process.platform === 'linux' ? (params.displayId.startsWith(':') ? 'xclip' : 'wl-copy') : undefined;
         const executablePath = command && resolveExecutableCommand(command, { env: environment });

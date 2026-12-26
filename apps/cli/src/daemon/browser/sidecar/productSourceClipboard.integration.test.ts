@@ -60,7 +60,14 @@ describe('managed browser live clipboard', () => {
                 requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'clipboard-fixture' },
                 timeoutMs: 60_000,
             });
-            expect(await action('waitFor', { selector: '#text' })).toMatchObject({ status: 'succeeded' });
+            // openView acknowledges dispatch before the first navigation commits. Wait on the live view
+            // before binding the clipboard interactions to the document that owns the element.
+            const waitForText = await automation.execute({
+                v: 1, ...view, automationRequestId: 'clipboard:wait-for-text', actionKind: 'waitFor',
+                payload: { selector: '#text' }, requestedBy: 'agent',
+                requesterRef: { kind: 'agent', id: 'clipboard-fixture' }, timeoutMs: 60_000,
+            });
+            expect(waitForText, JSON.stringify(waitForText)).toMatchObject({ status: 'succeeded' });
             expect(await action('click', { selector: '#text' })).toMatchObject({ status: 'succeeded' });
             expect(await action('clipboardWrite', { text: 'clipboard-canary' })).toMatchObject({ status: 'succeeded' });
             const handle = capture.resolvePageHandle(view);

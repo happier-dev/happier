@@ -966,23 +966,19 @@ after repair; successful installation alone never grants permission or input.
 directly in embedded MCP mode; no system Node, package manager or second launcher is involved.
 The contained Agent Desktop trial installs the latest stable `computer-agent-desktop`
 through the same archive owner, with checksummed Linux, macOS and Windows archives
-for x64 and arm64. Its installed absolute executable speaks CLI JSON envelope
-2.5; it is never launched through npm. Sibling native helpers remain in the
-retained archive. Each selected source has a private temporary ref namespace,
+for x64 and arm64. Happier launches the installed absolute executable directly and
+accepts CLI JSON 2.x envelopes whose payloads pass the schema for the command.
+Sibling native helpers remain in the retained archive. Each selected source has a private temporary ref namespace,
 removed on close. Agent Desktop retains qualified snapshot refs for semantic
 element click/set-value; frame-only screenshots do not replace those refs.
-Agent Desktop 1.0.2's public CLI accepts clipboard text only in argv, which
-other local OS users can inspect. Its `--file-url` option copies a file reference
-rather than the file's text, and `batch` also takes JSON in argv. The native
-driver instead resolves an already available platform tool and writes UTF-8
+The native driver resolves an already available platform tool and writes UTF-8
 through stdin: `xclip` on the selected X11 connection, `wl-copy` on the selected
 Wayland connection, or `pbcopy` on macOS. It retains the selected desktop's
 environment and existing native-process settlement/close owner. It never
 installs a tool or falls back to another desktop. Missing tools and Windows
-(no qualified stdin adapter on this pin) retain `input_not_supported`.
-Existing typing and element set-value retain
-that argv exposure on this pin; use Cua for confidential text. Cua sends typing
-and clipboard text over its existing MCP stdin channel. Clipboard reads remain
+return `input_not_supported`. Typing and element set-value pass text in argv,
+which other local OS users can inspect. Use Cua for confidential typing. Cua
+sends typing and clipboard text over its existing MCP stdin channel. Clipboard reads remain
 available for both drivers. These are development-source limitations.
 
 Machine-keyed Account preferences `computerUseByMachineId` enable providers and

@@ -47,6 +47,15 @@ function setup(respond: (args: string[], input: string) => unknown = nativeRespo
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('agent-desktop native driver', () => {
+  it('reads clipboard text from the Agent Desktop 1.4.1 JSON response', async () => {
+    setup(() => ({
+      version: '2.7', ok: true, command: 'clipboard-get', data: { text: 'SOL18 native canary', type: 'text' },
+    }));
+    const driver = await createAgentDesktopComputerDriver({ executablePath: '/managed/agent-desktop', displayId: ':73' });
+    try {
+      expect(await driver.clipboard?.(target, { kind: 'read' })).toEqual({ ok: true, text: 'SOL18 native canary' });
+    } finally { await driver.close(); }
+  });
   it('enumerates geometry once per picker batch and refreshes it for live frames', async () => {
     const windows = Array.from({ length: 8 }, (_, i) => ({ ...window, id: `${window.id}-${i}` }));
     let moved = false;
