@@ -1302,7 +1302,7 @@ export async function prepareActorSessionSystemRecordBatchesV1(params: ActorSess
             const results = new Map<string, ActorSessionSystemRecordRead>();
             try {
                 const { admitted, records } = await captureReadSnapshot(async tx => {
-                    const sessions = await tx.session.findMany({ where: { id: { in: batch } }, select: withSessionContentSelect(actorRecordSessionSelect(params.actorUserId,
+                    const sessions = await tx.session.findMany({ where: { id: { in: [...batch] } }, select: withSessionContentSelect(actorRecordSessionSelect(params.actorUserId,
                         await readSessionAccessProjectionContextInTx(tx, [params.actorUserId]))) }).then(decodeSessionStoredContent);
                     const decisions = await resolveSessionAccessForRowsInTx(tx, { accountId: params.actorUserId,
                         authentication: params.authentication, capability: 'readTranscript' }, sessions);
