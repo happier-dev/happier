@@ -359,17 +359,18 @@ test('an open flush reports a session that becomes unable to synchronize', {
   const child = spawn(controlExecutable, [
     '--sync-flush', 'happier-linux', '--', 'mutagen', 'sync', 'flush', 'happier-linux',
   ], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  const result = waitForExit(child);
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
   try {
     await waitForFile(started);
     await writeFile(terminal, 'terminal');
     await waitForFile(observed);
-    assert.deepEqual(await waitForExit(child), { code: 1, signal: null });
+    assert.deepEqual(await result, { code: 1, signal: null });
     assert.match(stderr, /synchronization status is not clean: HaltedOnRootDeletion/);
   } finally {
     await writeFile(release, 'release');
-    if (child.exitCode == null && child.signalCode == null) await waitForExit(child);
+    if (child.exitCode == null && child.signalCode == null) await result;
   }
 });
 
@@ -604,7 +605,8 @@ test('a waiter joining a successful flush rescans newly reported session problem
   const lockStarted = join(root, 'lock-started');
   const lockRelease = join(root, 'lock-release');
   const flushLog = join(root, 'flushes');
-  const checks = join(root, 'checks');
+  const flight = join(stateDir, `${session}.flight`);
+  const problemReported = join(root, 'problem-reported');
   const children = [];
   t.after(async () => {
     await writeFile(lockRelease, '');
@@ -630,10 +632,12 @@ test('a waiter joining a successful flush rescans newly reported session problem
     `  printf 'flush\\n' >> ${JSON.stringify(flushLog)}`,
     '  exit 0',
     'fi',
-    `count=$(cat ${JSON.stringify(checks)} 2>/dev/null || printf 0)`,
-    'count=$((count + 1))',
-    `printf '%s\\n' "$count" > ${JSON.stringify(checks)}`,
-    'problems=0/0; [ "$count" != 2 ] || problems=1/0',
+    'problems=0/0',
+    // Introduce the problem when the waiter checks the completed first flush.
+    `if [ "$(cat ${JSON.stringify(flight)})" = "1 1" ] && [ ! -e ${JSON.stringify(problemReported)} ]; then`,
+    `  : > ${JSON.stringify(problemReported)}`,
+    '  problems=1/0',
+    'fi',
     'printf "%s|Watching|false|true|1|0/0|%s|true|1|0/0|0/0|active|2|ok|0|0\\n" "$3" "$problems"',
     '[ "$problems" = 0/0 ] || printf "source|apply failed\\n"',
   ].join('\n'));
