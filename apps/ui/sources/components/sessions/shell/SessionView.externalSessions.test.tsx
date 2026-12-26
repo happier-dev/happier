@@ -3940,7 +3940,9 @@ describe('SessionView (direct sessions)', () => {
       await agentInput.props.onSend();
     });
 
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'voice_send_failed');
+    expect(screen.findByTestId('session-voice-send-refusal')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('voice_send_failed');
+    expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
 
     await act(async () => {
