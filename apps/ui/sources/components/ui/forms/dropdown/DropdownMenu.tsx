@@ -640,7 +640,7 @@ function DropdownMenuLevel({ levelLayout, focusOpeningChoice, ...props }: Dropdo
                     showChevron={false}
                     selected={false}
                     // The value sits in the accessory, so the row's own name has to say it.
-                    accessibilityLabel={buildActionRowAccessibilityLabel([cfg.title, subtitle, detail])}
+                    accessibilityLabel={buildActionRowAccessibilityLabel([cfg.title, subtitle === detail ? null : subtitle, detail])}
                     {...(cfg.itemProps ?? {})}
                     {...(itemTriggerTestId !== undefined ? { testID: itemTriggerTestId } : {})}
                     accessibilityExpanded={props.open}
