@@ -210,6 +210,11 @@ function requireRowByTitle(screen: NotificationsSettingsScreen, title: string) {
 }
 
 installDisconnectedServerSocketBoundary();
+vi.doMock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: translateMock });
+});
+
 installSettingsViewCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -232,10 +237,6 @@ installSettingsViewCommonModuleMocks({
                 alert: modalAlertMock,
             },
         }).module;
-    },
-    text: async () => {
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: translateMock });
     },
     storage: 'real',
     unistyles: async () => {

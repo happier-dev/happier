@@ -38,7 +38,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     return createServerScopedMachineRpcBoundaryMock(nativeBoundary.rpc);
 });
-installApprovalCommonModuleMocks({ text: async () => vi.importActual<typeof import('@/text')>('@/text'),
+vi.doUnmock('@/text');
+installApprovalCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock, createMeasuredViewMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({ View: createMeasuredViewMock({ width: 960, height: 600 }, testID => testID.endsWith(':stage')) });

@@ -344,7 +344,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         expect(hook.getCurrent().resources[0]).toMatchObject({ resourceId: resource.id, ref: entry.ref,
             entry: { materialStatus: 'update_required', audience: projected.audience },
             usedBy: [{ account, reference: { owner: 'connectedAccountCredential',
-                referrer: { kind: 'connectedAccountCredential', id: connectedEntitySubjectKeyV1({ kind: 'account', account }), displayName: 'Credential work' } } },
+                referrer: { kind: 'connectedAccountCredential', id: connectedEntitySubjectKeyV1({ kind: 'account', account }), displayName: 'Credential work 1' } } },
                 { account: { service, accountId: 'backup' }, reference: { owner: 'connectedAccountCredential',
                     referrer: { kind: 'connectedAccountCredential',
                         id: connectedEntitySubjectKeyV1({ kind: 'account', account: { service, accountId: 'backup' } }), displayName: 'Credential backup' } } }],
@@ -354,7 +354,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         try {
             const uses = hook.getCurrent().resources[0]?.usedBy ?? [];
             expect(uses.map(use => use.account.accountId)).toEqual(['work', 'backup']);
-            expect(uses.map(use => use.reference.referrer?.displayName)).toEqual(['Anthropic account', 'Anthropic account']);
+            expect(uses.map(use => use.reference.referrer?.displayName)).toEqual(['Anthropic account', 'Anthropic account 2']);
         } finally {
             await act(async () => storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: previousPrivacy }, { source: 'ui' }));
         }

@@ -91,12 +91,12 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
   });
 });
 const routerHandle = vi.hoisted(() => ({ current: null as null | { spies: { push: { mock: { calls: unknown[][] } } } } }));
+vi.doUnmock('@/text');
 installApprovalCommonModuleMocks({
   modal: async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ renderCustomModals: true }).module;
   },
-  text: async () => vi.importActual<typeof import('@/text')>('@/text'),
   reactNative: async () => {
     const [{ createCapturingFlatListMock }, { createReactNativeWebMock, createMeasuredViewMock }] = await Promise.all([
       import('@/dev/testkit/mocks/virtualizedList'),

@@ -254,6 +254,7 @@ describe('UnauthenticatedSplitShell', () => {
                 const layers = typeof scene === 'function' ? scene(seconds) : scene;
                 return glyphFrame({ view: { w: view.width, h: view.height }, dpr: 1, theme: 'dark', layers }).body!.disc.cy;
             };
+            await act(async () => { surface().onReady?.('ready'); });
             const welcomeY = centreY(0);
             expect(surface().motion).toBeNull();
             await screen.update(entry('approve'));

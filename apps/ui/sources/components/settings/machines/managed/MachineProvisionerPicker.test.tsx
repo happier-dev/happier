@@ -47,8 +47,8 @@ vi.mock('@legendapp/list/react-native', async () => {
   return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
 });
 
+vi.doUnmock('@/text');
 installApprovalCommonModuleMocks({
-  text: async () => vi.importActual<typeof import('@/text')>('@/text'),
   router: async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ router: { push: routerPush } }).module;
