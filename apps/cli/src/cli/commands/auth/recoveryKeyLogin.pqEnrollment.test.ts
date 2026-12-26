@@ -58,6 +58,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
     const serverUrl = configuration.serverUrl;
     const origin = new URL(serverUrl).origin;
     const profileId = configuration.activeServerId;
+    await persistence.clearCredentials({ serverId: profileId, deliberateSignOut: true });
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
       const path = new URL(String(url)).pathname;
       const authorization = new Headers(init?.headers).get('authorization');
@@ -174,6 +175,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
 
+    expect(await persistence.hasDeliberateHomeSignOut(profileId)).toBe(refusesEnrollment);
     expect(cliSignInActive).toBe(!refusesEnrollment);
     expect(temporarySignInActive).toBe(refusesLogout);
     expect(logoutAttempted).toBe(true);

@@ -34,7 +34,7 @@ import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
-import { CliReloginRequiredError, readAccountE2eeCustody, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, writeRotatedTerminalCredentials, type StoredCredentials } from '@/persistence';
+import { CliReloginRequiredError, clearDeliberateHomeSignOut, readAccountE2eeCustody, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, writeRotatedTerminalCredentials, type StoredCredentials } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordKeys,
@@ -202,6 +202,7 @@ function assertStillCaptured(captured: CapturedNativeAttempt): void {
 async function saveSignedInHome(home: CapturedNativeAttempt): Promise<void> {
   await saveHttpHomeIdentityId({ serverId: home.serverId, serverUrl: home.serverApiUrl,
     homeServerIdentityId: home.serverIdentityId, replace: true });
+  await clearDeliberateHomeSignOut(home.serverId);
 }
 
 async function captureNativeAttempt(args: readonly string[], email: string): Promise<CapturedNativeAttempt> {
