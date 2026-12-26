@@ -53,8 +53,8 @@ afterEach(async () => {
 });
 
 // A connect question's head: the family picture with three long names stacked under it (CONNECT a-long, 390).
-function TallHead() {
-  return <View testID="tall-head" style={{ height: 560 }} />;
+function TallHead({ height }: { height: number }) {
+  return <View testID="tall-head" style={{ height }} />;
 }
 
 function Choices() {
@@ -66,7 +66,7 @@ function Choices() {
           testID={`choice-${id}`}
           accessibilityRole="radio"
           tabIndex={0}
-          style={{ height: 120 }}
+          style={{ height: id === 'limited' ? 44 : 360 }}
         />
       ))}
     </View>
@@ -95,7 +95,7 @@ async function renderFlowSheet(phonePresentation: 'sheet' | undefined) {
           chrome: {
             kind: 'card',
             header: 'question',
-            headerTop: <TallHead />,
+            headerTop: <TallHead height={phonePresentation === 'sheet' ? 560 : 240} />,
             title: 'Connect Research assistant?',
             subtitle: 'Approve only if you just started this.',
             titleTestID: 'question-title',
