@@ -17906,7 +17906,7 @@ settingsSession: {
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `Kontynuuj z ${provider}`,
     signInWithCertificate: "Zaloguj się certyfikatem",
-    createAccountWithCertificate: "Utwórz konto z certyfikatem",
+    continueWithCertificate: "Kontynuuj z certyfikatem",
     certificateUnlockTitle: "Odblokuj swoje konto",
     certificateUnlockBody: "Twój certyfikat został rozpoznany. Twoje konto jest szyfrowane end-to-end, więc zatwierdź to urządzenie na innym lub użyj klucza odzyskiwania.",
     signingInWithCertificate: "Logowanie certyfikatem…",

@@ -17161,7 +17161,7 @@ settingsSession: {
         chooseEncryptionPlain: 'Continua sense xifratge',
         signUpWithProvider: ({ provider }: { provider: string }) => `Continua amb ${provider}`,
         signInWithCertificate: 'Inicia sessió amb certificat',
-        createAccountWithCertificate: 'Crea un compte amb certificat',
+        continueWithCertificate: 'Continua amb un certificat',
         certificateUnlockTitle: 'Desbloqueja el teu compte',
         certificateUnlockBody: 'S’ha reconegut el teu certificat. El teu compte està xifrat d’extrem a extrem: aprova aquest dispositiu des d’un altre o fes servir la clau de recuperació.',
         signingInWithCertificate: "Iniciant la sessió amb el teu certificat…",

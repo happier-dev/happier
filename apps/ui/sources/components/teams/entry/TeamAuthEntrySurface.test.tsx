@@ -381,7 +381,7 @@ describe('TeamAuthEntrySurface', () => {
             t('settingsAccount.nativePassword.title'),
             t('settingsAccount.nativePassword.signUpWithEmail'),
             t('welcome.signInWithCertificate'),
-            t('welcome.createAccountWithCertificate'),
+            t('welcome.continueWithCertificate'),
         ]);
         expect(unique.map((card) => card.primary === true)).toEqual([true, false, false, false, false, false]);
     });

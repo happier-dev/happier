@@ -18365,7 +18365,7 @@ settingsSession: {
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `${provider}で続行`,
     signInWithCertificate: "証明書でサインイン",
-    createAccountWithCertificate: "証明書でアカウントを作成",
+    continueWithCertificate: "証明書で続ける",
     certificateUnlockTitle: "アカウントのロックを解除",
     certificateUnlockBody: "証明書を確認しました。アカウントはエンドツーエンドで暗号化されているため、別のデバイスでこのデバイスを承認するか、復元キーを使ってください。",
     signingInWithCertificate: "証明書でサインインしています…",

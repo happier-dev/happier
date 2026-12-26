@@ -18163,7 +18163,7 @@ settingsSession: {
         chooseEncryptionPlain: 'Ohne Verschlüsselung weiter',
         signUpWithProvider: ({ provider }: { provider: string }) => `Weiter mit ${provider}`,
         signInWithCertificate: 'Mit Zertifikat anmelden',
-        createAccountWithCertificate: 'Konto mit Zertifikat erstellen',
+        continueWithCertificate: 'Mit Zertifikat fortfahren',
         certificateUnlockTitle: 'Entsperre dein Konto',
         certificateUnlockBody: 'Dein Zertifikat wurde erkannt. Dein Konto ist Ende-zu-Ende-verschlüsselt. Bestätige dieses Gerät auf einem anderen oder nutze deinen Wiederherstellungsschlüssel.',
         signingInWithCertificate: "Anmeldung mit deinem Zertifikat…",

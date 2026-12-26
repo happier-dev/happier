@@ -17593,7 +17593,7 @@ settingsSession: {
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `使用 ${provider} 继续`,
     signInWithCertificate: "使用证书登录",
-    createAccountWithCertificate: "使用证书创建账户",
+    continueWithCertificate: "使用证书继续",
     certificateUnlockTitle: "解锁你的账户",
     certificateUnlockBody: "已识别你的证书。你的账户采用端到端加密，请在另一台设备上批准此设备，或使用恢复密钥。",
     signingInWithCertificate: "正在使用你的证书登录…",
