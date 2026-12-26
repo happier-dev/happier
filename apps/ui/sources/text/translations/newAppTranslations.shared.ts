@@ -1890,7 +1890,7 @@ export const newAppTranslations: Readonly<
     computerNeeded:
       'Un agent a besoin d’un ordinateur pour construire. Ajoutez-en un ; rien de ce que vous avez écrit n’est perdu.',
     addComputer: 'Ajouter un ordinateur',
-    machineHomeMismatch: "Cet ordinateur a rejoint un autre foyer. Utilisez-le depuis ce foyer ou ajoutez un ordinateur ici.",
+    machineHomeMismatch: "Cet ordinateur a rejoint un autre Home. Utilisez-le depuis ce Home ou ajoutez un ordinateur ici.",
     details: 'Détails pour les développeurs',
     detailStarter: 'Modèle',
     detailBuiltWith: 'Construit avec',

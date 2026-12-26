@@ -201,7 +201,7 @@
   "plugins.bitbucket.ui.resolution.resolved": "Résolu",
   "plugins.bitbucket.ui.resolution.unresolved": "Ouvert",
   "plugins.bitbucket.ui.resolution.unknown": "Résolution non indiquée",
-  "plugins.bitbucket.ui.detailLabel": "Détail de la demande de tirage Bitbucket",
+  "plugins.bitbucket.ui.detailLabel": "Détail de la pull request Bitbucket",
   "plugins.bitbucket.ui.status.failing": "En échec",
   "plugins.bitbucket.ui.status.running": "En cours",
   "plugins.bitbucket.ui.status.passing": "Réussies",
