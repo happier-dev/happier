@@ -1,6 +1,6 @@
 import { createBuiltinRelayAccessSelection as relaySelection, getRelayAccessProviderDescriptor as relayDescriptor } from '@happier-dev/cli-common/relayAccess';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -799,8 +799,11 @@ describe('createHsetupSystemTaskRegistry', () => {
     const previousPath = process.env.PATH;
     try {
       process.env.HAPPIER_HOME_DIR = homeDir;
-      // The test computer has no other `happier` on its search path.
-      process.env.PATH = '/usr/bin:/bin';
+      // Only the fixture's Node interpreter is on PATH.
+      const binDir = join(homeDir, 'bin');
+      mkdirSync(binDir);
+      symlinkSync(process.execPath, join(binDir, 'node'));
+      process.env.PATH = binDir;
       process.env.HAPPIER_STACK_REPO_DIR = homeDir;
       delete process.env.HAPPIER_BOOTSTRAP_CLI_PATH;
       process.env.HAPPIER_FAKE_CLI_STATE_PATH = join(homeDir, 'scenario.json');
