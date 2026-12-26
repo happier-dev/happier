@@ -12,6 +12,11 @@ on:
       - 'apps/cli/**'
       - '.github/workflows/cli-smoke-test.yml'
   workflow_dispatch:
+    inputs:
+      compare_install_scripts:
+        description: Also time the Windows install without the packages' install scripts
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -116,7 +121,7 @@ jobs:
     # npm users on every system install the one package that Linux builds. Building it here as well took two hours.
     needs: [smoke-test-linux]
     if: ${{ !cancelled() }}
-    timeout-minutes: 75
+    timeout-minutes: 120
     runs-on: windows-2022
 
     steps:
@@ -153,6 +158,20 @@ jobs:
         name: cli-smoke-package
         path: ${{ runner.temp }}/cli-smoke-package
         merge-multiple: true
+
+    # A cache of its own, so that neither install helps the other.
+    - name: Time the install without install scripts
+      if: ${{ inputs.compare_install_scripts }}
+      continue-on-error: true
+      timeout-minutes: 30
+      shell: bash
+      run: |
+        package="$(find "$(cygpath -u "$RUNNER_TEMP")/cli-smoke-package" -name '*.tgz' | xargs cygpath -m)"
+        temp="$(cygpath -m "$RUNNER_TEMP")"
+        SECONDS=0
+        npm install -g --ignore-scripts --no-audit --no-fund --prefix "$temp/no-scripts" --cache "$temp/no-scripts-cache" "$package"
+        echo "npm install without scripts took ${SECONDS} s"
+        rm -rf "$temp/no-scripts" "$temp/no-scripts-cache"
 
     - name: Install and try the package
       shell: bash
