@@ -2,7 +2,7 @@
 // Lands named files, or a patch, on v0.3 from a checkout that many people edit at the same time.
 // Each file is merged three ways: its bytes here, the version this checkout started from, and the
 // newest landed version. After the push the checkout moves on the same way and keeps every open edit.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -610,16 +610,6 @@ export function catchUp(cwd = process.cwd()) {
   });
 }
 
-// Other clones people work in follow in the background: `git config --add happier.peerCheckout <folder>`.
-export function updatePeerCheckouts(cwd) {
-  const repo = openRepo(cwd);
-  for (const peer of repo.raw(['config', '--local', '--get-all', 'happier.peerCheckout'], { exits: [0, 1] }).stdout.split('\n').filter(Boolean)) {
-    const log = openSync(join(repo.common, 'peer-checkout.log'), 'w');
-    spawn(process.execPath, [fileURLToPath(import.meta.url), '--catch-up'], { cwd: peer, detached: true, stdio: ['ignore', log, log] }).unref();
-    closeSync(log);
-  }
-}
-
 function main(args) {
   if (args.length === 1 && args[0] === '--catch-up') {
     catchUp();
@@ -638,7 +628,6 @@ function main(args) {
   }
   if (!options.messageFile) throw new Error(usage);
   console.log(land(options));
-  if (!options.dry) updatePeerCheckouts(process.cwd());
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
