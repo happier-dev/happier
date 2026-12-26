@@ -3,6 +3,7 @@ import { type ServerConfigApply, type ServerConfigEditable, type ServerConfigEnt
 import { type HomeSettingDeclarationV1 } from '@happier-dev/protocol/home/governance';
 import { HOME_CERTIFICATE_SETTING_KEYS } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 
+import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from '@/app/api/utils/apiRateLimitDefaults';
 import { SERVER_CONFIG_REGISTRY } from '@/config/serverConfigRegistry';
 import { readServerConfigRuntimeValue, resolveServerConfigRuntimeDefault } from '@/config/serverConfigRuntimeDefaults';
 
@@ -171,7 +172,9 @@ export function resolveHomeSetting(
     }
     const persistedValue = readPersistedValue(entry, persisted);
     if (persistedValue !== undefined) return { value: persistedValue, source: 'home', fixed: false };
-    const fallback = readServerConfigRuntimeValue(entry, runtimeEnv);
+    const fallback = entry.key === API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key
+        ? resolveServerConfigRuntimeDefault(entry, runtimeEnv)
+        : readServerConfigRuntimeValue(entry, runtimeEnv);
     return { value: fallback ?? null, source: 'default', fixed: false };
 }
 

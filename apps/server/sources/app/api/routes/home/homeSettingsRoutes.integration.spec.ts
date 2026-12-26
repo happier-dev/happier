@@ -17,7 +17,7 @@ import { createIdentityProviderInstanceInTx } from "@/app/auth/providers/managed
 import { readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { admitCertificateGatewayRequest } from "@/app/net/requestIngress";
 import { resetDiagnosticsFlagsForTests } from "@/app/home/settings/authDiagnosticsFlag";
-import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
+import { readHomeConfigEnv, readStoredHomeSettingsForStartup, setHomeSettings } from "@/app/home/settings/homeSettings";
 import { logger } from '@/utils/logging/log';
 import { enableServeUi } from '../../utils/enableServeUi';
 import { bugReportDiagnosticsRoutes } from '../diagnostics/bugReportDiagnosticsRoutes';
@@ -338,6 +338,72 @@ describe("Home settings routes", () => {
             expect(await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } })).toMatchObject({ revision: 1 });
         } finally {
             await db.identityProviderInstance.delete({ where: { id: provider.instance.id } });
+        }
+    });
+
+    it.each(["discard", "adding a peer"] as const)("reports a cleared certificate gateway as pending and allows %s without mapping review", async (correction) => {
+        vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", undefined);
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "1");
+        const owner = await createAccount("owner");
+        const deployment = { ...process.env };
+        const applyStartup = async () => {
+            vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", undefined);
+            applyStartupHomeEnvToProcess(await loadStartupHomeEnv({
+                env: deployment, readStored: readStoredHomeSettingsForStartup, log: () => {},
+            }), process.env);
+        };
+        const app = () => createTestApp("certificate_gateway");
+        const key = "HAPPIER_SERVER_TRUST_PROXY";
+        const readProxy = async (server: ReturnType<typeof app>) => {
+            const response = await post(server, "/v1/home/settings/get", owner.token, {});
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().entries.find((entry: { key: string }) => entry.key === key);
+        };
+        const testCertificate = (server: ReturnType<typeof app>) => post(server, "/v1/home/mtls/test", owner.token, {});
+        try {
+            expect(await setHomeSettings({
+                actorAccountId: owner.accountId,
+                write: { expectedRevision: 0, values: { [key]: "127.0.0.1", HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: true } },
+            })).toMatchObject({ status: "applied" });
+            await applyStartup();
+            await db.account.create({ data: {
+                homeRole: "member", encryptionMode: "plain",
+                AccountIdentity: { create: [
+                    { provider: "email", providerUserId: "member@example.test", eligibilityStatus: "eligible" },
+                    { provider: "mtls", ...readForwardedIdentity("member@example.test"), eligibilityStatus: "eligible" },
+                ] },
+                AccountPasswordCredential: { create: { credential: {
+                    v: 1, kind: "plain_password_hash", hash: "test-only",
+                } } },
+            } });
+            const running = app();
+            expect(await readProxy(running)).toMatchObject({ value: "127.0.0.1", applied: { pending: false } });
+            const clear = (expectedRevision: number) => post(running, "/v1/home/settings/set", owner.token, {
+                expectedRevision, values: { [key]: null },
+            });
+            expect((await clear(1)).statusCode).toBe(200);
+            expect(await readProxy(running)).toMatchObject({
+                value: null, source: "default", applied: { value: "127.0.0.1", pending: true },
+            });
+            expect((await testCertificate(running)).json()).toEqual({ status: "unavailable", reason: "restart_required" });
+            const expectedProxy = correction === "discard" ? "127.0.0.1" : "127.0.0.1,127.0.0.2";
+            const restored = await post(running, "/v1/home/settings/set", owner.token, {
+                expectedRevision: 2,
+                ...(correction === "discard" ? { values: {}, discardPendingRestart: true } : { values: { [key]: expectedProxy } }),
+            });
+            expect(restored.statusCode, restored.body).toBe(200);
+            expect(await readProxy(running)).toMatchObject({ value: expectedProxy, source: "home", applied: { pending: correction !== "discard" } });
+            expect((await clear(3)).statusCode).toBe(200);
+            await applyStartup();
+            const restarted = app();
+            expect(await readProxy(restarted)).toMatchObject({ value: null, applied: { value: null, pending: false } });
+            expect((await testCertificate(restarted)).json()).toEqual({ status: "unavailable", reason: "setup_required" });
+        } finally {
+            vi.unstubAllEnvs();
+            await loadStartupHomeEnv({ env: process.env, readStored: async () => ({ values: {}, secrets: {} }), log: () => {} });
         }
     });
 
