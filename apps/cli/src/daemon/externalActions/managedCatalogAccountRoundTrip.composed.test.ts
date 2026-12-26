@@ -1572,10 +1572,14 @@ describe('managed catalog original Account transport', () => {
         }
         if (denied === 'revoked-root') {
           await auth.revokeApiToken({ accountId: recipient.id, tokenId: patTokenId });
-          await ui.executeConfirmed('approval.request.decide', { artifactId: card.artifactId, decision: 'approve' }, context);
+          const refused = await ui.executeConfirmed('approval.request.decide', { artifactId: card.artifactId, decision: 'approve' }, context);
+          expect(refused.ok ? { ok: true } : {
+            ok: false, errorCode: refused.errorCode, effectAttempted: refused.effectAttempted,
+          }).toEqual({ ok: false, errorCode: 'approval_stale', effectAttempted: false });
           const settled = await runWithServerHttpBaseUrl(serverUrl, () => recipientStore!.read(card.artifactId));
-          expect(ApprovalRequestV2Schema.parse(JSON.parse(settled!.body as string)))
-            .toMatchObject({ execution: { ok: false, errorCode: 'approval_stale' } });
+          const request = ApprovalRequestV2Schema.parse(JSON.parse(settled!.body as string));
+          expect(request.status).toBe('approved');
+          expect(request.execution).toBeUndefined();
           expect(installerStarts).toBe(0);
           expect(admittedRunIds).toEqual([]);
           return;
