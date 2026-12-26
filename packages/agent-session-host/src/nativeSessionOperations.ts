@@ -60,7 +60,7 @@ import { projectNativeVendorPluginCatalog } from './nativeVendorPluginCatalog.js
 import type { NativeSessionGoalOptions, NativeSessionOperations, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal, TurnWithoutCause } from './nativeSessionOperationTypes.js';
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
-import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 import type { SessionControlMetadataProjection } from './sessionControlsMetadata.js';
 import { normalizeAvailableCommands, type SlashCommandDetail } from './slashCommands.js';
@@ -2591,6 +2591,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         'Native Agent runtime delivery was cancelled before admission',
                     ),
                 );
+                emitDeliveryOutcome({
+                    type: 'input-rejected',
+                    localInputId: pendingAdmission.inputId,
+                    userMessageSeq: pendingAdmission.userMessageSeq,
+                    ...(pendingAdmission.userMessageSeqs ? { userMessageSeqs: pendingAdmission.userMessageSeqs } : {}),
+                    diagnostic: { code: INPUT_STOPPED_BEFORE_READ, severity: 'warning' },
+                    retryable: false,
+                });
                 settleUnstartedTurn();
                 return;
             }

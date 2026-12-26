@@ -16309,6 +16309,7 @@ describe('native Agent session host adapter', () => {
     });
 
     it('aborts in-flight daemon admission and never crosses the Provider boundary after cancellation', async () => {
+        const observedDelivery = vi.fn();
         const send = vi.fn<AgentSessionRuntime['send']>(async () => ({
             status: 'admitted',
         }));
@@ -16321,9 +16322,10 @@ describe('native Agent session host adapter', () => {
         let admissionSignal: AbortSignal | null = null;
         const authorizeNewTurn = vi.fn(
             async (
-                _witness: NativeAgentNewTurnAdmissionWitness,
+                witness: NativeAgentNewTurnAdmissionWitness,
                 options: Readonly<{ signal: AbortSignal }>,
             ) => {
+                if (witness.inputId !== 'queue-local-admission') return { status: 'admitted' as const };
                 admissionSignal = options.signal;
                 await new Promise<never>((_resolve, reject) => {
                     options.signal.addEventListener(
@@ -16355,11 +16357,13 @@ describe('native Agent session host adapter', () => {
             undefined,
             authorizeNewTurn,
         );
+        runtime.setOnPromptDeliveryOutcome(observedDelivery);
         const sending = runtime.sendTurnPrompt(
             'cancel during admission',
             {
                 localId: 'queue-local-admission',
                 turnId: 'turn-admission',
+                userMessageSeq: 42,
             },
         );
 
@@ -16373,6 +16377,17 @@ describe('native Agent session host adapter', () => {
         expect(send).not.toHaveBeenCalled();
         expect(cancel).not.toHaveBeenCalled();
         await expect(runtime.waitForTurnCompletion({ timeoutMs: 10 })).resolves.toBeUndefined();
+        await runtime.cancelTurn();
+        expect(observedDelivery.mock.calls).toEqual([[{
+            type: 'input-rejected',
+            localId: 'queue-local-admission',
+            userMessageSeq: 42,
+            diagnostic: { code: 'input_stopped_before_read', severity: 'warning' },
+            retryable: false,
+        }]]);
+
+        await runtime.sendTurnPrompt('next message', { localId: 'queue-next', turnId: 'turn-next' });
+        expect(send.mock.calls.map(([request]) => request.inputIds)).toEqual([['queue-next']]);
     });
 
     it('does not resurrect a synchronously terminal native turn after send resolves', async () => {
