@@ -2034,6 +2034,9 @@ jobs:
       - name: Generate the App files the tests import
         run: node apps/ui/scripts/prepareUiBrowserBundles.mjs
 
+      - name: Prepare Chromium for the real layout tests
+        uses: ./.github/actions/install-ci-chromium
+
       - name: Run integration tests
         run: pnpm --filter @happier-dev/app run test:integration
 
@@ -2160,10 +2163,14 @@ jobs:
 
   shared-packages-unit:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_shared_packages) }}
-    name: Shared Package Unit Tests
+    name: Shared Package Unit Tests / part ${{ matrix.part }}/5
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
     # The database suites launch their own PostgreSQL 16 from the runner image.
     runs-on: ubuntu-24.04
-    # It also runs the tests of the scripts and of every small package, one after the other.
+    # Protocol is sharded and smaller suites are distributed by the shared command owner.
     timeout-minutes: 150
     permissions:
       contents: read
@@ -2174,6 +2181,7 @@ jobs:
       # cli-stable is discovery-only evidence for website compatibility claims;
       # it is not release authorization or a publication identity.
       - name: Checkout released agent baseline (stable discovery)
+        if: ${{ !cancelled() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: happier-dev/happier
@@ -2184,18 +2192,21 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
+        if: ${{ !cancelled() }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
 
 
       - name: Setup Bun (pinned)
+        if: ${{ !cancelled() }}
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
       - name: Install dependencies
+        if: ${{ !cancelled() }}
         env:
           npm_config_production: "false"
         uses: ./.github/actions/install-pnpm-dependencies
@@ -2203,7 +2214,7 @@ jobs:
           args: --frozen-lockfile
 
       - name: Restore public SDK Turbo cache
-        if: env.ACT != 'true'
+        if: ${{ !cancelled() && matrix.part == 1 && env.ACT != 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -2218,19 +2229,21 @@ jobs:
             turbo-public-sdk-${{ runner.os }}-
 
       - name: Build, govern, typecheck, and test public SDK packages
+        if: ${{ !cancelled() && matrix.part == 1 }}
         run: pnpm run check:public-sdk:finite
 
       - name: Install Chromium for plugin UI browser tests
+        if: ${{ !cancelled() }}
         uses: ./.github/actions/install-ci-chromium
 
       - name: Run shared package unit tests
         if: ${{ !cancelled() }}
         env:
           HAPPIER_SHIPPED_TREE: ${{ github.workspace }}/.ci/released-cli-stable
-        run: pnpm run test:shared-packages --mode ci
+        run: pnpm run test:shared-packages --mode ci --part=${{ matrix.part }}/5
 
       - name: Run current-source Plugin Platform author and runtime contracts
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 1 }}
         run: pnpm --filter @happier-dev/tests run test:plugin-platform:source
 
   plugin-workspaces-unit:
