@@ -3,8 +3,8 @@ import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
   AgentSessionRealtimeStartRequestV1Schema,
   AgentSessionRealtimeStartResultV1Schema,
+  trimUtf8TextHeadToMaxBytes,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { trimUtf8TextHeadToMaxBytes } from '@happier-dev/protocol/bugs/reports/utf8';
 import type {
   AgentSessionRealtimeAvailability,
   AgentSessionRealtimeConversation,

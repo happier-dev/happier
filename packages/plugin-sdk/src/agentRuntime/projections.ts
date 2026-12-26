@@ -4,6 +4,7 @@ export { AGENT_SESSION_MCP_CONTEXT_FILE_ENV, agentSessionMcpStreamableHttp } fro
 export { isWindowsSystemEnvKey } from '@happier-dev/protocol/env/windowsSystemEnvironment';
 export { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 export { tailLiveToolOutput } from '@happier-dev/protocol/activity/liveToolOutput';
+export { trimUtf8TextHeadToMaxBytes } from '@happier-dev/protocol/bugs/reports/utf8';
 export { compareVersions, isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
 export { sessionRuntimeScheduledWakesEqual } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import {
