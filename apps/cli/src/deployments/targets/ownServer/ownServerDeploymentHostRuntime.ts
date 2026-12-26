@@ -48,7 +48,7 @@ import { resolveOwnServerDeploymentIdentityForHost, resolveOwnServerDeploymentRo
 import { resolveOwnServerImageArchivePathForHost } from './releaseProvenance';
 import { createDeploymentImageArchiveCopyForHost } from './imageArchiveCopy';
 import { createOwnServerNativeRuntime } from './nativeRuntime';
-import { acquirePrivateServiceReferenceForwardForHost, resolvePrivateServiceReferenceMaterialForHost } from './privateServiceReference';
+import { acquirePrivateServiceReferenceForwardForHost, observePrivateServiceReferenceAddressesForHost, resolvePrivateServiceReferenceMaterialForHost } from './privateServiceReference';
 import { createServiceReferenceForwardCustody, releaseRemovedServiceReferenceForwards } from './serviceReferenceForwardCustody';
 import { createOwnServerTelemetryRelayForward, ownServerTelemetryRelayKey } from './localTelemetryRelay';
 import { acquirePrivateServiceContainerBridge, PrivateServiceContainerBridgeUnavailableError } from './privateServiceContainerBridge';
@@ -370,6 +370,10 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     && collectorMachineId !== host.machineId && environment.content.bindings.some(binding =>
                         binding.purpose === 'variable' && binding.source.kind === 'deploymentFact' && binding.source.fact === 'telemetryEndpoint')
                     ? collectorMachineId : undefined;
+                const referenceInput = { environment, homeServerIdentityId, readEnvironment: snapshot.readReferenceEnvironment,
+                    host, context: request.context, actionId: request.actionId, signal,
+                    owner: retainedLease.registry.projectManagedServices,
+                    installationId: identity.installationId, privateKey: decodeBase64(identity.privateKey, 'base64url') };
                 const secrets: OwnServerDeploymentRuntimeAcquisition['secrets'] = {
                     installationXWingSeed: privateSeed, grants: admission.grants,
                     registryConfigBaseDir: registryConfigDirectory,
@@ -437,10 +441,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                 domainUrl: undefined, primaryUrl: undefined, telemetryEndpoint: undefined });
                         }
                         if (source.kind === 'reference') return resolvePrivateServiceReferenceMaterialForHost({
-                            source, environment, homeServerIdentityId, readEnvironment: snapshot.readReferenceEnvironment,
-                            host, context: request.context, actionId: request.actionId, signal,
-                            owner: retainedLease.registry.projectManagedServices,
-                            installationId: identity.installationId, privateKey: decodeBase64(identity.privateKey, 'base64url'),
+                            source, ...referenceInput,
                             acquireForward: referenceForwards.acquire,
                             materializeForwardAddress: materializeBridge,
                         });
@@ -470,6 +471,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                             ? [{ source: { environmentId: retained.local.serviceExport.service.environmentId,
                                 export: retained.local.serviceExport.exportKey }, networkId: retained.address.networkId }] : []) };
                     },
+                    observeServiceReferences: applied => observePrivateServiceReferenceAddressesForHost(referenceInput,
+                        applied.filter(reference => reference.machineId === host.machineId && reference.installationId === identity.installationId)),
                     retainServiceReferences(consumers, keys) {
                         referenceForwards.retain(consumers.map(consumer => consumer.retirementSignal),
                             failure => { for (const consumer of consumers) consumer.reportDependencyFailure?.(failure); }, keys);

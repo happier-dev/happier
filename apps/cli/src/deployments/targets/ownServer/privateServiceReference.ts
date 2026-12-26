@@ -278,7 +278,7 @@ export async function observePrivateServiceReferenceAddressesForHost(
 ): Promise<DeploymentReferenceAddressV1[]> {
     const referencesByEnvironment = new Map<string, DeploymentReferenceAddressV1[]>();
     for (const reference of applied) {
-        if (!hasAppliedForward && (reference.route?.kind === 'local' || reference.route?.kind === 'iroh')) continue;
+        if (!hasAppliedForward && reference.route?.kind === 'iroh') continue;
         const environmentId = reference.source.environmentId;
         const references = referencesByEnvironment.get(environmentId);
         if (references) references.push(reference);
@@ -299,7 +299,18 @@ export async function observePrivateServiceReferenceAddressesForHost(
                     if (admission.kind === 'compose' || admission.kind === 'privateNetwork') {
                         return { ...reference, address: projectReferenceAddress(reference.source, admission.url) };
                     }
-                    return admission.kind === retainedRoute && hasAppliedForward?.(admission) ? reference : null;
+                    if (admission.kind !== retainedRoute) return null;
+                    if (admission.kind === 'iroh') return hasAppliedForward?.(admission) ? reference : null;
+                    // A local address needs no held forward: Docker or the publication carries it across daemon restarts.
+                    const { service, destination } = admission.serviceExport;
+                    const hosts = reference.route?.kind === 'local' && reference.route.containerNetworkId
+                        ? (input.owner?.resolveEnvironmentService(input.homeServerIdentityId, service)?.readNativeContainers?.() ?? [])
+                            .flatMap(({ containerName }) => containerName ? [{ host: containerName, port: admission.containerPort }] : [])
+                        : [destination];
+                    const addresses = hosts.map(({ host, port }) => projectReferenceAddress(reference.source,
+                        `${admission.scheme}://${isIPv6(host) ? `[${host}]` : host}:${port}`));
+                    const address = addresses.find(current => current === reference.address) ?? addresses[0];
+                    return address === undefined ? null : { ...reference, address };
                 } catch (error) {
                     if (normalizeActionExecutorThrownError(error).errorCode === 'reference_unavailable') return null;
                     throw error;

@@ -236,6 +236,31 @@ it('preserves an IPv6 native loopback publication and its persisted local route'
     }, { buildReference: true, referenceIroh: true, referenceBindAddress: '::1' });
 });
 
+it('checks a local database address from what runs, so a daemon restart leaves it checkable', async () => {
+    await withOwnServerBuildFixture(async ({ host, request, environment, referenceEnvironment, custody }) => {
+        const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+        if (!lease) throw new Error('Source owner required');
+        try {
+            const owner = lease.registry.projectManagedServices;
+            const source = { kind: 'reference', environmentId: 'source-database', export: 'database', via: 'auto' } as const;
+            const input = { environment, readEnvironment: async () => referenceEnvironment, host,
+                context: request.context, actionId: request.actionId, signal: new AbortController().signal,
+                owner, homeServerIdentityId: host.serverId, installationId: 'installation-c',
+                privateKey: nacl.sign.keyPair.fromSeed(custody.installations[0]!.seed).secretKey };
+            const applied = [
+                { name: 'DATABASE_URL', address: 'postgres://f0a61be8fd12:5432', source },
+                { name: 'DATABASE_HOST', address: 'f0a61be8fd12', source: { ...source, component: 'host' as const } },
+                { name: 'OLD_URL', address: 'postgres://replaced-container:5432', source },
+            ].map(address => ({ ...address, machineId: host.machineId, installationId: 'installation-c', phase: 'runtime' as const,
+                route: { kind: 'local' as const, containerNetworkId: 'source-network' } }));
+            // After a restart no forward is held: Docker itself carries this address.
+            const observed = await observePrivateServiceReferenceAddressesForHost(input, applied);
+            expect(compareDeploymentReferenceAddressesForHost(applied, observed).map(({ name, status }) => [name, status])).toEqual([
+                ['DATABASE_URL', 'unchanged'], ['DATABASE_HOST', 'unchanged'], ['OLD_URL', 'redeploy_required']]);
+        } finally { await lease.release(); }
+    }, { buildReference: true, referenceIroh: true, referenceBindAddress: '127.0.0.1', referenceContainerName: 'f0a61be8fd12' });
+});
+
 it('reports unknown only for references from an unreadable source Environment', async () => {
     await withOwnServerBuildFixture(async ({ host, environment, request }) => {
         environment.content.ownServer!.serviceExports = [{

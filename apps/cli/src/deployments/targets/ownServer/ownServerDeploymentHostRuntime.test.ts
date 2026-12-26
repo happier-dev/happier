@@ -1022,6 +1022,11 @@ describe('own-server installed host acquisition', () => {
                     const source = { kind: 'reference' as const, environmentId: 'data', export: 'local-database', via: 'auto' as const };
                     const initial = await acquired.secrets.resolveNonSecret!(source);
                     expect(initial).toEqual({ value: 'postgres://127.0.0.1:15432', route: { kind: 'local' } });
+                    // A review prepares no container network, yet must not call the serving container address changed.
+                    const serving = { machineId: 'machine', installationId: 'installation', phase: 'runtime' as const, name: 'DATABASE_URL',
+                        source, address: 'postgres://data-db-1:5432', route: { kind: 'local' as const, containerNetworkId: 'source-network' } };
+                    expect(await acquired.observeServiceReferences!([serving, { ...serving, machineId: 'elsewhere' }])).toEqual([serving]);
+                    expect(await acquired.observeServiceReferences!([{ ...serving, address: 'postgres://data-db-old:5432' }])).toEqual([serving]);
                     const prepared = await acquired.prepareReferenceContainerNetwork!({ engine: { kind: 'native', id: 'local-engine' },
                         networkId: 'consumer-network', localReferences: [{ machineId: 'machine', installationId: 'installation',
                             phase: 'runtime', name: 'DATABASE_URL', source, address: 'postgres://127.0.0.1:15432', route: { kind: 'local' } }],

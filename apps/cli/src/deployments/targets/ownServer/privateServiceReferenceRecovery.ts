@@ -4,10 +4,12 @@ import type { NativeDockerEngineFacts } from '@happier-dev/cli-common/machineSet
 import type { ProjectNativeDockerPort } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { acquirePrivateServiceContainerBridge, readPrivateServiceContainerRelayHost } from './privateServiceContainerBridge';
 import { acquirePrivateServiceReferenceForwardForHost, resolvePrivateServiceExportAdmissionForHost,
-    type PrivateServiceReferenceHostInput, type PrivateServiceReferenceResolutionMemo } from './privateServiceReference';
+    type PrivateServiceExportAdmissionForHost, type PrivateServiceReferenceHostInput, type PrivateServiceReferenceResolutionMemo } from './privateServiceReference';
 import { privateServiceForwardAcquisitionError } from '../../deploymentFailure';
 import { projectDeploymentFailure } from '../../deploymentFailure';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+
+type ForwardAdmission = Extract<PrivateServiceExportAdmissionForHost, { kind: 'iroh' | 'local' }>;
 
 /** Reconstruct the listeners already embedded in surviving consumer environments.
  * The observation owner's existing release closes these resources. */
@@ -19,7 +21,9 @@ export async function restorePrivateServiceReferencesForHost(input: Omit<Private
     docker?: ProjectNativeDockerPort;
     engine?: NativeDockerEngineFacts;
     onFailure?(failure: ActionExecuteFailure | null): void;
-}>): Promise<Readonly<{ close(): Promise<void> }>> {
+}>): Promise<Readonly<{ close(): Promise<void>;
+    /** Whether this exact source is carried again, for the check of the running release's addresses. */
+    hasApplied(admission: ForwardAdmission): boolean }>> {
     const resources: Readonly<{ close(): Promise<void> }>[] = [];
     let closing: Promise<void> | undefined;
     const close = () => closing ??= (async () => {
@@ -29,12 +33,16 @@ export async function restorePrivateServiceReferencesForHost(input: Omit<Private
         }
         if (failures.length) throw new AggregateError(failures, 'Private reference cleanup failed', { cause: failures[0] });
     })();
+    const carried = new Map<string, () => boolean>();
+    const admissionKey = ({ machineId, serviceExport }: ForwardAdmission) => JSON.stringify([machineId, serviceExport]);
+    const hasApplied = (admission: ForwardAdmission) =>
+        !closing && carried.get(admissionKey(admission))?.() === true;
     // Docker retains direct source-network membership itself. In particular,
     // split host/port facts are not listener URLs and need no reconstruction.
     const addresses = input.referenceAddresses.filter(address => address.machineId === input.host.machineId
         && address.installationId === input.installationId && address.phase === 'runtime'
         && address.route?.kind === 'iroh');
-    if (!addresses.length) return { close };
+    if (!addresses.length) return { close, hasApplied };
     const unavailable = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'reference_unavailable', error: 'Retained private service reference is unavailable; retry or redeploy' }); };
     try {
         const restored = new Map<string, ActionExecuteFailure | undefined>();
@@ -82,6 +90,7 @@ export async function restorePrivateServiceReferencesForHost(input: Omit<Private
                 },
                 ...(!networkId ? { preferredListenPort: port } : {}) })).catch(error => { throw privateServiceForwardAcquisitionError(error); });
             resources.push(forward);
+            carried.set(admissionKey(admission), () => restored.get(key) === undefined);
             if (networkId && relayHost) {
                 if (!input.docker || !input.engine) return unavailable();
                 const bridge = await acquirePrivateServiceContainerBridge({ docker: input.docker, engine: input.engine,
@@ -91,6 +100,6 @@ export async function restorePrivateServiceReferencesForHost(input: Omit<Private
         }));
         const rejected = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
         if (rejected) throw rejected.reason;
-        return { close };
+        return { close, hasApplied };
     } catch (error) { await close(); throw error; }
 }

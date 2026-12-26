@@ -171,7 +171,7 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                             referenceAddresses: addresses, host, context, signal: input.signal, owner: lease.registry.projectManagedServices,
                             homeServerIdentityId, installationId: input.installationId, privateKey: decodeBase64(identity.privateKey, 'base64url'),
                             readEnvironment: dependencies.readDeploymentEnvironment, docker, engine, onFailure });
-                        return { async close() { try { await restored.close(); } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.service_restoration.cleanup'); } } };
+                        return { hasApplied: restored.hasApplied, async close() { try { await restored.close(); } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.service_restoration.cleanup'); } } };
                     } catch (error) { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.service_restoration.cleanup'); throw error; }
                 } });
         }));

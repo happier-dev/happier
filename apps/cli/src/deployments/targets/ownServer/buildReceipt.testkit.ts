@@ -238,7 +238,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
 }>) => Promise<void>, options: Readonly<{ mode?: 'source' | 'mixed' | 'prebuilt' | 'stored' | 'closure'; secretRevision?: number;
     deploymentId?: string; buildSecret?: boolean; revokeAfter?: 'config' | 'build'; registryAccess?: 'pull' | 'pushPull'; failBuild?: boolean;
     coldImages?: boolean; buildReference?: boolean; changingBuildReference?: boolean; secretBuildArgument?: boolean;
-    referenceRemoteConsumer?: boolean; referenceBindAddress?: string;
+    referenceRemoteConsumer?: boolean; referenceBindAddress?: string; referenceContainerName?: string;
     /** The app service's Compose build context, as authored. */ appBuildContext?: string;
     /** Whose admitted Deploy this is on the builder Machine. */ requester?: 'custodian' | 'another_account';
     /** Carry a reviewed workspace folder as the approved source instead of the repository. */ source?: 'folder'; referencePublishedPort?: number; referenceIroh?: boolean; referenceDualPublication?: boolean; referenceNetworkObserved?: boolean }> = {}) {
@@ -364,6 +364,8 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                 specIdentity: JSON.stringify(['source-release', [nativeContainerId]]), isCurrent: () => true,
                 releaseObservation: async () => {}, nativeEffects: { keys: [] }, processSpec: { mode: { kind: 'native', builtinLifecycle: {
                     async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
+                    ...(options.referenceContainerName ? { nativeContainers: () => [{ containerId: 'source-container',
+                        containerName: options.referenceContainerName, networkNames: ['source_default'] }] } : {}),
                     runtimeFacts(): ProjectNativeRuntimeFacts { return { observedAt: 1, freshness: 'current', configuration: {
                         name: 'db', replicas: null, resources: { cpus: null, memory: null }, restartPolicy: 'unless-stopped',
                         healthcheck: 'absent', mounts: [], ports: [{ target: 5432, published: referencePort,

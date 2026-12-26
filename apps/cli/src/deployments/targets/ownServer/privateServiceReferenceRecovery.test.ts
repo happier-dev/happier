@@ -5,6 +5,7 @@ import nacl from 'tweetnacl';
 import { expect, it } from 'vitest';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { withOwnServerBuildFixture, withOwnServerRemoteReferenceFixture } from './buildReceipt.testkit';
+import type { PrivateServiceExportAdmissionForHost } from './privateServiceReference';
 import { restorePrivateServiceReferencesForHost } from './privateServiceReferenceRecovery';
 import { createRelayDockerFixture } from './privateServiceContainerBridge.testkit';
 
@@ -135,6 +136,7 @@ it('deduplicates, memoizes environment reads, restores concurrently, and closes 
         let maxInFlight = 0;
         let forwardAcquisitions = 0;
         const closedPorts: number[] = [];
+        const restoredExports: Extract<PrivateServiceExportAdmissionForHost, { kind: 'iroh' }>[] = [];
         try {
             // 1) Happy path: 2 distinct exports + 1 duplicate entry
             const recovery = await restorePrivateServiceReferencesForHost({
@@ -159,6 +161,7 @@ it('deduplicates, memoizes environment reads, restores concurrently, and closes 
                         await new Promise<void>(resolve => setTimeout(resolve, 25));
                         inFlight -= 1;
                         const port = input.preferredListenPort!;
+                        restoredExports.push({ kind: 'iroh', machineId: input.targetMachineId, scheme: 'postgres', serviceExport: input.serviceExport });
                         return { host: '127.0.0.1', port, observedPath: 'direct', async close() { closedPorts.push(port); } };
                     },
                 },
@@ -174,7 +177,12 @@ it('deduplicates, memoizes environment reads, restores concurrently, and closes 
             expect(readEnvCounts.get(environment.environment.id)).toBe(1);
             expect(readEnvCounts.get('source-database')).toBe(1);
             expect(maxInFlight).toBe(2);
+            // The check of a running release's addresses finds what the restart brought back.
+            expect(restoredExports.map(admission => recovery.hasApplied(admission))).toEqual([true, true]);
+            const [first] = restoredExports;
+            expect(recovery.hasApplied({ ...first!, serviceExport: { ...first!.serviceExport, generation: 'replaced' } })).toBe(false);
             await recovery.close();
+            expect(recovery.hasApplied(first!)).toBe(false);
             expect(closedPorts.sort()).toEqual([45431, 45432]);
 
             // 2) Partial failure: ref 1 resolves slowly AFTER ref 2 rejects; ref 1 must still be closed!

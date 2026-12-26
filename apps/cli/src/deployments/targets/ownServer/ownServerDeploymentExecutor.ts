@@ -1288,11 +1288,14 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const receivingImageStagingDisk = content.buildMachineId === host.machineId ? undefined
                 : await reviewOwnServerReceivingImageStagingDisk({ source: prepared.runtime.source, basis: inputBasis,
                     archives: content.ownServer?.imageArchives });
+            // The rendered address is the host's own; what the app got is known only from the serving release.
+            const servingReferences = servingReceipt?.content.ownServer?.referenceAddresses;
             return { inputBasis, runtimePlatform: native.platform, reviewedEffect: projectNativeJsonValueForTransport(projectOwnServerDeploymentReview({
                 machineId: host.machineId, environment: snapshot.environment, inputBasis, servingReceipt,
                 ...(prepared.runtime.deferredTelemetryCollectorMachineId
                     ? { deferredTelemetryCollectorMachineId: prepared.runtime.deferredTelemetryCollectorMachineId } : {}),
-                ...(native.referenceAddresses ? { referenceAddresses: native.referenceAddresses } : {}),
+                ...(servingReferences?.length && prepared.runtime.observeServiceReferences
+                    ? { referenceAddresses: await prepared.runtime.observeServiceReferences(servingReferences) } : {}),
                 onFailure: content.onFailure,
                 ...(commitSubject === undefined ? {} : { commitSubject }),
                 ...(railpack?.ok === false ? { railpackUnavailable: railpack.errorCode } : {}),

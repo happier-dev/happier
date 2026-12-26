@@ -181,6 +181,9 @@ export type OwnServerDeploymentRuntimeAcquisition = Readonly<{
         prepareReferenceContainerNetwork?: import('@/daemon/local/services/launch/nativeComposeLifecycle').NativeComposeEnvironmentProjectInput['prepareReferenceContainerNetwork'];
         retainServiceReferences?(consumers: readonly Pick<import('@/plugins/runtime/invocation/services/managedServicesOwner').ProjectManagedServiceHandle,
             'retirementSignal' | 'reportDependencyFailure'>[], keys: readonly MachineNativeEffectKey[]): void;
+        /** Where the serving release's references point now, for this Machine's review. */
+        observeServiceReferences?(applied: readonly import('@happier-dev/protocol/deployments/deploymentReadsV1').DeploymentReferenceAddressV1[]):
+            Promise<import('@happier-dev/protocol/deployments/deploymentReadsV1').DeploymentReferenceAddressV1[]>;
         /** Invocation-owned empty cwd; build tools must not discover source .env files. */
         buildExecutionDirectory?: string;
         /** Invocation-owned empty cwd for repository-only backup ops (inventory/verify/prune). */

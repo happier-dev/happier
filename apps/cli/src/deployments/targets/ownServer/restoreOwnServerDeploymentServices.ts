@@ -21,6 +21,9 @@ import { retainServiceReferenceForwardCleanup } from './serviceReferenceForwardC
 import { logger } from '@/ui/logger';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
+type RestoredServiceReferences = Readonly<{ close(): Promise<void>;
+    hasApplied?: Parameters<typeof retainServiceReferenceForwardCleanup>[3] }>;
+
 export type RestoreOwnServerDeploymentServicesInput = Readonly<{
     serverId: string;
     machineId: string;
@@ -36,7 +39,7 @@ export type RestoreOwnServerDeploymentServicesInput = Readonly<{
     observeServices?(input: Readonly<{ homeServerIdentityId: string;
         handles: readonly EnvironmentProjectManagedServiceHandle[] }>): void;
     restoreServiceReferences?(input: Readonly<{ docker: ProjectNativeDockerPort; engine: NativeDockerEngineFacts;
-        onFailure(failure: ActionExecuteFailure | null): void }>): Promise<Readonly<{ close(): Promise<void> }> | undefined>;
+        onFailure(failure: ActionExecuteFailure | null): void }>): Promise<RestoredServiceReferences | undefined>;
 }>;
 
 /** Restore observations and local dependencies for surviving workloads. The receipt supplies definition/source custody;
@@ -81,7 +84,7 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
     const runtime = createOwnServerNativeRuntime({ cwd: configuration.happyHomeDir, signal: input.signal,
         isCurrent: input.isCurrent });
     let launch: Awaited<ReturnType<typeof authorizePluginExecLaunchForHost>> | undefined;
-    let serviceReferences: Readonly<{ close(): Promise<void> }> | undefined;
+    let serviceReferences: RestoredServiceReferences | undefined;
     const telemetryRelays = new Map<string, Promise<PrivateServiceContainerBridge>>();
     const relayObservations: Array<Readonly<{ dispose(): void }>> = [];
     let forwardCleanup: ReturnType<typeof retainServiceReferenceForwardCleanup> | undefined;
@@ -271,7 +274,8 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
             } catch (error) { unavailable(services, error); }
         }
         if ((serviceReferences || telemetryRelays.size || relayObservations.length) && consumers.length) {
-            forwardCleanup = retainServiceReferenceForwardCleanup(consumers.map(consumer => consumer.retirementSignal), keys, closeReferences);
+            forwardCleanup = retainServiceReferenceForwardCleanup(consumers.map(consumer => consumer.retirementSignal), keys, closeReferences,
+                serviceReferences?.hasApplied);
         }
     } catch (error) {
         unavailable([...pendingServices].filter(service => !consumers.some(handle => handle.composeService === service)
