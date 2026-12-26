@@ -28,6 +28,13 @@ gateway terminates HTTPS, verifies the client certificate, and forwards the
 verified identity to Happier. This keeps the certificate authority and TLS
 configuration at the gateway.
 
+The key exchange depends on what the client and the gateway both support. In a
+0.3 development test on Linux, Happier's native certificate connection used
+TLS 1.3 with `X25519MLKEM768` (X25519 plus ML-KEM-768) to an nginx gateway, over
+HTTPS and WebSocket. That covers only the connection to the gateway. The
+connection from the gateway to your Home is separate. Other apps and platforms
+haven't been measured.
+
 Restrict access to the Happier listener so only the trusted gateway can send
 identity assertions. Configure the gateway to strip client-supplied identity
 headers and to set its own only after client certificate verification succeeds.
@@ -310,7 +317,7 @@ the listed links first.
 
 ### Native app handoff
 
-In 0.3 development builds, the native iOS and Android apps can use a certificate selected for the Home's HTTPS origin. Development tests reached a certificate-enforcing gateway from both apps over HTTPS, including Socket.IO polling and WebSocket upgrade. Android also passed tests with a personal certificate over explicit CONNECT and Wi-Fi PAC. iOS also follows the system's proxy, proxy script and exceptions, and never goes around a proxy it can't use. That was tested with the iOS simulator's network system, not yet in the app on a network that requires a proxy. SOCKS proxies aren't supported. Enrolled phones, production builds, and managed proxy routes still need separate validation. See [managed phone policy](/self-hosting/organization-policy#managed-phones).
+In 0.3 development builds, the native iOS and Android apps can use a certificate selected for the Home's HTTPS origin. Development tests in the iOS simulator and the Android emulator reached a certificate-enforcing gateway over HTTPS, including Socket.IO polling and WebSocket upgrade. Android also passed tests with a personal certificate over explicit CONNECT and Wi-Fi PAC. iOS also follows the system's proxy, proxy script and exceptions, and never goes around a proxy it can't use. That was tested with the iOS simulator's network system, not yet in the app on a network that requires a proxy. SOCKS proxies aren't supported. Enrolled phones, production builds, and managed proxy routes still need separate validation. See [managed phone policy](/self-hosting/organization-policy#managed-phones).
 
 Use **Remove** on the saved Home's device certificate card to clear its certificate association. When signed in, your Action policy controls approval. When signed out, the App asks before removing the certificate.
 
