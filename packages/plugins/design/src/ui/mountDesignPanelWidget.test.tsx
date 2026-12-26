@@ -616,6 +616,7 @@ describe('mounted Design panel result', () => {
         expect(deviceState).toHaveBeenCalledWith(expect.objectContaining({ operation: 'write', value: { revision: restored, showing: 'refined' } }), expect.anything());
         await act(async () => button('Implement')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
+            displayedSelection: 'refined',
             destination: expect.objectContaining({ revision: restored }),
         }), expect.anything());
         expect(executeAction.mock.calls.filter(([id, input]) => id === 'artifact.get' && !input.revision)).toHaveLength(1);
@@ -730,7 +731,7 @@ describe('mounted Design panel result', () => {
         expect(button('Refine')).toBeDefined();
         await act(async () => button('Implement')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
-            sessionId: session.sessionId, variants: [],
+            sessionId: session.sessionId, variants: [], displayedSelection: 'drawn',
             destination: { ref: { serverId: session.serverId, artifactId: centered.artifactId },
                 revision: centered.revision,
                 frameId: 'f1', frameRevision: retained.frames.f1!.frameRevision },

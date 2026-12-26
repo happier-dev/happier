@@ -355,21 +355,23 @@ export async function mountDesignPage(context: RenderContext) {
     }
 
     async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, frameId: string,
-        retained?: DesignPanelCandidateSelection['retainedDraft']) {
+        original?: ArtifactRevisionV1, retained?: DesignPanelCandidateSelection['retainedDraft']) {
         const frame = opened.work.frames[frameId];
         if (!frame) throw new Error(say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'));
         const destination = { ref: { serverId, artifactId: opened.artifactId }, revision: opened.revision, frameId,
             frameRevision: retained?.baseFrameRevision ?? frame.frameRevision };
+        const displayedSelection = original && !retained ? sameDesignRevision(original, opened.revision) ? 'drawn' : 'refined' : undefined;
         if (!sessionId) {
             // Studio has no Session of its own: the person picks the project in New Session and sends it there.
             const { text, attachments } = designImplementMessage({ destination, variants: [] }, { work: opened.work, frame },
-                { version: `This is revision ${opened.revision.bodyVersion}.` });
+                { version: `This is revision ${opened.revision.bodyVersion}.`, selection: displayedSelection });
             await hostApi.openNewSession({ prompt: text, attachments }, options);
             return;
         }
         const handoff = await deliverToAgent({
             sessionId, idempotencyKey: globalThis.crypto.randomUUID(), variants: [],
             ...(retained ? { draftFrame: frame } : {}),
+            ...(displayedSelection ? { displayedSelection } : {}),
             destination,
         });
         showOutcome(handoff.outcome);
@@ -693,7 +695,7 @@ export async function mountDesignPage(context: RenderContext) {
                     },
                 } : {}),
                 ...(frameId || !sessionId && !frozen && !signedInLink ? { onImplement: async (saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, id: string) => {
-                    if (!await refreshPanelChoice(saved.revision)) await sendToAgent(saved, id);
+                    if (!await refreshPanelChoice(saved.revision)) await sendToAgent(saved, id, originalRevision);
                 } } : {}),
                 ...(sourceId ? { readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId) } : {}),
                 ...(basis.breakpointProjection ? {
@@ -910,7 +912,7 @@ export async function mountDesignPage(context: RenderContext) {
             // Details is a multiple-instance placement: one tab per Work, so reopening a Work reuses its tab.
             }, { ...options, instanceKey: candidate.ref.artifactId }),
             onImplement: candidate => sendToAgent({ ...candidate.opened, revision: candidate.ref.revision }, candidate.frameId,
-                candidate.retainedDraft),
+                candidate.original, candidate.retainedDraft),
             onRefine: refine,
             onPreviewDraft(opened, frameId) {
                 // Never saved, so it is drawn as a frozen preview: read-only, outside the live room and its discussions.

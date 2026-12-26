@@ -73,10 +73,17 @@ const applyInput = z.strictObject({
         localId: CanvasEditProposeInputV1Schema.shape.localId,
     }).optional(),
 });
+const displayedSelectionLabels = {
+    drawn: { key: 'plugins.design.ui.asDrawn', fallback: 'As drawn' },
+    refined: { key: 'plugins.design.ui.yourRefinement', fallback: 'Your refinement' },
+} as const;
+const displayedSelection = z.enum(['drawn', 'refined']);
+
 const handoffInput = z.strictObject({
     ...mixShape,
     intentNotes,
     draftFrame: DesignFrameV1Schema.optional(),
+    displayedSelection: displayedSelection.optional(),
     sessionId: designId,
     idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
 });
@@ -244,6 +251,7 @@ function proposalAnchor(frame: DesignFrameV1, input: MixInput): string {
 /** Everything the session gets, read from what is sent. A field the request leaves out has no row. */
 const implementFields = [
     { path: 'destination.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'destination.revision.bodyVersion', title: { key: 'plugins.design.text.revision', fallback: 'Version' } },
+    { path: 'displayedSelection', title: { key: 'plugins.design.text.designSelection', fallback: 'Design selection' }, valueLabels: displayedSelectionLabels },
     { path: 'sessionId', title: { key: 'bundledPlugins.shared.session', fallback: 'Session' } }, { path: 'instruction', title: { key: 'plugins.design.text.instruction', fallback: 'Instruction' } },
     { path: 'variants.[].ref', title: { key: 'plugins.design.text.withPartsFrom', fallback: 'With parts from' } }, { path: 'variants.[].instruction', title: { key: 'plugins.design.text.aboutThoseParts', fallback: 'About those parts' } },
     { path: 'intentNotes', title: { key: 'plugins.design.text.designNotes', fallback: 'Design notes' } },
@@ -251,7 +259,7 @@ const implementFields = [
 
 /** What a Session gets to build a design: the request and the pinned design, with its content when that fits a message. */
 export function designImplementMessage(references: MixReferences, composed: Readonly<{ work: DesignWorkV1; frame: DesignFrameV1 }>,
-    words: Readonly<{ version: string; instructions?: string }>, draftFrame?: DesignFrameV1) {
+    words: Readonly<{ version: string; selection?: z.infer<typeof displayedSelection>; instructions?: string }>, draftFrame?: DesignFrameV1) {
     const attachment = {
         value: { ...references, bundle: { destination: buildDesignHandoffBundle(composed.work, draftFrame ?? composed.frame) } },
         key: computeCanonicalDomainSeparatedDigest('design.mix.attachment.v1', [
@@ -264,7 +272,7 @@ export function designImplementMessage(references: MixReferences, composed: Read
     const value = inline ? attachment : { ...attachment, value: { ...references, bundleStatus: 'attachment_limit' } };
     return {
         inline,
-        text: ['Build the attached design in this project’s code. The design is the reference, so leave it as it is.', words.version, words.instructions].filter(Boolean).join('\n\n'),
+        text: ['Build the attached design in this project’s code. The design is the reference, so leave it as it is.', words.selection && displayedSelectionLabels[words.selection].fallback, words.version, words.instructions].filter(Boolean).join('\n\n'),
         attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value }],
     };
 }
@@ -314,7 +322,7 @@ export const designMixActions = {
             const { bodyVersion } = input.destination.revision;
             const version = input.draftFrame ? `This is an unsaved round, drawn from revision ${bodyVersion}.`
                 : input.variants.length ? `This is revision ${bodyVersion} with parts from other designs mixed in.` : `This is revision ${bodyVersion}.`;
-            const { inline, text, attachments } = designImplementMessage(references, composed, { version, instructions: authoredInstructions(input) }, input.draftFrame);
+            const { inline, text, attachments } = designImplementMessage(references, composed, { version, selection: input.displayedSelection, instructions: authoredInstructions(input) }, input.draftFrame);
             if (!inline && input.draftFrame) {
                 refuse('attachment_too_large', 'This draft is too large to attach.');
             }

@@ -55,6 +55,25 @@ it('shows everything Implement sends to the Session: the instruction, the parts 
     } finally { await f.dispose(); }
 });
 
+it.each([['drawn', 'As drawn'], ['refined', 'Your refinement']] as const)(
+    'shows the displayed Design selection %s in the confirmation and the receiving Session',
+    async (displayedSelection, label) => {
+        const fixture = await createDesignMixFixture();
+        try {
+            const input = {
+                destination: pinned('first'), variants: [], displayedSelection,
+                sessionId: session.sessionId, idempotencyKey: 'implement-panel-selection',
+            };
+            expect(asks(designMixActions[ids.mixHandoff], input).rows).toContainEqual(
+                expect.objectContaining({ title: 'Design selection', value: label }),
+            );
+            await expect(fixture.invoke(ids.mixHandoff, input)).resolves.toMatchObject({ kind: 'sendResult' });
+            expect(sentInput(fixture.sends).text).toContain(label);
+            expect(sentInput(fixture.sends).text).toContain('revision 1');
+        } finally { await fixture.dispose(); }
+    },
+);
+
 it('asks for every design by its name where the save itself would ask, so a panel never ends without its designs', () => {
     const agentAsks = (action: { confirmation?: unknown }, input: unknown) =>
         pluginActionRequiresPresentUserIntent(action as Parameters<typeof pluginActionRequiresPresentUserIntent>[0], 'agent', input, 'account_automation');
