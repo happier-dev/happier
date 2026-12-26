@@ -79,6 +79,7 @@ it('paints visible Side Question deltas and reopens once while the Run header is
   const serverId = getActiveServerSnapshot().serverId;
   const session = createSessionFixture({
     id: 'side-question-commit-session', serverId, composerOptionsInput: null,
+    active: true,
     currentStorageState: 'machine_only',
     metadata: {
       path: '/repo', host: 'test-host', machineId: 'machine-1',
