@@ -44,6 +44,7 @@ type ReportConversation = Readonly<{
     readTurn(): Turn | undefined;
     readTexts?(): readonly string[];
     readReportTexts?(): readonly string[];
+    readRefusals?(): readonly string[];
 }>;
 type Conversation = ReportConversation & Readonly<{
     readOpenAsks(): number;
@@ -84,6 +85,7 @@ async function withConversation(surface: Surface, engine: SimulatedEngine, run: 
                         .flatMap(row => row.text === null ? [] : [row.text]);
                 },
             } : {}),
+            ...('readRefusals' in conversation ? { readRefusals: conversation.readRefusals } : {}),
             ...(surface !== 'Session' ? { readStream: () => streamed } : {}),
             ...('readRunTranscriptSources' in conversation && surface === 'background Run' ? {
                 readReportTexts() {
@@ -402,7 +404,6 @@ describe.each(surfaces)('%s', surface => {
             );
         }
         for (const choice of choices) {
-            if (choice === 'add to turn' && surface === 'Session') continue;
             const fault = surface === 'background Run' || (surface === 'Run in a Session' && choice === 'Stop');
             (fault ? it.fails : it)(`autonomous report, then ${choice}${fault ? ' [open fault 44]' : ''}`, { timeout: 60_000 }, () => withEngine(engine => {
                 const exercise = async (conversation: ReportConversation) => {
@@ -410,6 +411,14 @@ describe.each(surfaces)('%s', surface => {
                     const finish = await startReport(conversation, vendor, agent);
                     if (choice === 'Stop') {
                         await conversation.stop();
+                        await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting);
+                        await prompts(vendor, first);
+                    } else if (choice === 'add to turn' && surface === 'Session') {
+                        await conversation.send(second, choice);
+                        // The Agent takes nothing into a turn it started itself: the message goes back to Home's queue and is sent afterwards.
+                        await vi.waitFor(() => expect(conversation.readRefusals!()).toEqual(['conditional_steer_unavailable']), waiting);
+                        expect(vendor.steers).toEqual([]);
+                        await finish();
                         await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting);
                         await prompts(vendor, first);
                     } else {
