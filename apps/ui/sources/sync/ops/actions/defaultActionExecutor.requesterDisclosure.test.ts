@@ -5,7 +5,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestSchema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -312,21 +312,23 @@ describe('requester credential disclosure at the human Action front door', () =>
             reviewedEffectDigest: 'a'.repeat(64) };
         const nativeEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'original-native-request',
             target: { kind: 'machine', machineId }, input: nativeInput });
+        const { target } = nativeEnvelope;
+        if (target?.kind !== 'machine') throw new Error('Expected the native Machine target');
         const originalAccount = scenario === 'substituted-origin' ? 'mallory' : 'bob';
         const nativeRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-native-home-root', installationRecipient: installationRecipientAnswerFixture(installation, 'alice-installation'), binding: {
             accountId: originalAccount, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
             machineId, installationId: 'alice-installation', custodianAccountId: 'alice', accountEncryptionMode: 'plain',
-            actionId, requestId: nativeEnvelope.requestId, target: nativeEnvelope.target,
+            actionId, requestId: nativeEnvelope.requestId, target,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(nativeEnvelope),
         } });
         const request = ApprovalRequestSchema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
             createdBy: { surface: 'system' }, requestedSurface: 'ui', actionId, actionArgs: nativeInput,
             approval: { result: 'required', flow: 'deferred' }, summary: 'Reviewed rebuild',
             executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
-                serverId, serverIdentityId: homeId, accountId: originalAccount, machineId, target: nativeEnvelope.target,
+                serverId, serverIdentityId: homeId, accountId: originalAccount, machineId, target,
                 actionId, requestId: nativeEnvelope.requestId, externalActionExecutionAuthorization: nativeRoot,
                 externalActionInputSignature: signExternalActionApprovalInputV1({ authorizationToken: nativeRoot.token,
-                    actionId, input: nativeInput, target: nativeEnvelope.target, privateKey: installation.secretKey }) },
+                    actionId, input: nativeInput, target, privateKey: installation.secretKey }) },
         });
         const account = await captureLazyActionAccountContext(serverId);
         let artifactId: string;
@@ -367,14 +369,16 @@ describe('requester credential disclosure at the human Action front door', () =>
                 purpose: { kind: 'external_action' }, machineId, installationId: 'alice-installation', serverIdentityId: homeId,
                 installationXWing: installationXWingFixture(installation.secretKey) })).toEqual({ token: createOtherComputerSignInTokenForTests('bob', machineId) });
             expect(JSON.stringify(carried)).not.toContain(token);
-            const stored = ApprovalRequestSchema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
+            const stored = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
             // The decision rides to the origin daemon with the Artifact still open; the receiver records the approval.
             expect(stored).toMatchObject({ status: 'open', executionOriginV1: {
                 requestId: 'original-native-request', externalActionExecutionAuthorization: nativeRoot } });
             expect(JSON.stringify(stored)).not.toContain('requesterAccountContext');
             boxedDecisions += 1;
             let reason: ApprovalStaleReason | undefined;
-            const admitted = await receiverCurrentness({ origin: stored.executionOriginV1!, request: stored,
+            const { executionOriginV1: origin } = stored;
+            if (!origin) throw new Error('Expected the stored Approval execution origin');
+            const admitted = await receiverCurrentness({ origin, request: stored,
                 reportStale: value => { reason = value; } });
             if (admitted) effects++;
             if (!admitted && !reason) throw new Error('Receiver omitted its stale reason');
@@ -702,14 +706,15 @@ describe('requester credential disclosure at the human Action front door', () =>
             prompts.push(preview);
             return answers[prompts.length - 1] ?? false;
         } });
-        const result = await createFrontDoorActionExecute(executor)(actionId, { runId, source: { kind: 'inline', definition: { version: 1, blocks: [
+        const actionArgs = { runId, source: { kind: 'inline', definition: { version: 1, blocks: [
             { kind: 'action', id: 'tell', actionId: 'session.message.send', input: { sessionId: { kind: 'literal', value: 'own-session' },
-                message: { kind: 'literal', value: 'Done' } } }] } } },
-        { surface: 'ui', serverId, actionRequestId: 'message-workflow-start', externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
+                message: { kind: 'literal', value: 'Done' } } }] } } };
+        const result = await createFrontDoorActionExecute(executor)(actionId, actionArgs,
+            { surface: 'ui', serverId, actionRequestId: 'message-workflow-start', externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
         expect(prompts, JSON.stringify(result)).toHaveLength(answers.length);
         if (findsTeamSignIn) {
             const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
-            expect(readApprovalPreviewSummary(prompts[1], { actionId, preview: prompts[1] })).toContain('Build account');
+            expect(readApprovalPreviewSummary(prompts[1], { actionId, actionArgs })).toContain('Build account');
             expect(prompts[1]).toMatchObject({ requesterCredentialDisclosure: { accountId: 'bob', machineId: 'alice-machine' } });
         }
         const confirmed = answers.every(Boolean);

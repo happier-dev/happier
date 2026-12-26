@@ -88,8 +88,11 @@ describe('draft census request cost after remote cleanup', () => {
 
         await repository.ensureSessionDraftAddressesHydrated(scope, visible);
 
-        expect(visible.map(address => repository.getSessionDraftSnapshot(scope, address)?.document.composer.text?.value))
-            .toEqual(['visible-a', 'visible-b']);
+        expect(visible.map(address => repository.getSessionDraftSnapshot(scope, address)?.document))
+            .toMatchObject([
+                { composer: { text: { value: 'visible-a' } } },
+                { composer: { text: { value: 'visible-b' } } },
+            ]);
         expect(repository.getSessionDraftSnapshot(scope, addresses[2]!)).toBeNull();
         expect(http.read()).toEqual({ '/v2/account/session-drafts/list': 1 });
         expect(requested).toEqual([['visible-a', 'visible-b']]);

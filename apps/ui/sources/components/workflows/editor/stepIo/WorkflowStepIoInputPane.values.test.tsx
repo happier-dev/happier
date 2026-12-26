@@ -151,6 +151,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     } : block);
     const screen = await renderScreen(<WorkflowStepIoOverlay draftStore={createWorkflowEditorReadable(edited)} blockId="consumer"
       editable compact initialTab="settings" anchorRef={{ current: null }} onChange={() => {}} onClose={() => {}}
+      onInsertPromptValue={vi.fn()}
       renderStepTab={null} settings={null} runId={runId} runChoices={[]} onSelectRun={() => {}}
       runDefinition={definition} runHistory={{ pending: false, failure: null, attempt: 1,
         retry: () => {}, reportFailure: () => {} }} runLifetime={null} debugCut={null} canSeedRun={false}

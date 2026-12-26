@@ -1,4 +1,5 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -937,7 +938,7 @@ describe('default Action executor mode and catalog contracts', () => {
     } } }, keys);
     const read = installSession(sessionId, metadata, serverId, 1, row);
     storage.setState({ sessions: {} });
-    const connectionId = 'pc_next';
+    const connectionId = ProviderConnectionIdSchema.parse('pc_next');
     homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
       content: sealProviderConnectionsContentV1({ mode: 'e2ee', material: { type: 'dataKey', machineKey: keys.secretKey },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),

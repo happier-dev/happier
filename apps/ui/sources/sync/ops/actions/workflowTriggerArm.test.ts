@@ -30,7 +30,7 @@ it('says while saving that a step continues a Session the new computer will not 
             runStorage: { execute: async () => { throw new Error('read_after_the_check'); } }, prepareBrokerArm: async () => null });
         const arm = (conversation: { kind: 'fresh' } | { kind: 'existing_session'; sessionId: string; machineId: string }) => prepareArm({
             automationId: 'auto_00000000000000000000000000', templateVersion: 1, armingCustody: 'device', resources: [],
-            presetTarget: { homeId, presetId: 'preset-1' }, workflowCopy: { children: {} }, context: { inlineDefinition: { version: 1, inputs: [], defaults: {
+            presetTarget: { homeId, presetId: 'preset-1' }, workflowCopy: { children: {} }, context: { executionTarget: { kind: 'detached_run' }, inlineDefinition: { version: 1, inputs: [], defaults: {
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
                 blocks: [{ kind: 'step', id: 'follow-up', document: { text: 'Continue', references: [], attachments: [] }, input: [],
                     execution: { conversation }, result: { kind: 'text' } }] } } });

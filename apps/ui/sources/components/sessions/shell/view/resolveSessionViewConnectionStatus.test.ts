@@ -32,7 +32,7 @@ describe('resolveSessionViewConnectionStatus', () => {
         const line = resolveSessionViewConnectionStatus({ ...baseInput,
             sessionStatusState: status.state, sessionStatusText: status.statusText,
             sessionStatusColor: status.statusColor, sessionStatusDotColor: status.statusDotColor,
-            sessionStatusPulsing: status.isPulsing, permissionRequest: 'none',
+            sessionStatusPulsing: status.isPulsing === true, permissionRequest: 'none',
             waitingForRunSetupAnswer: status.waitingForRunSetupAnswer,
         });
         expect(line).toEqual({ text: t('sessionAgentActivity.setupWait.you'), color: status.statusColor,

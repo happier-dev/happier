@@ -8,7 +8,7 @@ import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/pr
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
-import { projectPluginUiOpenSurfaceFailureCauseV1, PluginUiPresentActionFailureRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { projectPluginUiOpenSurfaceFailureCauseV1, PluginUiPresentActionFailureRequestV1Schema, type PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
@@ -985,7 +985,7 @@ describe('Action failure presentation', () => {
         }
     });
     it('asks for the Team sign-in when the Home refuses a Session read for it, never the raw code', () => {
-        const failure = { ok: false, errorCode: 'team_authentication_required', error: 'team_authentication_required' };
+        const failure: PluginUiActionFailureV1 = { ok: false, errorCode: 'team_authentication_required', error: 'team_authentication_required' };
         expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('session.access.authenticationRequired'));
         expect(presentActionExecutionFailure(failure, 'Request failed', { closedCodesOnly: true }).reason)
             .toBe(t('session.access.authenticationRequired'));

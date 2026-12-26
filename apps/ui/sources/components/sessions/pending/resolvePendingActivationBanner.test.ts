@@ -46,7 +46,8 @@ describe('resolvePendingActivationBanner', () => {
     });
     it('explains why a guest’s queued message waits after the computer sign-in ends', () => {
         const input = { authorization: waiting, activeAt: 100, active: false, machineReachable: true, canWrite: true,
-            pendingMessages: [{ ...rows[1]!, pendingActivationHoldReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 }] };
+            pendingMessages: [{ ...rows[1]!, pendingActivationHoldReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 }]
+        } satisfies Parameters<typeof resolvePendingActivationBanner>[0];
         expect(resolvePendingActivationBanner(input)).toMatchObject({
             titleKey: 'errors.stoppedSessionOnOthersMachine', row: { localId: 'p2' }, primaryAction: 'resume',
         });

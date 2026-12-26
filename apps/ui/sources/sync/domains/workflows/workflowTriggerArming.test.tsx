@@ -13,6 +13,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, sealProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
@@ -709,7 +710,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         try {
             for (const [definitionId, title] of [[first, 'Nightly check'], [second, 'Weekly check'], [off, 'Old check']] as const) {
                 await createWorkflowDefinition({ definitionId, definition: agentWorkflow(), metadata: { title },
-                    schedule: { project, triggers: [{ triggerId: randomUUID(), trigger: schedule }] } });
+                    schedule: { project, triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: schedule }] } });
             }
             // The person turned this one's only trigger off by its own switch, so its set still reads as on.
             const [offSet] = await listWorkflowTriggerSets({ workflow: off });

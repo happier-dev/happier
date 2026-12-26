@@ -141,7 +141,8 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
     if (defaults.sourceRevision !== source.revision || defaults.projectSourceId !== source.id) refuse('source_conflict');
     const environmentArtifactIds = [...new Set(environments.flatMap(({ environment }) => environment.contentArtifactId ?? []))];
     const artifacts = [...new Set([...environments.flatMap(detail => [
-        ...(detail.environment.contentArtifactId ?? []), ...detail.domainArtifactIds, ...detail.targetLinks.filter(hasDeploymentArtifactContentV1).map(link => link.contentArtifactId),
+        ...(hasDeploymentArtifactContentV1(detail.environment) ? [detail.environment.contentArtifactId] : []),
+        ...detail.domainArtifactIds, ...detail.targetLinks.filter(hasDeploymentArtifactContentV1).map(link => link.contentArtifactId),
         ...detail.receipts.flatMap(receipt => receipt.contentArtifactId ?? []),
     ]), ...(defaults.content ? [defaults.content.contentArtifactId] : [])])];
     const documents = environmentArtifactIds.length ? await ports.readArtifactContents(environmentArtifactIds, context) : [];

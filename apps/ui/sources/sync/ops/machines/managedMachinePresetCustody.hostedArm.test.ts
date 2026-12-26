@@ -97,7 +97,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             homeId, presetId, mode: 'e2ee', content, copyDataKey: sourceKey, randomBytes: getRandomBytes,
             actor: { accountId, readXWingPublicKey: async () => requesterXWingPublicKey },
             recipientCensus: [{
-                account: { kind: 'account', accountId, firstName: 'Owner', lastName: null, username: accountId, avatarUrl: null },
+                account: { kind: 'account', accountId, name: null, firstName: 'Owner', lastName: null, username: accountId, avatarUrl: null },
                 readiness: {
                     status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey),
                     contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
@@ -245,7 +245,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             if (!grant || grant.issuerMode !== 'hosted_escrow') throw new Error('Expected the hosted Workflow arm');
             const { scopedPreset, hostedWakeCredential } = ArmedWorkflowRunMaterialV1Schema.parse(grant.hostedMaterial);
             expect(scopedPreset).toMatchObject({ homeId, id: presetId, revision: 4, setupRevision: 2, content });
-            if (!scopedPreset) throw new Error('Expected the scoped preset copy');
+            if (!scopedPreset?.copyDataKey) throw new Error('Expected the scoped preset data key');
             expect(decodeBase64(scopedPreset.copyDataKey)).toHaveLength(32);
             expect(scopedPreset.copyDataKey).not.toBe(encodeBase64(sourceKey));
             expect(hostedWakeCredential).toEqual({ ref, credentialRevision, token });

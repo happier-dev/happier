@@ -359,7 +359,7 @@ export async function mountUiAutomationSubjectPicker(params: Omit<Extract<
     return { read: hook.getCurrent, close: hook.unmount,
         async waitForSettled() {
             await waitForTestEvent(hook.subscribe, hook.getCurrent,
-                state => state.status === 'ready' || state.status === 'error' || state.status === 'unsupported');
+                state => state.status === 'ready' || state.status === 'error');
         } };
 }
 
@@ -581,12 +581,13 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     /** Pressing a file of the conversation: its text as the file page reads it, or `null` while no message has that file. */
                     openFile: async (name: string) => {
                         const [{ readTranscriptAttachmentsMeta }, { resolveWorkspaceFilePath }, { resolveWorkspaceTargetForSession },
-                            { normalizeSessionAddress }, { workspaceReadFile }, { decodeBase64 }] = await Promise.all([
+                            { normalizeSessionAddress }, { workspaceReadFile }, { workspaceFileSystemTargetFromScope }, { decodeBase64 }] = await Promise.all([
                             import('@/components/sessions/transcript/structured/happierMetaEnvelope'),
                             import('@/utils/workspaceFileReferences/resolveWorkspaceFileReference'),
                             import('@/sync/domains/session/resolveWorkspaceTargetForSession'),
                             import('@/sync/domains/session/sessionAddress'),
                             import('@/sync/ops/workspaceFileSystem/fileReadWrite'),
+                            import('@/sync/ops/workspaceFileSystem/workspaceTarget'),
                             import('@/encryption/base64'),
                         ]);
                         const file = Object.values(storage.getState().sessionMessages[sessionId]?.messagesMap ?? {})
@@ -595,7 +596,7 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         const target = resolveWorkspaceTargetForSession(normalizeSessionAddress(serverId, sessionId) ?? sessionId);
                         const path = resolveWorkspaceFilePath({ path: file.path, workspacePath: target?.rootPath });
                         if (!target || !path) throw new Error(`The page has no place for the file: ${JSON.stringify({ target, path: file.path })}`);
-                        const read = await workspaceReadFile(target, path);
+                        const read = await workspaceReadFile(workspaceFileSystemTargetFromScope(target), path);
                         if (!read.success) throw new Error(`The file could not be opened: ${JSON.stringify(read)}`);
                         return new TextDecoder().decode(decodeBase64(read.content));
                     },
@@ -917,11 +918,16 @@ export async function connectFreshVercelThroughDeploymentUi(params: Readonly<{
         import('./fixtures/connectedAccountAuthentication'), import('./mocks/bundledPluginUiAssets'),
     ]);
     const packaged = { artifacts: [] as unknown[], declarations: [] as unknown[], files: new Map<number, Uint8Array>(), reads: 0 };
-    const [{ PLUGIN_MANIFEST }, { plugin: deploymentPlugin }] = await Promise.all([
+    const [{ PLUGIN_MANIFEST }, { plugin: deploymentPlugin }, { ACCOUNT_ID },
+        { PluginConnectedAccountDescriptorContributionV2Schema }] = await Promise.all([
         import('../../../../../packages/plugins/machine-vercel/src/manifest'),
         import('../../../../../packages/plugins/deploy-vercel/src/manifest'),
+        import('../../../../../packages/plugins/machine-vercel/src/account'),
+        import('@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2'),
     ]);
-    const authentication = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors.find(descriptor => descriptor.id === 'vercel-account')?.authentication.account;
+    const authentication = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors
+        ?.map(descriptor => PluginConnectedAccountDescriptorContributionV2Schema.parse(descriptor))
+        .find(descriptor => descriptor.id === ACCOUNT_ID)?.authentication.account;
     if (!authentication) throw new Error('Vercel portable Account authentication declaration missing');
     await prepareAuthenticationInventory(packaged, { manifest: PLUGIN_MANIFEST,
         target: authentication, projectPath: 'packages/plugins/machine-vercel',

@@ -123,12 +123,14 @@ function reviewerFindings(reviewer: Reviewer, startLine = 2, fileOnly = false): 
     if (reviewer === 'deepsec') return normalizeDeepSecFindings(parseDeepSecCommentOutMarkdown(
         `### total.ts:${startLine}\n**Severity:** high\n\n${finding.summary}\n`));
     if (reviewer === 'coderabbit') {
-        const output = createCodeRabbitAgentOutput();
+        const chunks: string[] = [];
+        const output = createCodeRabbitAgentOutput(chunk => chunks.push(chunk));
         output.write(new TextEncoder().encode([
             JSON.stringify({ type: 'finding', title: finding.title, comment: finding.summary, severity: 'major', fileName: 'total.ts', startLine, endLine: startLine }),
             JSON.stringify({ type: 'complete', status: 'review_completed', findings: 1 }), '',
         ].join('\n')));
-        const content = normalizeParsedReviewContent({ value: JSON.parse(output.finish(0).output), generatedAtMs: 1 });
+        expect(output.finish(0).hasReviewResult).toBe(true);
+        const content = normalizeParsedReviewContent({ value: JSON.parse(chunks.join('')), generatedAtMs: 1 });
         if (!content) throw new Error('CodeRabbit fixture did not normalize');
         return content.findings;
     }

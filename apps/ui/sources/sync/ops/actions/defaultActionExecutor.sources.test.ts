@@ -127,6 +127,11 @@ async function requireMoveReview(serverId: string, secret?: Uint8Array) {
     } } });
 }
 
+function requireFixtureContentArtifactId(header: { id: string; contentArtifactId: string | null }): string {
+    if (header.contentArtifactId === null) throw new Error(`Fixture ${header.id} has no content artifact`);
+    return header.contentArtifactId;
+}
+
 async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-unavailable' | 'token-unknown' | 'grant-pending' | 'grant-mixed' | 'secret-preparation-pending' | 'trigger-refused';
     mode?: 'plain' | 'e2ee'; scopedRequire?: boolean; reviewPolicy?: 'default' | 'waived' }> = {}) {
     const mode = options.mode ?? (options.failure === 'secret-preparation-pending' ? 'e2ee' : 'plain');
@@ -147,9 +152,11 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
     const binding = createDeploymentSecretVariableBindingV1({ name: 'PASSWORD', phase: 'runtime', resourceId: 'original', resourceRevision: 2 });
     detail.content.bindings = [binding];
     const encryptedMove = mode === 'e2ee' && options.scopedRequire === true;
-    const receipt = encryptedMove ? createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+    const receiptFixture = createDeploymentReceiptDetailV1();
+    const receipt = encryptedMove ? createDeploymentReceiptDetailV1({ deployment: {
+        ...receiptFixture.deployment,
         environmentId: detail.environment.id, targetLinkId: detail.targetLinks[0]!.targetLink.id,
-    }) }) : null;
+    } }) : null;
     if (receipt) detail.targetLinks[0]!.targetLink.activeDeploymentId = receipt.deployment.id;
     const effects: string[] = [];
     const preparedArtifactIds = new Set<string>();
@@ -162,11 +169,12 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
         expect(input.expectedRevision).toBe(source.revision);
         if (input.patch.owner) {
             expect(effects).toContain('bindings');
-            expect(detail.environment.contentArtifactId).not.toBe('artifact-environment');
-            expect(homes.artifacts(serverId).readGrants(detail.environment.contentArtifactId)).toContainEqual(expect.objectContaining({
+            const artifactId = requireFixtureContentArtifactId(detail.environment);
+            expect(artifactId).not.toBe('artifact-environment');
+            expect(homes.artifacts(serverId).readGrants(artifactId)).toContainEqual(expect.objectContaining({
                 principal: { kind: 'team', teamId: 'team' }, accessLevel: 'admin',
             }));
-            if (mode === 'e2ee') expect(preparedArtifactIds.has(detail.environment.contentArtifactId)).toBe(true);
+            if (mode === 'e2ee') expect(preparedArtifactIds.has(artifactId)).toBe(true);
         } else {
             expect(effects).toContain('token-root-revoke');
             expect(effects).toContain('token-child-revoke');
@@ -274,9 +282,9 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
         onTestFinished(() => { socket.mockRestore(); });
     }
     try {
-        await writer.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
+        await writer.createArtifactDocument({ artifactId: requireFixtureContentArtifactId(detail.environment),
             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }, body: JSON.stringify(detail.content) });
-        for (const link of detail.targetLinks) await writer.createArtifactDocument({ artifactId: link.targetLink.contentArtifactId,
+        for (const link of detail.targetLinks) await writer.createArtifactDocument({ artifactId: requireFixtureContentArtifactId(link.targetLink),
             header: { kind: 'deployment-target-link.v1', title: 'Target' }, body: JSON.stringify(link.content) });
         if (receipt?.deployment.contentArtifactId) await writer.createArtifactDocument({ artifactId: receipt.deployment.contentArtifactId,
             header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Deployment' }, body: JSON.stringify(receipt.content) });
@@ -575,7 +583,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
     return { serverId, answerSharedMachine, detail, binding, effects, materials, original, workflow, preparedArtifactIds, preparedSecretIds, source: () => source,
         activeTokens, createdBearers, rootTokenId: root.tokenId, childTokenId: child.tokenId,
         clearFailures: () => { failTokenUnknown = false; failTriggerRefused = false; },
-        originalArtifactIds: [detail.environment.contentArtifactId, ...detail.targetLinks.map(link => link.targetLink.contentArtifactId),
+        originalArtifactIds: [requireFixtureContentArtifactId(detail.environment), ...detail.targetLinks.map(link => requireFixtureContentArtifactId(link.targetLink)),
             ...(receipt?.deployment.contentArtifactId ? [receipt.deployment.contentArtifactId] : [])],
         input: { serverId, sourceId: source.id, expectedRevision: source.revision, teamId: 'team', requestKey: 'composed-move' } };
 }
@@ -981,8 +989,8 @@ describe('Source admission through the default Account Action host', () => {
                     members: [{ machineId: 'decommissioned-cleaned', installationId: 'fully-cleaned-installation', state: 'active' }] }), content: {},
             }] });
         const historyBase = createDeploymentReceiptDetailV1();
-        const history = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'history', environmentId: retained.environment.id,
-            targetLinkId: 'retained-link', contentArtifactId: 'history-content', state: 'succeeded' }),
+        const history = createDeploymentReceiptDetailV1({ deployment: { ...historyBase.deployment, id: 'history', environmentId: retained.environment.id,
+            targetLinkId: 'retained-link', contentArtifactId: 'history-content', state: 'succeeded' },
             content: DeploymentOwnServerContentV1Schema.parse({ ...historyBase.content,
                 machines: ['decommissioned-history'], buildMachineId: 'decommissioned-builder',
                 machineResults: [{ ...historyBase.content.machineResults[0]!, machineId: 'decommissioned-history' }] }) });
@@ -1024,9 +1032,9 @@ describe('Source admission through the default Account Action host', () => {
         const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials(writer.credentials) : null;
         try {
             for (const item of all) {
-                await writer.createArtifactDocument({ artifactId: item.environment.contentArtifactId,
+                await writer.createArtifactDocument({ artifactId: requireFixtureContentArtifactId(item.environment),
                     header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: item.content.name }, body: JSON.stringify(item.content) });
-                for (const link of item.targetLinks) await writer.createArtifactDocument({ artifactId: link.targetLink.contentArtifactId,
+                for (const link of item.targetLinks) await writer.createArtifactDocument({ artifactId: requireFixtureContentArtifactId(link.targetLink),
                     header: { kind: 'deployment-target-link.v1', title: 'Target' }, body: JSON.stringify(link.content) });
             }
             await writer.createArtifactDocument({ artifactId: history.deployment.contentArtifactId,
@@ -1150,7 +1158,7 @@ describe('Source admission through the default Account Action host', () => {
         const writer = await captureLazyActionAccountContext(serverId);
         try {
             for (const { environment, content } of environments) await writer.createArtifactDocument({
-                artifactId: environment.contentArtifactId, header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name },
+                artifactId: requireFixtureContentArtifactId(environment), header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name },
                 body: JSON.stringify(content),
             });
             const receiptBody = JSON.stringify(createDeploymentReceiptDetailV1().content);

@@ -283,7 +283,7 @@ describe('external channel provenance', () => {
 describe('answeredWithoutLaterDiscussionMessages', () => {
     it('is worth a line only when something was said between the question and its answer', () => {
         const answer = (question: string | null, workflow = false) => ({
-            replyTarget: question ? { kind: 'message' as const, messageId: question } : null,
+            replyTarget: question ? { kind: 'message' as const, messageId: question } : undefined,
             producerV1: { v: 1 as const, kind: 'agent' as const, sessionId: 'worker', replyReturn: { serverId: 'home', requestLocalId: 'request', outcome: 'answer' as const,
                 ...(workflow ? { workflow: { runId: 'run', invocationRecordId: 'record', invocationAttempt: '0' } } : {}) } },
         });
@@ -292,7 +292,7 @@ describe('answeredWithoutLaterDiscussionMessages', () => {
         expect(answeredWithoutLaterDiscussionMessages(answer('question'), undefined)).toBe(false);
         // A pattern's answers read what their round gives them; the Run says so once.
         expect(answeredWithoutLaterDiscussionMessages(answer('question', true), { id: 'another-answer' })).toBe(false);
-        expect(answeredWithoutLaterDiscussionMessages({ replyTarget: null, producerV1: null }, { id: 'another' })).toBe(false);
+        expect(answeredWithoutLaterDiscussionMessages({ producerV1: null }, { id: 'another' })).toBe(false);
     });
 });
 

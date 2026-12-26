@@ -955,6 +955,7 @@ describe('SessionView composer typing', () => {
     sendActionReply = body => {
       const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       expect(envelope.target).toEqual({ kind: 'machine', machineId: machine.id });
+      if (envelope.v !== 1) throw new Error('Expected the plain Session message request');
       const { localId } = SessionSendUserTextInputSchema.parse(envelope.input);
       if (!localId) throw new Error('Expected a message ID');
       sends.push(localId);

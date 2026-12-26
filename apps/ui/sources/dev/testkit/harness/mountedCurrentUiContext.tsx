@@ -19,6 +19,8 @@ type MountedCurrentUiContextOptions = Pick<RenderWithAppProvidersOptions, 'creat
     withModalProvider?: boolean;
     /** Exercise contributed Actions through AppShell's actual discovery and admission owner. */
     withAppShellActions?: boolean;
+    /** Disable command registration when the journey supplies its own Action port. */
+    withCurrentUiActionPort?: boolean;
     /** Account lifecycle journeys use the App's credential mutation owner. */
     withAccountLifecycle?: boolean;
 }>;
@@ -34,19 +36,20 @@ function ActionPort() {
 }
 
 /** Real mounted command publication and Action port. Install Home/Socket boundaries before importing. */
-export async function createMountedCurrentUiContextWrapper(options?: Pick<MountedCurrentUiContextOptions, 'withModalProvider' | 'withAppShellActions' | 'withAccountLifecycle'>) {
+export async function createMountedCurrentUiContextWrapper(options?: Omit<MountedCurrentUiContextOptions, 'createNodeMock'>) {
     const authority = captureActiveServerAccountScopeLifetime();
     if (!authority) throw new Error('Mounted command fixture requires a restored Account');
     const server = getServerProfileById(authority.scope.serverId);
     if (!server) throw new Error('Mounted command fixture requires its exact Home');
     const credentials = await TokenStorage.getCredentialsForServerUrl(server.serverUrl);
     if (!credentials) throw new Error('Mounted command fixture requires actual Account credentials');
+    const withActionPort = options?.withCurrentUiActionPort !== false;
     const Wrapper = (props: React.PropsWithChildren) => {
         const content = <CurrentUiContextProvider>
             <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
                 {options?.withAppShellActions ? <AppShellPluginUiProjectionProvider>
-                    <CurrentUiContextActionHost />{props.children}
-                </AppShellPluginUiProjectionProvider> : <><ActionPort />{props.children}</>}
+                    {withActionPort && <CurrentUiContextActionHost />}{props.children}
+                </AppShellPluginUiProjectionProvider> : <>{withActionPort && <ActionPort />}{props.children}</>}
             </PluginSurfaceFocusEligibilityProvider>
         </CurrentUiContextProvider>;
         const app = <MainAppTabStateProvider><AppPaneProvider>
@@ -60,6 +63,6 @@ export async function createMountedCurrentUiContextWrapper(options?: Pick<Mounte
 }
 
 export async function renderMountedCurrentUiContext(children: React.ReactNode, options?: MountedCurrentUiContextOptions) {
-    const { withModalProvider, withAppShellActions, withAccountLifecycle, ...renderOptions } = options ?? {};
-    return renderScreen(<>{children}</>, { ...renderOptions, wrapper: await createMountedCurrentUiContextWrapper({ withModalProvider, withAppShellActions, withAccountLifecycle }) });
+    const { createNodeMock, ...contextOptions } = options ?? {};
+    return renderScreen(<>{children}</>, { createNodeMock, wrapper: await createMountedCurrentUiContextWrapper(contextOptions) });
 }
