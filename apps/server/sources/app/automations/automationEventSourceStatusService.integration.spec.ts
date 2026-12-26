@@ -376,6 +376,11 @@ describe("Automation Event source status", () => {
         const { listAutomationTriggerDispositionsInSnapshot } = await import('./automationTriggerDispositionStore');
         const history = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
         expect(history).toContainEqual(expect.objectContaining({ id: first!.id, observedAt: first!.observedAt.getTime(), reasonCode: 'observation_gap' }));
+        const historyOn = (machineId: string) => listAutomationTriggerDispositionsInSnapshot(db, {
+            accountId: ACCOUNT_ID, triggerId: TRIGGER_ID, machineId,
+        });
+        expect(await historyOn(MACHINE_ID)).toContainEqual(expect.objectContaining({ id: first!.id, reasonCode: 'observation_gap' }));
+        expect(await historyOn('other-computer')).toEqual([]);
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
         await report('attention', 'observation_gap');
         expect(await gaps()).toHaveLength(2);

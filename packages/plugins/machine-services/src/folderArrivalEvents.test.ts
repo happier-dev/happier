@@ -4,7 +4,11 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, readdir, rename, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
+import {
+    runCheckpointedPluginEventObserverV1,
+    type BackgroundServiceContext,
+    type PluginCheckpointedEventSourceDefinitionV1,
+} from '@happier-dev/plugin-sdk/background-services';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
 import {
@@ -375,6 +379,65 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect(reconnectResult.nextEligibleAt).toBeNull();
         } finally {
             sub2.dispose();
+        }
+    });
+
+    it('retries an unacknowledged gap report after saving the recovered folder baseline', async () => {
+        const dir = await makeTempWatchDir();
+        const { context: storageContext, store } = createMemoryStorageContext();
+        const definition = makeDefinition(dir);
+        const first = createFolderArrivalEventSourceAdapter();
+        const watcher = first.subscribeWake!(() => {});
+        const attempt = { context: storageContext, definition, definitions: [definition],
+            source: first.decode(definition)!, isCurrent: async () => true };
+        try {
+            const baseline = await first.observe(attempt);
+            await first.save({ ...attempt, checkpoint: baseline.checkpoint! });
+        } finally {
+            watcher.dispose();
+        }
+        await writeFile(join(dir, 'missed.pdf'), 'arrived offline');
+
+        const controller = new AbortController();
+        const attemptedVersions: number[] = [];
+        const confirmed: string[] = [];
+        const context = {
+            ...storageContext, signal: controller.signal, plugin: { id: pluginId },
+            services: {
+                ...storageContext.services,
+                events: { host: { subscribe: () => ({ dispose() {} }) } },
+                actions: {
+                    ...storageContext.services.actions,
+                    async execute(id: string, input: { kind?: string; knownRevision?: string; code?: string }) {
+                        if (id === 'automation.event.sources.list') {
+                            return input.knownRevision === '1' ? { kind: 'unchanged', revision: '1' }
+                                : { kind: 'page', revision: '1', definitions: [definition], nextCursor: null };
+                        }
+                        if (id !== 'automation.event.source.status.report') throw new Error(`Unexpected action ${id}`);
+                        if (input.kind !== 'source') return {};
+                        if (input.code === 'observation_gap') {
+                            attemptedVersions.push([...store.values()][0]!.version);
+                            if (attemptedVersions.length === 1) throw new Error('Home temporarily refused the gap report');
+                        }
+                        if (input.code !== undefined) confirmed.push(input.code);
+                        return {};
+                    },
+                },
+            },
+        } as unknown as BackgroundServiceContext;
+        let clock = 1_000;
+        const running = runCheckpointedPluginEventObserverV1({
+            context, source: createFolderArrivalEventSourceAdapter(),
+            now: () => clock, sleep: async delay => { clock += delay; },
+        });
+        try {
+            await vi.waitFor(() => expect(attemptedVersions[0]).toBe(1));
+            await vi.waitFor(() => expect(confirmed).toEqual(['observation_gap', 'none']));
+            expect(attemptedVersions).toEqual([1, 1]);
+            expect([...store.values()][0]?.value).toMatchObject({ files: { 'missed.pdf': { sizeBytes: 15 } } });
+        } finally {
+            controller.abort();
+            await running;
         }
     });
 

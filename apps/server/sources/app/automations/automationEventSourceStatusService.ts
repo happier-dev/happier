@@ -367,6 +367,7 @@ async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
         await appendAutomationTriggerDispositionsInTx(params.tx, {
             accountId: params.accountId,
             observedAt: new Date(),
+            sourceMachineId: params.caller.machineId,
             entries: [{ automationId: params.input.automationId, triggerId: params.input.triggerId,
                 disposition: 'source_unavailable', reasonCode: 'observation_gap' }],
         });

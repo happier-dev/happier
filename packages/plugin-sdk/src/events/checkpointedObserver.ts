@@ -362,6 +362,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                     const requested = requestedSources.has(undefined) || requestedSources.has(definition.sourceInstanceId);
                     const reportSource = async (status: NonNullable<PluginCheckpointedEventAttemptResultV1<TCheckpoint>['status']>, nextRetryAt: number | null) => {
                         sourceState.status = status;
+                        let acknowledged = true;
                         for (const member of group) {
                             const report = {
                                 kind: 'source', automationId: member.automationId, triggerId: member.triggerId, triggerRevision: member.triggerRevision,
@@ -373,7 +374,14 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                             const signature = createCanonicalJsonSigningInput(report);
                             if (reportedStatuses.get(key) === signature) continue;
                             if (await reportPluginEventSourceStatus(cycleContext, report)) reportedStatuses.set(key, signature);
+                            else acknowledged = false;
                         }
+                        if (!acknowledged && status.code === 'observation_gap') {
+                            sourceState.nextEligibleAt = eligibility(source.retryAt({
+                                error: new Error('Event source gap report was not acknowledged'), now: now(), definition,
+                            }));
+                        }
+                        return acknowledged;
                     };
                     const finish = async (result: PluginCheckpointedEventAttemptResultV1<TCheckpoint>, disposition: PluginEventDispositionV1,
                         reportedEligibleAt: number | null) => {
@@ -422,7 +430,9 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         if (!requested && (next === null || (next !== undefined && next > now()))) {
                             // A new subscriber inherits this source's last produced status;
                             // per-member acknowledgement signatures only suppress equal writes.
-                            if (sourceState.status) await reportSource(sourceState.status, next);
+                            if (sourceState.status && (sourceState.status.code !== 'observation_gap' || next === null)) {
+                                await reportSource(sourceState.status, next);
+                            }
                             continue;
                         }
                         const decoded = source.decode(definition);
@@ -433,6 +443,8 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                             continue;
                         }
                         if (!(await isCurrent())) continue;
+                        // The saved baseline cannot reproduce this gap on the next scan.
+                        if (sourceState.status?.code === 'observation_gap' && !(await reportSource(sourceState.status, null))) continue;
                         const attemptContext: PluginCheckpointedEventAttemptContextV1<TSource> = { context: cycleContext, definition, definitions: group, source: decoded, isCurrent };
                         const startedAt = now();
                         const result = await source.observe(attemptContext);
