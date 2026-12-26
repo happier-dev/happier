@@ -1405,6 +1405,14 @@ offline does not move matching into a client-side watcher.
   your attention still fires during those turns. Archive triggers fire only when
   the Session changes from unarchived to archived.
 
+  Other Session events include a proposed plan, context usage or Session cost
+  reaching your chosen amount, a provider usage limit or sign-in problem,
+  a test failure reported by the Agent’s test runner, and a pull request
+  change reported by the Agent’s tools. Use a GitHub event trigger to watch
+  pull requests across a repository. **When the session stops responding**
+  reacts to the computer going silent during a turn. A Session waiting for
+  your answer uses **Needs you**.
+
   Each scoped trigger keeps at most one active Run and one pending occurrence.
   A newer pending occurrence replaces the older one, whose history records it
   as skipped. Review Workflows can opt into skipping an unchanged worktree, but
