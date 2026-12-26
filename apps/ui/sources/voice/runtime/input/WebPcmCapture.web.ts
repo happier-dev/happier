@@ -89,6 +89,7 @@ export type WebPcmCaptureChunk = Readonly<{
 
 export type WebPcmCaptureOptions = Readonly<{
   mic: Readonly<{
+    reportsTrackEnd?: boolean;
     ensureActive?(): Promise<void>;
     isMuted?(): boolean;
     getStream(): MediaStream | null;
@@ -575,6 +576,7 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
   };
 
   const attachDeviceLoss = (stream: MediaStream): void => {
+    if (options.mic.reportsTrackEnd) return;
     const tracks = typeof stream.getAudioTracks === 'function'
       ? stream.getAudioTracks() as readonly AudioTrackLike[]
       : [];

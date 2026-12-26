@@ -21849,6 +21849,7 @@ const voiceMomentsTranslations = { ja: {
         setupMicrophoneDeniedTitle: 'Happierのマイクがオフです',
         setupMicrophoneDeniedDetail: 'システム設定でオンにしてから、ここに戻ってください。',
         setupMicrophoneDeniedDetailSite: 'ブラウザーでこのサイトのマイクを許可してから、もう一度確認してください。',
+        setupMicrophoneDeniedDetailLinux: 'Happier のマイクへのアクセスと、デスクトップの音声入力設定を確認してください。',
         setupMicrophoneMissingTitle: 'マイクが見つかりません',
         setupMicrophoneMissingDetail: 'マイクまたはヘッドセットを接続してから、もう一度確認してください。',
         setupMicrophoneCheckAgain: 'もう一度確認',

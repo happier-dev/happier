@@ -1,4 +1,4 @@
-import { rejectRefusedMicrophone, requestMicrophonePermission, showMicrophonePermissionDeniedAlert } from '@/utils/platform/microphonePermissions';
+import { rejectRefusedMicrophone, requestMicrophonePermission } from '@/utils/platform/microphonePermissions';
 import {
     getVoiceNativeWebRtcRuntime,
     type VoiceNativeWebRtcMediaStream,
@@ -11,7 +11,7 @@ export function createRealtimeMicSession(options: CreateMicSessionOptions = {}) 
     return createNativeMicSession({
         ...(options.onFailure ? { onFailure: options.onFailure } : {}),
         ensurePermission: async () => {
-            rejectRefusedMicrophone(await requestMicrophonePermission(), showMicrophonePermissionDeniedAlert);
+            rejectRefusedMicrophone(await requestMicrophonePermission());
         },
         acquireStream: async () => {
             const { mediaDevices } = getVoiceNativeWebRtcRuntime();

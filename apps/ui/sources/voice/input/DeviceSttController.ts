@@ -276,7 +276,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
     signal?.addEventListener('abort', onSetupAbort, { once: true });
     let permissionDeniedAlertPresented = false;
     const presentPermissionDenied = (canAskAgain = false): void => {
-      if (permissionDeniedAlertPresented) return;
+      if (capturePurpose !== 'dictation' || permissionDeniedAlertPresented) return;
       permissionDeniedAlertPresented = true;
       showMicrophonePermissionDeniedAlert(canAskAgain);
     };

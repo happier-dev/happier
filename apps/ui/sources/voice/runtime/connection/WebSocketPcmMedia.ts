@@ -20,6 +20,7 @@ import type {
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 
 type CanonicalMicPort = Readonly<{
+  reportsTrackEnd?: boolean;
   ensureActive?(): Promise<void>;
   isMuted?(): boolean;
   getStream(): MediaStream | null;
@@ -318,6 +319,7 @@ export function createWebSocketPcmMedia(input: Readonly<{
       let captureFailure: Error | null = null;
       const startingCapture = createCapture({
         mic: {
+          reportsTrackEnd: input.mic.reportsTrackEnd,
           ensureActive: input.mic.ensureActive ?? (async () => {}),
           isMuted: input.mic.isMuted ?? (() => false),
           getStream: input.mic.getStream,

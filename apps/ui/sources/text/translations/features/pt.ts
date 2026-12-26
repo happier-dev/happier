@@ -21898,6 +21898,7 @@ const voiceMomentsTranslations = { pt: {
         setupMicrophoneDeniedTitle: 'O microfone está desativado para o Happier',
         setupMicrophoneDeniedDetail: 'Ative nas configurações do sistema e volte aqui.',
         setupMicrophoneDeniedDetailSite: 'Permita o microfone para este site no navegador e verifique de novo.',
+        setupMicrophoneDeniedDetailLinux: 'Verifique o acesso do Happier ao microfone e as configurações de entrada de áudio do sistema.',
         setupMicrophoneMissingTitle: 'Nenhum microfone encontrado',
         setupMicrophoneMissingDetail: 'Conecte um microfone ou headset e verifique novamente.',
         setupMicrophoneCheckAgain: 'Verificar novamente',

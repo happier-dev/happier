@@ -4,6 +4,7 @@ import {
   type VoicePcmCaptureLease,
   type VoicePcmPlaybackLease,
 } from '@happier-dev/audio-stream-native';
+import { resolveEndedMicrophoneKind } from '@/utils/platform/microphonePermissions';
 import { VOICE_PCM_CONVERSATION_AUDIO_SESSION } from '@/voice/runtime/nativePcmAudioSession';
 
 import type {
@@ -252,7 +253,18 @@ export function createWebSocketPcmMedia(input: Readonly<{
               failCapture('pcm_capture_invalid_chunk');
             }
           },
-          onError: (error) => failCapture(classifyCaptureFailure(error)),
+          onError: (error) => {
+            const code = classifyCaptureFailure(error);
+            if (code !== 'pcm_capture_device_lost') {
+              failCapture(code);
+              return;
+            }
+            void resolveEndedMicrophoneKind().then((kind) => {
+              if (nextStartEpoch !== startEpoch || signal.aborted) return;
+              if (kind === 'mic_permission_revoked') failTerminal(createPcmError(kind));
+              else failCapture(code);
+            });
+          },
         });
         ensureCurrentStart();
         captureLease = acquiredCapture;

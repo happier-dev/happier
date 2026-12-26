@@ -1,6 +1,6 @@
-import type { CreateMicSessionOptions, MicSession } from './MicSession';
+import type { CreateMicSessionOptions, MicSession, MicSessionFailureKind } from './MicSession';
 import { normalizeVoiceRuntimeLevel } from '@/voice/runtime/levels/voiceRuntimeLevelStore';
-import { isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
+import { isPermissionDeniedMicrophoneError, resolveEndedMicrophoneKind } from '@/utils/platform/microphonePermissions';
 import {
     createMicLifecycleInvalidation,
     joinMicAcquisition,
@@ -180,7 +180,7 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
         track.enabled = !muted;
     };
 
-    const notifyFailure = (reason: string, kind: 'mic_ended' | 'audio_context_suspended') => {
+    const notifyFailure = (reason: string, kind: MicSessionFailureKind) => {
         if (lastFailureReason === reason) {
             return;
         }
@@ -261,8 +261,13 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
         detachTrackListeners();
         activeTrack = track;
         trackEndedListener = () => {
+            const endedVersion = lifecycleVersion;
             clearActiveStream();
-            notifyFailure('web_mic_track_ended', 'mic_ended');
+            if (!options.onFailure) return;
+            void resolveEndedMicrophoneKind().then((kind) => {
+                if (endedVersion !== lifecycleVersion || stream) return;
+                notifyFailure('web_mic_track_ended', kind);
+            });
         };
         trackMuteListener = () => {
             // A transient `mute` is not yet a failure: debounce and only escalate
@@ -414,6 +419,7 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
 
     return {
         ensureActive,
+        reportsTrackEnd: options.onFailure !== undefined,
         setMuted: (nextMuted) => {
             muted = nextMuted;
             syncTrackMute();

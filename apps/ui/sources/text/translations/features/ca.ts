@@ -21926,6 +21926,7 @@ const voiceMomentsTranslations = { ca: {
         setupMicrophoneDeniedTitle: 'El micròfon està desactivat per a Happier',
         setupMicrophoneDeniedDetail: 'Activa’l a la configuració del sistema i torna aquí.',
         setupMicrophoneDeniedDetailSite: 'Permet el micròfon per a aquest lloc al navegador i torna-ho a comprovar.',
+        setupMicrophoneDeniedDetailLinux: 'Comprova si Happier té accés al micròfon i revisa la configuració d’entrada d’àudio de l’escriptori.',
         setupMicrophoneMissingTitle: 'No s’ha trobat cap micròfon',
         setupMicrophoneMissingDetail: 'Connecta un micròfon o uns auriculars i torna-ho a comprovar.',
         setupMicrophoneCheckAgain: 'Torna-ho a comprovar',

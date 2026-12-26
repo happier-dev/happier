@@ -29,6 +29,7 @@ import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresenta
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t, tLoose } from '@/text';
 import { executeVoiceAttemptRecovery, readRetainedVoiceQuotaAttempt, resolveVoiceAttemptRecoveryAvailable, resolveVoiceAttemptRecoveryRuntimeTarget,
+    resolveVoiceMicrophoneRecovery,
     VOICE_MOVE_HERE_FAILED_CODE, type VoiceAttemptRecoveryContext } from '@/components/voice/attempt/voiceAttemptRecovery';
 import { HappyError } from '@/utils/errors/errors';
 import type { VoiceAdapterSurfaceCapabilities } from '@/voice/session/types';
@@ -129,6 +130,7 @@ async function readConversation(target: VoiceStartIntent = { kind: 'default' }):
     const entry = registry.get(providerId);
     const context = { attemptSessionId: snapshot.sessionId, startSessionId: startAddress?.sessionId ?? null,
         providerError: snapshot.errorProviderError,
+        microphone: resolveVoiceMicrophoneRecovery(snapshot.errorCode),
         globalStartAuthorized: bindingScope === 'global', runtimeRecoveryTarget,
         connectRecoveryTarget: resolveVoiceConnectRecoveryTarget({ uxDiagnostic: snapshot.errorConnectedServiceDiagnostic,
             agentRuntime: agent ?? null, bindingScope, runtimeTarget: runtimeRecoveryTarget,
@@ -141,7 +143,7 @@ async function readConversation(target: VoiceStartIntent = { kind: 'default' }):
     const setupIncomplete = !admission.connectedServicesBindingReady || !admission.credentialReady;
     const control = projectVoiceAttemptControlSnapshot({ snapshot, capturing: false,
         startAdmitted: ownsVoiceRuntime && voiceEnabled && admission.canStart,
-        hasRecovery: ownsVoiceRuntime && recoveryAction !== 'none' && (resolveVoiceAttemptRecoveryAvailable(recovery, context) || setupIncomplete),
+        hasRecovery: ownsVoiceRuntime && recoveryAction !== 'none' && resolveVoiceAttemptRecoveryAvailable(recovery, context, setupIncomplete),
         setupOffered: ownsVoiceRuntime && (idleTarget.kind === 'global' || startAddress !== null) });
     const voice: VoiceConversationStatus = { attemptId, adapterId: snapshot.adapterId, sessionId: snapshot.sessionId,
         status: snapshot.status, mode: snapshot.mode, target: attemptId

@@ -104,6 +104,7 @@ import {
     readRetainedVoiceQuotaAttempt,
     resolveVoiceAttemptRecoveryAvailable,
     resolveVoiceAttemptRecoveryRuntimeTarget,
+    resolveVoiceMicrophoneRecovery,
     type VoiceAttemptRecoveryRuntimeTarget,
     VOICE_MOVE_HERE_FAILED_CODE,
 } from './voiceAttemptRecovery';
@@ -663,6 +664,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const globalStartAuthorized = recoveryBindingScope === 'global';
     const recoveryContext = React.useMemo(() => ({
         providerError: snap.errorProviderError,
+        microphone: resolveVoiceMicrophoneRecovery(snap.errorCode),
         connectRecoveryTarget,
         runtimeRecoveryTarget,
         attemptSessionId: snap.sessionId ?? null,
@@ -673,10 +675,11 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         globalStartAuthorized,
         runtimeRecoveryTarget,
         snap.sessionId,
+        snap.errorCode,
         snap.errorProviderError,
         startSessionId,
     ]);
-    const recoveryAvailable = resolveVoiceAttemptRecoveryAvailable(recovery, recoveryContext);
+    const recoveryAvailable = resolveVoiceAttemptRecoveryAvailable(recovery, recoveryContext, setupIncomplete);
     const snapSessionId = snap.sessionId ?? null;
     /*
      * Which conversation a running attempt belongs to.
@@ -850,7 +853,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         snapshot: snap,
         capturing,
         startAdmitted: ownsVoiceRuntime && startAdmission.canStart,
-        hasRecovery: ownsVoiceRuntime && recoveryAction !== 'none' && (recoveryAvailable || setupIncomplete),
+        hasRecovery: ownsVoiceRuntime && recoveryAction !== 'none' && recoveryAvailable,
         /*
          * Every mount of this projection is already behind the Voice feature gate (the global off
          * switch), so an idle Voice that cannot start offers its setup and the rest mic stays
@@ -866,7 +869,6 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         ownsVoiceRuntime,
         setupDismissed,
         recoveryAvailable,
-        setupIncomplete,
         recoveryAction,
         sessionStatus?.state,
         sessionStatus?.statusText,
@@ -1072,7 +1074,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const homeUnreachable = homeUnavailable && surfaceState === 'connecting'
         ? t('sidebarFooter.homeUnreachableTitle', { home: resolveHomeNameOrHost(getServerProfileById(activeServerSnapshot.serverId)) }) : null;
     const captionLabel = !control.live && startRefusal ? startRefusal.reason : surfaceState === 'permission_required'
-        ? t('voicePresence.captions.blocked')
+        ? failureMessage ?? t('voicePresence.captions.blocked')
         : surfaceState === 'error'
             ? failureReason ?? t('voicePresence.captions.failed')
             : recoveryLabel ?? micStateLabel;

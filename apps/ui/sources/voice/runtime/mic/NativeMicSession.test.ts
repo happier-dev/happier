@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
+import { PermissionStatus } from 'expo-modules-core';
 import { createDeferred } from '@/dev/testkit';
 import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
 // The installed native module and package registry have one identity per app
@@ -12,7 +13,11 @@ vi.mock('expo-modules-core', async importOriginal => {
 });
 vi.mock('expo-audio', async importOriginal => {
     const actual = await importOriginal<typeof import('expo-audio')>();
-    return { ...actual, AudioModule: { ...actual.AudioModule, setAudioModeAsync: vi.fn(async () => {}) } };
+    return { ...actual, AudioModule: {
+        ...actual.AudioModule,
+        setAudioModeAsync: vi.fn(async () => {}),
+        getRecordingPermissionsAsync: vi.fn(),
+    } };
 });
 vi.mock('expo-file-system', () => ({ File: class {
     exists = true;
@@ -105,7 +110,14 @@ describe('NativeMicSession', () => {
         expect(releaseSecond).toHaveBeenCalledTimes(1);
     });
 
-    it('reports a lost native capture track through the lifecycle failure callback', async () => {
+    it.each([
+        { status: PermissionStatus.GRANTED, kind: 'mic_ended' },
+        { status: PermissionStatus.DENIED, kind: 'mic_permission_revoked' },
+    ] as const)('reports an ended native capture track as $kind when permission is $status', async ({ status, kind }) => {
+        const { AudioModule } = await import('expo-audio');
+        vi.mocked(AudioModule.getRecordingPermissionsAsync).mockResolvedValueOnce({
+            status, granted: status === PermissionStatus.GRANTED, canAskAgain: true, expires: 'never',
+        });
         const listeners = new Map<string, Set<() => void>>();
         const track = {
             enabled: true,
@@ -134,10 +146,10 @@ describe('NativeMicSession', () => {
 
         for (const listener of [...(listeners.get('ended') ?? [])]) listener();
 
-        expect(onFailure).toHaveBeenCalledWith({
-            kind: 'mic_ended',
+        await vi.waitFor(() => expect(onFailure).toHaveBeenCalledWith({
+            kind,
             reason: 'native_mic_track_ended',
-        });
+        }));
         // The lost track is no longer the live capture, so the next attempt
         // re-acquires instead of handing back a dead stream.
         expect(session.getStream()).toBeNull();

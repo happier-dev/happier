@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SetupSteps, type SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
@@ -66,9 +67,12 @@ function actions(): VoiceSetupPanelActions & Readonly<{ [K in keyof VoiceSetupPa
 }
 
 let screen: RenderScreenResult | null = null;
+const originalPlatform = Platform.OS;
 afterEach(async () => {
     await screen?.unmount();
     screen = null;
+    (Platform as { OS: string }).OS = originalPlatform;
+    vi.unstubAllGlobals();
 });
 
 describe('VoiceSetupPanel', () => {
@@ -111,8 +115,13 @@ describe('VoiceSetupPanel', () => {
         expect(handlers.onAllowMicrophone).not.toHaveBeenCalled();
     });
 
-    it('marks a site-blocked microphone as needing you and checks again through the permission request', async () => {
-        // A browser has no system settings to open: the producer passes no settings action.
+    it.each([
+        ['browser', 'voiceMoments.setupMicrophoneDeniedDetailSite'],
+        ['Linux', 'voiceMoments.setupMicrophoneDeniedDetailLinux'],
+    ] as const)('shows manual microphone instructions and a recheck on %s', async (host, detailKey) => {
+        (Platform as { OS: string }).OS = 'web';
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' });
+        if (host === 'Linux') vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
         const handlers = { ...actions(), onOpenSystemSettings: null };
         screen = await renderScreen(
             <VoiceSetupPanel testID="setup" model={model({ done: [true, true, false, false], microphone: 'denied' })} actions={handlers} />,
@@ -122,8 +131,9 @@ describe('VoiceSetupPanel', () => {
         const rail = screen.find((node) => Array.isArray(node.props?.steps) && typeof node.props?.renderStateGlyph === 'function');
         expect(rail.props.steps.find((step: { key: string }) => step.key === 'microphone')?.state).toBe('waiting');
         const text = screen.getTextContent();
-        expect(text).toContain(t('voiceMoments.setupMicrophoneDeniedDetailSite'));
+        expect(text).toContain(t(detailKey));
         expect(text).not.toContain(t('voiceMoments.setupMicrophoneDeniedDetail'));
+        expect(screen.findByTestId('voice-setup.step.microphone.openSettings')).toBeNull();
         screen.pressByTestId('voice-setup.step.microphone.checkAgain');
         expect(handlers.onAllowMicrophone).toHaveBeenCalledTimes(1);
     });

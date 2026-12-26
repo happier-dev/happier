@@ -7,7 +7,7 @@ export function createLiveMicSession(options: CreateMicSessionOptions = {}) {
     return createNativeMicSession({
         ...(options.onFailure ? { onFailure: options.onFailure } : {}),
         ensureActive: async () => {
-            rejectRefusedMicrophone(await requestMicrophonePermission(), showMicrophonePermissionDeniedAlert);
+            rejectRefusedMicrophone(await requestMicrophonePermission(), options.onFailure ? undefined : showMicrophonePermissionDeniedAlert);
         },
     });
 }

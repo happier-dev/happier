@@ -55,15 +55,17 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
     homeServerId?: string | null;
 }>): VoiceAttemptPresentation {
     const { control, recoveryAction, recoveryContext, agentTitle, agentMachineLabel } = input;
+    const microphone = recoveryContext.microphone;
     const recovery = resolveVoiceSurfaceRecovery(recoveryAction, input.errorMessage);
     const connectedService = resolveConnectedServiceUxDiagnosticPresentation(input.errorConnectedServiceDiagnostic);
-    const provider = input.errorProviderError ? presentProviderError(input.errorProviderError) : null;
-    const providerRecovery = input.errorProviderError ? presentProviderRecoveryAction(input.errorProviderError, {
+    const provider = !microphone && input.errorProviderError ? presentProviderError(input.errorProviderError) : null;
+    const providerRecovery = !microphone && input.errorProviderError ? presentProviderRecoveryAction(input.errorProviderError, {
         retry: control.recoveryAvailable,
     }) : null;
     const reconnectProfile = recoveryAction === 'connect_agent'
         ? connectedService?.actions.find(action => action.kind === 'reconnect_profile') : undefined;
     const recoveryPresentation = !control.recoveryAvailable ? null
+        : microphone ? { label: t('voiceMoments.setupOpenSystemSettings'), icon: 'microphone' as const }
         : provider && recoveryAction !== 'connect_agent' ? providerRecovery ? { label: t(providerRecovery.titleKey), icon: 'gear' as const } : null
         : control.surfaceState === 'permission_required'
             ? { label: t('voicePresence.recovery.allow'), icon: 'microphone' as const }
@@ -83,7 +85,9 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
     const turnMessage = presentExecutionRunTurnFailure(sessionCause);
     const providerMessage = turnMessage ? redactVoicePathLikeString(turnMessage) : input.errorProviderMessage;
     const homeUnreachable = isVoiceAttemptHomeUnreachable(input);
-    const failureMessage = provider ? t(provider.descriptionKey) : connectedService ? t(connectedService.bodyKey)
+    const failureMessage = microphone
+        ? [t('settingsVoice.local.machineErrors.mic_permission_denied'), t(microphone.detailKey)].join(' ')
+        : provider ? t(provider.descriptionKey) : connectedService ? t(connectedService.bodyKey)
         // The Home's own words for the same cause, with its name ("Can't reach This Home"), as the page says it.
         : homeUnreachable && input.homeServerId
             ? t('sidebarFooter.homeUnreachableTitle', {

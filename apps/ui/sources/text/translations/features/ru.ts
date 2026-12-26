@@ -21952,6 +21952,7 @@ const voiceMomentsTranslations = { ru: {
         setupMicrophoneDeniedTitle: 'Микрофон для Happier выключен',
         setupMicrophoneDeniedDetail: 'Включите его в настройках системы и вернитесь сюда.',
         setupMicrophoneDeniedDetailSite: 'Разрешите микрофон для этого сайта в браузере и проверьте ещё раз.',
+        setupMicrophoneDeniedDetailLinux: 'Проверьте доступ Happier к микрофону и настройки звукового входа системы.',
         setupMicrophoneMissingTitle: 'Микрофон не найден',
         setupMicrophoneMissingDetail: 'Подключите микрофон или гарнитуру и проверьте снова.',
         setupMicrophoneCheckAgain: 'Проверить снова',

@@ -830,7 +830,7 @@ export default {
           text: 'Set up voice walks you through Hear, Think, and Speak with inline Kokoro and ElevenLabs voice previews, a built-in voice test, and an in-place Try it call. If a microphone permission drops, a machine locks, or a network blips, Voice tells you the exact fix.',
           points: [
             '<strong>Resumable neural model packs.</strong> Downloads show progress, verify file integrity, check free disk space, exclude iOS backups, and automatically unload idle models to save memory.',
-            '<strong>Clear recovery.</strong> A blocked microphone shows Allow, a missing one offers Retry, and after a short disconnect Voice asks you to repeat what it missed.',
+            '<strong>Clear recovery.</strong> When microphone access is blocked, Voice opens the device settings where supported or shows where to allow access. A missing microphone offers Retry. After a short disconnect, Voice asks you to repeat what it missed.',
             '<strong>ElevenLabs auto-provisioning.</strong> Create or update a Happier-compatible ElevenLabs agent right from Settings, reconciling tools and config versions automatically.',
           ],
           pic: { ...SETUP_TRYIT, crop: CROP_SETUP_TRYIT, alt: 'Guided Voice setup and in-place Try it call verifying provider connection, microphone permission, and live spoken reply.' },

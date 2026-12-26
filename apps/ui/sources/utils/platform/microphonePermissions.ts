@@ -14,6 +14,10 @@ export interface MicrophonePermissionResult {
   canAskAgain?: boolean;
   /** No microphone is connected: nothing was denied, and asking again cannot help until one is. */
   unavailable?: boolean;
+  /** Explicit state from a non-prompting permission check, even if a phone can ask again. */
+  denied?: boolean;
+  /** Capture failed before a permission decision, for example when the input was busy. */
+  captureFailure?: { cause: unknown };
 }
 
 /** The setup-facing reading of one permission result. */
@@ -42,15 +46,16 @@ export function isMicrophoneUnavailableError(error: unknown): boolean {
 
 /**
  * The one decision on a refused microphone request. A missing device fails as unavailable without
- * the permission recovery (nothing was denied); a denial presents the platform's recovery once.
+ * the permission recovery. Capture failures retain their original cause.
  */
 export function rejectRefusedMicrophone(
   permission: MicrophonePermissionResult,
-  presentDenied: (canAskAgain: boolean) => void,
+  presentDenied?: (canAskAgain: boolean) => void,
 ): void {
   if (permission.granted) return;
   if (permission.unavailable === true) throw new Error(MICROPHONE_UNAVAILABLE);
-  presentDenied(permission.canAskAgain === true);
+  if (permission.captureFailure) throw permission.captureFailure.cause;
+  presentDenied?.(permission.canAskAgain === true);
   throw new Error('mic_permission_denied');
 }
 
@@ -97,11 +102,10 @@ export async function requestMicrophonePermission(): Promise<MicrophonePermissio
         // Important: Stop the stream immediately after getting permission
         stream.getTracks().forEach(track => track.stop());
         return { granted: true };
-      } catch (error: any) {
+      } catch (error) {
         if (isMicrophoneUnavailableError(error)) return { granted: false, unavailable: true };
-        // User denied permission or browser doesn't support getUserMedia
-        console.error('Web microphone permission denied:', error);
-        return { granted: false, canAskAgain: !isPermissionDeniedMicrophoneError(error) };
+        if (isPermissionDeniedMicrophoneError(error)) return { granted: false, canAskAgain: false };
+        return { granted: false, captureFailure: { cause: error } };
       }
     } else {
       // iOS and Android: Use expo-audio (SDK 52+)
@@ -115,8 +119,7 @@ export async function requestMicrophonePermission(): Promise<MicrophonePermissio
       return { granted: false, canAskAgain: result.canAskAgain };
     }
   } catch (error) {
-    console.error('Error requesting microphone permission:', error);
-    return { granted: false };
+    return { granted: false, captureFailure: { cause: error } };
   }
 }
 
@@ -130,7 +133,11 @@ export async function checkMicrophonePermission(): Promise<MicrophonePermissionR
       if ('permissions' in navigator && 'query' in navigator.permissions) {
         try {
           const result = await navigator.permissions.query({ name: 'microphone' as PermissionName });
-          return { granted: result.state === 'granted' };
+          return {
+            granted: result.state === 'granted',
+            denied: result.state === 'denied',
+            canAskAgain: result.state !== 'denied',
+          };
         } catch {
           // Permission API not supported or microphone permission not queryable
           // We'll have to request to know
@@ -142,12 +149,18 @@ export async function checkMicrophonePermission(): Promise<MicrophonePermissionR
       // iOS and Android: Use expo-audio (SDK 52+)
       const AudioModule = await loadExpoAudioModule();
       const result = await AudioModule.getRecordingPermissionsAsync();
-      return { granted: result.granted, canAskAgain: result.canAskAgain };
+      return { granted: result.granted, denied: result.status === 'denied', canAskAgain: result.canAskAgain };
     }
   } catch (error) {
     console.error('Error checking microphone permission:', error);
     return { granted: false };
   }
+}
+
+/** An ended track also means device loss on several platforms. Only an observed denial means revocation. */
+export async function resolveEndedMicrophoneKind(): Promise<'mic_ended' | 'mic_permission_revoked'> {
+  const permission = await checkMicrophonePermission();
+  return permission.denied === true ? 'mic_permission_revoked' : 'mic_ended';
 }
 
 const DESKTOP_MICROPHONE_SETTINGS = {
@@ -165,18 +178,30 @@ export function resolveMicrophoneSettingsOpener(): (() => Promise<unknown>) | nu
   return url ? () => invokeDesktopHost('plugin:opener|open_url', { url }) : null;
 }
 
+export function resolveMicrophonePermissionRecovery() {
+  const openSettings = resolveMicrophoneSettingsOpener();
+  const desktop = isDesktopHost();
+  const fallbackKey = desktop
+    ? 'voiceMoments.setupMicrophoneDeniedDetailLinux'
+    : 'modals.microphoneAccessRequiredBrowserInstructions';
+  return {
+    openSettings,
+    detailKey: openSettings ? 'modals.microphoneAccessRequiredEnableInSettings' : fallbackKey,
+    setupDetailKey: openSettings ? 'voiceMoments.setupMicrophoneDeniedDetail'
+      : desktop ? fallbackKey : 'voiceMoments.setupMicrophoneDeniedDetailSite',
+  } as const;
+}
+
 /**
  * Show appropriate error message when permission is denied
  */
 export function showMicrophonePermissionDeniedAlert(canAskAgain: boolean = false) {
   const title = t('modals.microphoneAccessRequiredTitle');
-  const openSettings = resolveMicrophoneSettingsOpener();
+  const { openSettings, detailKey } = resolveMicrophonePermissionRecovery();
   if (!openSettings) {
     Modal.alert(
       title,
-      isDesktopHost()
-        ? t('settingsVoice.local.machineErrors.mic_permission_denied')
-        : t('modals.microphoneAccessRequiredBrowserInstructions'),
+      t(detailKey),
       [{ text: t('common.ok') }]
     );
     return;
@@ -184,7 +209,7 @@ export function showMicrophonePermissionDeniedAlert(canAskAgain: boolean = false
   // Only a phone asks again by itself; the desktop system asked once and keeps the answer.
   const message = canAskAgain && Platform.OS !== 'web'
     ? t('modals.microphoneAccessRequiredRequestPermission')
-    : t('modals.microphoneAccessRequiredEnableInSettings');
+    : t(detailKey);
   Modal.alert(title, message, [
     { text: t('common.cancel'), style: 'cancel' },
     { text: t('modals.openSettings'), onPress: () => fireAndForget(openSettings(), { tag: 'microphone.openSettings' }) },

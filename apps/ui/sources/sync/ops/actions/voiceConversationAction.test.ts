@@ -114,6 +114,8 @@ async function pressVoiceControl(screen: RenderScreenResult, testID: string) {
 afterEach(async () => { await standardCleanup(); await resetVoiceSessionRuntimeStateForTests();
     platformBoundary.os = 'web';
     for (const cleanup of runtimeCleanup.splice(0).reverse()) await cleanup();
+    const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+    voiceConversationRuntimeMachine.reset();
     resetServerFeaturesClientForTests(); vi.restoreAllMocks(); });
 
 async function createHarness(start = true, featureEnabled = true, deferActivation = false, originDaemon?: Readonly<{
@@ -275,7 +277,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     vi.stubGlobal('fetch', providerFetch);
     const lease = createBundledConversationRuntimeHostLease();
     runtimeCleanup.push(async () => { lease.revoke(); });
-    const host = Object.freeze({ ...lease.host, createMicSession: () => browser.micSession });
+    const host = Object.freeze({ ...lease.host, createMicSession: browser.createMicSession });
     const scope = createExternalVoiceProviderActivationScope({ pluginId: entry.pluginId, occurrenceId: 'voice-action-occurrence',
         declarations: [entry.declaration], hostPlatform: 'web', runtimeHost: host,
         isRuntimeHostCurrent: () => getCurrentBundledConversationRuntimeHost() === lease.host,
@@ -376,6 +378,54 @@ async function presentBoundConversation(lifecycle: ReturnType<typeof createVoice
 }
 
 describe('generated OpenAI conversation Actions through the lifecycle owner', () => {
+    it('tells the browser user where to allow a microphone it refused at Start', async () => {
+        const fixture = await createHarness(false);
+        vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException('Refused', 'NotAllowedError'));
+        const result = await fixture.invoke('ui.voice_global.start', { target: { kind: 'session', sessionAddress: { serverId: fixture.serverId, sessionId: 'session-original' } }, expectedAttempt: null });
+        expect(result.voice.presentation).toMatchObject({
+            failureKind: 'mic_permission_denied',
+            failureMessage: expect.stringContaining(t('modals.microphoneAccessRequiredBrowserInstructions')),
+            recovery: null,
+        });
+        const navigate = vi.fn();
+        await expect(executeVoiceConversationAction('ui.voice_global.recover', { expectedAttempt: result.voice.attemptId }, { navigate }))
+            .resolves.toMatchObject({ status: 'unavailable', code: 'voice_recovery_unavailable' });
+        expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('opens Windows microphone privacy settings when the active track ends after permission is revoked', async () => {
+        const fixture = await createHarness();
+        const previousPermissions = Object.getOwnPropertyDescriptor(navigator, 'permissions');
+        Object.defineProperty(navigator, 'permissions', { configurable: true, value: {
+            query: async () => ({ state: 'denied' }),
+        } });
+        const previousTauri = Object.getOwnPropertyDescriptor(globalThis, '__TAURI_INTERNALS__');
+        const invoke = vi.fn(async () => undefined);
+        Object.defineProperty(globalThis, '__TAURI_INTERNALS__', { configurable: true, value: { invoke } });
+        vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+        try {
+            fixture.micTracks.at(-1)!.dispatchEvent(new Event('ended'));
+            await vi.waitFor(() => expect(fixture.lifecycle.getSnapshot()).toMatchObject({
+                errorCode: 'mic_permission_revoked',
+            }));
+            const result = await fixture.invoke('ui.voice_global.get', {});
+            expect(result.voice.presentation).toMatchObject({
+                failureKind: 'mic_permission_revoked',
+                recovery: { label: t('voiceMoments.setupOpenSystemSettings') },
+            });
+            const navigate = vi.fn();
+            await expect(executeVoiceConversationAction('ui.voice_global.recover', { expectedAttempt: result.voice.attemptId }, { navigate }))
+                .resolves.toMatchObject({ status: 'completed' });
+            expect(invoke).toHaveBeenCalledWith('plugin:opener|open_url', { url: 'ms-settings:privacy-microphone' });
+            expect(navigate).not.toHaveBeenCalled();
+        } finally {
+            if (previousPermissions) Object.defineProperty(navigator, 'permissions', previousPermissions);
+            else Reflect.deleteProperty(navigator, 'permissions');
+            if (previousTauri) Object.defineProperty(globalThis, '__TAURI_INTERNALS__', previousTauri);
+            else Reflect.deleteProperty(globalThis, '__TAURI_INTERNALS__');
+        }
+    });
+
     it('reports setup and refuses Start for Grok without a selected credential', async () => {
         const { lifecycle, invoke } = await createHarness(false);
         const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');

@@ -30,6 +30,7 @@ export type VoiceMomentsTranslation = Readonly<{
     setupMicrophoneDeniedDetail: string;
     /** A browser has no system settings to open: the site's own microphone permission is the way back. */
     setupMicrophoneDeniedDetailSite: string;
+    setupMicrophoneDeniedDetailLinux: string;
     setupMicrophoneMissingTitle: string;
     setupMicrophoneMissingDetail: string;
     setupMicrophoneCheckAgain: string;
@@ -113,6 +114,7 @@ export const voiceMomentsTranslationsEnglish = { en: {
         setupMicrophoneDeniedTitle: 'The microphone is off for Happier',
         setupMicrophoneDeniedDetail: 'Turn it on in your system settings, then come back here.',
         setupMicrophoneDeniedDetailSite: 'Allow the microphone for this site in your browser, then check again.',
+        setupMicrophoneDeniedDetailLinux: 'Check microphone access for Happier and your desktop’s sound input settings.',
         setupMicrophoneMissingTitle: 'No microphone found',
         setupMicrophoneMissingDetail: 'Connect a microphone or headset, then check again.',
         setupMicrophoneCheckAgain: 'Check again',

@@ -44,6 +44,18 @@ describe('microphone permission owner', () => {
         expect(readMicrophonePermissionState({ granted: false, canAskAgain: true })).toBe('unknown');
     });
 
+    it('preserves a busy capture error without presenting permission recovery', async () => {
+        const busy = new DOMException('The microphone is busy', 'NotReadableError');
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn().mockRejectedValue(busy) } });
+        const { readMicrophonePermissionState, rejectRefusedMicrophone, requestMicrophonePermission } =
+            await import('./microphonePermissions');
+        const result = await requestMicrophonePermission();
+        const presentDenied = vi.fn();
+        expect(readMicrophonePermissionState(result)).toBe('unknown');
+        expect(() => rejectRefusedMicrophone(result, presentDenied)).toThrow(busy);
+        expect(presentDenied).not.toHaveBeenCalled();
+    });
+
     it('fails a missing microphone as unavailable without the permission recovery, and a denial with it', async () => {
         const { isMicrophoneUnavailableError, rejectRefusedMicrophone } = await import('./microphonePermissions');
         const presentDenied = vi.fn();
@@ -83,11 +95,11 @@ describe('recovery after a refused microphone', () => {
         await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('plugin:opener|open_url', { url }));
     });
 
-    it('names no settings and no address bar in the Linux desktop app, which has neither', async () => {
+    it('gives Linux desktop microphone instructions without a settings button', async () => {
         vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15' });
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
         const { message, buttons } = await presentRefusal();
-        expect(message).toBe(t('settingsVoice.local.machineErrors.mic_permission_denied'));
+        expect(message).toBe(t('voiceMoments.setupMicrophoneDeniedDetailLinux'));
         expect(buttons.map((button) => button.text)).toEqual([t('common.ok')]);
     });
 

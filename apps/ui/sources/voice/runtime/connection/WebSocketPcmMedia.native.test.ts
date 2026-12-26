@@ -3,6 +3,11 @@ import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/native
 import { createDeferred } from '@/dev/testkit';
 
 const native = createNativeVoicePcmCaptureHarness();
+const { getRecordingPermissionsAsync } = vi.hoisted(() => ({ getRecordingPermissionsAsync: vi.fn() }));
+vi.mock('expo-audio', async importOriginal => {
+  const actual = await importOriginal<typeof import('expo-audio')>();
+  return { ...actual, AudioModule: { ...actual.AudioModule, getRecordingPermissionsAsync } };
+});
 vi.mock('expo-modules-core', async (importOriginal) => {
   const original = await importOriginal<typeof import('expo-modules-core')>();
   return { ...original, requireOptionalNativeModule: (name: string) => name === 'HappierAudioStreamNative'
@@ -41,6 +46,20 @@ describe('native WebSocketPcmMedia', () => {
     activeMedia.add(media);
     return { media, onInputChunk, onOutputLevel, ensureActive, inputChunkReceived: inputChunkReceived.promise };
   }
+
+  it.each([
+    ['denied', 'mic_permission_revoked'],
+    ['granted', 'pcm_capture_device_lost'],
+  ])('reports native input loss with current microphone permission %s as %s', async (status, expected) => {
+    const { media } = await createMedia();
+    getRecordingPermissionsAsync.mockResolvedValueOnce({ status, granted: status === 'granted', canAskAgain: true });
+    const terminal = createDeferred<Error>();
+    media.pcm.subscribeTerminal?.(terminal.resolve);
+    await media.pcm.start(new AbortController().signal);
+    const capture = getSharedVoicePcmCapture()!.getSnapshot();
+    native.emitEvent('captureTerminal', { streamId: capture.streamId!, generation: capture.generation, reason: 'dead_object' });
+    await expect(terminal.promise).resolves.toMatchObject({ code: expected });
+  });
 
   it.each(['clear', 'interrupt', 'stop', 'abort'] as const)('never reports a natural drain after %s', async outcome => {
     const { media } = await createMedia();

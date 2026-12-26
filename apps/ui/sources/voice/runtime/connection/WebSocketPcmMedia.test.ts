@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
 
 import { createWebSocketPcmConnection } from './VoiceRealtimeConnection';
 import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { createDeferred } from '@/dev/testkit';
 import { createRealtimeBargeInCoordinator } from '@/voice/runtime/realtime/createRealtimeBargeInCoordinator';
+import type { MicSessionFailure } from '@/voice/runtime/mic/MicSession';
 
 import {
   createWebSocketPcmMedia,
@@ -33,13 +35,13 @@ describe('WebSocketPcmMedia', () => {
     for (const cleanup of cleanups.splice(0)) await cleanup();
   });
 
-  async function createBrowserPlaybackHarness() {
+  async function createBrowserPlaybackHarness(onMicFailure?: (failure: MicSessionFailure) => void) {
     const context = new TestVoiceAudioContext();
     const { sources, gain, disconnectGain, processor, captureSource } = context;
     const browser = installVoiceWebRtcBrowserBoundary({
       createAudioContext: () => context as unknown as AudioContext,
     });
-    const { micSession: mic } = browser;
+    const mic = onMicFailure ? browser.createMicSession({ onFailure: onMicFailure }) : browser.micSession;
     await mic.ensureActive();
     const { micTrack: track, micStream: stream } = browser;
     const inputChunkReceived = createDeferred<void>();
@@ -317,6 +319,30 @@ describe('WebSocketPcmMedia', () => {
     for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
     expect(harness.sources[0]?.stop).toHaveBeenCalledOnce();
     expect(harness.processor.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('lets the browser Voice microphone report revocation before PCM can report device loss', async () => {
+    const failure = createDeferred<MicSessionFailure>();
+    const { media, track, onInputError } = await createBrowserPlaybackHarness(failure.resolve);
+    const terminal = vi.fn();
+    media.pcm.subscribeTerminal?.(terminal);
+    await media.pcm.start(new AbortController().signal);
+    const previousPlatform = Platform.OS;
+    const previousPermissions = Object.getOwnPropertyDescriptor(navigator, 'permissions');
+    (Platform as { OS: string }).OS = 'web';
+    Object.defineProperty(navigator, 'permissions', { configurable: true, value: {
+      query: async () => ({ state: 'denied' }),
+    } });
+    try {
+      track.dispatchEvent(new Event('ended'));
+      await expect(failure.promise).resolves.toMatchObject({ kind: 'mic_permission_revoked' });
+      expect(onInputError).not.toHaveBeenCalled();
+      expect(terminal).not.toHaveBeenCalled();
+    } finally {
+      (Platform as { OS: string }).OS = previousPlatform;
+      if (previousPermissions) Object.defineProperty(navigator, 'permissions', previousPermissions);
+      else Reflect.deleteProperty(navigator, 'permissions');
+    }
   });
 
   it('rejects output before playback startup', () => {

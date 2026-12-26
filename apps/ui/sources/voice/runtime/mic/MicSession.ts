@@ -31,6 +31,8 @@ export type MicSession = Readonly<{
     isMuted: () => boolean;
     teardown: () => Promise<void>;
     getStream: () => MediaStream | null;
+    /** The mic owns track loss and reports it to its Voice attempt. */
+    reportsTrackEnd?: boolean;
     /**
      * The capture-owned {@link AudioContext}, when the platform implementation
      * owns one (web). Shared so a single context drives capture and downstream

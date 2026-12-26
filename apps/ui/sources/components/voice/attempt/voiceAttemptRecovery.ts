@@ -21,6 +21,7 @@ import { releaseHappierVoiceSession } from '@/sync/api/voice/apiVoice';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { resolveMicrophonePermissionRecovery } from '@/utils/platform/microphonePermissions';
 import type { VoiceAttemptRecoveryRuntimeTarget } from '@/voice/agent/voiceAgentRecoveryTarget';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { canDispatchProviderRecoveryAction, dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
@@ -51,7 +52,13 @@ export type VoiceAttemptRecoveryContext = Readonly<{
     startSessionId: string | null;
     globalStartAuthorized: boolean;
     providerError?: ProviderErrorV1;
+    microphone?: ReturnType<typeof resolveVoiceMicrophoneRecovery>;
 }>;
+
+export function resolveVoiceMicrophoneRecovery(errorCode: string | null | undefined) {
+    return errorCode === 'mic_permission_denied' || errorCode === 'mic_permission_revoked'
+        ? resolveMicrophonePermissionRecovery() : null;
+}
 
 /** Checkout can resume the conversation bound to the stopped attempt in this Account. */
 export function readRetainedVoiceQuotaAttempt(scope: ServerAccountScope | null): Readonly<{
@@ -77,7 +84,10 @@ export function readRetainedVoiceQuotaAttempt(scope: ServerAccountScope | null):
 export function resolveVoiceAttemptRecoveryAvailable(
     recovery: VoiceSurfaceRecovery | null,
     context: VoiceAttemptRecoveryContext,
+    setupIncomplete = false,
 ): boolean {
+    if (context.microphone) return context.microphone.openSettings !== null;
+    if (setupIncomplete) return true;
     if (recovery === null) return false;
     // Connected Services already chose Connect; provider metadata does not replace that remedy.
     if (context.providerError && recovery.kind !== 'connect_agent') return canDispatchProviderRecoveryAction(context.providerError, {
@@ -153,6 +163,11 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
         if (recoveryAction !== 'select_execution_machine') return false;
         await navigate(VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET);
         return true;
+    }
+    if (context.microphone && !quotaBinding) {
+        const { openSettings } = context.microphone;
+        if (!openSettings) return false;
+        return await openSettings().then(() => true, () => false);
     }
     const providerError = context.providerError;
     if (providerError && !quotaBinding && recoveryAction !== 'connect_agent') return await dispatchProviderRecoveryAction({

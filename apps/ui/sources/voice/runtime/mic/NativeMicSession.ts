@@ -6,7 +6,7 @@ import {
     isPermissionDeniedMicrophoneError,
     rejectRefusedMicrophone,
     requestMicrophonePermission,
-    showMicrophonePermissionDeniedAlert,
+    resolveEndedMicrophoneKind,
 } from '@/utils/platform/microphonePermissions';
 
 import type { CreateMicSessionOptions, MicSession } from './MicSession';
@@ -93,7 +93,11 @@ export function createNativeMicSession(options: CreateNativeMicSessionOptions = 
             if (attachedEpoch !== lifecycleEpoch || activeTrack !== track) return;
             detachTrackListeners();
             if (stream === activeStream) stream = null;
-            options.onFailure?.({ kind: 'mic_ended', reason: 'native_mic_track_ended' });
+            if (!options.onFailure) return;
+            void resolveEndedMicrophoneKind().then((kind) => {
+                if (attachedEpoch !== lifecycleEpoch || stream) return;
+                options.onFailure?.({ kind, reason: 'native_mic_track_ended' });
+            });
         };
         activeTrack = track;
         trackEndedListener = listener;
@@ -189,7 +193,7 @@ export function createExpoAudioRecordingMicSession(
     let audioModeLease: VoiceAudioModeLease | null = null;
     let muted = false;
     const requestPermission = options.requestPermission ?? requestMicrophonePermission;
-    const showPermissionDenied = options.showPermissionDenied ?? showMicrophonePermissionDeniedAlert;
+    const showPermissionDenied = options.showPermissionDenied;
     const createRecorder =
         options.createRecorder
         ?? createExpoAudioRecorder;
@@ -352,7 +356,7 @@ export function createExpoAudioRecordingMicSession(
             } catch (error) {
                 await releaseAudioMode(nextAudioModeLease);
                 if (Platform.OS === 'web' && isPermissionDeniedMicrophoneError(error)) {
-                    showPermissionDenied(false);
+                    showPermissionDenied?.(false);
                     throw new Error('mic_permission_denied');
                 }
                 throw error;

@@ -234,14 +234,16 @@ clears the highlight. Buffered speech providers prepare a short first batch for
 long replies, then group later sentences within the provider's input limits.
 You may hear pauses while the next batch is prepared.
 
-In 0.3 development, if the microphone is blocked, the Voice presence shows **Microphone blocked** with
-**Allow** until you allow it or dismiss the attempt; if no microphone is found, it says
-so and offers **Retry**. If a brief relay disconnect interrupts machine-backed
+In 0.3 development, Voice explains when microphone permission is blocked at the
+start of a call or revoked during it. On macOS, Windows, iOS, and Android,
+choose **Open settings** to allow microphone access for Happier. In a browser,
+allow the microphone in this site's permissions. On Linux, check Happier's
+microphone access and your desktop's sound input settings.
+
+If no microphone is found, Voice says so and offers **Retry**. If a brief relay disconnect interrupts machine-backed
 microphone capture, Voice can reopen it on the same call. When Voice shows
 **Repeat what Voice missed.**, repeat anything you said during the interruption.
-Microphone permission still needs a tap. If macOS or Windows refuses the microphone
-to the desktop app, **Open settings** leads to the system's microphone settings. Ending Voice leaves unanswered coding
-permission requests pending.
+Ending Voice leaves unanswered coding permission requests pending.
 
 In 0.3 development, the rebindable **Start or end Voice** command defaults to
 ⌥⌘V on macOS (Ctrl+Alt+V on other desktop hosts). Tooltips show the resolved
