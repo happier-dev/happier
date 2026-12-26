@@ -1608,6 +1608,46 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it('opens a private Test step without asking which granted Team can see it', async () => {
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000033';
+        const teamIds = ['team-a', 'team-b'];
+        home.answer(appliedHome.serverId, '/v1/teams/get', { select: input => {
+            const { teamId } = input as { teamId: string };
+            if (!teamIds.includes(teamId)) return { status: 404, body: { error: 'team_not_found' } };
+            return { body: teamSummaryFixture({ id: teamId, name: teamId === 'team-a' ? 'Builders' : 'Reviewers',
+                viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }) };
+        } });
+        home.answer(appliedHome.serverId, `/v1/artifacts/${definitionId}/access/grants`, { body: { artifactId: definitionId,
+            ownerAccountId: 'account-a', access: 'owner', grants: teamIds.map(teamId => ({ principal: { kind: 'team', teamId },
+                accessLevel: 'edit', createdByAccountId: 'account-a', createdAt: 1, display: { name: teamId } })) } });
+        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [
+            { kind: 'wait', id: 'review', document: { text: 'Review input', references: [], attachments: [] } },
+        ] });
+        await seedSavedDefinition(definitionId, definition);
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+            id: request.runId, sourceArtifactId: definitionId,
+        }) }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        try {
+            const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+            await act(async () => { screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget({ machineId: 'machine-1', directory: '/repo' }); });
+            await screen.pressByTestIdAsync('workflow-editor-wait-review-summary-prompt');
+            if (screen.findByTestId('workflow-editor-step-io') === null) await screen.pressByTestIdAsync('workflow-editor-wait-review-options');
+            await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled === false
+                || screen.findByTestId('workflow-run-inputs-visibility-chip') !== null).toBe(true));
+            expect(screen.findByTestId('workflow-run-inputs-visibility-chip')).toBeNull();
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await vi.waitFor(() => expect(startRequests()).toHaveLength(1));
+            expect(startRequests()[0]?.source).toMatchObject({ kind: 'inline', sourceArtifactId: definitionId, testStep: { fromOccurrencePath: { blockId: 'review', scope: [] } } });
+            expect(startRequests()[0]?.source).not.toHaveProperty('visibleTeamId');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('repeats Test step from the original Debug attempt after showing its result and removing a pin', async () => {
         const endpoint = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
         if (!endpoint) throw new Error('Missing Workflow start fixture');

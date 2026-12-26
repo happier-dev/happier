@@ -246,6 +246,7 @@ export type WorkflowRunComposerProps = Readonly<{
   ) => void;
   definition?: WorkflowDefinitionV1;
   sourceArtifactId?: string | null;
+  privateTestStep?: boolean;
   /** Accepted repeat facts: their presence makes targets and Roles read-only. */
   materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
   roleOverrides?: readonly RoleOverrideV1[];
@@ -485,7 +486,7 @@ export function WorkflowRunComposer(
   ];
   const retainedSource = retained?.input.source;
   const visibility = useWorkflowRunVisibility(
-    acceptedRepeat ? null : props.sourceArtifactId,
+    acceptedRepeat || props.privateTestStep ? null : props.sourceArtifactId,
     { selectedTeamId: props.visibleTeamId, onChange: props.onChangeVisibleTeamId },
   );
   const requesterDisclosure = useWorkflowRequesterDisclosure({

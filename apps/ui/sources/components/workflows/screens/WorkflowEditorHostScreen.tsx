@@ -1200,6 +1200,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [contextualAgentTarget, draftIsPristine, draftStore, isBlankNewDraftSource]);
 
     const reviewIsTestRun = runNow.retainedRequest === null ? testDraft : runNow.retainedRequest.editorTestRun === true;
+    const reviewSource = runNow.retainedRequest?.input.source;
+    const reviewIsTestStep = reviewSource === undefined
+        ? testStep !== null
+        : reviewSource.kind === 'inline' && reviewSource.testStep !== undefined;
     const startRun = React.useCallback(async (
         inputs: Readonly<Record<string, JsonValue>> | undefined,
         roleOverrides?: WorkflowRunComposerModalProps['roleOverrides'],
@@ -1209,8 +1213,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const draft = draftStore.get();
         if (planPendingRef.current || draft === null) return;
         const retained = runNow.retainedRequest;
-        const testingDraft = reviewIsTestRun || (retained === null
-            ? testStep !== null : retained.input.source.kind === 'inline' && retained.input.source.testStep !== undefined);
+        const testingDraft = reviewIsTestRun || reviewIsTestStep;
         const ownRunTarget = retained === null && projectTarget && directory !== undefined ? withWorkflowRunDirectory(projectTarget, directory) : projectTarget;
         const runProjectTarget = runPool ?? ownRunTarget;
         if (retained === null && (runProjectTarget === null || runProjectTarget.directory.trim().length === 0)) return;
@@ -1233,7 +1236,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             kind: 'inline' as const,
             ...(saved?.definitionId ? { sourceArtifactId: saved.definitionId } : {}),
             // Test step uses this device’s mock outputs and runs privately.
-            ...(visibleTeamId === undefined || testStep !== null ? {} : { visibleTeamId }),
+            ...(visibleTeamId === undefined || reviewIsTestStep ? {} : { visibleTeamId }),
             definition: toRunDefinition(normalizedDefinition),
             ...(testStep === null ? {} : { testStep: { fromOccurrencePath: testStep.fromOccurrencePath,
                 ...(testStep.seed === undefined ? {} : { seed: testStep.seed }),
@@ -1353,7 +1356,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const openRun = () => router.pushRetainingCurrent(createWorkflowRunRoute(admitted.run.id, lifetime.scope.serverId) as never);
         if (focusReturn) focusReturn.navigate(openRun);
         else openRun();
-    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectTarget, router, runAsTargets, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, saved?.definitionId, setProjectTarget, testDraft, testStep]);
+    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectTarget, router, runAsTargets, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, reviewIsTestStep, saved?.definitionId, setProjectTarget, testDraft, testStep]);
 
     const [runWaitsForStart, setRunWaitsForStart] = React.useState(false);
     const runOpenedByLinkRef = React.useRef(false);
@@ -1496,6 +1499,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const inputModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(() => runReviewDraft === null ? null : ({
         definition: retainedDefinition ?? validateWorkflowEditorDraft(runReviewDraft).normalizedDefinition,
         sourceArtifactId: saved?.definitionId ?? null,
+        privateTestStep: reviewIsTestStep,
         ...(saved?.definitionId ? { optionsConsumer: { kind: 'workflow' as const, workflow: saved.definitionId } } : {}),
         inputs: retainedDefinition?.inputs ?? runReviewDraft.inputs,
         retainedRequest: runRetained,
@@ -1559,7 +1563,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         pendingComputer: runNow.pendingComputer,
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
-    }), [activeAccountScope?.serverId, clearRefusal, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, runPool, shownTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
+    }), [activeAccountScope?.serverId, clearRefusal, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, runPool, shownTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, reviewIsTestStep, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
 
     const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps, waitForStart: runWaitsForStart,
         anchorRef: reviewIsTestRun ? testRunAnchorRef : runNowAnchorRef,
