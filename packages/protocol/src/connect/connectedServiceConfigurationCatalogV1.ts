@@ -64,13 +64,16 @@ export async function normalizeConnectedAccountConfigurationV1(input: Readonly<{
     if (!field || field.secret === true) throw invalid(`Undeclared or secret configuration field '${key}' was supplied as plaintext`);
     let cloned: JsonValue;
     try { cloned = normalizeStrictJsonValue(entry); } catch { throw invalid(`Configuration field '${key}' must be plain data`); }
-    if (!isValidPluginJsonSchemaValue(compilePluginJsonSchema(field.schema), cloned)) throw invalid(`Configuration field '${key}' does not match its declared schema`);
     if (field.semantic === 'connectedAccountOrigin') {
       try {
         if (typeof cloned !== 'string') throw invalid('Origin must be a string');
-        normalizeConnectedAccountConfiguredOrigin(cloned);
+        const address = input.replacement ? cloned.trim() : cloned;
+        const origin = input.replacement && !address.includes('://') ? `https://${address}` : address;
+        const configured = normalizeConnectedAccountConfiguredOrigin(origin);
+        if (input.replacement) cloned = configured.origin;
       } catch { throw invalid(`Configuration field '${key}' must be an exact credential-free HTTPS origin`); }
     }
+    if (!isValidPluginJsonSchemaValue(compilePluginJsonSchema(field.schema), cloned)) throw invalid(`Configuration field '${key}' does not match its declared schema`);
     return cloned;
   });
   const secrets = (source: Readonly<Record<string, unknown>>, maximum: number) => cloneRecord(source, (entry, key) => {

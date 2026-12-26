@@ -6082,7 +6082,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     account: {
       configurationTitle: 'Ajustes de la cuenta',
       configurationUpdatedTitle: 'Ajustes de la cuenta actualizados',
-      configurationInvalid: 'Los ajustes de la cuenta no son válidos. Revisa cada campo y usa un origen HTTPS exacto y sin credenciales donde sea necesario.',
+      configurationInvalid: 'Revisa lo que has escrito. Una dirección empieza por https:// y no contiene ruta ni contraseña.',
       configurationRefreshApplied: 'Se guardaron los nuevos ajustes y se actualizó la cuenta conectada.',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} usado`,
       activeMemberA11y: 'Cuenta activa',

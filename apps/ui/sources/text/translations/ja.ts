@@ -6416,7 +6416,7 @@ localTailscale: {
     account: {
       configurationTitle: 'アカウント設定',
       configurationUpdatedTitle: 'アカウント設定を更新しました',
-      configurationInvalid: 'アカウント設定が無効です。各フィールドを確認し、必要な箇所には認証情報を含まない正確な HTTPS オリジンを指定してください。',
+      configurationInvalid: '入力内容を確認してください。アドレスは https:// で始まり、パスやパスワードは含みません。',
       configurationRefreshApplied: '新しい設定を保存し、接続済みアカウントを更新しました。',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} 使用済み`,
       activeMemberA11y: 'アクティブなアカウント',

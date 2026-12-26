@@ -5591,7 +5591,7 @@ const enConnectedServices = {
     configurationTitle: 'Account settings',
     configurationUpdatedTitle: 'Account settings updated',
     configurationInvalid:
-      'The account settings are invalid. Check every field and use an exact credential-free HTTPS origin where required.',
+      'Check what you entered. An address starts with https:// and contains no path or password.',
     configurationRefreshApplied:
       'The new settings were saved and the connected account was refreshed.',
     usedDetail: ({ used, limit }: { used: string; limit: string }) =>

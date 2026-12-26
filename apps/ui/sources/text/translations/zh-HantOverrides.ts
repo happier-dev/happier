@@ -4030,7 +4030,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         account: {
             configurationTitle: '帳戶設定',
             configurationUpdatedTitle: '帳戶設定已更新',
-            configurationInvalid: '帳戶設定無效。請檢查每個欄位，並在需要處填寫不含憑證的精確 HTTPS 來源。',
+            configurationInvalid: '請檢查輸入內容。位址以 https:// 開頭，不含路徑或密碼。',
             configurationRefreshApplied: '新設定已儲存，已連線的帳戶已重新整理。',
             usedDetail: ({ used, limit }: { used: string; limit: string }) => `已用 ${used}/${limit}`,
             activeMemberA11y: '作用中帳戶',

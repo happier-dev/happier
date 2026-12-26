@@ -5927,7 +5927,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     account: {
       configurationTitle: 'Ustawienia konta',
       configurationUpdatedTitle: 'Zaktualizowano ustawienia konta',
-      configurationInvalid: 'Ustawienia konta są nieprawidłowe. Sprawdź każde pole i tam, gdzie to wymagane, podaj dokładny origin HTTPS bez danych logowania.',
+      configurationInvalid: 'Sprawdź wpisane dane. Adres zaczyna się od https:// i nie zawiera ścieżki ani hasła.',
       configurationRefreshApplied: 'Nowe ustawienia zostały zapisane, a połączone konto odświeżone.',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `Użyto ${used}/${limit}`,
       activeMemberA11y: 'Aktywne konto',

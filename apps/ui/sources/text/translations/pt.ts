@@ -6191,7 +6191,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     account: {
       configurationTitle: 'Configurações da conta',
       configurationUpdatedTitle: 'Configurações da conta atualizadas',
-      configurationInvalid: 'As configurações da conta são inválidas. Verifique cada campo e use uma origem HTTPS exata e sem credenciais onde for necessário.',
+      configurationInvalid: 'Verifique o que digitou. Um endereço começa com https:// e não contém caminho nem senha.',
       configurationRefreshApplied: 'As novas configurações foram salvas e a conta conectada foi atualizada.',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} usado`,
       activeMemberA11y: 'Conta ativa',

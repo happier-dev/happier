@@ -5696,7 +5696,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             configurationTitle: 'Kontoeinstellungen',
             configurationUpdatedTitle: 'Kontoeinstellungen aktualisiert',
             configurationInvalid:
-                'Die Kontoeinstellungen sind ungültig. Prüfe jedes Feld und nutze dort, wo nötig, einen exakten HTTPS-Origin ohne Zugangsdaten.',
+                'Prüfe deine Eingabe. Eine Adresse beginnt mit https:// und enthält weder Pfad noch Passwort.',
             configurationRefreshApplied:
                 'Die neuen Einstellungen wurden gespeichert und das verbundene Konto aktualisiert.',
             usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} genutzt`,

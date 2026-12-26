@@ -5912,7 +5912,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     account: {
       configurationTitle: 'Paramètres du compte',
       configurationUpdatedTitle: 'Paramètres du compte mis à jour',
-      configurationInvalid: 'Les paramètres du compte sont invalides. Vérifie chaque champ et utilise une origine HTTPS exacte et sans identifiants là où c’est requis.',
+      configurationInvalid: 'Vérifie ta saisie. Une adresse commence par https:// et ne contient ni chemin ni mot de passe.',
       configurationRefreshApplied: 'Les nouveaux paramètres ont été enregistrés et le compte connecté a été actualisé.',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} utilisés`,
       activeMemberA11y: 'Compte actif',

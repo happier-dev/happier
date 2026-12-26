@@ -5842,7 +5842,7 @@ export const zhHans: TranslationStructure = {
     account: {
       configurationTitle: '账户设置',
       configurationUpdatedTitle: '账户设置已更新',
-      configurationInvalid: '账户设置无效。请检查每个字段，并在需要处填写不含凭据的精确 HTTPS 源。',
+      configurationInvalid: '请检查输入内容。地址以 https:// 开头，不含路径或密码。',
       configurationRefreshApplied: '新设置已保存，已连接的账户已刷新。',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `已用 ${used}/${limit}`,
       activeMemberA11y: '活动账号',

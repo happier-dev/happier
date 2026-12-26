@@ -726,7 +726,7 @@ describe('connected-service configuration Action owner', () => {
     it('reads and replaces service configuration through Account catalog CAS without a machine', async () => {
         const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ id: 'oauth', kind: 'oauthAuthorizationCode' as const, callbackUrl: 'https://provider.example/oauth/callback', pkce: 'required' as const,
             outcomeReconciliation: 'none' as const, configuration: { scope: 'service' as const, changeBehavior: 'reconnect' as const,
-                fields: [{ id: 'origin', title: 'Origin', schema: { type: 'string' as const, minLength: 1 }, required: true, semantic: 'connectedAccountOrigin' as const },
+                fields: [{ id: 'origin', title: 'Origin', schema: { type: 'string' as const, minLength: 1, maxLength: 19 }, required: true, semantic: 'connectedAccountOrigin' as const },
                     { id: 'token', title: 'Token', secret: true, schema: { type: 'string', minLength: 10 } }] } });
         let revision = 3;
         let value: ConnectedConfigurationCatalogV1 = { v: 1 as const, entries: [{ service, modeId: 'oauth', revision: 'before',
@@ -774,14 +774,19 @@ describe('connected-service configuration Action owner', () => {
         const input = { service, modeId: 'oauth' };
         expect(await executor.execute('connectedServices.configuration.get', input, context)).toMatchObject({ ok: true,
             result: { configuration: { revision: 'before', values: { origin: 'https://before.test' } } } });
-        const replacement = { ...input, expectedRevision: 'before', values: { origin: 'https://after.test' }, secretValues: {} };
+        const replacement = { ...input, expectedRevision: 'before', values: { origin: '  after.test/  ' }, secretValues: {} };
         conflict = true;
         expect(await executor.execute('connectedServices.configuration.replace', replacement, context))
             .toMatchObject({ ok: false, errorCode: 'connected_account_configuration_changed' });
         expect(value.entries[0]?.revision).toBe('before');
         conflict = false;
+        for (const origin of ['http://after.test', 'after.test/path', 'person@after.test', 'after.test?query', 'over-limit.test']) {
+            expect(await executor.execute('connectedServices.configuration.replace', { ...replacement, values: { origin } }, context))
+                .toMatchObject({ ok: false, errorCode: 'connected_account_configuration_invalid' });
+        }
         expect(await executor.execute('connectedServices.configuration.replace', replacement, context)).toMatchObject({ ok: true,
             result: { applied: true, revision: 'after' } });
+        expect(value.entries[0]?.values).toEqual({ origin: 'https://after.test' });
         expect(await executor.execute('connectedServices.configuration.get', input, context)).toMatchObject({ ok: true,
             result: { configuration: { revision: 'after', values: { origin: 'https://after.test' } } } });
         expect(await executor.execute('connectedServices.configuration.replace', replacement, context))

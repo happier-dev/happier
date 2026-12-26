@@ -6278,7 +6278,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     account: {
       configurationTitle: 'Impostazioni account',
       configurationUpdatedTitle: 'Impostazioni account aggiornate',
-      configurationInvalid: "Le impostazioni dell'account non sono valide. Controlla ogni campo e usa un'origine HTTPS esatta e senza credenziali dove richiesto.",
+      configurationInvalid: 'Controlla quello che hai inserito. Un indirizzo inizia con https:// e non contiene percorsi né password.',
       configurationRefreshApplied: "Le nuove impostazioni sono state salvate e l'account collegato è stato aggiornato.",
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} usato`,
       activeMemberA11y: 'Account attivo',
