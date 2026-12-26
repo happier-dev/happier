@@ -3640,9 +3640,6 @@ export type ActionDtoShape_0ee9c91c55af9bf2 = [
 export type ActionDtoShape_0eedddddaeb1976f = [
     ActionDtoShape_4c981c4f6c08844a | ActionDtoShape_f06d764ff11a31c0 | ActionDtoShape_c9005e6a1b30393c | ActionDtoShape_90ff9be86b48c4c7
 ][0];
-export type ActionDtoShape_0ef0df406f96ee50 = [
-    ActionDtoShape_49283aa3605855fa | ActionDtoShape_42a4ab58a6ffa9c5 | ActionDtoShape_465870bf498f9b12 | ActionDtoShape_6dd8ccaa2db39a57 | ActionDtoShape_24a5fdf7c5dc9c5b | ActionDtoShape_f911329b14835e1b | ActionDtoShape_08ac82816ec92f5c
-][0];
 export type ActionDtoShape_0ef20dfc781f4010 = [
     {
         kind: 'project';
@@ -6122,6 +6119,9 @@ export type ActionDtoShape_1835d32ffdf1b2f6 = [
         noAuthProtocols?: string[] | undefined;
         requiredApiKeyTransports?: ActionDtoShape_e79cc017a938d0a4;
     }
+][0];
+export type ActionDtoShape_1848d1b0428bb840 = [
+    ActionDtoShape_49283aa3605855fa | ActionDtoShape_42a4ab58a6ffa9c5 | ActionDtoShape_465870bf498f9b12 | ActionDtoShape_7917bbcbfc213685 | ActionDtoShape_24a5fdf7c5dc9c5b | ActionDtoShape_f911329b14835e1b | ActionDtoShape_08ac82816ec92f5c
 ][0];
 export type ActionDtoShape_184ef554dfae8a3a = [
     undefined | ActionDtoShape_21bed821cb263bcc
@@ -26903,29 +26903,6 @@ export type ActionDtoShape_6dd096710da18174 = [
         credentialSlotId: string;
     }
 ][0];
-export type ActionDtoShape_6dd8ccaa2db39a57 = [
-    {
-        id: string;
-        revision: number;
-        enabled: boolean;
-        createdAt: number;
-        updatedAt: number;
-        sourceStatus: ActionDtoShape_4b87f5d4613cd587;
-        sourceCatalogStatus: ActionDtoShape_2c64c4fa1a273ee2;
-        kind: 'pluginEvent';
-        eventRef: ActionDtoShape_ced0351403049665;
-        sourceSelectorId: string;
-        sourceContractVersion: number;
-        observation: ActionDtoShape_37c1b50cefde4ee2;
-        triggerDefinitionEnvelope: string;
-        webhookRenewalWarning?: 'mcp_webhook_subscription_expiring_machine_required' | undefined;
-        webhookDeliveryAttention?: 'historyGap' | 'terminated' | undefined;
-        payloadSchema?: PluginJsonSchemaV2 | null | undefined;
-        subject?: ActionDtoShape_fe6c8aacc7bf204d;
-        defaultApprovalProfileId?: null | string | undefined;
-        approvalProfileUnavailable?: true | undefined;
-    }
-][0];
 export type ActionDtoShape_6ddab9d8096bdec1 = [
     undefined | ActionDtoShape_cd81d06e13358ae8[]
 ][0];
@@ -29689,6 +29666,30 @@ export type ActionDtoShape_791746795445582f = [
     {
         kind: 'value';
         value: JsonValue;
+    }
+][0];
+export type ActionDtoShape_7917bbcbfc213685 = [
+    {
+        id: string;
+        revision: number;
+        enabled: boolean;
+        createdAt: number;
+        updatedAt: number;
+        sourceStatus: ActionDtoShape_4b87f5d4613cd587;
+        sourceCatalogStatus: ActionDtoShape_2c64c4fa1a273ee2;
+        kind: 'pluginEvent';
+        eventRef: ActionDtoShape_ced0351403049665;
+        sourceSelectorId: string;
+        sourceContractVersion: number;
+        observation: ActionDtoShape_37c1b50cefde4ee2;
+        triggerDefinitionEnvelope: string;
+        webhookRenewalWarning?: 'mcp_webhook_subscription_expiring_machine_required' | undefined;
+        webhookSubscriptionExpiresAt?: number | undefined;
+        webhookDeliveryAttention?: 'historyGap' | 'terminated' | undefined;
+        payloadSchema?: PluginJsonSchemaV2 | null | undefined;
+        subject?: ActionDtoShape_fe6c8aacc7bf204d;
+        defaultApprovalProfileId?: null | string | undefined;
+        approvalProfileUnavailable?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_791a9f33ed239d65 = [
