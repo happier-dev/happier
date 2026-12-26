@@ -2073,7 +2073,8 @@ describe('ExecutionRunManager (review intent)', () => {
     { stores: 'another person', reviewRoundSettlement: 'execution', signedBy: 'another-account', kept: false },
     { stores: 'a guest with the key of the Discussion', reviewRoundSettlement: 'execution', signedBy: managerFixtureAccountId, holdsReviewKey: true, kept: false },
     { stores: 'a Workflow', reviewRoundSettlement: 'workflow', kept: false }] as const)(
-    'keeps a finished Review on this computer while its findings are being saved: $kept when $stores ends the round', async ({ reviewRoundSettlement, kept, ...start }) => {
+    'keeps a finished Review on this computer while its findings are being saved: $kept when $stores ends the round', async ({ reviewRoundSettlement, kept, ...start }: Readonly<{
+    reviewRoundSettlement: 'execution' | 'workflow'; kept: boolean; signedBy?: string; holdsReviewKey?: true }>) => {
     const finding = { id: 'finding-1', title: 'Validate input', severity: 'high', category: 'correctness', summary: 'Reject invalid input.' };
     const createRuntime = () => createPromptRuntime((promptRuntime) => {
       promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ reviewOutcome: 'complete', summary: 'One thing to change.',
@@ -2103,9 +2104,9 @@ describe('ExecutionRunManager (review intent)', () => {
         instructions: 'Review.', permissionMode: 'read_only',
         intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
           reviewRound, reviewReviewerId: 'first', reviewRoundSettlement },
-        admittedAccountId: 'signedBy' in start ? start.signedBy : managerFixtureAccountId,
+        admittedAccountId: start.signedBy ?? managerFixtureAccountId,
         resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } }) ?? undefined,
-        ...('signedBy' in start ? { requesterReviewPorts: { execute, reviewRecords, ...('holdsReviewKey' in start ? { holdsReviewKey: true as const } : {}) },
+        ...(start.signedBy ? { requesterReviewPorts: { execute, reviewRecords, ...(start.holdsReviewKey ? { holdsReviewKey: start.holdsReviewKey } : {}) },
           requesterWorkAttributionV1: { serverId: 'home', accountId: start.signedBy, machineId: 'machine', installationId: 'installation' } } : {}),
         retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
       });
