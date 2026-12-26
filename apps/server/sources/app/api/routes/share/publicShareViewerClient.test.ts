@@ -35,6 +35,8 @@ interface ElementBoundary {
     childNodes: ElementBoundary[];
     append(...children: ElementBoundary[]): void;
     replaceChildren(...children: ElementBoundary[]): void;
+    insertBefore?(child: ElementBoundary, next: ElementBoundary): void;
+    removeChild?(child: ElementBoundary): void;
     getBoundingClientRect(): { height: number };
     setAttribute(name: string, value: string): void;
     hasAttribute(name: string): boolean;
@@ -63,6 +65,8 @@ function createBrowserBoundary(delivery?: string) {
         style: { cssText: '' }, attributes: {}, childNodes: [],
         append(...children) { this.childNodes.push(...children); },
         replaceChildren(...children) { this.childNodes.splice(0, this.childNodes.length, ...children); },
+        insertBefore(child, next) { this.childNodes.splice(this.childNodes.indexOf(next), 0, child); },
+        removeChild(child) { this.childNodes.splice(this.childNodes.indexOf(child), 1); },
         getBoundingClientRect() { return { height: 240 }; },
         setAttribute(name, value) { this.attributes[name] = value; },
         hasAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name); },
@@ -1340,6 +1344,37 @@ describe("isolated public viewer browser boundary", () => {
             new URL(String(url)).searchParams.get("beforeSeq"), new URL(String(url)).searchParams.get("consent"),
             new Headers(init?.headers).get("x-public-share-messages-access-token"),
         ])).toEqual([[null, "true", "grant"], ["9", "true", "grant"], [null, "true", "grant"], ["3", "true", "grant"], [null, "true", "grant"]]);
+    });
+
+    it("completes a streaming reply already shown by Show newer messages", async () => {
+        const { elements, document, detached } = createBrowserBoundary();
+        const page = (reply?: string) => Response.json({
+            subject: { kind: "session", id: "session" }, encryptionMode: "plain", encryptedDataKey: null,
+            keyDerivation: "fragment_v1", isConsentRequired: false, messagesAccessToken: "grant", content: {
+                kind: "session", metadata: null, metadataVersion: 0, agentState: null, agentStateVersion: 0,
+                messages: [
+                    ...(reply === undefined ? [] : [{ id: "reply", seq: 2, createdAt: 2, messageRole: "agent",
+                        content: { t: "plain", v: { role: "agent", content: { type: "codex", data: { type: "message", message: reply } } } } }]),
+                    { id: "prompt", seq: 1, createdAt: 1, messageRole: "user",
+                        content: { t: "plain", v: { role: "user", content: { type: "text", text: "Prompt" } } } },
+                ],
+                hasMore: false, nextBeforeSeq: null,
+            },
+        });
+        const fetch = vi.fn<BrowserFetchBoundary>()
+            .mockResolvedValueOnce(page())
+            .mockResolvedValueOnce(page("First piece."))
+            .mockResolvedValueOnce(page("First piece. Final piece."));
+        runInNewContext(viewerBrowserScript, { document, location, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array,
+            addEventListener() {} });
+        const newer = () => attachedElements(elements).find(element => element.tag === "button" && element.textContent === "Show newer messages");
+        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(["Prompt"]));
+        newer()!.click?.();
+        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(["Prompt", "First piece."]));
+        newer()!.click?.();
+        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(["Prompt", "First piece. Final piece."]));
+        expect(detached).not.toContain("reply");
+        expect(attachedElements(elements).some(element => element.textContent === "No newer messages.")).toBe(false);
     });
 
     it('the served browser bundle opens a binary image and releases its URL when the fragment changes', async () => {

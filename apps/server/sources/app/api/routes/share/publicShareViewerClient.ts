@@ -278,10 +278,23 @@ const toolStatusLabels: Readonly<Record<ToolStatusIndicatorKind, string>> = {
     running: 'Running', completed: 'Completed', stopped: 'Stopped', error: 'Failed', none: 'Unavailable',
 };
 
-function renderTranscriptMessage(document: Document, message: Message, renderText: PublicShareViewerRenderOptions['renderText']): HTMLElement {
-    const element = document.createElement('section');
+function renderTranscriptMessage(document: Document, message: Message, renderText: PublicShareViewerRenderOptions['renderText'],
+    row?: SessionMessageRow): HTMLElement {
+    const element = row?.element ?? document.createElement('section');
+    const wasOpen = row?.element.firstElementChild?.hasAttribute('open') ?? false;
+    const show = (...nodes: HTMLElement[]): void => {
+        if (!row) { element.append(...nodes); return; }
+        // Keep the transcript row and any attached visuals mounted.
+        for (const child of Array.from(element.childNodes)) {
+            if (child === row.body) break;
+            element.removeChild(child);
+        }
+        for (const node of nodes) element.insertBefore(node, row.body);
+    };
     element.setAttribute('data-message-id', message.realID ?? message.id);
     element.setAttribute('data-message-kind', message.kind);
+    element.hidden = false;
+    element.removeAttribute('data-tool-status');
     if (message.kind === 'user-text' || message.kind === 'agent-text') {
         const text = renderOpenedText(document, projectInlineReferenceLabelsV1(readMessageDisplayText(message)), renderText);
         if (message.kind === 'agent-text' && message.isThinking) {
@@ -290,8 +303,9 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
             const summary = document.createElement('summary');
             summary.textContent = 'Thinking';
             thinking.append(summary, text);
-            element.append(thinking);
-        } else element.append(text);
+            if (wasOpen) thinking.setAttribute('open', '');
+            show(thinking);
+        } else show(text);
         return element;
     }
     if (message.kind === 'tool-call') {
@@ -302,11 +316,12 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
         const status = document.createElement('p');
         status.textContent = toolStatusLabels[presentation.statusKind];
         element.setAttribute('data-tool-status', presentation.statusKind);
-        element.append(heading, status);
+        show(heading, status);
         return element;
     }
     // A lifecycle event has no words for a reader; the row only keeps its place in the transcript.
     element.hidden = true;
+    show();
     return element;
 }
 
@@ -328,6 +343,8 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
             element.append(body);
             row = { element, body, visuals: new Map() };
             current.rows.set(stableId, row);
+        } else if (options.updatedMessageIds?.has(stableId)) {
+            renderTranscriptMessage(document, message, options.renderText, row);
         }
         rowsByElement.set(row.element, message);
     }
@@ -476,6 +493,7 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
 export interface PublicShareViewerRenderOptions {
     delivery?: 'main-origin' | 'isolated-origin';
     newerMessagesControl?: HTMLElement;
+    updatedMessageIds?: ReadonlySet<string>;
     /** Where this Home's app opens, for a viewer that can hand its content over. */
     appUrl?: string;
     /** Opened text as escaped reading HTML, as the app presents it; absent, it shows as written. */
