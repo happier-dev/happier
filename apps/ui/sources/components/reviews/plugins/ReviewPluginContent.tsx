@@ -13,8 +13,8 @@ import { t } from '@/text';
 import { PluginInlineSurfaceHost } from '@/components/plugins/surfaces/PluginSurfaceHost';
 import { selectRenderablePluginInlineSurfacePlacementsForRole } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
-import { PluginUiProjectionMachineObservers } from '@/components/appShell/plugins/PluginUiProjectionMachineObservers';
-import { ScopedPluginUiOriginPublicationContext, useScopedPluginAccountUiProjection, useScopedPluginUiPublicationProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
+import { AddressedHomePluginUi } from '@/components/plugins/projection/AddressedHomePluginUi';
+import { ScopedPluginUiOriginPublicationContext, useScopedPluginUiPublicationProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -63,7 +63,7 @@ function ReviewHomePlugins(props: Readonly<{ serverId: string; children: HomePlu
   }
   return page && areServerAccountScopesEqual(page.accountLifetime.scope, binding.scope)
     ? <AddressedPagePlugins page={page}>{props.children}</AddressedPagePlugins>
-    : <AddressedHomePlugins accountLifetime={binding}>{props.children}</AddressedHomePlugins>;
+    : <AddressedHomePluginUi accountLifetime={binding}>{props.children}</AddressedHomePluginUi>;
 }
 
 function FocusedHomePlugins(props: Readonly<{ children: HomePluginsContent }>) {
@@ -76,15 +76,6 @@ function AddressedPagePlugins(props: Readonly<{
   return <>{props.children(useScopedPluginUiPublicationProjection(props.page).projection)}</>;
 }
 
-function AddressedHomePlugins(props: Readonly<{ accountLifetime: ServerAccountScopeLifetime; children: HomePluginsContent }>) {
-  const { binding, projection, targets } = useScopedPluginAccountUiProjection(props.accountLifetime);
-  return <ScopedPluginUiOriginPublicationContext.Provider value={binding}>
-    <PluginUiProjectionMachineObservers addressed accountLifetime={binding.accountLifetime}
-      serverId={binding.accountLifetime.scope.serverId} targets={targets} publication={binding.publication} />
-    {props.children(projection)}
-  </ScopedPluginUiOriginPublicationContext.Provider>;
-}
-
 type ReviewPageProps = Readonly<{
   reviewId: string; serverId: string | null; accountLifetime?: ServerAccountScopeLifetime | null; selection?: PluginReviewPageSelection | null;
   children: (menu: readonly PageHeaderMenuAction[]) => React.ReactNode;
@@ -95,9 +86,9 @@ export function ReviewPagePluginContent(props: ReviewPageProps) {
   const shellLifetime = useAppShellPluginUiProjection(value => value.accountLifetime);
   const lifetime = props.accountLifetime;
   if (lifetime?.isCurrent() && !areServerAccountScopesEqual(lifetime.scope, shellLifetime?.scope ?? null)) {
-    return <AddressedHomePlugins accountLifetime={lifetime}>
+    return <AddressedHomePluginUi accountLifetime={lifetime}>
       {projection => <ReviewPageCatalog {...props} projection={projection} />}
-    </AddressedHomePlugins>;
+    </AddressedHomePluginUi>;
   }
   return <FocusedReviewPageCatalog {...props} />;
 }
