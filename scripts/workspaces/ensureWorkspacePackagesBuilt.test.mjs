@@ -2671,11 +2671,11 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import {join, sep} from 'node:path';
 import {syncBuiltinESMExports} from 'node:module';
-const {ensureWorkspacePackagesBuiltByName} = await import(${JSON.stringify(ownerUrl)});
+const {ensureWorkspacePackagesBuiltByName, isWorkspacePackageOutputCurrent} = await import(${JSON.stringify(ownerUrl)});
 const root = process.argv[1];
 const outputRoot = root.split(sep).join('/');
 const builds = [];
-let outputBodyBytes = 0, outputBodyReads = 0, outputStats = 0;
+let outputBodyBytes = 0, outputBodyReads = 0, outputStats = 0, dependencyDeclarationStats = 0;
 const read = fs.readFileSync;
 fs.readFileSync = (...args) => {
   const value = read(...args);
@@ -2691,6 +2691,7 @@ for (const method of ['lstatSync', 'statSync']) {
   fs[method] = (...args) => {
     const path = String(args[0]).split(sep).join('/');
     if (path.startsWith(outputRoot + '/') && path.includes('/dist')) outputStats++;
+    if (args[0] === join(root, 'packages/producer/dist/index.d.ts')) dependencyDeclarationStats++;
     return original(...args);
   };
 }
@@ -2729,11 +2730,18 @@ const workspaceBuildBoundary = {
   }
 };
 try {
-  const result = await ensureWorkspacePackagesBuiltByName(root, ['@fixture/consumer', '@fixture/unrelated'], {
-    workspaceBuildBoundary, buildMode:'strict', env:{...process.env, HAPPIER_STACK_REPO_DIR:root,
-      HAPPIER_STACK_CANONICAL_HOME_DIR:join(root, 'stack-home'), HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR:''}
-  });
-  console.log(JSON.stringify({built:result.built, refreshed:result.refreshed, builds, outputBodyBytes, outputBodyReads, outputStats}));
+  if (process.argv[2] === 'consumer-freshness') {
+    const current = isWorkspacePackageOutputCurrent(join(root, 'packages/consumer'), {
+      dependencyDirs: [join(root, 'packages/producer')], buildMode: 'strict',
+    });
+    console.log(JSON.stringify({current, dependencyDeclarationStats}));
+  } else {
+    const result = await ensureWorkspacePackagesBuiltByName(root, ['@fixture/consumer', '@fixture/unrelated'], {
+      workspaceBuildBoundary, buildMode:'strict', env:{...process.env, HAPPIER_STACK_REPO_DIR:root,
+        HAPPIER_STACK_CANONICAL_HOME_DIR:join(root, 'stack-home'), HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR:''}
+    });
+    console.log(JSON.stringify({built:result.built, refreshed:result.refreshed, builds, outputBodyBytes, outputBodyReads, outputStats}));
+  }
 } catch (error) { console.log(JSON.stringify({error:error.message, builds, outputBodyBytes, outputBodyReads, outputStats})); }
 `;
   const runFresh = async (failure = '') => {
@@ -2748,6 +2756,8 @@ try {
   assert.equal(cold.error, undefined, `cold publisher failed: ${cold.error}`);
   assert.deepEqual(cold.built, ['@fixture/consumer', '@fixture/producer', '@fixture/unrelated']);
   assert.ok(cold.outputBodyBytes > 0);
+  assert.deepEqual(await runFresh('consumer-freshness'), { current: true, dependencyDeclarationStats: 1 },
+    'one freshness observation uses each dependency declaration for both identities');
   const warm = await runFresh();
   assert.deepEqual(warm.built, []);
   assert.deepEqual(warm.builds, []);

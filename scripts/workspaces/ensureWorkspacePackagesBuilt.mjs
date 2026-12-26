@@ -733,24 +733,28 @@ function readWorkspaceBuildFileDigestAtStat(path, stat, recordedOutput) {
   return digest;
 }
 
-function digestDirectory(path, hash, { declarationsOnly = false, root = path, followSymlinks = false, recordedOutputs } = {}) {
+function digestDirectory(path, { fullHash, declarationHash, root = path, followSymlinks = false, recordedOutputs }) {
   if (!existsSync(path)) return;
   for (const name of readdirSync(path).sort()) {
     if (name === BUILD_INPUT_RECORD) continue;
     const child = join(path, name);
     const stat = (followSymlinks ? statSync : lstatSync)(child, { bigint: true });
-    if (stat.isDirectory()) digestDirectory(child, hash, { declarationsOnly, root, followSymlinks, recordedOutputs });
-    else if (!declarationsOnly || /\.d\.(?:ts|mts|cts)$/.test(name)) {
-      hash.update(`${relative(root, child).split(sep).join('/')}\0`);
-      if (stat.isFile()) hash.update(readWorkspaceBuildFileDigestAtStat(child, stat,
-        recordedOutputs?.get(relative(root, child).split(sep).join('/'))));
-      else hash.update(`other:${stat.mode}:${stat.size}:${stat.mtimeNs}`);
-      hash.update('\0');
+    if (stat.isDirectory()) {
+      digestDirectory(child, { fullHash, declarationHash, root, followSymlinks, recordedOutputs });
+      continue;
     }
+    const declaration = declarationHash && /\.d\.(?:ts|mts|cts)$/.test(name);
+    if (!fullHash && !declaration) continue;
+    const relativePath = relative(root, child).split(sep).join('/');
+    const digest = stat.isFile() ? readWorkspaceBuildFileDigestAtStat(child, stat, recordedOutputs?.get(relativePath))
+      : `other:${stat.mode}:${stat.size}:${stat.mtimeNs}`;
+    const entry = `${relativePath}\0${digest}\0`;
+    fullHash?.update(entry);
+    if (declaration) declarationHash.update(entry);
   }
 }
 
-function digestDependencyOutputs(packageDir, packageJson, hash, { declarationsOnly = false } = {}) {
+function digestDependencyOutputs(packageDir, packageJson, { fullHash, declarationHash }) {
   const distDir = join(packageDir, 'dist');
   let recordedOutputs;
   try {
@@ -760,7 +764,12 @@ function digestDependencyOutputs(packageDir, packageJson, hash, { declarationsOn
         ...record.outputs].map(output => [output.path, output]));
     }
   } catch { /* An unrecorded dependency still uses real content verification. */ }
-  digestDirectory(distDir, hash, { declarationsOnly, recordedOutputs });
+  digestDirectory(distDir, { fullHash, declarationHash, recordedOutputs });
+  if (fullHash) digestDependencyOutputTargets(packageDir, distDir, packageJson, fullHash, false);
+  if (declarationHash) digestDependencyOutputTargets(packageDir, distDir, packageJson, declarationHash, true);
+}
+
+function digestDependencyOutputTargets(packageDir, distDir, packageJson, hash, declarationsOnly) {
   const targets = new Set(collectPackageBuildOutputTargets({
     ...packageJson,
     exports: [packageJson.exports, packageJson.imports],
@@ -774,14 +783,20 @@ function digestDependencyOutputs(packageDir, packageJson, hash, { declarationsOn
     hash.update(`output-target:${target}\0`);
     for (const path of resolvePackageBuildOutputTargetMatches({ packageDir, outputDir: distDir, target })) {
       hash.update(`${relative(packageDir, path).split(sep).join('/')}\0`);
-      if (lstatSync(path).isDirectory()) digestDirectory(path, hash, { declarationsOnly, root: packageDir });
+      if (lstatSync(path).isDirectory()) digestDirectory(path, {
+        ...(declarationsOnly ? { declarationHash: hash } : { fullHash: hash }), root: packageDir,
+      });
       else hash.update(readWorkspaceBuildFileDigest(path));
       hash.update('\0');
     }
   }
 }
 
-export function readWorkspacePackageInputFingerprint({
+export function readWorkspacePackageInputFingerprint(options) {
+  return readWorkspacePackageInputIdentity(options).inputFingerprint;
+}
+
+function readWorkspacePackageInputIdentity({
   packageDir,
   dependencyDirs = [],
   env = process.env,
@@ -795,6 +810,7 @@ export function readWorkspacePackageInputFingerprint({
   installedDependencyRepoDir,
   resolveTypeScriptCliInvocationImpl = resolveTypeScriptCliInvocation,
   inputParts,
+  monorepoRootForBuiltDependencies,
 }) {
   const fingerprint = createHash('sha256');
   // The same bytes also feed one digest per input part, so a rebuild can name
@@ -876,7 +892,7 @@ export function readWorkspacePackageInputFingerprint({
   }
   const compiler = partHash('compiler');
   compiler.update(`compiler-installation:${identityPathFor(compilerInstallationDir)}\0`);
-  digestDirectory(compilerInstallationDir, compiler, { followSymlinks: true });
+  digestDirectory(compilerInstallationDir, { fullHash: compiler, followSymlinks: true });
   // Installation policy is not a package's dependency identity: unrelated UI
   // lock/patch updates must not invalidate every workspace. Reuse the installed
   // closure owner. Runtime dependencies consume bytes; development and peer
@@ -900,6 +916,7 @@ export function readWorkspacePackageInputFingerprint({
     }));
   }
   const dependencyIdentity = dependencyIdentityPathFor ?? identityPathFor;
+  const builtDependencies = [];
   for (const dependencyDir of [...dependencyDirs].sort((a, b) => dependencyIdentity(a).localeCompare(dependencyIdentity(b)))) {
     const identityDependencyDir = dependencyIdentity(dependencyDir);
     const hash = partHash(`declarations:${identityDependencyDir}`);
@@ -909,10 +926,19 @@ export function readWorkspacePackageInputFingerprint({
       ['name', 'type', 'main', 'module', 'types', 'typings', 'typesVersions', 'exports', 'imports']
         .map((key) => [key, metadata[key]]),
     )));
-    digestDependencyOutputs(dependencyDir, metadata, hash, { declarationsOnly: true });
+    const fullHash = monorepoRootForBuiltDependencies ? builtDependencyHash(dependencyDir) : undefined;
+    digestDependencyOutputs(dependencyDir, metadata, { fullHash, declarationHash: hash });
+    if (fullHash) builtDependencies.push([
+      dependencyDir, builtDependencyIdentity(monorepoRootForBuiltDependencies, dependencyDir, fullHash),
+    ]);
   }
   if (inputParts) for (const [name, part] of [...parts].sort(([a], [b]) => a.localeCompare(b))) inputParts[name] = part.digest('hex');
-  return fingerprint.digest('hex');
+  return {
+    inputFingerprint: fingerprint.digest('hex'),
+    builtDependencies: builtDependencies
+      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([, identity]) => identity),
+  };
 }
 
 /** The input parts whose digests differ from an earlier build record, or
@@ -1019,13 +1045,12 @@ function publishedOutputsMatch(distDir, inputFingerprint, options) {
 }
 
 export function isWorkspacePackageOutputCurrent(packageDir, { dependencyDirs = [], buildMode = 'qa-runtime', env = process.env } = {}) {
-  return publishedOutputsMatch(
-    join(packageDir, 'dist'),
-    readWorkspacePackageInputFingerprint({ packageDir, dependencyDirs, env }),
-    { allowQaFailure: false, buildMode },
-  ) && publishedDependencyOutputsMatch(join(packageDir, 'dist'), readWorkspaceBuiltDependencies({
-    monorepoRoot: coerceHappyMonorepoRootFromPath(packageDir) ?? packageDir, dependencyDirs,
-  }));
+  const { inputFingerprint, builtDependencies } = readWorkspacePackageInputIdentity({
+    packageDir, dependencyDirs, env, monorepoRootForBuiltDependencies: coerceHappyMonorepoRootFromPath(packageDir) ?? packageDir,
+  });
+  const distDir = join(packageDir, 'dist');
+  return publishedOutputsMatch(distDir, inputFingerprint, { allowQaFailure: false, buildMode })
+    && publishedDependencyOutputsMatch(distDir, builtDependencies);
 }
 
 /** Integrity of the recorded build, independently of newer source freshness. */
@@ -1043,13 +1068,20 @@ export function isWorkspacePackageOutputValid(packageDir, { dependencyDirs = [],
   }
 }
 
+function builtDependencyHash(packageDir) {
+  return createHash('sha256').update('happier:workspace-built-dependency:v1\0')
+    .update(readWorkspaceBuildFileDigest(join(packageDir, 'package.json')));
+}
+
+function builtDependencyIdentity(monorepoRoot, packageDir, hash) {
+  return { packageDir: relative(monorepoRoot, packageDir).split(sep).join('/'), fingerprint: hash.digest('hex') };
+}
+
 function readWorkspaceBuiltDependencies({ monorepoRoot, dependencyDirs }) {
-  return [...dependencyDirs].sort().map((packageDir) => {
-    const hash = createHash('sha256');
-    hash.update('happier:workspace-built-dependency:v1\0');
-    hash.update(readWorkspaceBuildFileDigest(join(packageDir, 'package.json')));
-    digestDependencyOutputs(packageDir, JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')), hash);
-    return { packageDir: relative(monorepoRoot, packageDir).split(sep).join('/'), fingerprint: hash.digest('hex') };
+  return [...dependencyDirs].sort().map(packageDir => {
+    const fullHash = builtDependencyHash(packageDir);
+    digestDependencyOutputs(packageDir, JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')), { fullHash });
+    return builtDependencyIdentity(monorepoRoot, packageDir, fullHash);
   });
 }
 
@@ -1390,9 +1422,10 @@ async function captureWorkspacePackage({ monorepoRoot, packageDir, dependencyDir
     const packageJson = await readJson(join(capturePackageDir, 'package.json'));
     const identityRepoDir = env.HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR || monorepoRoot;
     const inputParts = {};
-    const inputFingerprint = readWorkspacePackageInputFingerprint({ packageDir: capturePackageDir, dependencyDirs: captureDependencyDirs, env,
-      identitySourceRepoDir: repoDir, identityRepoDir, installedDependencyRepoDir: monorepoRoot, inputParts });
-    const builtDependencies = readWorkspaceBuiltDependencies({ monorepoRoot: repoDir, dependencyDirs: captureDependencyDirs });
+    const { inputFingerprint, builtDependencies } = readWorkspacePackageInputIdentity({
+      packageDir: capturePackageDir, dependencyDirs: captureDependencyDirs, env, identitySourceRepoDir: repoDir,
+      identityRepoDir, installedDependencyRepoDir: monorepoRoot, inputParts, monorepoRootForBuiltDependencies: repoDir,
+    });
     return { packageDir: capturePackageDir, dependencyDirs: captureDependencyDirs, repoDir, inputFingerprint, inputParts, builtDependencies,
       packageJson, ...resolveWorkspacePackageOutputMetadata(packageDir, packageJson, join(packageDir, 'dist')),
       env: { ...env, HAPPIER_STACK_REPO_DIR: repoDir,
@@ -1495,16 +1528,12 @@ export async function copySharedPackageOutput(source, staging, publishing, recor
     if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
     return null;
   });
-  if ((await readReceipt())?.packageName !== record.packageName) {
-    await copy();
-    return;
-  }
   const digests = new Map(record.outputs.map(({ path, digest }) => [path, digest]));
   try {
     const shared = await withWorkspaceBundleLock(async ({ assertOwned }) => {
       const previous = await readReceipt();
       if (previous?.packageName !== record.packageName || !Array.isArray(previous.outputs)) return false;
-      const priorDigests = new Map(previous.outputs.map(({ path, digest }) => [path, digest]));
+      const priorOutputs = new Map(previous.outputs.map(output => [output.path, output]));
       let linkUnavailable = false;
       await cp(source, staging, {
         recursive: true,
@@ -1512,14 +1541,15 @@ export async function copySharedPackageOutput(source, staging, publishing, recor
         filter: async (from, to) => {
           const name = relative(source, from).split(sep).join('/');
           const digest = digests.get(name);
-          if (linkUnavailable || !digest || priorDigests.get(name) !== digest) return true;
+          const priorOutput = priorOutputs.get(name);
+          if (linkUnavailable || !digest || priorOutput?.digest !== digest) return true;
           const prior = join(path, name);
-          const [fromInfo, priorInfo] = await Promise.all([lstat(from), lstat(prior).catch(error => {
+          const [fromInfo, priorInfo] = await Promise.all([lstat(from, { bigint: true }), lstat(prior, { bigint: true }).catch(error => {
             if (error.code !== 'ENOENT') throw error;
             return null;
           })]);
           if (!fromInfo.isFile() || !priorInfo?.isFile() || fromInfo.mode !== priorInfo.mode
-            || readWorkspaceBuildFileDigest(prior) !== digest) return true;
+            || readWorkspaceBuildFileDigestAtStat(prior, priorInfo, priorOutput) !== digest) return true;
           assertOwned();
           try {
             await link(prior, to);
@@ -1544,8 +1574,18 @@ export async function copySharedPackageOutput(source, staging, publishing, recor
 export async function publishSharedPackageOutput(source, publishing, record, {
   buildIntoTempThenReplaceImpl = buildIntoTempThenReplace,
 } = {}) {
-  await buildIntoTempThenReplaceImpl(publishing, staging =>
-    copySharedPackageOutput(source, staging, publishing, record), {
+  await buildIntoTempThenReplaceImpl(publishing, async staging => {
+    await copySharedPackageOutput(source, staging, publishing, record);
+    // Staging contains copies of the private, digested outputs or verified
+    // hard links. Record their cache-local identities after creating the links.
+    await writeJsonAtomic(join(staging, BUILD_INPUT_RECORD), {
+      ...record,
+      outputs: await Promise.all(record.outputs.map(async output => ({
+        ...output,
+        verification: outputVerification(await lstat(join(staging, output.path), { bigint: true })),
+      }))),
+    });
+  }, {
     reclaimRetiredEntry: name => reclaimRetiredPackageOutput(publishing, name),
   });
   // Advance the O(1) latest pointer only after atomic materialization succeeds.
@@ -1621,8 +1661,9 @@ async function consumeWorkspacePackageBuildInputs({
   // Workers queued by an earlier owner already checked the live manifest.
   const expectedManifest = manifestIdentity ?? workspacePackageManifestIdentity(initialPackageJson);
   assertWorkspacePackageManifest(initialPackageJson, expectedManifest, packageDir);
-  let inputFingerprint = readWorkspacePackageInputFingerprint({ packageDir, dependencyDirs, env });
-  let builtDependencies = readWorkspaceBuiltDependencies({ monorepoRoot, dependencyDirs });
+  let { inputFingerprint, builtDependencies } = readWorkspacePackageInputIdentity({
+    packageDir, dependencyDirs, env, monorepoRootForBuiltDependencies: monorepoRoot,
+  });
   const state = await inspectWorkspacePackageOutput(packageDir, initialPackageJson, {
     env,
     retryImports: true,
@@ -1902,8 +1943,9 @@ function currentWorkspacePackageResult(state, force) {
 async function inspectWorkspacePackageBuildState(packageDir, packageJson, {
   monorepoRoot, dependencyDirs, env, publicationMode = 'live',
 }) {
-  const inputFingerprint = readWorkspacePackageInputFingerprint({ packageDir, dependencyDirs, env });
-  const builtDependencies = readWorkspaceBuiltDependencies({ monorepoRoot, dependencyDirs });
+  const { inputFingerprint, builtDependencies } = readWorkspacePackageInputIdentity({
+    packageDir, dependencyDirs, env, monorepoRootForBuiltDependencies: monorepoRoot,
+  });
   return { inputFingerprint, builtDependencies, ...await inspectWorkspacePackageOutput(packageDir, packageJson, {
     env, publicationMode, inputFingerprint, builtDependencies,
   }) };

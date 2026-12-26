@@ -1,5 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -183,11 +185,25 @@ test('A7: copySharedPackageOutput uses O(1) latest pointer without scanning 1,00
   const trapDir = join(storeDir, 'f'.repeat(64));
   mkdirSync(join(trapDir, owner.BUILD_INPUT_RECORD), { recursive: true });
 
-  // Publish v2: O(1) lookup must go straight to firstCacheDir via the latest pointer,
-  // hardlink unchanged stable.d.ts, and never scan or read any of the 1,001 dummy dirs.
-  await owner.ensureWorkspacePackagesBuiltByName(second.root, ['@fixture/o1-pkg'], {
-    env, workspaceBuildBoundary, quiet: true, buildMode: 'source-dev',
-  });
+  // Publish v2 through the latest pointer and reuse the publisher's proof
+  // for unchanged files instead of rereading their bodies.
+  const priorFile = join(firstCacheDir, 'stable.d.ts');
+  const read = fs.readFileSync;
+  let priorBodyReads = 0;
+  fs.readFileSync = (...args) => {
+    if (args[0] === priorFile) priorBodyReads++;
+    return read(...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    await owner.ensureWorkspacePackagesBuiltByName(second.root, ['@fixture/o1-pkg'], {
+      env, workspaceBuildBoundary, quiet: true, buildMode: 'source-dev',
+    });
+  } finally {
+    fs.readFileSync = read;
+    syncBuiltinESMExports();
+  }
+  assert.equal(priorBodyReads, 0, 'unchanged prior output is verified without reading its body');
 
   const allPackageCacheDirs = listCacheEntryDirs(storeDir).filter((dir) => {
     const receipt = join(dir, owner.BUILD_INPUT_RECORD);
@@ -205,6 +221,16 @@ test('A7: copySharedPackageOutput uses O(1) latest pointer without scanning 1,00
     statSync(join(firstCacheDir, 'stable.d.ts')).ino,
     'O(1) latest pointer must still hardlink unchanged output files from the prior entry',
   );
+  // The same path and size are insufficient to reuse proof after mutation.
+  writeFileSync(priorFile, 'export declare const stable: unknown;\n');
+  const third = createWorkspaceCheckoutFixture(workDir, 'third', '@fixture/o1-pkg', 'export const v = 3;\n');
+  await owner.ensureWorkspacePackagesBuiltByName(third.root, ['@fixture/o1-pkg'], {
+    env, workspaceBuildBoundary, quiet: true, buildMode: 'source-dev',
+  });
+  const thirdEntry = await owner.readSharedPackageOutputLatestEntry(storeDir, '@fixture/o1-pkg');
+  const thirdOutput = join(storeDir, thirdEntry, 'stable.d.ts');
+  assert.equal(readFileSync(thirdOutput, 'utf8'), 'export declare const stable: boolean;\n');
+  assert.notEqual(statSync(thirdOutput).ino, statSync(priorFile).ino);
 });
 
 test('A7: latest pointer is written atomically only after complete materialization and never advances on failure', async (t) => {

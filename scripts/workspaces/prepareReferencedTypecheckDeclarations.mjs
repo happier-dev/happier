@@ -1,8 +1,10 @@
 import { existsSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readWorkspaceTypecheckProjectImports } from './deriveTypecheckProjects.mjs';
 import { typecheckCompilerOptions } from './resolveTypeScriptCliInvocation.mjs';
+import { resolveNativeTypeScriptThreadBudget } from './typeScriptThreads.mjs';
 import { ensureWorkspacePackagesBuiltByName, readWorkspaceComponentDependencyGraph } from './ensureWorkspacePackagesBuilt.mjs';
 import { WorkspacePackageBuildError } from './buildInputConvergence.mjs';
 import { runCommand, exitWithCommandResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
@@ -72,8 +74,14 @@ export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
   // The publisher still prepares every dependency required by those packages.
   if (names.length) {
     try {
+      const admittedBytes = process.constrainedMemory();
+      const { compilerThreadEnv } = resolveNativeTypeScriptThreadBudget({ compiler: 'microsoft', args: [], env });
+      // Allow the same 8 GiB as a small worker run: 7 GiB for Go plus room
+      // for the package worker. With no known memory limit, keep one build.
+      const memorySlots = Number.isSafeInteger(admittedBytes) ? Math.floor(admittedBytes / (8 * 1024 ** 3)) : 1;
+      const cpuSlots = Math.floor(availableParallelism() / (Number(compilerThreadEnv.GOMAXPROCS) + 1));
       const result = await ensureWorkspacePackagesBuiltByName(repoDir, names, {
-        env, signal, buildMode: 'source-dev', maxConcurrentBuilds: 1,
+        env, signal, buildMode: 'source-dev', maxConcurrentBuilds: Math.max(1, Math.min(memorySlots, cpuSlots)),
         visitedNames: [graph.componentPackageJson.name],
         onPackageBuildResult: ({ packageName, reason }) => {
           if (reason === 'failed') failed.push(packageName);
