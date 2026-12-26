@@ -2,7 +2,9 @@ import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 
 import { ensureOptionalRuntime, resolveInstalledOptionalRuntime } from './optionalRuntimes';
 
-export async function resolveCliIrohNative(mode: 'wait' | 'dont-wait') {
+type IrohNativeResult = ReturnType<typeof import('@happier-dev/iroh-native/node').loadIrohNodeNativeAtPath>;
+
+export async function resolveCliIrohNative(mode: 'wait' | 'dont-wait'): Promise<IrohNativeResult> {
   const { loadIrohNodeNativeAtPath, SUPPORTED_IROH_NODE_TARGETS } = await import('@happier-dev/iroh-native/node');
   const key = INSTALLABLE_KEYS.IROH_NATIVE;
   const unavailable = { available: false, reason: 'native_unavailable',
@@ -24,7 +26,7 @@ export async function resolveCliIrohNative(mode: 'wait' | 'dont-wait') {
   return unavailable;
 }
 
-export async function requireCliIrohNative() {
+export async function requireCliIrohNative(): Promise<Extract<IrohNativeResult, { available: true }>['native']> {
   const loaded = await resolveCliIrohNative('wait');
   if (!loaded.available) {
     const { IrohError } = await import('@happier-dev/iroh-native/node');
