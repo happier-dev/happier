@@ -661,6 +661,12 @@ describe('Design Fill', () => {
     const kit = await mountKit('studio', work => {
       work.parameters = work.parameters?.filter(parameter => parameter.kind !== 'image');
       work.assets = [];
+      // One linked design is drawn at Landscape and Story. The separate Portrait design remains pinned.
+      const { viewportId: _viewportId, ...linked } = work.frames.og!;
+      work.frames = { og: linked, portrait: work.frames.portrait! };
+      delete work.nodes.story;
+      work.nodes.kit!.children = ['og', 'portrait'];
+      work.viewports = work.viewports.map(view => view.id === 'portrait' ? { ...view, frameOnly: true } : view);
       Object.assign(source, work);
     }, { social: true, dispatch: (id, value) => {
       if (id === DESIGN_ACTION_IDS.lint || id === DESIGN_ACTION_IDS.screenshot) return runDesignRenderAction(id, value, effects);
@@ -668,9 +674,15 @@ describe('Design Fill', () => {
     } });
     await kit.press('Fill');
     await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Headline"]')!, 'Filled launch week');
+    const sizes = [source.viewports[0]!, source.viewports[2]!, source.viewports[1]!]
+      .map(({ width, height }) => ({ width, height }));
+    const previewSizes = () => [...kit.host.querySelectorAll('.dcf-frames .dpc-host')]
+      .map(host => host.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]'))
+      .map(frame => ({ width: parseInt(frame?.style.width ?? ''), height: parseInt(frame?.style.height ?? '') }));
+    expect(previewSizes()).toEqual(sizes);
     await kit.press('Send to Social');
     await vi.waitFor(() => expect(kit.openSurface).toHaveBeenCalledOnce());
-    expect(screenshots.map(({ viewport }) => viewport)).toEqual(source.viewports.map(({ width, height }) => ({ width, height })));
+    expect(screenshots.map(({ viewport }) => viewport)).toEqual(sizes);
     expect(screenshots.every(({ expression }) => expression.includes('Filled launch week'))).toBe(true);
     expect(kit.openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
       draftId: expect.any(String),

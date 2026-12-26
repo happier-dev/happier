@@ -54,7 +54,7 @@ import { Field } from './designField.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import { useDesignRowWindow } from './designRowWindow.js';
-import { designFrameViewports } from './designWorkProjection.js';
+import { designFrameViewports, type DesignViewport } from './designWorkProjection.js';
 import { say, sayCount, inSentence } from '../designText.js';
 
 /** One `template/apply` call: the new Work's title, its rows and, for Bulk, the one format each row becomes. */
@@ -140,6 +140,11 @@ const sourceFrames = (work: DesignWorkV1): readonly AppliedFrame[] =>
     frameId,
   }));
 
+function fillPlacements(work: DesignWorkV1, frames: readonly AppliedFrame[]) {
+  return frames.flatMap(frame => designFrameViewports(work, frame.sourceFrameId)
+    .map(viewport => ({ ...frame, viewport, key: JSON.stringify([frame.sourceFrameId, viewport.id]) })));
+}
+
 function viewportOf(work: DesignWorkV1, frameId: string) {
   return designFrameViewports(work, frameId)[0] ?? { id: 'default', name: 'Desktop', width: 1280, height: 720 };
 }
@@ -162,18 +167,20 @@ function rowTitle(
 function FramePreview(props: {
   applied: Readonly<{ work: DesignWorkV1 }>;
   frameId: string;
+  viewport?: DesignViewport;
   modeId: string | null;
   width: number;
   resolveAsset?: (assetId: string) => string | null;
   fonts?: readonly DesignFontFace[];
 }) {
-  const viewport = viewportOf(props.applied.work, props.frameId);
+  const viewport = props.viewport ?? viewportOf(props.applied.work, props.frameId);
   const height = Math.round((props.width * viewport.height) / viewport.width);
   return (
     <div className="dcf-frb" style={{ width: props.width, height }}>
       <DesignFramePreview
         work={props.applied.work}
         frameId={props.frameId}
+        viewportId={viewport.id}
         modeId={
           props.applied.work.frames[props.frameId]?.modeId ?? props.modeId
         }
@@ -186,12 +193,7 @@ function FramePreview(props: {
 }
 
 /** A format's on-screen width: as large as fits a 480 × 270 box, so a story and a banner read at one height. */
-function formatWidth(
-  work: DesignWorkV1,
-  frameId: string,
-  box = { width: 480, height: 270 },
-) {
-  const viewport = viewportOf(work, frameId);
+function formatWidth(viewport: DesignViewport, box = { width: 480, height: 270 }) {
   return Math.round(
     viewport.width *
       Math.min(box.width / viewport.width, box.height / viewport.height),
@@ -1316,11 +1318,11 @@ export function DesignFill(props: {
     if (!result.ok) return;
     setSendingSocial(true);
     setSocialError(undefined);
-    const formats = result.frames.map(({ sourceFrameId, frameId }) => {
+    const formats = fillPlacements(work, result.frames).map(({ sourceFrameId, frameId, viewport }) => {
       const frame = result.work.frames[frameId]!;
       const modeId = frame.modeId ?? props.modeId ?? work.themeModes[0]?.id;
       return { frameId: sourceFrameId, frameRevision: work.frames[sourceFrameId]!.frameRevision,
-        viewportId: viewportOf(work, sourceFrameId).id, ...(modeId ? { modeId } : {}), altText: designCaptureAltText(frame) };
+        viewportId: viewport.id, ...(modeId ? { modeId } : {}), altText: designCaptureAltText(frame) };
     });
     void controls.onSendToSocial!(formats, { ...values }).catch(async error => {
       setSocialError(await refusalText(error, say('plugins.design.ui.theFormatsCouldNotBe', 'The formats could not be sent to Social.')));
@@ -1508,7 +1510,7 @@ export function DesignFill(props: {
           : say('plugins.design.ui.createSlides2', 'Create slides')}
     </button>
   );
-  const frames = shown?.frames ?? sourceFrames(work);
+  const frames = useMemo(() => fillPlacements(work, shown?.frames ?? sourceFrames(work)), [work, shown]);
   const preview = shown ?? { work };
   const formats = Object.keys(work.frames);
   const sourceFrameId = props.sourceFrameId ?? formats[0];
@@ -1610,14 +1612,15 @@ export function DesignFill(props: {
                   next.setAttribute('aria-current', 'true');
                 }}>
                 {frames.map((frame) => (
-                  <figure key={frame.sourceFrameId} className="cell">
+                  <figure key={frame.key} className="cell">
                     <FramePreview
                       applied={preview}
                       frameId={frame.frameId}
+                      viewport={frame.viewport}
                       modeId={props.modeId}
                       width={Math.min(
                         350,
-                        formatWidth(work, frame.sourceFrameId, {
+                        formatWidth(frame.viewport, {
                           width: 350,
                           height: 180,
                         }),
@@ -1627,8 +1630,7 @@ export function DesignFill(props: {
                     />
                     <figcaption>
                       <b>{work.nodes[frame.sourceFrameId]?.title ?? say('plugins.design.ui.frame', 'Frame')}</b> ·{' '}
-                      {viewportOf(work, frame.sourceFrameId).width} ×{' '}
-                      {viewportOf(work, frame.sourceFrameId).height}
+                      {frame.viewport.width} × {frame.viewport.height}
                     </figcaption>
                   </figure>
                 ))}
@@ -1636,8 +1638,10 @@ export function DesignFill(props: {
               <div className="dcf-format-actions">
                 {frames.length > 1 ? (
                   <nav className="dcf-pager" aria-label={say('plugins.design.ui.formatPreviews', 'Format previews')} ref={phonePager}>
-                    {frames.map(({ sourceFrameId }, index) => (
-                      <button key={sourceFrameId} type="button" aria-label={work.nodes[sourceFrameId]?.title ?? say('plugins.design.ui.frame', 'Frame')}
+                    {frames.map(({ key, sourceFrameId, viewport }, index) => (
+                      <button key={key} type="button" aria-label={work.frames[sourceFrameId]?.viewportId
+                        ? work.nodes[sourceFrameId]?.title ?? say('plugins.design.ui.frame', 'Frame')
+                        : viewport.name}
                         aria-current={index === 0 ? 'true' : undefined}
                         onClick={() => phoneFormats.current?.children.item(index)?.scrollIntoView({ block: 'nearest', inline: 'start' })} />
                     ))}
@@ -1772,9 +1776,9 @@ export function DesignFill(props: {
         <div className="dce-canvas dcf-stage">
           <div className="dcf-frames">
             {frames.map((frame) => {
-              const viewport = viewportOf(work, frame.sourceFrameId);
+              const { viewport } = frame;
               return (
-                <figure key={frame.sourceFrameId} className="dcf-fr">
+                <figure key={frame.key} className="dcf-fr">
                   <figcaption>
                     <b>{work.nodes[frame.sourceFrameId]?.title ?? say('plugins.design.ui.frame', 'Frame')}</b>
                     <span>
@@ -1785,7 +1789,8 @@ export function DesignFill(props: {
                     applied={preview}
                     frameId={frame.frameId}
                     modeId={props.modeId}
-                    width={formatWidth(work, frame.sourceFrameId)}
+                    viewport={viewport}
+                    width={formatWidth(viewport)}
                     {...(resolveAsset ? { resolveAsset } : {})}
                     {...(props.fonts ? { fonts: props.fonts } : {})}
                   />
