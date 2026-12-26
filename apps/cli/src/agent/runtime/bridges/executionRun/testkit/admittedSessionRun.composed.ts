@@ -1,5 +1,6 @@
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { afterEach, beforeEach, expect, onTestFinished, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -166,6 +167,8 @@ type AdmittedSessionRunOptions = Readonly<{
     observeRead(path: string, authorization: string | undefined, rowCount?: number): void;
     /** The guest's Account and the shared Session are encrypted: how Home stores both for them. */
     guestEncrypted?: Readonly<{ settings: string; row: Readonly<{ metadata: string; dataEncryptionKey: string }> }>;
+    /** The guest reads through a Team. Home shows that only to a reader that asks for the current access projection. */
+    throughTeam?: true;
   }>;
   observeUsagePost?: (authorization: string | undefined, body: unknown) => void;
   observeSessionUsageEmit?: (body: unknown) => void;
@@ -532,7 +535,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       return reply.code(401).send({ error: 'Unauthorized' });
     }
   });
-  const features = FeaturesResponseSchema.parse({ features: { execution: { enabled: true, runs: { enabled: true } } },
+  const features = FeaturesResponseSchema.parse({ features: { execution: { enabled: true, runs: { enabled: true } },
+    ...(options?.replayTranscript?.throughTeam ? { sharing: { session: { enabled: true } } } : {}) },
     capabilities: { serverIdentity: { serverIdentityId: 'srv_admitted_home' },
       session: { runtimeActivity: { protocolVersion: SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY },
       pendingInput: { protocolVersion: CURRENT_PENDING_INPUT_PROTOCOL_VERSION },
@@ -554,8 +558,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       if (!parentSessionRow) return reply.code(404).send({ error: 'session-not-found' });
       if (request.headers.authorization === `Bearer ${replay.guestToken}`) {
         const { ownerMetadata: _ownerMetadata, ...sharedRow } = parentSessionRow;
+        const currentAccess = new URL(request.url, origin).searchParams.get('accessProjectionVersion') === '1';
+        if (replay.throughTeam && !currentAccess) return reply.code(404).send({ error: 'Session not found' });
         return { session: { ...sharedRow, ...(replay.guestEncrypted ? { ...replay.guestEncrypted.row, encryptionMode: 'e2ee' } : {}),
-          agentState: null, share: { accessLevel: 'edit', canApprovePermissions: false } } };
+          ...(replay.throughTeam ? { responsibleAccountId: null, responsibleAccount: null, effectiveAccess: { v: 1, level: 'view',
+            sources: [{ kind: 'team', teamId: 'team-1', requiredByTeamPolicy: false }], capabilities: projectSessionAccessCapabilitiesV1({ owner: false,
+              grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) } } : {}),
+          agentState: null, share: replay.throughTeam ? undefined : { accessLevel: 'edit', canApprovePermissions: false } } };
       }
       return { session: parentSessionRow };
     });

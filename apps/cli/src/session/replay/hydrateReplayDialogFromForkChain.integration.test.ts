@@ -201,7 +201,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
 
     if (strategy === 'first_prompt') {
       expect(result?.reachedSourceStart).toBe(true);
-      expect(ownerReads).toEqual([
+      expect(ownerReads.filter(path => path.includes('/sessions/'))).toEqual([
         `/v2/sessions/${childSessionId}`, `/v1/sessions/${childSessionId}/messages`,
       ]);
     }

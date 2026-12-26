@@ -52,9 +52,10 @@ const capabilities = createCapabilitiesService({ capabilities: [executionRunsCap
 it.each([
   { computer: 'their own computer', custodian: 'asker', summarize: false },
   { computer: 'their own computer, encrypted', custodian: 'asker', summarize: false, encrypted: true },
+  { computer: 'their own computer, through a Team', custodian: 'asker', summarize: false, encrypted: true, throughTeam: true },
   { computer: 'a computer they may use', custodian: 'other', summarize: false },
   { computer: 'a computer they may use', custodian: 'other', summarize: true },
-] satisfies ReadonlyArray<{ computer: string; custodian: 'asker' | 'other'; summarize: boolean; encrypted?: true }>)('answers a question about another person’s Session on $computer, outside that Session (summary $summarize)', async ({ custodian, summarize, encrypted }) => {
+] satisfies ReadonlyArray<{ computer: string; custodian: 'asker' | 'other'; summarize: boolean; encrypted?: true; throughTeam?: true }>)('answers a question about another person’s Session on $computer, outside that Session (summary $summarize)', async ({ custodian, summarize, encrypted, throughTeam }) => {
   // The Session's key is sealed to the asker's Account; only a computer that holds their keys opens it.
   const accountKey = new Uint8Array(32).fill(8);
   const sessionKey = new Uint8Array(32).fill(3);
@@ -78,6 +79,7 @@ it.each([
       permissionMode: 'read_only',
     } } } : {}),
     replayTranscript: { guestToken: askerToken, rows, observeRead: (path, authorization) => reads.push({ path, authorization }),
+      ...(throughTeam ? { throughTeam } : {}),
       ...(encrypted ? { guestEncrypted: { settings: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'account_settings', material: { type: 'dataKey', machineKey: accountKey }, payload: {}, randomBytes: tweetnacl.randomBytes }),
         row: { metadata: seal({ path: '/their/repo', host: 'their.test' }),

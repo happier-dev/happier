@@ -1,5 +1,7 @@
 import { readSessionInheritedTranscriptEdge } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -44,12 +46,17 @@ export async function fetchForkTranscriptSegments(params: Readonly<{
     let currentCutoff = params.upToSeqInclusive;
     let chainTerminatedNaturally = false;
     let acquisitionError: unknown;
+    // Home shows a Session read through a Team only to a reader that asks for the current access projection.
+    let serverFeaturesSnapshot: CliServerFeaturesSnapshot | undefined;
     for (let depth = 0; params.maxDepth === undefined || depth < params.maxDepth; depth += 1) {
         if (!currentSessionId) { chainTerminatedNaturally = true; break; }
         if (visited.has(currentSessionId)) break;
         visited.add(currentSessionId);
-        const rawSession = depth === 0 && params.startingRawSession ? params.startingRawSession
-            : await fetchSessionByIdCompat({ reason: 'session-replay', token: params.credentials.token, sessionId: currentSessionId,
+        const startingRawSession = depth === 0 ? params.startingRawSession : undefined;
+        if (!startingRawSession) serverFeaturesSnapshot ??= await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() });
+        const rawSession = startingRawSession
+            ?? await fetchSessionByIdCompat({ reason: 'session-replay', token: params.credentials.token, sessionId: currentSessionId,
+                ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
                 ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
             }).catch(error => {
                 acquisitionError = error;
