@@ -190,7 +190,8 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   return buildOpenCodeRuntimeIssue({
     code: params.code,
     source: authFailure ? 'auth_error' : limit.usageLimit?.limitCategory === 'usage_limit' ? 'usage_limit' : 'agent_session_error',
-    message: projectPluginFailureText(new Error(message.split(/\r?\n/u, 1)[0])),
+    // A refused request has its HTTP status on the first line and OpenCode's own sentence on the second.
+    message: projectPluginFailureText(new Error(message.split(/\r?\n/u, params.error instanceof OpenCodeServerHttpError ? 2 : 1).join('\n'))),
     occurredAt: params.occurredAt,
     ...limit,
     ...(nativeProviderFailure ? { nativeProviderFailure } : {}),
