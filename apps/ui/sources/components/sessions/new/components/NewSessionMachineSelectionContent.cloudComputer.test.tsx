@@ -2,12 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
-import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
-import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetCreateInputV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 
 vi.mock('@legendapp/list/react-native', async () => {
     const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
@@ -15,6 +12,10 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 installApprovalCommonModuleMocks({ text: async () => vi.importActual<typeof import('@/text')>('@/text'),
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module });
+// The testkit loads the App's texts, so it comes after the choice above.
+const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+const { renderScreen, standardCleanup } = await import('@/dev/testkit');
+const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
@@ -34,9 +35,9 @@ it('makes the preset for a source of hours once, starts on it, and uses it again
     harness.answer(serverId, '/v1/machines/presets/list', { select: () => ({ body: { kind: 'listed', presets: saved } }) });
     harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] } });
     harness.answer(serverId, '/v1/machines/presets/create', { select: input => {
-        const request = MachinePresetActionInputSchemasV1['machines.presets.create'].parse(input);
+        const request = ManagedMachinePresetCreateInputV1Schema.parse(input);
         if (request.content?.t !== 'plain') throw new Error('A plain Account sends its preset in the open');
-        const { name, funding } = request.content.v;
+        const { name, funding } = ManagedMachinePresetContentV1Schema.parse(request.content.v);
         created.push({ id: request.id, funding });
         const preset = createPlainManagedMachinePresetFixture({ id: request.id, homeId: 'srv_studio', revision: 1, name,
             owner: { kind: 'account', accountId: 'owner' }, funding });
@@ -59,7 +60,8 @@ it('makes the preset for a source of hours once, starts on it, and uses it again
         await waitForHomeGovernance(() => expect(screen.findByTestId(`pick-managed-machine:srv_studio:${row}`)).not.toBeNull());
         const text = screen.getTextContent();
         // The Project's Team stands first, each source beside its own hours.
-        expect(text.indexOf('Atelier')).toBeLessThan(text.indexOf('30 h'));
+        expect(text.indexOf('Atelier'), text).toBeLessThan(text.indexOf('30 h'));
+        expect(text).toContain('Atelier');
         await act(async () => screen.pressByTestId(`pick-managed-machine:srv_studio:${row}`));
         await waitForHomeGovernance(() => expect(use).toHaveBeenCalledTimes(1));
         await screen.unmount();

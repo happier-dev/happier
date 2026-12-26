@@ -57,7 +57,7 @@ it('authors backup destination intent with exact Saved Secret references and no 
 });
 
 it('does not record Vault consent when the accepted destination draft is discarded', async () => {
-  const serverId = await homes.addHome({ serverUrl: 'https://api.happier.dev' });
+  const serverId = await homes.addHome({ name: 'Happier Cloud', serverUrl: 'https://api.happier.dev' });
   const statusPath = '/v1/account/legal/terms-acceptance?context=backup_vault';
   homes.answer(serverId, `GET ${statusPath}`, { body: { accepted: false } });
   const proofPath = '/v1/account/backup-vault/preview-consent';

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
     AutomationV3RunDetailSchema} from '@happier-dev/protocol/automations/automationApiV3';
 import {
@@ -90,7 +91,7 @@ const CONVERSATION_EVIDENCE = buildAutomationConversationOccurrenceEvidenceV1({
     accountMode: 'e2ee', bindingId: 'binding-1', occurrenceId: 'github:comment:1', occurredAt: 1_700_000_000_000,
     caller: { pluginId: 'happier.channels', contributionLocalId: 'provider/observation-ingest-v1', machineId: 'machine-1' },
     sender: { principalId: 'github:user:7' }, text: '@happier review this', resultDelivery: { kind: 'none' },
-    hostEvidence: { sessionId: 'session-1', triggerId: 'trigger-pr', triggerRevision: 0, triggerKind: 'prComment',
+    hostEvidence: { sessionId: 'session-1', triggerId: AutomationTriggerIdSchema.parse('trigger-pr'), triggerRevision: 0, triggerKind: 'prComment',
         bindingId: 'binding-1', pullRequest: { repository: 'acme/widgets', number: 7 },
         observationActorPrincipalId: 'github:user:7', actor: { principalId: 'github:user:7', repositoryWriteAccess: true } },
 });

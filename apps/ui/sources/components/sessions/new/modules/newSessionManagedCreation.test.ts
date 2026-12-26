@@ -510,7 +510,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                 return { source: sessionId ? { kind: 'session', sessionId } : null };
             }
             if (request.actionId === 'machines.managed.acquire' && input.losesAcquireResponse) {
-                acceptedAcquireRequestId = request.context.actionRequestId;
+                acceptedAcquireRequestId = request.context.actionRequestId ?? undefined;
                 if (typeof input.losesAcquireResponse === 'object') {
                     pendingAcquireCommit = input.losesAcquireResponse.commit.then(() => { acquireCommitted = true; });
                     const context: import('@/sync/ops/actions/defaultActionExecutor').UiActionExecutorContext = request.context;
@@ -542,11 +542,13 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                     ...(changesBeforeDelete === 'joined' ? { enrolledMachineId: 'guest' } : {}) };
                 changesBeforeDelete = undefined;
                 // Like the Home, one request changes the row once, however often it arrives.
-                if (deleteRequestId !== request.context.actionRequestId) {
+                const requestId = request.context.actionRequestId;
+                if (!requestId) throw new Error('Expected the Home delete request ID');
+                if (deleteRequestId !== requestId) {
                     if (!('expectedRevision' in request.input) || request.input.expectedRevision !== machine.intentRevision) {
                         return { ok: false, errorCode: 'intent_changed', error: 'intent_changed' };
                     }
-                    deleteRequestId = request.context.actionRequestId;
+                    deleteRequestId = requestId;
                     machine = { ...machine, desired: 'delete', intentRevision: machine.intentRevision + 1 };
                 }
                 if (losesDeleteResponse) {
@@ -566,7 +568,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                 if (input.beforeAcceptance) await input.beforeAcceptance();
                 reviewedChild = request.context.hostReviewedChild;
                 if (input.accountExecution && input.worksUntilFinished) {
-                    acceptedAcquireRequestId = request.context.actionRequestId;
+                    acceptedAcquireRequestId = request.context.actionRequestId ?? undefined;
                     // This device does the work itself, so only its own dispatch signal stops it.
                     await new Promise<void>((_resolve, reject) => {
                         request.context.signal?.addEventListener('abort', () => { work.state = 'cancelled'; reject(request.context.signal!.reason); });

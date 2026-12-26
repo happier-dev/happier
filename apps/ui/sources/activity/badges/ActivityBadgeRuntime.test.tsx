@@ -5,6 +5,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import type { StorageState } from '@/sync/store/types';
 import {
     installActivityBadgeRuntimeCommonModuleMocks,
@@ -23,7 +24,7 @@ const platformState = vi.hoisted(() => ({
 }));
 
 let isDesktopHostValue = false;
-type BadgeRuntimeSessionFixture = { id: string } & Record<string, unknown>;
+type BadgeRuntimeSessionFixture = Session | ({ id: string } & Record<string, unknown>);
 
 let sessionsValue: BadgeRuntimeSessionFixture[] = [];
 let activityAttentionSourceValue = createActivityAttentionSource([]);

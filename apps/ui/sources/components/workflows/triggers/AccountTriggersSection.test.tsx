@@ -1934,7 +1934,7 @@ describe('Account Workflow Library and settings', () => {
             && row.accountTrigger.automationId === set.automationId);
         expect(row).toMatchObject({
             accountTrigger: { triggers: [expect.objectContaining({ enabled: false })] },
-            triggerSummary: t('workflows.triggers.summary.hourlyAt', { minute: 15 }),
+            triggerSummary: t('workflows.triggers.summary.hourlyAt', { minute: '15' }),
             openTarget: { kind: 'accountTrigger', automationId: set.automationId, triggerId: set.triggers[0]!.id },
         });
         if (!row || row.openTarget.kind !== 'accountTrigger') throw new Error('Expected the captured built-in trigger');
@@ -3326,13 +3326,13 @@ describe('Account Workflow Library and settings', () => {
             // Also assert SubjectTriggersSectionContent calls setLinkOpen(true) synchronously before post-commit effects.
             const contentSetOpen = vi.fn();
             const sampleRows = Array.from({ length: 4 }, (_, index) => ({
-                automationId: `auto-${index}`, triggerId: `t-${index}`, title: `Schedule ${index}`, subtitle: `Workflow ${index}`,
+                automationId: `auto-${index}`, triggerId: AutomationTriggerIdSchema.parse(`t-${index}`), title: `Schedule ${index}`, subtitle: `Workflow ${index}`,
                 glyph: 'clock' as const, off: false, yours: true, readOnly: false,
             }));
             const workflowEditedByMod = await import('../run/workflowEditedBy');
             const editedSpy = vi.spyOn(workflowEditedByMod, 'resolveEditedByLabel');
             const stableEditorCallbacks = {
-                open: vi.fn(), add: vi.fn(), remove: vi.fn(), toggle: vi.fn(), popover: null,
+                open: vi.fn(), add: vi.fn(), remove: vi.fn(), toggle: vi.fn(), withdraw: vi.fn(), popover: null,
                 resolveWorkflowTitle: () => 'Workflow', isWorkflowTitlePending: () => false,
             };
             try {
@@ -3345,12 +3345,12 @@ describe('Account Workflow Library and settings', () => {
                     deferredLink: {
                         subject: { kind: 'environment', serverId, environmentId }, serverId, binding: account.accountLifetime,
                         accountLifetime: account.accountLifetime, demanded: true, catalogDemanded: false,
-                        actionCatalog: { specs: [], phase: 'idle', machineId: null, sessionId: null, serverId, retry: () => {} } as never,
-                        eventCatalog: { events: [], status: 'idle', retry: () => {} } as never,
-                        editor: { pending: pendingSet, open: vi.fn(), add: vi.fn(), remove: vi.fn(), toggle: vi.fn(), popover: null, resolveWorkflowTitle: () => 'Workflow', isWorkflowTitlePending: () => false },
+                        actionCatalog: { specs: [], phase: 'idle', machineId: null, sessionId: null, serverId, retry: () => {} },
+                        eventCatalog: { events: [], status: 'idle', readSelectedEvent: () => ({ option: null, failure: null }), retry: () => {} },
+                        editor: { ...stableEditorCallbacks, pending: pendingSet },
                         setOpen: contentSetOpen,
                     },
-                });
+                } satisfies React.ComponentProps<typeof SubjectTriggersSectionContent>['automations']);
                 const initialPending = new Set<string>();
                 const contentScreen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active>
                     <SubjectTriggersSectionContent subject={{ kind: 'environment', serverId, environmentId }} subjectName="Production"

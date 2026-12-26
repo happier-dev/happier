@@ -452,10 +452,10 @@ describe('machine preset content envelopes', () => {
         };
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [incumbent] } });
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: incumbent } });
-        harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: mode === 'plain'
-            ? readyPlainCensus()
-            : { kind: 'ready', contentEncryptionMode: 'e2ee',
-                recipients: [await recipientFor(homeId, 'owner', credentials, 'prepared')] } });
+        harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: credentials
+            ? { kind: 'ready', contentEncryptionMode: 'e2ee',
+                recipients: [await recipientFor(homeId, 'owner', credentials, 'prepared')] }
+            : readyPlainCensus() });
         harness.answer(serverId, '/v1/machines/presets/update', { body: { kind: 'refused', code: 'permission_denied' } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, homeId);
         const listed = await client.list();

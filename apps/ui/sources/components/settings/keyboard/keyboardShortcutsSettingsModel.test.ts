@@ -190,7 +190,14 @@ describe('keyboardShortcutsSettingsModel', () => {
 
     it('hides the other hosts’ default chords after the person edits or removes the one shown here', () => {
         const row = (rules?: readonly KeybindingRule[]) => buildKeyboardShortcutSettingsModel({
-            settings: { ...baseSettings, ...(rules ? { keyboardShortcutOverridesV1: { 'appearance.theme.toggle': [...rules] } } : {}) },
+            settings: {
+                ...baseSettings,
+                ...(rules ? { keyboardShortcutOverridesV1: { 'appearance.theme.toggle': rules.map(({ platforms, blockedSurfaces, ...rule }) => ({
+                    ...rule,
+                    ...(platforms ? { platforms: [...platforms] } : {}),
+                    ...(blockedSurfaces ? { blockedSurfaces: [...blockedSurfaces] } : {}),
+                })) } } : {}),
+            },
             platform: 'linux', surface: 'web', webHost: 'desktop',
         }).commandRows.find((entry) => entry.commandId === 'appearance.theme.toggle')!;
         const shown = row();

@@ -95,7 +95,10 @@ describe('Account managed admission boundary', () => {
             preparation: {
                 custody: { mode: 'e2ee', accountId, open: ({ projection }) =>
                     openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection, openDataKey: openCurrentDataKey }),
-                openDataKey: openCurrentDataKey, openCurrentDataKey, withAccountKey: () => null, dispose: () => {} },
+                openDataKey: openCurrentDataKey, openCurrentDataKey,
+                readXWingPublicKey: async () => recipient.publicKey,
+                sealOwnDataKey: async () => { throw new Error('Unexpected self-seal in rotated recipient fixture'); },
+                withAccountKey: () => null, dispose: () => {} },
                 provisioner, open,
                 prepare: async () => {
                     const prepared = await prepareManagedOpaquePresetAcquireV1({ content, provisioner, open });
@@ -262,8 +265,8 @@ it.each([false, true])('uses the original admitted continuation to configure a d
         | 'assertCurrent' | 'resolveAccountMode' | 'resolveAccountEncryption' | 'request' | 'requestEffectReceipt'> = {
         accountId: enrolled.custodianAccountId, serverIdentityId: enrolled.homeId, credentialAuthorityKind: 'account',
         credentials: { token: createAccountTokenForTests(enrolled.custodianAccountId, { currentAccount: true }) },
-        assertCurrent: () => {}, resolveAccountMode: async () => 'plain',
-        resolveAccountEncryption: async () => ({ accountMode: 'plain', encryption: null }),
+        assertCurrent: () => {}, resolveAccountMode: async () => 'plain' as const,
+        resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
         request, requestEffectReceipt: async (path, init, options, open) => open(await request(path, init, options)),
     };
     await expect(completeUiManagedAccountGuest({ account: account as LazyActionAccountContext, context: { surface: 'ui' },
@@ -327,8 +330,8 @@ it('forwards the reviewed managed creation parent on guest enrollment policy dis
             scope: { serverId: enrolled.homeId, accountId: enrolled.custodianAccountId },
             onRetire: () => ({ dispose: () => {} }),
         } as unknown as LazyActionAccountContext['accountLifetime'],
-        assertCurrent: () => {}, resolveAccountMode: async () => 'plain',
-        resolveAccountEncryption: async () => ({ accountMode: 'plain', encryption: null }),
+        assertCurrent: () => {}, resolveAccountMode: async () => 'plain' as const,
+        resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
         request, requestEffectReceipt: async (path, init, options, open) => open(await request(path, init, options)),
     };
     await expect(completeUiManagedAccountGuest({

@@ -32,7 +32,7 @@ it('resets to literal Home through the real row owner without reading Home Setti
     // Only the remote Settings HTTP port is replaced; row/CAS and atmosphere intent stay real.
     const settingsHttp = vi.fn(async () => Response.json(DEFAULT_HOME_ATMOSPHERE));
     const result = await mutateProjectAtmosphereSetting({ scope, target, isCurrent: () => true, edit: 'home',
-        rows: { read: sync.refresh, mutateOrganization: sync.mutateOrganizationAtRevision },
+        rows: { read: sync.read, mutateOrganization: sync.mutateOrganizationAtRevision },
         readHome: async () => (await settingsHttp()).json(),
     });
     expect(result).toMatchObject({ status: 'updated', value: 'home' });

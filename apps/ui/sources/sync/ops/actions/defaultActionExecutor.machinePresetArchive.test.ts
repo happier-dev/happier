@@ -172,7 +172,10 @@ it.each([['executeConfirmed', 'plain'], ['prepare', 'plain'], ['executeConfirmed
         machineId: 'original-host', installationId: 'original-installation', tokenEpoch: 0,
         execute: (input, context) => {
             roots.push({ input, target: context.target, invocation: context.invocation,
-                credentialMaterial: { secret: Boolean(context.requesterAccountContext.secret), encryption: Boolean(context.requesterAccountContext.encryption) } });
+                credentialMaterial: {
+                    secret: 'secret' in context.requesterAccountContext,
+                    encryption: 'encryption' in context.requesterAccountContext,
+                } });
             return { kind: 'conflict', currentRevision: 9 };
         } });
     const input = { homeId: fixture.homeId, id: fixture.row().id, expectedRevision: fixture.row().revision };
