@@ -23855,7 +23855,7 @@ const zhHans: WorkflowsDestinationTranslations = {
         open: '打开',
         newComputerTitle: "正在等待机器的运行",
         presetBusy: ({ run }) => `此预设的机器正忙于 ${run}。请等它完成后再开始这个运行。`,
-        presetFull: "此预设目前没有空闲的机器。请等有机器空闲后再开始这个运行。",
+        presetFull: "此预设目前没有空闲的机器。手动启动的机器也计算在内。请在这里选择其中一台，或等有机器空闲后再开始这个运行。",
         newComputerBody: "机器准备好后，运行会自动开始。无需让 Happier 保持打开。",
         newComputerAsks: "未启动：你的设置要求先询问",
         newComputerAsksWhere: "如果问题尚未回答，可在收件箱中找到。",

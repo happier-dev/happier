@@ -24056,7 +24056,7 @@ const fr: WorkflowsDestinationTranslations = {
         open: 'Ouvrir',
         newComputerTitle: "Exécutions en attente de leur machine",
         presetBusy: ({ run }) => `La machine de ce préréglage est occupée par ${run}. Lance celle-ci quand ce sera terminé.`,
-        presetFull: "Ce préréglage n’a aucune machine libre pour le moment. Lance cette exécution quand il y en aura une.",
+        presetFull: "Ce préréglage n’a aucune machine libre pour le moment. Les machines démarrées à la main comptent aussi. Choisis-en une ici ou lance cette exécution quand il y en aura une de libre.",
         newComputerBody: "Une exécution démarre d’elle-même dès que sa machine est prête. Tu n’as pas besoin de garder Happier ouvert.",
         newComputerAsks: "Non démarrée : tes réglages demandent d’abord",
         newComputerAsksWhere: "Si la question est encore ouverte, elle est dans ta boîte de réception.",

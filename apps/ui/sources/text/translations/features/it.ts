@@ -23979,7 +23979,7 @@ const it: WorkflowsDestinationTranslations = {
         open: 'Apri',
         newComputerTitle: "Esecuzioni in attesa della loro macchina",
         presetBusy: ({ run }) => `La macchina di questo preset è occupata con ${run}. Avvia questa esecuzione quando avrà finito.`,
-        presetFull: "Questo preset non ha macchine libere al momento. Avvia questa esecuzione quando ce ne sarà una.",
+        presetFull: "Questo preset non ha macchine libere al momento. Contano anche le macchine avviate a mano. Scegline una qui o avvia questa esecuzione quando ce ne sarà una libera.",
         newComputerBody: "Un’esecuzione parte da sola quando la sua macchina è pronta. Non serve tenere aperto Happier.",
         newComputerAsks: "Non avviata: le tue impostazioni chiedono prima",
         newComputerAsksWhere: "Se la domanda è ancora aperta, la trovi nella posta in arrivo.",

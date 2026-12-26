@@ -52,7 +52,7 @@ export const en = {
         open: 'Open',
         newComputerTitle: "Runs waiting for their computer",
         presetBusy: ({ run }: { run: string }) => `The computer for this preset is busy with ${run}. Start this one when it is finished.`,
-        presetFull: "This preset has no free computer right now. Start this one when a computer is free.",
+        presetFull: "This preset has no free computer right now. Computers started by hand count too. Choose one of them here, or start this one when a computer is free.",
         newComputerBody: "A run starts by itself when its computer is ready. You don’t need to keep Happier open.",
         newComputerAsks: "Not started: your settings ask first",
         newComputerAsksWhere: "If the question is still open, it is in your Inbox.",

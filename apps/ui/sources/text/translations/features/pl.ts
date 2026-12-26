@@ -24007,7 +24007,7 @@ const pl: WorkflowsDestinationTranslations = {
         open: 'Otwórz',
         newComputerTitle: "Uruchomienia czekające na maszynę",
         presetBusy: ({ run }) => `Maszyna tego szablonu jest zajęta przez ${run}. Uruchom to, gdy tamto się zakończy.`,
-        presetFull: "Ten szablon nie ma teraz wolnej maszyny. Uruchom to, gdy któraś się zwolni.",
+        presetFull: "Ten szablon nie ma teraz wolnej maszyny. Maszyny uruchomione ręcznie też się liczą. Wybierz tutaj jedną z nich albo uruchom to, gdy któraś się zwolni.",
         newComputerBody: "Uruchomienie zacznie się samo, gdy jego maszyna będzie gotowa. Nie musisz zostawiać otwartego Happiera.",
         newComputerAsks: "Nie uruchomiono: twoje ustawienia najpierw pytają",
         newComputerAsksWhere: "Jeśli pytanie jest nadal otwarte, znajdziesz je w skrzynce.",

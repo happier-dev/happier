@@ -23875,7 +23875,7 @@ const zhHant: WorkflowsDestinationTranslations = {
         open: '開啟',
         newComputerTitle: "正在等待機器的執行",
         presetBusy: ({ run }) => `此預設組合的機器正忙於 ${run}。請等它完成後再開始這個執行。`,
-        presetFull: "此預設組合目前沒有閒置的機器。請等有機器閒置後再開始這個執行。",
+        presetFull: "此預設組合目前沒有閒置的機器。手動啟動的機器也計算在內。請在這裡選擇其中一台，或等有機器閒置後再開始這個執行。",
         newComputerBody: "機器準備好後，執行會自動開始。不需要讓 Happier 保持開啟。",
         newComputerAsks: "未啟動：你的設定要求先詢問",
         newComputerAsksWhere: "如果問題尚未回答，可在收件匣中找到。",

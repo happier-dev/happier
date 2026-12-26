@@ -23915,7 +23915,7 @@ const ja: WorkflowsDestinationTranslations = {
         open: '開く',
         newComputerTitle: "マシンを待っている実行",
         presetBusy: ({ run }) => `このプリセットのマシンは${run}で使用中です。終わったらこの実行を開始してください。`,
-        presetFull: "このプリセットには現在空いているマシンがありません。空いたらこの実行を開始してください。",
+        presetFull: "このプリセットには現在空いているマシンがありません。手動で起動したマシンも数に含まれます。ここでそのマシンを選ぶか、空いたらこの実行を開始してください。",
         newComputerBody: "マシンの準備ができると、実行は自動で始まります。Happier を開いたままにする必要はありません。",
         newComputerAsks: "まだ開始していません。設定により、先に確認が必要です",
         newComputerAsksWhere: "未回答の確認は受信箱にあります。",

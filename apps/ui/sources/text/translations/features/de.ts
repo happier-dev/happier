@@ -23494,7 +23494,7 @@ const de: WorkflowsDestinationTranslations = {
         open: 'Öffnen',
         newComputerTitle: "Ausführungen, die auf ihren Rechner warten",
         presetBusy: ({ run }) => `Der Rechner dieser Vorlage ist mit ${run} beschäftigt. Starte diese Ausführung, wenn er damit fertig ist.`,
-        presetFull: "Diese Vorlage hat gerade keinen freien Rechner. Starte diese Ausführung, wenn einer frei ist.",
+        presetFull: "Diese Vorlage hat gerade keinen freien Rechner. Auch von Hand gestartete Rechner zählen mit. Wähle hier einen davon oder starte diese Ausführung, wenn einer frei ist.",
         newComputerBody: "Eine Ausführung startet von selbst, sobald ihr Rechner bereit ist. Du musst Happier nicht offen lassen.",
         newComputerAsks: "Nicht gestartet: Deine Einstellungen fragen vorher",
         newComputerAsksWhere: "Ist die Frage noch offen, findest du sie im Posteingang.",
