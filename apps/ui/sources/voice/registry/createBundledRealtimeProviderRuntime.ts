@@ -933,9 +933,7 @@ export function createBundledRealtimeProviderRuntime(
       },
       ending: ({ controlSessionId, attemptId }: Readonly<{ controlSessionId: string; attemptId: number }>) =>
         host.machine.transitionToEnding(controlSessionId, providerId, attemptId),
-      disconnected: ({ controlSessionId, attemptId, code, failureCause }: Readonly<{
-        controlSessionId: string; attemptId: number; code?: string; failureCause?: VoiceRuntimeFailureCause;
-      }>) => {
+      disconnected: ({ controlSessionId, attemptId, code, failureCause, providerError }) => {
         clearHostedLeaseNotices();
         activeHostedLease = null;
         bargeInCoordinator?.reset();
@@ -945,18 +943,13 @@ export function createBundledRealtimeProviderRuntime(
         if (code) {
           const kind = resolveVoiceMachineErrorKind(code);
           recordMachinePortFailure('declined', kind, code, undefined, undefined, failureCause);
-          declineError = host.createMachineError({ kind, reason: code, ...(failureCause ? { cause: { failureCause } } : {}) });
+          declineError = host.createMachineError({
+            kind, reason: code, ...((failureCause || providerError) ? { cause: { failureCause, providerError } } : {}),
+          });
         }
         host.machine.transitionToDisconnected(controlSessionId, providerId, declineError, attemptId);
       },
-      failed: ({ controlSessionId, attemptId, code, diagnosticReason, providerCode, failureCause }: Readonly<{
-        controlSessionId: string;
-        attemptId: number;
-        code: string;
-        diagnosticReason?: VoiceRuntimeFailureDiagnosticReason;
-        providerCode?: string;
-        failureCause?: VoiceRuntimeFailureCause;
-      }>) => {
+      failed: ({ controlSessionId, attemptId, code, diagnosticReason, providerCode, failureCause, providerError }) => {
         clearHostedLeaseNotices();
         activeHostedLease = null;
         bargeInCoordinator?.reset();
@@ -967,7 +960,9 @@ export function createBundledRealtimeProviderRuntime(
         host.machine.setError(
           controlSessionId,
           providerId,
-          host.createMachineError({ kind, reason: code, ...(failureCause ? { cause: { failureCause } } : {}) }),
+          host.createMachineError({
+            kind, reason: code, ...((failureCause || providerError) ? { cause: { failureCause, providerError } } : {}),
+          }),
           attemptId,
         );
         if (code === HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE) {

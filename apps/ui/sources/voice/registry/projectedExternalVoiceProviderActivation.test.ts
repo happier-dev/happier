@@ -13,7 +13,9 @@ import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/ses
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
 const network = await installSessionOpsNetworkBoundary();
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
+import { WebSocketServer } from 'ws';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -70,6 +72,8 @@ const { listLocalTtsProviderSpecs } = await import("@/voice/settings/panels/loca
 const { readBundledSpeechSettingsDescriptorFromEntry } = await import("@/voice/settings/panels/bundledSpeech/descriptor");
 const { createBundledSpeechRuntime } = await import("@/voice/runtime/bundledSpeech/bundledSpeechRuntime");
 const { projectVoiceProviderAgentRealtimePassiveSetup } = await import("@/voice/settings/passiveSetup");
+const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+const { readCanonicalVoiceTranscriptSnapshot } = await import('@/voice/transcript/voiceConversationTranscript');
 
 const { createBundledConversationRuntimeHostLease } = await import("./bundledConversationRuntimeHost");
 const { createDefaultVoiceProviderRegistry } = await import("./defaultRegistry");
@@ -930,10 +934,10 @@ describe('projected external Voice provider activation', () => {
   });
 
   it.each([
+    { pluginId: 'acme.desktop-web-voice', exactBytes: true },
     { pluginId: 'happier.voice.openai', exactBytes: true },
     { pluginId: 'happier.voice.openai', exactBytes: false },
-    { pluginId: 'acme.desktop-web-voice', exactBytes: true },
-  ])('prepares projected web Voice for $pluginId (packaged bytes: $exactBytes)', async ({ pluginId, exactBytes }) => {
+  ])('opens projected web Voice for $pluginId (packaged bytes: $exactBytes)', async ({ pluginId, exactBytes }) => {
     const declaration = requireConversationDeclaration(PluginContributesV2Schema.parse({ voiceProviders: [{
       id: 'realtime-openai', title: 'Desktop-web Voice', kind: 'conversation',
       roles: ['realtime_conversation'], platforms: ['web'],
@@ -943,7 +947,57 @@ describe('projected external Voice provider activation', () => {
     const generation = 23;
     const entryPath = 'react-native/voice-runtime-web/entry.cjs.bundle';
     const packagedBytes = new TextEncoder().encode('// app-packaged desktop web voice bundle');
-    const bytes = exactBytes ? packagedBytes : new TextEncoder().encode('// other desktop web voice bundle');
+    const streamServer = pluginId === 'acme.desktop-web-voice' ? new WebSocketServer({ host: '127.0.0.1', port: 0 }) : null;
+    const stream = streamServer ? once(streamServer, 'connection') : null;
+    let bytes = exactBytes ? packagedBytes : new TextEncoder().encode('// other desktop web voice bundle');
+    if (streamServer) {
+      onTestFinished(async () => {
+        for (const socket of streamServer.clients) socket.terminate();
+        await new Promise<void>((resolve, reject) => streamServer.close((error) => error ? reject(error) : resolve()));
+      });
+      await once(streamServer, 'listening');
+      const address = streamServer.address();
+      if (!address || typeof address === 'string') throw new Error('Missing Voice loopback address');
+      // These bytes are installed and executed by the real CommonJS loader via the projected Artifact.
+      bytes = new TextEncoder().encode(`
+        exports.activate = (api) => api.voiceProviders.register('realtime-openai', {
+          kind: 'conversation', microphoneMode: 'provider_managed', setInputMuted() {},
+          protocol: {
+            async prepare({ hostedConversation }) {
+              if (hostedConversation) throw new Error('External Voice must not use a Hosted session');
+              return { kind: 'prepared', session: { config: {}, safeMetadata: null } };
+            },
+            decodeControl(event) {
+              if (event.kind !== 'transcript') return [];
+              return [{ type: 'transcript', event: { v: 1, type: 'voice.transcript.final',
+                epoch: 1, sequence: event.sequence, revision: 1, eventId: 'reply-' + event.sequence,
+                itemId: 'item-' + event.sequence, role: 'assistant', text: event.text, provenance: 'live' } }];
+            },
+            encodeTurnControl() { return null; },
+          },
+          async createConnection({ media }) {
+            let socket;
+            return media.createSdkHandleConnection({ driver: {
+              async open({ signal, onControl, onRemoteClose }) {
+                signal.throwIfAborted();
+                socket = new WebSocket('ws://127.0.0.1:${address.port}');
+                socket.addEventListener('message', (message) => onControl(JSON.parse(message.data)));
+                socket.addEventListener('close', () => onRemoteClose('closed'));
+                await new Promise((resolve, reject) => {
+                  socket.addEventListener('open', resolve, { once: true });
+                  socket.addEventListener('error', () => reject(new Error('Voice loopback failed')), { once: true });
+                });
+              },
+              async sendControl(event) { socket.send(JSON.stringify(event)); },
+              async close() { socket?.close(); },
+            } });
+          },
+          encodeTextTurn: () => [],
+          encodeContextUpdate: (text) => [{ kind: 'context', text }],
+          encodeToolResults: () => [], encodeToolContinuation: () => [],
+        });
+      `);
+    }
     const packagedDigest = computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entryPath, bytes: packagedBytes }]);
     onTestFinished(installBundledPluginUiArtifactsForTests([{
       pluginId: 'happier.voice.openai',
@@ -1051,7 +1105,7 @@ describe('projected external Voice provider activation', () => {
         serverId: account.home.id,
       }),
       executableHost,
-      loaderBackend,
+      loaderBackend: streamServer ? createPluginUiCommonJsLoaderBackend() : loaderBackend,
       reader,
       accountLifetime: lifetime,
     });
@@ -1066,22 +1120,50 @@ describe('projected external Voice provider activation', () => {
       activation: { target: { platform: 'web' } },
     }]);
     const adapter = listExternalVoiceProviderRegistrations().find((entry) => entry.providerId === providerId)?.adapter;
-    expect(adapter).toBeTruthy();
-    const target = createSessionFixture({ id: 'projected-voice-target', serverId: account.home.id, encryptionMode: 'plain' });
+    if (!adapter) throw new Error(`Missing activated Voice adapter ${providerId}`);
+    const target = createSessionFixture({
+      id: stream ? 'projected-external-voice-target' : 'projected-voice-target',
+      serverId: account.home.id,
+      encryptionMode: 'plain',
+    });
     homeSessions = { [target.id]: target };
     const { sync } = await import('@/sync/sync');
     expect(await sync.ensureSessionVisibleForMessageRoute(target.id, {
       serverId: account.home.id, forceRefresh: true, hydrateMessages: false,
     })).toMatchObject({ kind: 'available' });
     const { settings, sessions } = storage.getState();
-    storage.setState({ settings: { ...settings, voice: voiceSettingsParse({ providerId, privacy: { hostedProcessingAcceptedV1: true } }) } });
+    const voice = voiceSettingsParse({ providerId, privacy: { hostedProcessingAcceptedV1: true } });
+    storage.setState({ settings: { ...settings, voice } });
     onTestFinished(() => storage.setState({ settings, sessions }));
-    await adapter!.start({
+    if (stream) {
+      vi.stubGlobal('window', new EventTarget());
+      vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+      onTestFinished(() => vi.unstubAllGlobals());
+    }
+    await adapter.start({
       sessionId: target.id,
       requestedTargetSessionAddress: { serverId: account.home.id, sessionId: target.id },
       initialContext: '',
       textOnly: true,
     });
+    if (stream) {
+      const [socket] = await stream as [import('ws').WebSocket];
+      expect(adapter.getSnapshot()).toMatchObject({ status: 'connected' });
+      const received = once(socket, 'message');
+      adapter.sendContextUpdate({ sessionId: target.id, update: 'Tell me what opened' });
+      expect(JSON.parse(String((await received)[0]))).toEqual({ kind: 'context', text: 'Tell me what opened' });
+      socket.send(JSON.stringify({ kind: 'transcript', sequence: 1, text: 'The Artifact opened.' }));
+      socket.send(JSON.stringify({ kind: 'transcript', sequence: 2, text: 'The stream is live.' }));
+      const binding = voiceSessionBindingStore.getState().getByControlSessionId(target.id);
+      if (!binding) throw new Error('The active Voice adapter has no conversation binding');
+      await vi.waitFor(() => expect(readCanonicalVoiceTranscriptSnapshot(binding.conversationSessionId)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ text: 'The Artifact opened.' }), expect.objectContaining({ text: 'The stream is live.' })]),
+      ));
+      const closed = once(socket, 'close');
+      await adapter.stop({ sessionId: target.id });
+      await closed;
+      return;
+    }
     expect(prepare).toHaveBeenCalledOnce();
     const service = prepare.mock.calls[0]?.[0].hostedConversation;
     expect(service).toBeNull();

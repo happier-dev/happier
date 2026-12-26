@@ -37,7 +37,6 @@ import {
   readSafeVoiceRuntimeFailureCode,
   readSafeVoiceRuntimeFailureDiagnosticReason,
   readSafeVoiceRuntimeFailureFacts,
-  type VoiceRuntimeFailureCause,
   type VoiceRuntimeFailureDiagnosticReason,
 } from '@/voice/runtime/voiceRuntimeFailureCode';
 
@@ -78,6 +77,8 @@ export type VoiceConversationControllerStartResult =
   | Readonly<{ status: 'aborted' }>
   | Readonly<{ status: 'failed'; code: string }>;
 
+type VoiceRealtimeDeclineFacts = Pick<Extract<VoiceRealtimePreparation, { kind: 'declined' }>, 'failureCause' | 'providerError'>;
+
 export type VoiceConversationControllerMachinePort = Readonly<{
   connecting(input: Readonly<{ controlSessionId: string; attemptId: number }>): void;
   reconnecting?(input: Readonly<{
@@ -89,15 +90,14 @@ export type VoiceConversationControllerMachinePort = Readonly<{
   }>): void;
   connected(input: Readonly<{ controlSessionId: string; attemptId: number }>): void;
   ending(input: Readonly<{ controlSessionId: string; attemptId: number }>): void;
-  disconnected(input: Readonly<{ controlSessionId: string; attemptId: number; code?: string; failureCause?: VoiceRuntimeFailureCause }>): void;
+  disconnected(input: Readonly<{ controlSessionId: string; attemptId: number; code?: string }> & VoiceRealtimeDeclineFacts): void;
   failed(input: Readonly<{
     controlSessionId: string;
     attemptId: number;
     code: string;
     diagnosticReason?: VoiceRuntimeFailureDiagnosticReason;
     providerCode?: string;
-    failureCause?: VoiceRuntimeFailureCause;
-  }>): void;
+  }> & VoiceRealtimeDeclineFacts): void;
 }>;
 
 export type VoiceConversationControllerDeps = Readonly<{
@@ -586,7 +586,7 @@ export function createVoiceConversationController(
     if (failures.length) throw failures[0];
   };
 
-  const settleDisconnected = (attempt: Attempt, code?: string, failureCause?: VoiceRuntimeFailureCause): void => {
+  const settleDisconnected = (attempt: Attempt, code?: string, { failureCause, providerError }: VoiceRealtimeDeclineFacts = {}): void => {
     if (attempt.terminalSettled || current !== attempt) return;
     attempt.terminalSettled = true;
     releaseTerminalOwnership(attempt);
@@ -595,6 +595,7 @@ export function createVoiceConversationController(
       attemptId: attempt.id,
       ...(code ? { code } : {}),
       ...(failureCause ? { failureCause } : {}),
+      ...(providerError ? { providerError } : {}),
     });
   };
 
@@ -615,7 +616,7 @@ export function createVoiceConversationController(
     attempt: Attempt,
     code: string,
     providerCode?: string,
-    failureCause?: VoiceRuntimeFailureCause,
+    { failureCause, providerError }: VoiceRealtimeDeclineFacts = {},
   ): Promise<void> => {
     if (!owns(attempt) || attempt.terminalSettled) return;
     const cleanup = closeAttempt(attempt, { code: 'error', detail: code });
@@ -630,6 +631,7 @@ export function createVoiceConversationController(
       code,
       ...(providerCode === undefined ? {} : { providerCode }),
       ...(failureCause ? { failureCause } : {}),
+      ...(providerError ? { providerError } : {}),
     });
   };
 
@@ -738,7 +740,7 @@ export function createVoiceConversationController(
             attempt,
             normalizeVoiceRuntimeFailureCode(preparation.code),
             undefined,
-            preparation.failureCause,
+            preparation,
           );
           return;
         }
@@ -798,8 +800,7 @@ export function createVoiceConversationController(
           const code = readSafeVoiceRuntimeFailureCode(error);
           // A connection that could not be established is retried with the same backoff; only typed refusals end it.
           if (code && code !== 'voice_connection_failed') {
-            const { failureCause } = readSafeVoiceRuntimeFailureFacts(error);
-            await settleReconnectFailure(attempt, code, undefined, failureCause);
+            await settleReconnectFailure(attempt, code, undefined, readSafeVoiceRuntimeFailureFacts(error));
             return;
           }
           continue;
@@ -918,7 +919,7 @@ export function createVoiceConversationController(
             // The provider dropped the speech it was hearing and reports no end for it.
             if (event.code === 'voice_transcription_failed') attempt.personSpeaking = false;
             if (event.terminal) {
-              await settleReconnectFailure(attempt, event.code, event.providerCode, event.failureCause);
+              await settleReconnectFailure(attempt, event.code, event.providerCode, event);
               return;
             }
             recordVoiceRuntimeFailure(
@@ -1258,7 +1259,7 @@ export function createVoiceConversationController(
       if (providerPreflight?.kind === 'declined') {
         const failureCode = normalizeVoiceRuntimeFailureCode(providerPreflight.code);
         await closeAttempt(attempt, { code: 'error', detail: failureCode });
-        settleDisconnected(attempt, failureCode, providerPreflight.failureCause);
+        settleDisconnected(attempt, failureCode, providerPreflight);
         return { status: 'declined', code: failureCode };
       }
       if (deps.resources?.preflight) {
@@ -1304,7 +1305,7 @@ export function createVoiceConversationController(
       if (preparation.kind === 'declined') {
         const failureCode = normalizeVoiceRuntimeFailureCode(preparation.code);
         await closeAttempt(attempt, { code: 'error', detail: failureCode });
-        settleDisconnected(attempt, failureCode, preparation.failureCause);
+        settleDisconnected(attempt, failureCode, preparation);
         return { status: 'declined', code: failureCode };
       }
       recordPreparedSessionPolicy(attempt, preparation);
@@ -1326,7 +1327,7 @@ export function createVoiceConversationController(
         if (resourcePreparation?.kind === 'declined') {
           const failureCode = normalizeVoiceRuntimeFailureCode(resourcePreparation.code);
           await closeAttempt(attempt, { code: 'error', detail: failureCode });
-          settleDisconnected(attempt, failureCode, resourcePreparation.failureCause);
+          settleDisconnected(attempt, failureCode, resourcePreparation);
           return { status: 'declined', code: failureCode };
         }
         // Resource owners may project an acquiring-mic state while preparing;

@@ -18,6 +18,7 @@ import { log } from '@/log';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { sync } from '@/sync/sync';
@@ -471,6 +472,7 @@ function removeOpenAiSavedSecret(): void {
 }
 
 const CONNECTED_ACCOUNT_CREDENTIAL_SUITE = 'with a Connected Account credential source';
+const LINKED_PROVIDER_CASE = 'keeps PCM turns, a client Action, and call recovery on the linked custom Provider origin';
 
 describe('realtime_openai source-composed WebRTC gate', () => {
   let environment: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>;
@@ -490,6 +492,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     voiceRequest.mockReset();
     environment = await createOpenAiVoiceRuntimeEnvironment({
       credentialSource: context.task.suite?.name === CONNECTED_ACCOUNT_CREDENTIAL_SUITE ? 'connectedAccount' : 'savedSecret',
+      ...(context.task.name === LINKED_PROVIDER_CASE ? {
+        serverFeatures: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
+      } : {}),
       voiceRequest,
     });
     await environment.configureVoice(acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)));
@@ -497,9 +502,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   });
   afterEach(async () => { await environment?.dispose(); });
 
-  it('keeps two PCM turns and a client Action on the linked custom Provider origin', async () => {
+  it(LINKED_PROVIDER_CASE, async () => {
     hostedVadBoundary.start.mockClear();
-    const [{ once }, { WebSocket, WebSocketServer },
+    const [{ once }, { WebSocketServer },
       { createAccountProviderActionExecuteV1 }, { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 },
       { createPlainAccountEncryptionCurrentnessFixture }, { formatSharedSavedSecretRefV1 },
       { normalizeCustomProviderTemplateV1 }, { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 }, { ProviderConnectionIdSchema }] = await Promise.all([
@@ -512,7 +517,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       import('@happier-dev/protocol/providers/capabilities/v1'),
       import('@happier-dev/protocol/providers/ids'),
     ]);
-    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    let holdUpgrade: ((release: () => void) => void) | undefined;
+    const server = new WebSocketServer({
+      host: '127.0.0.1', port: 0,
+      verifyClient: (_info, done) => {
+        if (holdUpgrade) holdUpgrade(() => done(false));
+        else done(true);
+      },
+    });
     await once(server, 'listening');
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
@@ -520,16 +532,22 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const secretId = 'voice-loopback-key';
     const secretRef = formatSharedSavedSecretRefV1(secretId);
     const bearer = 'loopback-test-bearer';
-    const handshakes: Readonly<{ url: string | undefined; protocol: string | undefined }>[] = [];
-    const connected = createDeferred<InstanceType<typeof WebSocket>>();
+    const handshakes: Readonly<{ url: string | undefined; protocols: string[] | undefined }>[] = [];
+    const connected = createDeferred<import('ws').WebSocket>();
     const wire: string[] = [];
+    let rejectAudioFormat = false;
     server.on('connection', (socket, request) => {
       connected.resolve(socket);
-      handshakes.push({ url: request.url, protocol: request.headers['sec-websocket-protocol'] });
+      handshakes.push({ url: request.url, protocols: request.headers['sec-websocket-protocol']?.split(',').map(value => value.trim()) });
       socket.on('message', data => {
         wire.push(String(data));
-        if (JSON.parse(String(data)).type === 'session.update') {
-          socket.send(JSON.stringify({ type: 'session.updated', event_id: 'configured', session: { id: 'sess_custom' } }));
+        const event = JSON.parse(String(data));
+        if (event.type === 'session.update') {
+          socket.send(JSON.stringify(rejectAudioFormat ? {
+            type: 'error', event_id: 'format-rejected',
+            error: { type: 'invalid_request_error', code: 'invalid_value', event_id: event.event_id,
+              param: 'session.audio.input.format', message: 'Unsupported audio format' },
+          } : { type: 'session.updated', event_id: 'configured', session: { id: 'sess_custom' } }));
         }
       });
     });
@@ -538,7 +556,6 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const now = Date.now;
     let elapsedMs = 0;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsedMs);
-    vi.stubGlobal('WebSocket', WebSocket);
     let composed: Awaited<ReturnType<typeof environment.createRuntime>> | undefined;
     try {
       let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
@@ -579,7 +596,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       composed = await environment.createRuntime(browser);
       await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
       expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
-      expect(handshakes).toEqual([{ url: '/voice/realtime?model=gpt-realtime', protocol: `realtime,openai-insecure-api-key.${bearer}` }]);
+      expect(handshakes).toEqual([{ url: '/voice/realtime?model=gpt-realtime', protocols: ['realtime', `openai-insecure-api-key.${bearer}`] }]);
       expect(hostedVadBoundary.start).not.toHaveBeenCalled();
       const socket = await connected.promise;
       const emit = (event: Readonly<Record<string, unknown>>) => socket.send(JSON.stringify(event));
@@ -650,6 +667,35 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(handshakes).toHaveLength(1);
       recovered.onended?.();
       await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+
+      const { adapter } = composed.runtime;
+      const start = () => adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+      rejectAudioFormat = true;
+      await start();
+      await vi.waitFor(() => expect(adapter.getSnapshot()).toMatchObject({
+        errorCode: 'provider_setup_required', errorMessage: 'voice_session_config_rejected',
+      }));
+      rejectAudioFormat = false;
+
+      const pendingUpgrade = createDeferred<() => void>();
+      holdUpgrade = release => pendingUpgrade.resolve(release);
+      const cancelledStart = start();
+      const releaseUpgrade = await pendingUpgrade.promise;
+      try {
+        await adapter.stop({ sessionId: composed.controlSessionId });
+        await cancelledStart;
+        expect(adapter.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+        expect(handshakes).toHaveLength(2);
+        expect(browser.micTracks.every(track => track.readyState === 'ended')).toBe(true);
+      } finally {
+        holdUpgrade = undefined;
+        releaseUpgrade();
+      }
+
+      await start();
+      expect(adapter.getSnapshot()).toMatchObject({ status: 'connected' });
+      expect(handshakes).toHaveLength(3);
+      await adapter.stop({ sessionId: composed.controlSessionId });
       expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/token');
       voiceRequest.mockClear();
 
@@ -659,13 +705,47 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         baseUrl: `http://localhost:${address.port}/retargeted`,
       } }, {});
       expect(retargeted, JSON.stringify(retargeted)).toMatchObject({ ok: true });
-      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
-      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'disconnected', errorMessage: 'provider_account_grant_stale' });
-      expect(handshakes).toHaveLength(1);
-      expect(voiceRequest).not.toHaveBeenCalledWith('/v1/account/saved-secrets/resources/materials');
-      expect(composed.requestAccountOperation).not.toHaveBeenCalled();
-      expect(environment.providerFetch).not.toHaveBeenCalled();
-      expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/token');
+      const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+      const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+      const { t } = await import('@/text');
+      const { router } = await import('expo-router');
+      const lifecycle = createVoiceSessionLifecycleController({ getRegistry: getVoiceAdapterRegistry });
+      lifecycle.setConfiguredProviderId(adapter.id);
+      setVoiceSessionLifecycleController(lifecycle);
+      const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
+      function Dock() {
+        const model = useVoiceSurfaceModel({ variant: 'sidebar', sessionId: null });
+        return model ? React.createElement(VoiceGlance, { model, presentation: 'companion' }) : null;
+      }
+      const dock = await renderScreen(React.createElement(Dock));
+      try {
+        await act(async () => { await lifecycle.toggle(null); });
+        expect(getVoiceSessionSnapshot()).toMatchObject({
+          errorMessage: 'provider_account_grant_stale',
+          errorProviderError: { code: 'provider_account_grant_stale', connectionId },
+        });
+        expect(dock.getTextContent()).toContain(t('settingsProviders.accountAccessStale'));
+        await dock.pressByTestIdAsync('voice-glance-transport-recover');
+        await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith(`/(app)/settings/providers/${connectionId}`));
+        expect(handshakes).toHaveLength(3);
+        expect(voiceRequest).not.toHaveBeenCalledWith('/v1/account/saved-secrets/resources/materials');
+        expect(composed.requestAccountOperation).not.toHaveBeenCalled();
+        expect(environment.providerFetch).not.toHaveBeenCalled();
+        expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/token');
+
+        const approved = await link({ actionId: 'providers.connections.enabled.set', input: {
+          action: 'setEnabled', connectionId, scope: 'account', enabled: true,
+        } }, {});
+        expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true });
+        await act(async () => { await lifecycle.toggle(null); });
+        expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' });
+        expect(handshakes.at(-1)?.url).toBe('/retargeted?model=gpt-realtime');
+      } finally {
+        await dock.unmount();
+        unsubscribe();
+        await lifecycle.dispose();
+        setVoiceSessionLifecycleController(null);
+      }
     } finally {
       for (const source of context.sources) source.onended?.();
       clock.mockRestore();

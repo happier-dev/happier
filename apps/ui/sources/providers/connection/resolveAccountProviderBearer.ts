@@ -1,4 +1,5 @@
 import { resolveAccountCustomProviderBearerV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { createProviderErrorV1, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 
 import { readProviderCatalogForMutationInContext } from '@/sync/api/account/apiProviderCatalog';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -12,18 +13,23 @@ export async function resolveAccountProviderBearer(input: Readonly<{
   protocol: string;
   signal: AbortSignal;
 }>) {
-  const { scope, signal } = input;
+  const { scope, signal, connectionId } = input;
+  const decline = (code: ProviderErrorCodeV1) => ({
+    kind: 'declined',
+    code,
+    providerError: createProviderErrorV1(code, { connectionId }),
+  }) as const;
   const account = await captureLazyActionAccountContext(scope.serverId, signal);
   try {
     if (account.accountId !== scope.accountId) return { kind: 'declined', code: 'voice_account_operation_cancelled' } as const;
     const snapshot = await readProviderCatalogForMutationInContext(account, signal);
-    if (snapshot.status !== 'ready') return { kind: 'declined', code: 'provider_catalog_unavailable' } as const;
-    const admitted = resolveAccountCustomProviderBearerV1(snapshot.catalog, input.connectionId, input.protocol);
-    if (admitted.kind === 'declined') return admitted;
+    if (snapshot.status !== 'ready') return decline('provider_catalog_unavailable');
+    const admitted = resolveAccountCustomProviderBearerV1(snapshot.catalog, connectionId, input.protocol);
+    if (admitted.kind === 'declined') return decline(admitted.code);
     const secret = await readSavedSecretReferenceInContext(account, admitted.savedSecretId, signal);
     signal.throwIfAborted();
     account.assertCurrent();
-    if (!secret.ok || !secret.value) return { kind: 'declined', code: 'provider_secret_unavailable' } as const;
+    if (!secret.ok || !secret.value) return decline('provider_secret_unavailable');
     return { kind: 'ready', baseUrl: admitted.baseUrl, bearer: secret.value } as const;
   } finally {
     account.dispose();
