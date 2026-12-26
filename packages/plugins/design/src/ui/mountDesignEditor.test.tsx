@@ -1512,9 +1512,7 @@ describe('hosted Design editor mounted observation', () => {
             }
             expect(host.querySelector('.dce-propview [aria-label="Compare"]')).toBeNull();
             expect(host.querySelectorAll('.dce-propview .dpc-preview')).toHaveLength(1);
-            const accept = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Accept');
-            expect(accept?.disabled).toBe(true);
-            accept!.click();
+            expect([...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Accept')).toBeUndefined();
             expect(host.querySelector('[aria-label="Proposal"]')).not.toBeNull();
             expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.proposalsDecide)).toBe(false);
             expect([...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Decline')?.disabled).toBe(false);
@@ -1522,9 +1520,7 @@ describe('hosted Design editor mounted observation', () => {
         };
         expectKnownRefusal();
         expect(host.querySelector('.dce-propview [role="slider"]')).toBeNull();
-        const accept = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Accept');
-        expect(accept?.disabled).toBe(true);
-        accept!.click();
+        expect([...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Accept')).toBeUndefined();
         expect(host.querySelector('[aria-label="Proposal"]')).not.toBeNull();
         expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.proposalsDecide)).toBe(false);
         const requestTweak = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Request tweak');
