@@ -41,8 +41,12 @@ function defaultRandomBytes(length: number): Uint8Array {
   return new Uint8Array(randomBytes(length));
 }
 
-export const { createFiniteTransferRecipient, startFiniteTransfer, openFiniteTransfer, createFiniteUploadSender } =
-  createFiniteTransferEncryption({ randomBytes: defaultRandomBytes, openAes256GcmBytes, sealAes256GcmBytes });
+const finiteTransferEncryption = createFiniteTransferEncryption({ randomBytes: defaultRandomBytes, openAes256GcmBytes, sealAes256GcmBytes });
+// One name per export: the CLI's declaration bundler can't read a destructured one.
+export const createFiniteTransferRecipient = finiteTransferEncryption.createFiniteTransferRecipient;
+export const startFiniteTransfer = finiteTransferEncryption.startFiniteTransfer;
+export const openFiniteTransfer = finiteTransferEncryption.openFiniteTransfer;
+export const createFiniteUploadSender = finiteTransferEncryption.createFiniteUploadSender;
 
 function buildTransferChunkAad(params: Readonly<{
   transferId: string;
