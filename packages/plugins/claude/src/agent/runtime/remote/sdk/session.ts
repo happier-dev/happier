@@ -2596,12 +2596,14 @@ export function createClaudeAgentSdkTurnOperations(
                     ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null }
                     : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                 observeSessionWorkStateMessage(message);
-                const isSessionNotice = (systemSubtype === 'informational' || systemSubtype === 'session_writes_lost')
+                const isSessionNotice = (systemSubtype === 'informational' || systemSubtype === 'session_writes_lost'
+                    || systemSubtype === 'model_refusal_fallback')
                     && isSdkSystemMessage(message);
                 if (isSessionNotice && !isReplayClaudeAgentSdkMessage(message)
                     && 'transcripts' in params.ctx.agentRuntime) {
                     let warning: string | null = null;
-                    if (message.subtype === 'informational' && message.level === 'warning') {
+                    if (message.subtype === 'model_refusal_fallback'
+                        || (message.subtype === 'informational' && message.level === 'warning')) {
                         warning = sanitizeProviderErrorPreview(message.content);
                     } else if (message.subtype === 'session_writes_lost' && Array.isArray(message.lost) && message.lost.includes('transcript')) {
                         warning = 'Claude could not save this conversation.';

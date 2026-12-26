@@ -1,9 +1,45 @@
+import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import { withClaudeEngine } from './claude';
 import { openSession, startRun } from './host';
 
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('Claude Code completion in a %s', (surface, start) => {
+  // SDK 0.3.337 SDKModelRefusalFallbackMessage, as replayed in the evening audit.
+  it('continues after the refusal fallback without treating the notice as an answer', () => withClaudeEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    const withdrawnId = randomUUID();
+    const notice = 'Opus could not answer this request. Switched to Sonnet 5.5.';
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.replay!([
+        {
+          type: 'assistant', uuid: withdrawnId, session_id: '$conversation', parent_tool_use_id: null,
+          message: { id: '$id', type: 'message', role: 'assistant', model: 'claude-opus-5-5',
+            content: [{ type: 'text', text: 'Withdrawn half answer' }] },
+        },
+        {
+          type: 'system', subtype: 'model_refusal_fallback', uuid: '$id', session_id: '$conversation',
+          trigger: 'refusal', direction: 'retry', scope: 'session', original_model: 'claude-opus-5-5',
+          fallback_model: 'claude-sonnet-5-5', request_id: withdrawnId,
+          retracted_message_uuids: [withdrawnId], content: notice,
+        },
+      ]);
+      await engine.vendor.say('Answer of Sonnet');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(() => {
+        expect(conversation.shown()).toContain('Answer of Sonnet');
+        if (surface === 'Session') expect(conversation.shown()).toContain(notice);
+      });
+      if ('readRun' in conversation) {
+        const result = conversation.readRun()?.inputTurns?.last?.result;
+        expect(result).toEqual({ kind: 'text', value: expect.stringContaining('Answer of Sonnet') });
+        expect(result?.value).not.toContain(notice);
+      }
+    } finally { await conversation.dispose(); }
+  }));
+
   // Claude Code 2.1.358 stream-json with a local Anthropic API stand-in. The CLI
   // writes a synthetic error row followed by a result with subtype "success".
   it.each([
