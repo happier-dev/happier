@@ -52,6 +52,7 @@ const send = record => process.stdout.write(JSON.stringify(record) + '\n');
 log({ type: 'started' });
 let answering = null;
 let asked = null;
+let interruptPending = false;
 const finish = extra => {
   send({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 'native-held-1',
     user_message_uuids: answering, ...extra });
@@ -67,6 +68,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (record.type === 'control_request' && record.request.subtype === 'interrupt') {
     if (asked?.deaf) return;
+    if (asked?.delaysInterrupt) {
+      interruptPending = true;
+      return;
+    }
     if (asked) send({ type: 'control_cancel_request', request_id: asked.id });
     asked = null;
     return answering ? finish({ subtype: 'error_during_execution', is_error: true }) : undefined;
@@ -75,6 +80,12 @@ createInterface({ input: process.stdin }).on('line', line => {
     return send({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id, response: {} } });
   }
   if (record.type !== 'user') return;
+  if (interruptPending) {
+    interruptPending = false;
+    send({ type: 'control_cancel_request', request_id: asked.id });
+    asked = null;
+    finish({ subtype: 'error_during_execution', is_error: true });
+  }
   if (answering && JSON.stringify(record.message.content).includes('dropped')) {
     return send({ type: 'command_lifecycle', command_uuid: record.uuid, state: 'cancelled', session_id: 'native-held-1' });
   }
@@ -84,7 +95,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   send({ type: 'system', subtype: 'init', session_id: 'native-held-1' });
   const text = JSON.stringify(record.message.content);
   if (text.includes('edit')) {
-    asked = { id: 'agent-question-' + record.uuid, deaf: text.includes('deaf') };
+    asked = { id: 'agent-question-' + record.uuid, deaf: text.includes('deaf'), delaysInterrupt: text.includes('delayed') };
     return send({ type: 'control_request', request_id: asked.id, request: { subtype: 'can_use_tool',
       tool_name: 'Edit', tool_use_id: 'call-edit', input: { file_path: '/runbook.md', new_string: 'Change window' } } });
   }
@@ -398,7 +409,7 @@ describeHolder('Claude SDK runtime adopts a held Agent after a runner crash', ()
             await next.operations.disposeProviderSession();
         }, 60_000);
 
-        it.each(['edit the runbook', 'edit deaf'])('Stop ends the turn (%s), also when the Agent says nothing to it', async prompt => {
+        it.each(['edit the runbook', 'edit deaf', 'edit delayed'])('Stop ends the turn (%s), also when the Agent says nothing to it', async prompt => {
             const { last, host, turns, readAgentInput } = await takeOverQuestion(`stop-${prompt.length}`, prompt);
             await host.cancelTurn('user');
             await until(() => turns.some(event => event.kind === 'turn-cancelled'), 3_000);

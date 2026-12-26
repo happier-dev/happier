@@ -1100,8 +1100,6 @@ export function createClaudeAgentSdkTurnOperations(
         attended = false,
     ): boolean {
         if (runtimeDisposed || disposeQuery !== query || query.readExitResult() !== null) return false;
-        // A cancellation belonged to the settled turn; the next turn on this process starts clean.
-        cancelledQueries.delete(query);
         retainedIdleQuery = { query, unpublishedLaunchEffort, mcpInventory, ...(attended ? { attended } : {}) };
         void releaseWhenIdle(retainedIdleQuery);
         return true;
@@ -2302,7 +2300,8 @@ export function createClaudeAgentSdkTurnOperations(
      * as soon as the interrupt is dispatched. Waiting for the provider's trailing interruption
      * result left `waitForProviderTurnCompletion` unsettled and `turnInFlight` latched whenever a
      * wedged CLI never answered, so the session could never accept another prompt. The interrupted
-     * query keeps draining so its trailing result can still retain the process for the next turn.
+     * query keeps draining. A runner that adopted a held Agent must keep using that query,
+     * including while the interruption result is still in flight.
      */
     function settleUserCancelledTurn(turnQuery: ClaudeSdkQuery): void {
         if (activeQuery !== turnQuery) return;
@@ -2313,6 +2312,9 @@ export function createClaudeAgentSdkTurnOperations(
         publishSteerAvailability();
         lastTurnCompletionFailure = null;
         reconcileProviderTaskRuntimeActivityForCurrentQuery('user-cancelled');
+        if (sessionContext?.agentRuntime.adoptsHeldAgent === true) {
+            retainIdleQueryForNextTurn(turnQuery, null, undefined, true);
+        }
         publishCancelledTurnTerminal(completion, 'user_request', cancelledTurnId);
         completion.resolve();
     }
@@ -2886,6 +2888,7 @@ export function createClaudeAgentSdkTurnOperations(
                     // Native persistence can settle after SessionStart without another hook.
                     // Publish the existing candidate's durable proof before completing this turn.
                     await resumeIdentityOwner?.settleCurrentCandidate();
+                    cancelledQueries.delete(turnQuery);
                     // One Claude process serves the Session (streaming input, as 0.2 did). Retain it
                     // before the turn settles so the next prompt is written into it, unless a newer
                     // query superseded it or a launch-only setting change invalidates it
