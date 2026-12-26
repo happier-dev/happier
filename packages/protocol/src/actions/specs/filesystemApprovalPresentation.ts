@@ -81,12 +81,12 @@ function formatByteSize(bytes: number, context: ApprovalPresentationContext | un
 }
 
 /** The decoded size of base64 content, in words: "Empty file", "12 bytes", "3.4 KB". */
-export function describeBase64ContentSize(content: unknown): string | null {
+export function describeBase64ContentSize(content: unknown, context?: ApprovalPresentationContext): string | null {
   if (typeof content !== 'string') return null;
   const compact = content.replace(/\s+/gu, '');
-  if (!compact) return 'Empty file';
+  if (!compact) return phrase(context, 'Empty file');
   const padding = compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0;
-  return describeByteSize(Math.max(0, Math.floor((compact.length * 3) / 4) - padding));
+  return formatByteSize(Math.max(0, Math.floor((compact.length * 3) / 4) - padding), context);
 }
 
 export function describeWriteFileApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
@@ -105,13 +105,13 @@ export function describeWriteFileApprovalSummary(input: unknown, context?: Appro
 }
 
 /** The reviewed operands of a write: the checkout, the file as the checkout names it, and the content's size. */
-export function projectWriteFileApprovalInput(input: unknown): unknown {
+export function projectWriteFileApprovalInput(input: unknown, context?: ApprovalPresentationContext): unknown {
   const value = readRecord(input);
   const root = readText(value.rootPath);
   return {
     ...value,
     path: describeWorkspaceRelativePath(root, readText(value.path)) ?? value.path,
-    content: describeBase64ContentSize(value.content) ?? value.content,
+    content: describeBase64ContentSize(value.content, context) ?? value.content,
   };
 }
 

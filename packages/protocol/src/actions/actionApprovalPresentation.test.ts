@@ -1272,11 +1272,10 @@ describe('approval field presentation', () => {
     expect(instance.entries?.filter(entry => entry.value === 'none')).toEqual([expect.objectContaining({ technical: true })]);
     // Nothing readable remains in it, so the whole row moves to Details rather than standing as a bare title.
     expect(instance).toMatchObject({ technical: true });
-    // A group that only says what kind it is reads as one line ("Owner  Home"), not a heading over "Kind".
     const surface = rows.find(row => row.path === 'surface');
-    if (surface?.kind !== 'value') throw new Error('Missing surface reading');
-    expect(surface.entries?.filter(entry => entry.label === 'Owner' || entry.label === 'Kind'))
-      .toEqual([{ label: 'Owner', value: 'Home', depth: 0 }]);
+    expect(surface).toMatchObject({ kind: 'value', technical: true,
+      entries: expect.arrayContaining([expect.objectContaining({ label: 'Owner', value: '{"kind":"home"}', technical: true })]),
+    });
   });
 
   it('names a copied group and its widgets while keeping routing identities behind Details', () => {
@@ -1332,7 +1331,7 @@ describe('approval field presentation', () => {
     ]);
   });
 
-  it('names Home and Account references, reads kinds and sizes as words, and keeps versions and empty values aside', () => {
+  it('keeps the repeated widget surface exact in Technical details and shows the chosen widget size', () => {
     const surface = { serverId: 'srv_home', accountId: '5e3a0581-6f3d-4e73-bf40-383db0be6c3e',
       owner: { kind: 'corePage', pageId: 'usage', area: 'main' }, layoutId: 'qaf1-usage' };
     const instance = { v: 1, id: 'qaf1-usage-b', definition: { kind: 'artifact', artifactId: 'a2881e01' }, bindings: {}, displayName: 'Usage b' };
@@ -1341,13 +1340,12 @@ describe('approval field presentation', () => {
       const row = presentation.rows.find((candidate) => candidate.path === path);
       return row && row.kind === 'value' ? row.entries : undefined;
     };
-    // References read by their names; target ids stay in view; versions and empty values stay present, aside.
+    expect(presentation.rows.find(candidate => candidate.path === 'surface')).toMatchObject({ technical: true });
     expect(entries('surface')).toEqual([
       { label: 'Server id', value: 'srv_home', depth: 0, reference: { kind: 'home', id: 'srv_home' } },
       { label: 'Account id', value: '5e3a0581-6f3d-4e73-bf40-383db0be6c3e', depth: 0,
         reference: { kind: 'account', id: '5e3a0581-6f3d-4e73-bf40-383db0be6c3e' } },
-      // A small kind-led group of plain values reads as one line, not a heading over Kind / Page id / Area.
-      { label: 'Owner', value: 'Core page · Usage · Main', depth: 0 },
+      { label: 'Owner', value: JSON.stringify(surface.owner), depth: 0, technical: true },
       { label: 'Layout id', value: 'qaf1-usage', depth: 0 },
     ]);
     expect(entries('instance')).toEqual([

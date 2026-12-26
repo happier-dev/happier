@@ -43,6 +43,8 @@ function readApprovalSummaryTranslation(source: string): ApprovalSummaryTranslat
 }
 
 export function resolveApprovalPhrase(source: string, values: ApprovalPhraseValues): string {
+    if (source === 'Empty file') return t('files.emptyFile');
+    if (source === 'Any site') return t('sessionBoard.item.network.open');
     const translated = readApprovalSummaryTranslation(source);
     if (typeof translated === 'string') return fillApprovalPhrase(translated, values);
     if (translated && typeof values.count === 'number') {

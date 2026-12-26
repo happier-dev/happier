@@ -26,6 +26,68 @@ afterEach(() => {
 });
 
 describe('the shared Action approval presentation owner', () => {
+    it('translates the approval labels, choices and file size people read in German', async () => {
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        const requests = [
+            { actionId: 'scm.change.discard', actionArgs: { cwd: '/checkout',
+                entries: [{ path: 'tracked.txt', kind: 'modified' }, { path: 'new.txt', kind: 'untracked' }] } },
+            { actionId: 'machines.terminal.open', actionArgs: { serverId: 'home', machineId: 'machine', terminalKey: 'term',
+                launch: { kind: 'shell_command', command: 'pwd' } } },
+            { actionId: 'daemon.filesystem.writeFile', actionArgs: { rootPath: '/checkout', path: 'notes.txt',
+                content: 'aGVsbG8gd29ybGQhCg==' } },
+        ];
+        const facts = requests.flatMap(input => describeUiApprovalActionFields(input).rows
+            .filter(row => row.kind === 'value' && !row.technical)
+            .map(row => toSharedFieldRow(row, null, false, input.actionId)));
+        const entries = facts.flatMap(row => row.kind === 'entries' ? row.entries : []);
+        expect(entries).toEqual(expect.arrayContaining([
+            expect.objectContaining({ label: t('artifacts.browser.kindLabel'), value: 'Geändert' }),
+            expect.objectContaining({ label: t('artifacts.browser.kindLabel'), value: 'Nicht versioniert' }),
+            expect.objectContaining({ label: t('artifacts.browser.kindLabel'), value: 'Shell-Befehl' }),
+            expect.objectContaining({ label: t('workflows.page.fields.command'), value: 'pwd' }),
+        ]));
+        expect(facts).toContainEqual(expect.objectContaining({ key: 'content', value: '13 Byte' }));
+    });
+
+    it.each([
+        ['ja', '。そのうち', 'ブランチ「main」で、tracked.txt'],
+        ['zh-Hans', '。其中', 'main'],
+        ['zh-Hant', '。其中', 'main'],
+    ] as const)('joins the Git discard consequences in %s without an ASCII space', async (language, join, branch) => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const { summary } = presentActionApproval({
+            actionId: 'scm.change.discard',
+            actionArgs: { cwd: '/checkout', entries: [{ path: 'tracked.txt', kind: 'modified' }, { path: 'new.txt', kind: 'untracked' }] },
+            preview: { scmRepository: { name: 'project', branch: 'main' } },
+        });
+        expect(summary).toContain(branch);
+        expect(summary).toContain(join);
+    });
+
+    it.each([
+        ['de', '„S15“ (Klein) hinzufügen: Session-Board.', 'Kein Netzwerkzugriff'],
+        ['fr', 'Ajouter « S15 » (Petit) : Tableau de session.', 'Aucun accès au réseau'],
+    ] as const)('presents the widget surface as a separate place in %s and keeps network access visible', async (language, summary, network) => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const input = {
+            actionId: 'widgets.item.add',
+            actionArgs: {
+                surface: { serverId: 'home', accountId: 'account', owner: { kind: 'sessionBoard', sessionId: 'session-a' } },
+                size: 'small',
+                instance: { v: 1, id: 'widget-instance-a', definition: { kind: 'artifact', artifactId: 'widget-content-a' },
+                    displayName: 'S15', bindings: {}, networkOverride: { network: 'none' } },
+            },
+        };
+        expect(presentActionApproval(input).summary).toBe(summary);
+        const rows = describeUiApprovalActionFields(input).rows;
+        expect(rows).toContainEqual(expect.objectContaining({ path: 'surface', technical: true }));
+        expect(rows).toContainEqual(expect.objectContaining({ path: 'instance.networkOverride', value: network }));
+        expect(rows.find(row => row.path === 'instance.networkOverride')).not.toHaveProperty('technical', true);
+    });
+
     it('labels the named terminal machine using the App locale', async () => {
         await preloadTranslations('de');
         setPreferredLanguageFromSettings('de');

@@ -41,7 +41,7 @@ import { resolveApprovalPhrase } from '@/text/actionTitles';
 import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { describePermissionChoice, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
-import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
+import { localizeBuiltinInputFieldTitle, readBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 import { localServiceShareDurationLabel } from '@/sync/domains/local/services/publicPreview/presentation';
 
 /** The argument a request keeps its permission mode in, whichever Action carries it. */
@@ -214,24 +214,31 @@ function readBackupCredentialRows(row: ApprovalActionFieldsPresentation['rows'][
         title: deploymentBackupCredentialLabel(data.role), value: secrets[index]!.id, reference: secrets[index]! }] : [row]);
 }
 
-/** Keep domain-authored review labels and contributed fields. Only localize the host form's declared titles and an Action rule's values. */
+/** Use the App vocabulary for host fields, including labels inferred from structured input. */
 function localizeHostApprovalFieldTitles(actionId: string, presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
     if (actionId === ACTION_INVOKE_ACTION_ID_V1 || presentation.rows.length === 0) return presentation;
     const spec = findActionSpec(actionId);
     const fields = [...(spec?.inputHints?.fields ?? []), ...(spec?.approvalPresentation?.inputHints?.fields ?? [])];
-    if (!fields.length) return presentation;
     const byPath = new Map(fields.map(field => [field.path, readReviewedFieldTitle(field.title)]));
     const defaultAnswer = actionId === 'actions.policy.set' ? readActionPolicyDefaultAnswer(presentation) : null;
     const rows = presentation.rows.flatMap((row): ApprovalActionFieldsPresentation['rows'] => {
-        if (byPath.get(row.path) !== row.title) return [row];
-        const credentials = actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? readBackupCredentialRows(row) : null;
+        if (row.kind === 'value' && row.technical) return [row];
+        const declared = byPath.get(row.path) === row.title;
+        const credentials = declared && actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? readBackupCredentialRows(row) : null;
         if (credentials) return credentials;
-        const title = localizeBuiltinInputFieldTitle(row.title);
-        const named = row.kind === 'value' && isActionPolicyActionId(actionId) ? readActionPolicyFieldValue(row.path, row.value) : null;
+        // Resolve reference names from the original field title before translating it.
+        const title = row.kind === 'value' && row.reference ? row.title : localizeBuiltinInputFieldTitle(row.title);
+        const named = declared && row.kind === 'value' && isActionPolicyActionId(actionId) ? readActionPolicyFieldValue(row.path, row.value) : null;
         const value = named !== null && row.path === 'mode' && defaultAnswer ? joinHappierFacts(named, defaultAnswer) : named;
         if (value !== null && row.kind === 'value' && value !== row.value) return [{ ...row, title, value },
             // Two Actions can share a name: the exact one stays readable.
             ...(row.path === 'actionId' ? [{ ...row, path: 'actionId.exact', title, technical: true as const }] : [])];
+        const entries = row.kind === 'value' ? row.entries?.map(entry => {
+            if (entry.technical || entry.reference) return entry;
+            const label = localizeBuiltinInputFieldTitle(entry.label);
+            return label === entry.label ? entry : { ...entry, label };
+        }) : undefined;
+        if (row.kind === 'value' && entries?.some((entry, index) => entry !== row.entries?.[index])) return [{ ...row, title, entries }];
         return [title === row.title ? row : { ...row, title }];
     });
     return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;
@@ -248,7 +255,7 @@ function localizeAnsweringApp(presentation: ApprovalActionFieldsPresentation): A
 export function describeApprovalActionFields(input: Parameters<typeof describeProtocolApprovalActionFields>[0]) {
     const presentation = describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
         formatFieldChoice: (key, value) => formatFieldChoice(key, value, input.actionId),
-        phrase: resolveApprovalPhrase,
+        phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels() } });
     return localizeHostApprovalFieldTitles(input.actionId, presentation);
@@ -261,7 +268,7 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
     const actionId = 'actionId' in input ? input.actionId : undefined;
     const presentation = describeProtocolApprovalRequestFields(input, {
         formatFieldChoice: (key, value) => formatFieldChoice(key, value, actionId),
-        phrase: resolveApprovalPhrase,
+        phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels(environmentName),
@@ -281,7 +288,7 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
     const admission = resolveProtocolApprovalRequestApproveAdmission(request, {
         formatFieldChoice: (key, value) => formatFieldChoice(key, value, 'actionId' in request ? request.actionId : undefined),
-        phrase: resolveApprovalPhrase,
+        phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
     if (!('actionId' in request)) return { ...admission, presentation: localizeAnsweringApp(admission.presentation) };

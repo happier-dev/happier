@@ -1,4 +1,4 @@
-import { phrase } from './approvalPhrase.js';
+import { joinApprovalSentences, phrase } from './approvalPhrase.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { MACHINE_TERMINAL_ACTION_IDS, MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1, isMachineTerminalOpenOrRestartActionIdV1 } from './machineTerminalActionIdsV1.js';
 export { MACHINE_TERMINAL_ACTION_IDS } from './machineTerminalActionIdsV1.js';
@@ -97,7 +97,7 @@ function describeMachineTerminalApprovalSummary(actionId: MachineTerminalActionI
       else if (script) summary = phrase(context, 'Restart the terminal and run the package script “{script}”.', { script });
       else if (packageScript) summary = phrase(context, 'Restart the terminal and run a package script.');
       else summary = phrase(context, 'Restart the terminal.');
-      return `${summary} ${phrase(context, 'Anything running in it stops.')}`;
+      return joinApprovalSentences(context, summary, phrase(context, 'Anything running in it stops.'));
     }
     case 'machines.terminal.close': return 'Close a terminal. Anything running in it stops.';
     case 'machines.terminal.write': return 'Type into a terminal.';

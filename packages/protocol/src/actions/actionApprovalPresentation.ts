@@ -35,6 +35,7 @@ import { resolvePluginLocalizedStringV2Text } from '../plugins/contributions/pub
 import { getActionSpec, type ActionSpec, type ApprovalPresentationContext } from './actionSpecs.js';
 import { PluginLocalInstallActionInputSchema } from './specs/pluginDevelopment.js';
 import type { ApprovalTechnicalInputPath } from './specs/definition.js';
+import { phrase } from './specs/approvalPhrase.js';
 import { matchesConfidentialInputPath, resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
 import { actionInputFieldAcceptsNull } from './actionInputSchemaPath.js';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ActionIdSchema, isAccountApiTokenApprovalProfileActionIdV1, PROMPT_DOC_CREATE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
@@ -819,10 +820,11 @@ function formatApprovalScalar(value: unknown): string {
   return String(value);
 }
 
-function formatApprovalByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
+function formatApprovalByteSize(bytes: number, context?: ApprovalPresentationContext): string {
+  if (bytes < 1024) return phrase(context, '{count} bytes', { count: bytes });
   const kilobytes = bytes / 1024;
-  return kilobytes < 1024 ? `${kilobytes.toFixed(1)} KB` : `${(kilobytes / 1024).toFixed(1)} MB`;
+  return kilobytes < 1024 ? phrase(context, '{size} KB', { size: kilobytes.toFixed(1) })
+    : phrase(context, '{size} MB', { size: (kilobytes / 1024).toFixed(1) });
 }
 
 function isApprovalScalar(value: unknown): boolean {
@@ -872,7 +874,7 @@ function isEmptyApprovalValue(value: unknown): boolean {
 }
 
 type ApprovalStructuredReferences = Readonly<{
-  formatFieldChoice?: ApprovalPresentationContext['formatFieldChoice'];
+  context?: ApprovalPresentationContext;
   path: string;
   fields: ReadonlyMap<string, ActionInputFieldHint | null>;
   input?: unknown;
@@ -897,7 +899,9 @@ function appendApprovalStructuredEntries(
   const field = references?.fields.get(references.path);
   label = field?.title ?? label;
   if (references?.technicalPaths?.includes(references.path)) {
-    output.push({ label, value: formatApprovalEntryValue(key, value), depth, technical: true });
+    const literal = isRecord(value) || Array.isArray(value)
+      ? formatApprovalFieldValues([value], { preserveStructuredValues: true }) : formatApprovalEntryValue(key, value);
+    output.push({ label, value: literal, depth, technical: true });
     return;
   }
   if (value === null && references?.clearPaths?.includes(references.path)) {
@@ -935,7 +939,7 @@ function appendApprovalStructuredEntries(
     appendApprovalStructuredMembers(members, depth + 1, output, widgetStructure, references);
     return;
   }
-  const selectedOptions = field ? readApprovalSelectedOptions(field, [value]) : undefined;
+  const selectedOptions = field ? readApprovalSelectedOptions(field, [value], references?.context?.localizeFieldChoice) : undefined;
   if (selectedOptions) {
     output.push({ label, value: selectedOptions.map(option => option.label).join(', '), depth, selectedOptions });
     return;
@@ -945,7 +949,7 @@ function appendApprovalStructuredEntries(
     output.push(...describeHomeSettingsApprovalEntries(value).map(entry => ({ ...entry, depth: entry.depth + depth + 1 })));
     return;
   }
-  const choice = key ? references?.formatFieldChoice?.(key, value) : null;
+  const choice = key ? references?.context?.formatFieldChoice?.(key, value) : null;
   if (choice) {
     output.push({ label, value: choice.label, depth, selectedOptions: [{ label: choice.label }] });
     return;
@@ -978,7 +982,7 @@ function appendApprovalStructuredEntries(
     ? readCanonicalPaddedBase64DecodedLength(value) : null;
   if (encodedBytes !== null) {
     // A file's encoded bytes are not something people read: its size is. The literal keeps the bytes.
-    output.push({ label: 'Size', value: formatApprovalByteSize(encodedBytes), depth });
+    output.push({ label: 'Size', value: formatApprovalByteSize(encodedBytes, references?.context), depth });
     return;
   }
   if (isApprovalScalar(value)) {
@@ -989,8 +993,12 @@ function appendApprovalStructuredEntries(
     const technical = !reference && (isTechnicalApprovalKey(key) || isRevisionCodeApprovalEntry(key, value) || isEmptyApprovalValue(value)
       || isApprovalSentinelValue(key, value)
       || widgetStructure && key !== undefined && ['id', 'instanceId', 'groupId', 'artifactId', 'pluginId', 'localId', 'pageId', 'area', 'layoutId', 'kind'].includes(key));
+    const literal = formatApprovalEntryValue(key, value);
+    const localized = !technical && !reference && (key === 'kind' || key === 'type')
+      ? references?.context?.localizeFieldChoice?.(literal) : undefined;
     output.push({
-      label, value: formatApprovalEntryValue(key, value), depth,
+      label, value: literal, depth,
+      ...(localized ? { selectedOptions: [{ label: localized }] } : {}),
       ...(reference ? { reference } : {}),
       ...(technical ? { technical: true as const } : {}),
       ...(isApprovalTimestamp(key, value) ? { valueFormat: 'timestamp' as const } : {}),
@@ -1018,10 +1026,12 @@ function appendApprovalStructuredEntries(
   if (discriminatorOnly) {
     // A group that only says what kind it is reads as one line ("Owner  Home"), not a heading over "Kind".
     const discriminator = typeof value.kind === 'string' ? 'kind' : 'type';
-    output.push({ label, value: formatApprovalEntryValue(discriminator, value[discriminator]), depth });
+    const literal = formatApprovalEntryValue(discriminator, value[discriminator]);
+    const localized = references?.context?.localizeFieldChoice?.(literal);
+    output.push({ label, value: literal, depth, ...(localized ? { selectedOptions: [{ label: localized }] } : {}) });
     return;
   }
-  const kindLed = !widgetStructure ? describeKindLedApprovalGroup(value) : null;
+  const kindLed = !widgetStructure ? describeKindLedApprovalGroup(value, references?.context?.localizeFieldChoice) : null;
   if (kindLed) {
     // A group led by its kind whose other members are plain words reads as one line too
     // ("Owner  Core page · Usage · Main"), not a heading over Kind / Page id / Area.
@@ -1049,12 +1059,13 @@ function appendApprovalStructuredEntries(
 const APPROVAL_WORD_VALUE = /^[a-z][A-Za-z_-]*$/;
 
 /** A kind and a few plain words, joined: no ids, references, versions or nested values. */
-function describeKindLedApprovalGroup(value: unknown): string | null {
+function describeKindLedApprovalGroup(value: unknown, localize?: ApprovalPresentationContext['localizeFieldChoice']): string | null {
   if (!isRecord(value)) return null;
   const discriminator = typeof value.kind === 'string' ? 'kind' : typeof value.type === 'string' ? 'type' : null;
   if (!discriminator) return null;
   const members = Object.entries(value);
-  const words: string[] = [formatApprovalEntryValue(discriminator, value[discriminator])];
+  const kind = formatApprovalEntryValue(discriminator, value[discriminator]);
+  const words: string[] = [localize?.(kind) ?? kind];
   for (const [key, member] of members) {
     if (key === discriminator) continue;
     if (typeof member !== 'string' || !APPROVAL_WORD_VALUE.test(member)
@@ -1387,14 +1398,21 @@ function describeUndeclaredContributedInput(value: unknown, localId: string, pat
       : /(^id|Ids?)$/.test(key) || restatesPluginActionName(localId, value) ? { technical: true as const } : {}) }];
 }
 
-function readApprovalSelectedOptions(field: ActionInputFieldHint, values: readonly unknown[]): readonly Pick<ActionInputOption, 'label' | 'labelKey'>[] | undefined {
+function readApprovalSelectedOptions(field: ActionInputFieldHint, values: readonly unknown[],
+  localize?: ApprovalPresentationContext['localizeFieldChoice']): readonly Pick<ActionInputOption, 'label' | 'labelKey'>[] | undefined {
+  const localizeOption = (option: ActionInputOption): Pick<ActionInputOption, 'label' | 'labelKey'> => {
+    const label = option.labelKey ? undefined : localize?.(option.label);
+    return label && label !== option.label ? { label } : option;
+  };
   if (field.widget === 'select' && values.length === 1) {
     const option = field.options?.find(candidate => candidate.value === values[0]);
-    return option ? [option] : undefined;
+    return option ? [localizeOption(option)] : undefined;
   }
   if ((field.widget === 'multiselect' || field.widget === 'text_list') && field.options) {
-    return values.flatMap(value => value === undefined ? [] : Array.isArray(value) ? value : [value]).map(value =>
-      field.options?.find(candidate => candidate.value === value) ?? { label: String(value) });
+    return values.flatMap(value => value === undefined ? [] : Array.isArray(value) ? value : [value]).map(value => {
+      const option = field.options?.find(candidate => candidate.value === value);
+      return option ? localizeOption(option) : { label: String(value) };
+    });
   }
   return undefined;
 }
@@ -1740,6 +1758,8 @@ export function describeApprovalActionFields(input: Readonly<{
     const formattedChoice = values.length === 1 ? input.context?.formatFieldChoice?.(field.path.split('.').at(-1)!, values[0]) : null;
     const selectedOptions = formattedChoice ? [{ label: formattedChoice.label }] : readApprovalSelectedOptions(field, values);
     const choices = selectedOptions?.map(option => option.label).join(', ');
+    const displayedOptions = input.context?.localizeFieldChoice && !formattedChoice
+      ? readApprovalSelectedOptions(field, values, input.context.localizeFieldChoice) : selectedOptions;
     // Readers format a yes or no from its literal, so a translated label never stands in for it.
     const value = place?.success && place.data.t === 'allMachines' ? 'Everywhere'
       : typeof values[0] === 'boolean' && values.length === 1 ? literal : choices || literal;
@@ -1811,7 +1831,7 @@ export function describeApprovalActionFields(input: Readonly<{
             && readWidgetActionSurfaceV1(input.actionArgs)?.owner.kind === 'pluginArea'),
         {
           path: field.path, fields: referenceFields, input: presentationInput, referenceForField, technicalPaths,
-          formatFieldChoice: input.context?.formatFieldChoice,
+          context: input.context,
           clearPaths: review?.clearInputPaths, absentPaths: review?.absentInputPaths, codePaths, homeSettingMapPaths: review?.homeSettingMapInputPaths,
         }) : undefined);
     if (input.actionId === 'mcp.servers.tools.set' && field.path === 'tools') {
@@ -1866,7 +1886,8 @@ export function describeApprovalActionFields(input: Readonly<{
       // An intent read as its value ("Directory intent" → "Directory  /repo") is named by what it is.
       kind: 'value', path: field.path, title: kindValue !== null ? field.title.replace(/\s+intent$/i, '') : field.title,
       value: reference?.kind === 'privateLabel' ? reference.id : kindValue ?? value,
-      ...(selectedOptions?.some(option => option.labelKey) ? { selectedOptions: selectedOptions.map(({ label, labelKey }) => ({
+      ...((displayedOptions?.some((option, index) => option.labelKey || option.label !== selectedOptions?.[index]?.label)) && displayedOptions
+        ? { selectedOptions: displayedOptions.map(({ label, labelKey }) => ({
         label, ...(labelKey ? { labelKey } : {}),
       })) } : {}),
       ...(reference ? { reference } : {}),
@@ -1893,8 +1914,8 @@ export function describeApprovalActionFields(input: Readonly<{
     const row = rows[at];
     if (row && row.kind === 'value') rows[at] = { ...row, technical: true };
   }
-  const network = describeApprovalVisualNetwork(input.actionId, presentationInput)
-    ?? describeApprovalWidgetNetwork(input.actionId, presentationInput);
+  const network = describeApprovalVisualNetwork(input.actionId, presentationInput, input.context)
+    ?? describeApprovalWidgetNetwork(input.actionId, presentationInput, input.context);
   if (network) {
     // The one consequence a visual approval exists for, next to the visual it belongs to.
     const at = rows.findIndex((row) => row.path === (network.path.startsWith('instance') ? 'instance' : 'item'));
@@ -1986,27 +2007,30 @@ export function resolveApprovalVisualPreview(input: Readonly<{
 }
 
 /** What network an HTML visual gets once approved, captured in its exact input. */
-function describeApprovalVisualNetwork(actionId: string, input: unknown): ApprovalActionFieldRow | null {
+function describeApprovalVisualNetwork(actionId: string, input: unknown, context?: ApprovalPresentationContext): ApprovalActionFieldRow | null {
   const source = readApprovalVisualItem(actionId, input)?.source;
   if (!source || source.kind !== 'hostedHtml') return null;
   // An invalid request is refused by admission; it has no network to state.
   const capabilities = normalizeUiSurfaceCapabilityRequestV1(source.requestedCapabilities);
   if (!capabilities) return null;
-  return { kind: 'value', path: 'item.source.requestedCapabilities', title: 'Network', value: describeApprovalNetworkValue(capabilities) };
+  return { kind: 'value', path: 'item.source.requestedCapabilities', title: 'Network', value: describeApprovalNetworkValue(capabilities, context) };
 }
 
 /** The network a placed widget gets from its own override, in the same words as a Session visual. */
-function describeApprovalWidgetNetwork(actionId: string, input: unknown): ApprovalActionFieldRow | null {
+function describeApprovalWidgetNetwork(actionId: string, input: unknown, context?: ApprovalPresentationContext): ApprovalActionFieldRow | null {
   if (actionId !== 'widgets.item.add' || !isRecord(input) || !isRecord(input.instance) || input.instance.networkOverride === undefined) return null;
   const policy = normalizeUiSurfaceCapabilityRequestV1(input.instance.networkOverride);
   if (!policy) return null;
-  return { kind: 'value', path: 'instance.networkOverride', title: 'Network', value: describeApprovalNetworkValue(policy) };
+  return { kind: 'value', path: 'instance.networkOverride', title: 'Network', value: describeApprovalNetworkValue(policy, context) };
 }
 
-function describeApprovalNetworkValue(policy: Readonly<{ network: string; networkOrigins?: readonly string[] }>): string {
-  return policy.network === 'open' ? 'Any site'
-    : policy.network === 'origins' ? `Only ${(policy.networkOrigins ?? []).join(', ')}`
-      : 'No network access';
+function describeApprovalNetworkValue(
+  policy: Readonly<{ network: string; networkOrigins?: readonly string[] }>,
+  context?: ApprovalPresentationContext,
+): string {
+  return policy.network === 'open' ? phrase(context, 'Any site')
+    : policy.network === 'origins' ? phrase(context, 'Only {origins}', { origins: (policy.networkOrigins ?? []).join(', ') })
+      : phrase(context, 'No network access');
 }
 
 type TargetActionApprovalInputField = NonNullable<TargetActionApprovalRequestV1['inputFields']>[number];

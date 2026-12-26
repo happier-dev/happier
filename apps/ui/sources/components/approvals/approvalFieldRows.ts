@@ -16,6 +16,7 @@ import { teamRoleLabel } from '@/components/settings/teams/teamLabels';
 import { externalSharingLabel, historyLabel, sessionCreationLabel, teamAdmissionModeLabel } from '@/components/settings/teams/teamPolicyPresentation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getTranslationValue, t, tLoose } from '@/text';
+import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import type { ApprovalPresentationOrigin } from './actionApprovalPresentation';
@@ -357,14 +358,15 @@ export function nameApprovalReferenceLabel(label: string, reference: ApprovalRef
     if (reference?.kind === 'machinePreset' && reference.makesMachine) return t('newSession.managedMachine.title');
     if (reference?.kind === 'launchProfile') return t('artifacts.browser.kindOne.launchProfile');
     // The slot shows a name, a loading word or an em dash, never the handle itself, so the key is the thing's.
-    if (!reference || reference.kind === 'setting' || !handle.test(label)) return label;
+    if (!reference || reference.kind === 'setting') return label;
+    if (!handle.test(label)) return localizeBuiltinInputFieldTitle(label);
     const stem = label.replace(handle, '');
     if (!stem) return label;
     if (reference.kind === 'machine' && /^machine$/i.test(stem)) return t('contextBar.machine');
     // The Account a person's page is about reads in the App's own word for it, not the Action's English title.
     if ((reference.kind === 'homeAccount' || reference.kind === 'account') && /^account$/i.test(stem)) return t('homeGovernance.accountSection');
     // A Home is the product word, never the start-page word ("Start dieses Home", VC p384).
-    return reference.kind === 'home' && /^server$/i.test(stem) ? t('common.homeProductName') : stem;
+    return reference.kind === 'home' && /^server$/i.test(stem) ? t('common.homeProductName') : localizeBuiltinInputFieldTitle(stem);
 }
 
 export function readApprovalFieldLabel(label: string): string {

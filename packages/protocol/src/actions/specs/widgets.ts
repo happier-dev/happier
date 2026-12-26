@@ -306,6 +306,33 @@ function widgetWriteChangesAccount(input: unknown): boolean {
     .some(surface => surface !== null && surface.owner.kind !== 'sessionBoard' && surface.owner.kind !== 'companion');
 }
 
+const NAMED_WIDGET_SURFACE_PATHS = ['surface', 'surface.owner', 'surface.artifactId'] as const;
+const NAMED_WIDGET_REFERENCE_PATHS = ['ref.surface', 'ref.instanceId'] as const;
+const WIDGET_APPROVAL_TECHNICAL_PATHS: Partial<Record<WidgetInstanceActionIdV1, readonly string[]>> = {
+  'widgets.item.add': [...NAMED_WIDGET_SURFACE_PATHS, 'instance.id'],
+  'widgets.item.remove': NAMED_WIDGET_REFERENCE_PATHS,
+  // The consequence names the destination. The source and destination's placement remain readable.
+  'widgets.item.move': ['ref.instanceId', 'to.surface'],
+  'widgets.item.rename': NAMED_WIDGET_REFERENCE_PATHS,
+  'widgets.item.size.set': NAMED_WIDGET_REFERENCE_PATHS,
+  'widgets.item.frame.set': NAMED_WIDGET_REFERENCE_PATHS,
+  'widgets.item.network.set': NAMED_WIDGET_REFERENCE_PATHS,
+  'widgets.item.inputs.set': NAMED_WIDGET_REFERENCE_PATHS,
+  'widgets.item.inputs.reset': NAMED_WIDGET_REFERENCE_PATHS,
+  'widgets.item.refresh': NAMED_WIDGET_REFERENCE_PATHS,
+  'widgets.group.create': NAMED_WIDGET_SURFACE_PATHS,
+  'widgets.group.add': [...NAMED_WIDGET_SURFACE_PATHS, 'group.id', 'group.children.[].instance.id'],
+  'widgets.group.ungroup': NAMED_WIDGET_REFERENCE_PATHS,
+  'widgets.group.set': NAMED_WIDGET_REFERENCE_PATHS,
+  'widgets.group.inputs.set': NAMED_WIDGET_REFERENCE_PATHS,
+  'widgets.area.layout.create': [...NAMED_WIDGET_SURFACE_PATHS, 'layoutId'],
+  'widgets.area.layout.rename': NAMED_WIDGET_SURFACE_PATHS,
+  'widgets.area.layout.delete': NAMED_WIDGET_SURFACE_PATHS,
+  'widgets.area.layout.reorder': NAMED_WIDGET_SURFACE_PATHS,
+  'widgets.area.layout.reset': NAMED_WIDGET_SURFACE_PATHS,
+  'widgets.area.layout.undo': ['capture.surface'],
+};
+
 export const WIDGET_INSTANCE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & Readonly<{
   id: WidgetInstanceActionIdV1; requiredAuthority: 'account_automation';
 }>)[] = lazyActionSpecArray(() => WIDGET_INSTANCE_ACTION_IDS_V1.map(id => {
@@ -371,7 +398,10 @@ export const WIDGET_INSTANCE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec 
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: WidgetInstanceActionInputSchemasV1[id], outputSchema: WidgetInstanceActionOutputSchemasV1[id],
-    approvalPresentation: { summary: (input, context) => describeWidgetActionApprovalSummary(id, input, context) },
+    approvalPresentation: {
+      summary: (input, context) => describeWidgetActionApprovalSummary(id, input, context),
+      technicalInputPaths: WIDGET_APPROVAL_TECHNICAL_PATHS[id],
+    },
     inputHints: { description: WIDGET_INSTANCE_ACTION_COPY[id][1], fields: WIDGET_INSTANCE_ACTION_FIELDS[id] },
     cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   } as const satisfies PreNormalizedActionSpec;

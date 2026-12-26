@@ -8,7 +8,7 @@ import { describeWorkspaceRelativePath } from './filesystemApprovalPresentation.
 import { ScmChangeDiscardRequestSchema, type ScmCommitCreateRequest } from '../../scm/index.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { ApprovalPresentationContext } from './definition.js';
-import { phrase } from './approvalPhrase.js';
+import { joinApprovalSentences, phrase } from './approvalPhrase.js';
 
 const NAMED_FILE_LIMIT = 3;
 
@@ -56,7 +56,7 @@ export function describeScmChangeDiscardApprovalSummary(input: unknown, context?
     : phrase(context, 'Discard your changes to {files} on {branch}.', { files, branch })
     : repository ? phrase(context, 'Discard your changes to {files} in {repository}.', { files, repository })
       : phrase(context, 'Discard your changes to {files}.', { files });
-  return `${discard}${removed ? ` ${removed}` : ''}\n${phrase(context, 'This can’t be undone.')}`;
+  return `${removed ? joinApprovalSentences(context, discard, removed) : discard}\n${phrase(context, 'This can’t be undone.')}`;
 }
 
 const countFiles = (context: ApprovalPresentationContext | undefined, count: number): string => count === 1
@@ -205,7 +205,10 @@ export function describeScmRemotePushApprovalSummary(input: unknown, context?: A
     const replace = shortOid
       ? phrase(context, 'Replace {branch} with your local history only if it still points to {shortOid}.', { branch, shortOid })
       : phrase(context, 'Replace {branch} with your local history.', { branch });
-    return `${replace}\n${phrase(context, 'Other people’s commits may be removed from that branch.')} ${phrase(context, 'If it has changed, Git refuses the push.')}`;
+    const warning = joinApprovalSentences(context,
+      phrase(context, 'Other people’s commits may be removed from that branch.'),
+      phrase(context, 'If it has changed, Git refuses the push.'));
+    return `${replace}\n${warning}`;
   }
   const repository = context?.scmRepository?.name;
   const destination = target ?? phrase(context, 'the remote');
