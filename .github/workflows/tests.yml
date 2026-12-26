@@ -3488,7 +3488,8 @@ jobs:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli_daemon_e2e) }}
     name: CLI + Server (light/sqlite) E2E
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # Install and the full CLI build alone took 116 minutes here.
+    timeout-minutes: 180
     env:
       # As in the CLI tests: without it, compiling the whole CLI used up this 16 GB machine and the job was lost.
       GOMEMLIMIT: 9GiB
@@ -3555,6 +3556,9 @@ jobs:
         run: |
           set -euo pipefail
           pnpm --dir apps/server run migrate:sqlite:deploy
+
+      - name: Add the Rust targets of the native programs the daemon suite builds
+        run: node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform session-targets
 
       - name: Build CLI
         run: pnpm --filter @happier-dev/cli run build
