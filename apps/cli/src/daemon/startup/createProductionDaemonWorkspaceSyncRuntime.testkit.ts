@@ -21,6 +21,7 @@ import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/acc
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { WorkspaceSyncPhysicalEndpointV1Schema, type WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createSocketRpcContinuation, socketRpcCodec, type SocketRpcContinuationHandler } from '@happier-dev/sync-client';
@@ -55,6 +56,7 @@ import { createDaemonWorkspaceSyncBroker } from './createDaemonWorkspaceSyncBrok
 import type { FiniteTransferMachineTunnel, WorkspaceSyncMachineTunnel, WorkspaceSyncMachineTunnelOpenInput } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { createDaemonWorkspaceSyncRuntime, type DaemonWorkspaceSyncRuntime } from './createDaemonWorkspaceSyncRuntime';
 import { createProductionDaemonWorkspaceSyncRuntime, type ProductionDaemonWorkspaceSyncFactories } from './createProductionDaemonWorkspaceSyncRuntime';
+import { installationKeysAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 const contentPolicyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
 
@@ -1130,7 +1132,7 @@ export async function composeInstalledBindTargetTransport(
   } });
   const sourceAdmissionMethod = options.sourceExecution?.method
     ?? `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
-  const observed = { preflightEndpoint: undefined as import('@happier-dev/protocol/machines/identity/installationIdentity').MachineInstallationPublicIdentityV1 | undefined,
+  const observed = { preflightEndpoint: undefined as WorkspaceSyncPhysicalEndpointV1 | undefined,
     prepared: false, releaseDestination: undefined as string | undefined, rootRetired: false,
     sourceAdmissionChecks: 0,
     releaseReasons: [] as string[],
@@ -1179,8 +1181,10 @@ export async function composeInstalledBindTargetTransport(
         machineId: signerMachineId, installationId: signer.installationId, accountId, rpcAdmission: purpose } })).toBe(true);
     const destinationMachineId = String(raw.method).slice(0, String(raw.method).indexOf(':'));
     const destination = installedAt(destinationMachineId);
+    const { installationPublicKey: _publicKey, ...destinationRecipient } = installationKeysAnswerFixture(destination, destination.installationId);
     return { status: 200, data: { v: 1, ok: true, ...(b?.target.phase !== 'release' && b ? { destinationInstallation: {
-      machineId: destinationMachineId, installationId: destination.installationId, installationPublicKey: destination.publicKey } } : {}) } };
+      machineId: destinationMachineId, installationId: destination.installationId, installationPublicKey: destination.publicKey },
+      destinationRecipient } : {}) } };
   };
   const managers = new Map(ids.map(machineId => {
     const own = installedAt(machineId);
@@ -1337,7 +1341,7 @@ export async function composeInstalledBindTargetTransport(
     }
     if (machineId === fixture.sourceRef.machineId && descriptor.routing.phase === 'preflight') {
       if (!result || typeof result !== 'object' || !('physicalEndpoint' in result)) throw new Error('The installed preflight did not return its verified recipient');
-      observed.preflightEndpoint = identity.MachineInstallationPublicIdentityV1Schema.parse(result.physicalEndpoint);
+      observed.preflightEndpoint = WorkspaceSyncPhysicalEndpointV1Schema.parse(result.physicalEndpoint);
     }
     return result;
   };

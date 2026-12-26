@@ -114,7 +114,7 @@ export async function readAdmittedExternalActionHandoffPeerInTx(
     machineId: string,
 ) {
     const row = await reader.machine.findUnique({ where: { id: machineId }, select: { ...ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT,
-        installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true } }).then(decodeMachineStoredContent);
+        installationPublicKey: true, installationXWingPublicKey: true, installationXWingKeySignature: true, installationBinding: true } }).then(decodeMachineStoredContent);
     const machine = projectAdmittedExternalActionHandoffMachineFromRow(row, binding, machineId);
     return machine && row ? { machine, installation: row } : null;
 }
@@ -122,7 +122,7 @@ export async function readAdmittedExternalActionHandoffPeerInTx(
 /** The TARGET as its workspace capture preflight carries it: Home's one admission and the requester's custody class. */
 export function projectExternalActionHandoffWorkspaceTargetAdmission(
     machine: Extract<MachineAdmission, { kind: 'admitted' }>,
-    installation: Readonly<{ installationPublicKey: Uint8Array | null; installationXWingPublicKey: Uint8Array | null; installationBinding: unknown }>,
+    installation: Parameters<typeof projectMachineInstallationRecipient>[0] & Readonly<{ installationPublicKey: Uint8Array | null }>,
     accessClass: MachineAccessClassV1,
 ): ExternalActionHandoffWorkspaceTargetAdmissionV1 | undefined {
     if (!installation.installationPublicKey) return undefined;

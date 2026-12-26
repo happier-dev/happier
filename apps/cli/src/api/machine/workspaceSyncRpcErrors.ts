@@ -2,6 +2,7 @@ import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happie
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isInstallationKeyRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { logger } from '@/ui/logger';
 
 // Workspace Sync has no Protocol error-code schema: its transported RPCs are
@@ -80,7 +81,7 @@ const WORKSPACE_SYNC_RPC_ERROR_CODES: ReadonlySet<string> = new Set([
 ] as const);
 
 export function isWorkspaceSyncRpcErrorCode(code: string): boolean {
-  return WORKSPACE_SYNC_RPC_ERROR_CODES.has(code);
+  return isInstallationKeyRefusalV1(code) || WORKSPACE_SYNC_RPC_ERROR_CODES.has(code);
 }
 
 type WorkspaceSyncRpcFailureCause = Readonly<{
@@ -103,6 +104,9 @@ function projectAggregateCauses(error: AggregateError): WorkspaceSyncRpcFailureC
 
 export function projectWorkspaceSyncRpcError(error: unknown, method: string, requestId?: string): unknown {
   if (readRpcErrorCode(error) !== undefined) return error;
+  if (error instanceof Error && 'code' in error && typeof error.code === 'string' && isInstallationKeyRefusalV1(error.code)) {
+    return Object.assign(new RpcError(error.message, error.code), error);
+  }
   const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
     && WORKSPACE_SYNC_RPC_ERROR_CODES.has(error.code) ? error.code : undefined;
   if (code !== undefined || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE) {

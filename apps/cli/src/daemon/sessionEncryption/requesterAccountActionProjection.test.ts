@@ -1,4 +1,4 @@
-import { installationKeysAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, machineRowKeysFixture, installationRecipientFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -1441,7 +1441,7 @@ describe('admitted requester Action projection', () => {
           method: 'GET', path: '/v1/machines/holder', deploymentChildExecution: proof ?? undefined,
           signature: String(headers?.['x-happier-action-machine-signature'] ?? ''), publicKey: receiver.publicKey })).toBe(true);
         return { status: 200, data: { machine: { id: 'holder', kind: 'persistent', installationId: 'holder-installation',
-          installationPublicKey: Buffer.from(holder.publicKey).toString('base64'),
+          ...machineRowKeysFixture(holder, 'holder-installation'),
           storageMode: machineMode, dataEncryptionKey: publishedKey } } };
       }
       throw new Error(`Unexpected private archive read: ${new URL(url).pathname}`);
@@ -1465,7 +1465,7 @@ describe('admitted requester Action projection', () => {
           // box in the parent proof; the holder receives no new requester box.
           expect(payload.externalActionExecution?.authorization.requesterAccountContext).toBeUndefined();
           const routing = payload.externalActionExecution?.deploymentChildExecution;
-          const content = routing && typeof payload.params === 'string' && openWorkspaceSyncTargetContent({ ciphertext: payload.params,
+          const content = routing && typeof payload.params === 'string' && await openWorkspaceSyncTargetContent({ ciphertext: payload.params,
             installation: holderInstallation, machineId: 'holder', method: payload.method, routing });
           if (!content) throw new Error('Expected a request sealed to the holder');
           const decoded = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
@@ -1591,7 +1591,7 @@ describe('admitted requester Action projection', () => {
       sourceContext: { machineAdmission: admission, callerAuthority: 'account_automation', workspaceWrites: 'allow' } });
     const method = `controller:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN}`;
     const content = createWorkspaceSyncTargetContent({ destination: { machineId: 'controller',
-      installationId: installation.installationId, installationPublicKey: installation.publicKey }, method, routing });
+      installationId: installation.installationId }, recipient: installationRecipientFixture(controller), method, routing });
     const callId = '0123456789abcdef0123456789abcdef';
     const encoded = await socketRpcCodec.encodeParams(content, params, { method, callId });
     const packet = WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'source-packet', params: encoded,

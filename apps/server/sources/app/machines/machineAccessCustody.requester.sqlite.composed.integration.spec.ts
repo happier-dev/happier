@@ -739,7 +739,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             packet.method === `target-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`).map(async packet => {
             const routing = packet.workspaceSyncSourceWriterTargetRouting ?? packet.workspaceSyncTargetRouting;
             if (!routing || typeof packet.params !== 'string') return { method: packet.method, contentUnavailable: true };
-            const content = openWorkspaceSyncTargetContent({ ciphertext: packet.params,
+            const content = await openWorkspaceSyncTargetContent({ ciphertext: packet.params,
                 installation: setup.targetInstallation, machineId: 'target-parent', method: packet.method, routing });
             if (!content) return { method: packet.method, contentUnavailable: true };
             const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
@@ -1242,8 +1242,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 } });
                 const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(packet.workspaceSyncSourceWriterTargetRouting);
                 const content = createWorkspaceSyncTargetContent({ destination: { machineId: target.id,
-                    installationId: setup.targetInstallation.installationId,
-                    installationPublicKey: setup.targetInstallation.publicKey }, method: packet.method, routing });
+                    installationId: setup.targetInstallation.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(setup.targetInstallation.publicKey, 'base64url') }), method: packet.method, routing });
                 const callId = randomUUID().replaceAll('-', '');
                 const encodedParams = await socketRpcCodec.encodeParams(content, changed, { method: packet.method, callId });
                 if (typeof packet.requestId !== 'string') throw new Error('Missing signed retirement RPC request identity');

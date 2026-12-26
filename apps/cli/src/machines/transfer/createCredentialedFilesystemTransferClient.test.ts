@@ -1,3 +1,6 @@
+import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import * as installationStore from '@/daemon/identity/store';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -5,7 +8,7 @@ import * as filesystem from 'node:fs/promises';
 import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { DIRECT_ROUTE_GRANT_AUDIENCE_V1, IrohMachineHandshakeV1Schema, createDirectRouteGrantSigningInputV2, type DirectRouteGrantPayloadV2 } from '@happier-dev/protocol';
 import { DirectRouteGrantRequestV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -43,6 +46,10 @@ import { readNativeComposeArchiveTransportIdentity } from '@/daemon/local/servic
 import { projectDeploymentException, projectDeploymentFailure, projectDeploymentReceiptFailure, refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { deploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+
+beforeEach(() => {
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+});
 
 // The addon is the native/OS boundary. Runtime ownership, grant/proof creation,
 // installed requester custody and HTTP signing remain real.
@@ -148,7 +155,8 @@ describe('credentialed deployment archive byte transport', () => {
                 const machineId = path.split('/').at(-1)!;
                 return { status: 200, data: { machine: { id: machineId, kind: 'persistent', active: true,
                     installationId: machineId === 'holder' ? archiveOrigin.holderInstallationId : fixture.installed.installationId,
-                    installationPublicKey: Buffer.from(machineId === 'holder' ? holder.publicKey : fixture.receiver.publicKey).toString('base64'),
+                    ...machineRowKeysFixture(machineId === 'holder' ? holder : fixture.receiver,
+                        machineId === 'holder' ? archiveOrigin.holderInstallationId : fixture.installed.installationId),
                     storageMode: 'e2ee', dataEncryptionKey: publishedKey,
                     revokedAt: null, replacedByMachineId: null,
                     operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) } },
@@ -282,7 +290,7 @@ describe('credentialed deployment archive byte transport', () => {
                     void (async () => {
                         const machineId = packet.method.slice(0, packet.method.indexOf(':'));
                         const routing = packet.externalActionExecution?.deploymentChildExecution;
-                        const content = routing && typeof packet.params === 'string' && openWorkspaceSyncTargetContent({ ciphertext: packet.params,
+                        const content = routing && typeof packet.params === 'string' && await openWorkspaceSyncTargetContent({ ciphertext: packet.params,
                             installation: machineId === 'holder' ? holderInstallation : fixture.installed, machineId, method: packet.method, routing });
                         if (!content) throw new Error('Expected a request sealed to this computer');
                         const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);

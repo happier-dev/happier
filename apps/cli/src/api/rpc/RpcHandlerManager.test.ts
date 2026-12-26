@@ -50,10 +50,9 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externa
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed, sealBoxBundle, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import * as installationStore from '@/daemon/identity/store';
 import { HandoffTargetReplacementPreflightV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { isDeepStrictEqual } from 'node:util';
+import { createWorkspaceSyncTargetContent } from './workspaceSyncTargetContent';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -174,7 +173,7 @@ it.each<{
     machineId: destination.machineId, installationId: destination.installationId, role: receivingRole,
     encryptionMode: 'plain' as const, ...(receivingMismatch ? { [receivingMismatch]: 'foreign' } : {}) } : undefined;
   const method = `controller:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN}`;
-  const content = installedContent.createWorkspaceSyncTargetContent({ destination, method, routing: source });
+  const content = installedContent.createWorkspaceSyncTargetContent({ destination, recipient: installationRecipientFixture(controller), method, routing: source });
   const params = { sourceWorkspaceRefId: 'source-ref', targetWorkspaceRefId: 'worker-ref' };
   const encoded = await socketRpcCodec.encodeParams(content, params, { method, callId: bindingCallId });
   const packet = WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'packet', params: encoded,
@@ -285,7 +284,7 @@ it.each<{ member: boolean; receivingRole?: 'manage' | 'use' }>([
   const seed = WorkspaceSyncSeedRoutingV1Schema.parse({ v: 1, sourceWriterTarget, target });
   const destination = { ...writer, installationPublicKey: Buffer.from(parent.publicKey).toString('base64url') };
   const packetMethod = `${writer.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
-  const packetContent = installedContent.createWorkspaceSyncTargetContent({ destination, method: packetMethod, routing: source });
+  const packetContent = installedContent.createWorkspaceSyncTargetContent({ destination, recipient: installationRecipientFixture(parent), method: packetMethod, routing: source });
   const packetParams = await socketRpcCodec.encodeParams(packetContent, input, { method: packetMethod, callId: bindingCallId });
   const packet = WorkspaceSyncSourceExecutionV1Schema.parse({ method: packetMethod, requestId: 'source-packet', params: packetParams,
     externalActionExecution: signing.createExternalActionMachineRpcExecution({ context: {
@@ -326,7 +325,7 @@ it.each<{ member: boolean; receivingRole?: 'manage' | 'use' }>([
     executions += 1;
     return { prepared: true, actorAccountId: context?.machineAdmission?.actorAccountId };
   });
-  const content = installedContent.createWorkspaceSyncTargetContent({ destination, method, routing: seed });
+  const content = installedContent.createWorkspaceSyncTargetContent({ destination, recipient: installationRecipientFixture(parent), method, routing: seed });
   const request = { method, machineAdmission: admission, callerAuthority: 'account_automation' as const,
     callerInputConstraints: constraints, callerInputAuthorization: root, workspaceSyncSeedRouting: seed,
     workspaceSyncSourceExecution: packet };
@@ -477,48 +476,17 @@ it.each(['ordinary Account-codec baseline', 'installation-sealed request', 'phys
     expect(observed).toBe(1);
     if (transport === 'ordinary Account-codec baseline') return;
 
-    const replySeed = tweetnacl.randomBytes(32);
-    const recipient = { machineId: recipientMachineId, installationId: recipientInstallationId };
-    // This is an incoming wire fixture, built with the existing canonical box primitives.
-    // Its known installed fixture seed is not delegated to the production caller.
-    const installedContent: SocketRpcContent = { mode: 'e2ee', cipher: {
-      encryptRaw: async value => JSON.stringify({ v: 1, kind: 'workspace_sync_target_request_v1', ...recipient,
-        ciphertext: Buffer.from(sealBoxBundle({ recipientPublicKey: deriveBoxPublicKeyFromSeed(target.secretKey.subarray(0, 32)),
-          plaintext: new TextEncoder().encode(JSON.stringify({ v: 1, kind: 'workspace_sync_target_request_v1', ...recipient,
-            method, routing, replyPublicKey: Buffer.from(deriveBoxPublicKeyFromSeed(replySeed)).toString('base64url'), rpc: value })),
-          randomBytes: tweetnacl.randomBytes })).toString('base64url') }),
-      decryptRaw: async ciphertext => {
-        const outer: unknown = JSON.parse(ciphertext);
-        if (!outer || typeof outer !== 'object' || !('ciphertext' in outer) || typeof outer.ciphertext !== 'string'
-          || !('v' in outer) || outer.v !== 1 || !('kind' in outer) || outer.kind !== 'workspace_sync_target_response_v1'
-          || !('machineId' in outer) || outer.machineId !== recipient.machineId
-          || !('installationId' in outer) || outer.installationId !== recipient.installationId) return null;
-        const opened = openBoxBundleWithSecretKey({ bundle: new Uint8Array(Buffer.from(outer.ciphertext, 'base64url')),
-          recipientSecretKey: deriveBoxSecretKeyFromSeed(replySeed) });
-        if (!opened) return null;
-        const inner: unknown = JSON.parse(new TextDecoder().decode(opened));
-        if (!inner || typeof inner !== 'object' || !('v' in inner) || inner.v !== 1
-          || !('kind' in inner) || inner.kind !== 'workspace_sync_target_response_v1'
-          || !('machineId' in inner) || inner.machineId !== recipient.machineId
-          || !('installationId' in inner) || inner.installationId !== recipient.installationId
-          || !('method' in inner) || inner.method !== method || !('routing' in inner)
-          || !isDeepStrictEqual(inner.routing, routing) || !('rpc' in inner)) return null;
-        return inner.rpc;
-      },
-    } };
+    const installedContent = createWorkspaceSyncTargetContent({
+      destination: { machineId: recipientMachineId, installationId: recipientInstallationId },
+      recipient: installationRecipientFixture(target, recipientInstallationId),
+      method,
+      routing,
+    });
     const sealed = await socketRpcCodec.encodeParams(installedContent, params, { method, callId: bindingCallId });
     if (typeof sealed !== 'string') throw new Error('The installed request fixture was not encrypted');
     const sealedFrame: unknown = JSON.parse(sealed);
     if (!sealedFrame || typeof sealedFrame !== 'object' || !('ciphertext' in sealedFrame)
       || typeof sealedFrame.ciphertext !== 'string') throw new Error('The installed request fixture was not sealed');
-    const fixturePlaintext = openBoxBundleWithSecretKey({
-      bundle: new Uint8Array(Buffer.from(sealedFrame.ciphertext, 'base64url')),
-      recipientSecretKey: deriveBoxSecretKeyFromSeed(target.secretKey.subarray(0, 32)),
-    });
-    if (!fixturePlaintext) throw new Error('The installed request fixture cannot be opened by its recipient');
-    expect(JSON.parse(new TextDecoder().decode(fixturePlaintext))).toMatchObject({
-      method, routing, machineId: recipientMachineId, installationId: recipientInstallationId,
-    });
     await expect(socketRpcCodec.decodeRequestParams(accountContent, sealed, method)).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
     // Unopened frames establish no V2 call id or reply recipient; only a typed refusal can leave the receiver.
     for (const changedFrame of [

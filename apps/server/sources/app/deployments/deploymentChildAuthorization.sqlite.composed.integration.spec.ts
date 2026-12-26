@@ -15094,12 +15094,18 @@ describe('deployment children retain their controller Action authority', () => {
         const holderKeys = holderOwner === 'requester' ? f.accountKeys : holderOwner === 'member' ? f.memberContentKeys : nacl.box.keyPair();
         const third = holderOwner === 'third' ? await db.account.create({ data: { encryptionMode: 'e2ee',
             ...createSignedAccountContentBinding(holderKeys.publicKey) } }) : null;
-        // A published computer names its own installation key inside its private content.
+        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
+        // A published computer names its installation key in private content and signs its X-Wing key.
         for (const [machine, ownerKeys, accountId] of [[f.member, f.memberContentKeys, receiverOwnerId],
             [f.builder, holderKeys, third?.id ?? f.builder.accountId]] as const) {
             const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machine.contentKey,
                 recipientPublicKey: ownerKeys.publicKey, randomBytes: nacl.randomBytes });
+            const installationXWingPublicKey = Buffer.from(machine.installationXWingPublicKey!).toString('base64url');
+            const installationXWingKeySignature = Buffer.from(signMachineInstallationXWingKeyV1({
+                installationId: machine.installationId, installationXWingPublicKey,
+            }, machine.keys.secretKey), 'base64url');
             await db.machine.update({ where: { id: machine.id }, data: { accountId, dataEncryptionKey,
+                installationXWingKeySignature,
                 metadata: privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0({ host: 'Child', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/child', happyHomeDir: '/home/child/.happier',
                     installationPublicKey: Buffer.from(machine.keys.publicKey).toString('base64url') }, machine.contentKey))) } });
@@ -15357,8 +15363,7 @@ describe('deployment children retain their controller Action authority', () => {
                 const deliver = async (child: DeploymentChildRpcV1, change: Partial<Packet> = {}) => {
                     const execution = signed.externalActionExecution;
                     const content = createWorkspaceSyncTargetContent({ method: packet.method, routing: execution.deploymentChildRouting,
-                        destination: { machineId: f.member.id, installationId: f.member.installationId,
-                            installationPublicKey: Buffer.from(f.member.keys.publicKey).toString('base64url') } });
+                        destination: { machineId: f.member.id, installationId: f.member.installationId }, recipient: installationRecipientFixture(f.member.keys) });
                     const callId = '72'.repeat(16);
                     const params = await socketRpcCodec.encodeParams(content, child, { method: packet.method, callId });
                     const { machineSignature: _replaced, v: _version, authorization, ...facts } = execution;

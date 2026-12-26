@@ -69,7 +69,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { sameHandoffTargetReplacementApproval } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, type WorkspaceSyncSourceContextV1 } from '@happier-dev/protocol/socketRpc';
-import type { MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import type { WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncTransferRoute, resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { captureRetainedCheckoutTeardown } from '@/workspaces/projectSetup/captureRetainedCheckoutTeardown';
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -1933,7 +1933,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       onPrepared?: (descriptor: WorkspaceSyncTargetPhaseDescriptor, ready: WorkspaceSyncTargetBootstrapPrepareResultV1) => void;
     }>,
   ): NonNullable<WorkspaceSyncPrivateExecution['callTargetPhase']> => {
-    let preparedTargetEndpoint: MachineInstallationPublicIdentityV1 | undefined;
+    let preparedTargetEndpoint: WorkspaceSyncPhysicalEndpointV1 | undefined;
     return async descriptor => {
       const ctx = typeof getContext === 'function' ? getContext() : getContext;
       const signedRelease = isSignedWorkspaceSyncRequesterPhaseV1(descriptor.routing, ctx.callerInputAuthorization);
@@ -1950,7 +1950,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const isPrepare = descriptor.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
         || descriptor.routing.phase === 'prepare';
       const nextDescriptor = isPrepare && hooks?.beforePrepare ? hooks.beforePrepare(descriptor) : descriptor;
-      const dispatch = isPrepare ? { ...nextDescriptor, onBootstrapTargetWitnessed: (endpoint: MachineInstallationPublicIdentityV1) => {
+      const dispatch = isPrepare ? { ...nextDescriptor, onBootstrapTargetWitnessed: (endpoint: WorkspaceSyncPhysicalEndpointV1) => {
         preparedTargetEndpoint = endpoint;
       } } : nextDescriptor;
       const result = await input.callWorkspaceTargetPhase!(dispatch, isPrepare && hooks?.beforePrepare
@@ -2896,7 +2896,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         machineId: admittedInput.targetMachineId, rootPath: admittedInput.targetRootPath,
         ...(admittedInput.targetManaged ? { targetManaged: admittedInput.targetManaged } : {}),
       } : undefined;
-      let physicalTargetEndpoint: MachineInstallationPublicIdentityV1 | undefined;
+      let physicalTargetEndpoint: WorkspaceSyncPhysicalEndpointV1 | undefined;
       let sourceSeedTargetWorkspace: WorkspaceRefV1 | undefined;
       let acceptedTargetWorkspace: WorkspaceRefV1 | undefined;
       let copyOnceBaseline: WorkspaceManifest | undefined;

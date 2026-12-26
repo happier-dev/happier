@@ -21,7 +21,7 @@ import { MachineSetupSourceFactsMapV1Schema } from '../setup/machineSetupSourceF
 import { ManagedMachineEnrollmentIdentityV1Schema } from './enrollmentIdentityV1.js';
 import { GuestCliIdentityV1Schema } from '../../features/payload/capabilities/guestCliIdentityV1.js';
 import { MachineAccessRoleV1Schema } from '../machineAccessV1.js';
-import { MachineInstallationPublicKeySchema } from '../identity/installationKeySchemas.js';
+import { MachineInstallationPublicKeySchema, MachineInstallationRecipientPublicationV1Schema } from '../identity/installationKeySchemas.js';
 import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
 export { ManagedMachineEnrollmentIdentityV1Schema, resolveManagedMachineEnrollmentAdminAccessV1, matchesManagedMachineEnrollmentAdminAccessV1,
   MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1, resolveManagedMachineEnrollmentAgentIsolationV1, matchesManagedMachineEnrollmentAgentIsolationV1,
@@ -84,6 +84,7 @@ export type ManagedCreationScopeRetentionV1 = z.infer<typeof ManagedCreationScop
 /** Public carrier for one admitted preset/resource, never ordinary Machine access. */
 export const ManagedControllerAccessV1Schema = lazyDefinition(() => z.strictObject({
   installationPublicKey: MachineInstallationPublicKeySchema,
+  recipient: z.optional(MachineInstallationRecipientPublicationV1Schema),
   custodian: z.strictObject({ accountId: id() }),
 }));
 export type ManagedControllerAccessV1 = z.infer<typeof ManagedControllerAccessV1Schema>;

@@ -10,6 +10,7 @@ import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnecte
 import { GitHubAppCloneSelectionV1Schema } from '../identity/githubApps.js';
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../sessions/authoring/creationFieldsV1.js';
 import { HandoffWorkspaceActionV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
+import { INSTALLATION_KEY_REFUSAL_CODES_V1, installationKeyRefusedMessage, isInstallationKeyRefusalV1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { WorkspaceAddressV2Schema, ManagedWorkspaceRefV2WriteSchema, WorkspaceRefV1WriteSchema, WorkspaceProjectFactsV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { WorkspacePathSpellingV1Schema } from '../workspaces/workspacePathSpellingV1.js';
@@ -140,6 +141,7 @@ export const OpenProjectResultV1Schema = lazyZodSchema(() => z.discriminatedUnio
 export type OpenProjectResultV1 = z.infer<typeof OpenProjectResultV1Schema>;
 
 const UNSENT_PROJECT_OPEN_PRESERVED_RPC_CODES: ReadonlySet<string> = new Set([
+  ...INSTALLATION_KEY_REFUSAL_CODES_V1,
   RPC_ERROR_CODES.UPDATE_REQUIRED,
   RPC_ERROR_CODES.FORBIDDEN,
   RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE,
@@ -168,6 +170,7 @@ export function readProjectOpenUnsentRefusalV1(error: unknown): z.infer<typeof O
 
 /** Recovery guidance for checkout choices that can be reviewed and retried. */
 export function readProjectOpenRefusalGuidanceV1(code: string): string | undefined {
+  if (isInstallationKeyRefusalV1(code)) return installationKeyRefusedMessage('that computer');
   switch (code) {
     case 'invalid_materialization': return 'Review the source and checkout options, then try opening the project again.';
     case 'source_selection_changed': return 'The project source changed. Review the current source, then try opening the project again.';

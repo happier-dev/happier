@@ -1,9 +1,12 @@
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import * as installationStore from '@/daemon/identity/store';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { WorkspaceSyncMachineTunnelOpenInput } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -12,6 +15,10 @@ import { WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutin
 import { createWorkspaceSyncTargetContent, openWorkspaceSyncTargetContent } from '@/api/rpc/workspaceSyncTargetContent';
 import type { WorkspaceSyncMachineTunnelOpen } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { createProductionDaemonWorkspaceSyncRuntime, type ProductionDaemonWorkspaceSyncFactories } from './createProductionDaemonWorkspaceSyncRuntime';
+
+beforeEach(() => {
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+});
 
 describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transport', () => {
   it('routes an own-Machine session.handoff remote Git seed through callWorkspaceSeedExport instead of un-routed callMachineRpc', async () => {
@@ -233,10 +240,10 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
       privateKey: Buffer.from(sourceKeyPair.secretKey).toString('base64url'),
     };
     // Home forwards seedRouting without carrierPublicKey (registerSocketRpcHandlers.ts:2425-2428).
-    const content = createWorkspaceSyncTargetContent({ destination, method, routing: seedRouting });
+    const content = createWorkspaceSyncTargetContent({ destination, recipient: installationRecipientFixture({ publicKey: Buffer.from(sourceInstallation.publicKey, 'base64url') }), method, routing: seedRouting });
     if (content.mode !== 'e2ee') throw new Error('Expected installed-key encryption');
     const validCiphertext = await content.cipher.encryptRaw(payload);
-    const opened = openWorkspaceSyncTargetContent({
+    const opened = await openWorkspaceSyncTargetContent({
       ciphertext: validCiphertext,
       installation: sourceInstallation,
       machineId: 'source-machine',
@@ -248,10 +255,10 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
     expect(await opened.cipher.decryptRaw(validCiphertext)).toEqual(payload);
     // Sealing carrierPublicKey into content breaks SOURCE opening once Home strips carrierPublicKey (B23 F4).
     const wireSeedRoutingWithCarrier = { ...seedRouting, carrierPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url') };
-    const brokenContent = createWorkspaceSyncTargetContent({ destination, method, routing: wireSeedRoutingWithCarrier });
+    const brokenContent = createWorkspaceSyncTargetContent({ destination, recipient: installationRecipientFixture({ publicKey: Buffer.from(sourceInstallation.publicKey, 'base64url') }), method, routing: wireSeedRoutingWithCarrier });
     if (brokenContent.mode !== 'e2ee') throw new Error('Expected installed-key encryption');
     const brokenCiphertext = await brokenContent.cipher.encryptRaw(payload);
-    expect(openWorkspaceSyncTargetContent({
+    expect(await openWorkspaceSyncTargetContent({
       ciphertext: brokenCiphertext,
       installation: sourceInstallation,
       machineId: 'source-machine',

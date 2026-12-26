@@ -1,5 +1,7 @@
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import * as installationStore from '@/daemon/identity/store';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
@@ -27,7 +29,13 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { installationRecipientFixture, installationKeysAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeyRefusedMessage } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
+
+beforeEach(() => {
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+});
 
 const { socketIo } = vi.hoisted(() => ({ socketIo: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
@@ -95,6 +103,7 @@ type ScenarioConfig = Readonly<{
   requesterVariant: 'legacy' | 'dataKey';
   workspaceActionKind: 'copy_once' | 'create_relationship';
   /** What this computer reads as the source computer's key in that Machine's own content. */
+  substituteSourceXWingKey?: boolean;
   sourceContentKey?: 'same' | 'another' | 'unreadable';
   /** Whose the source computer is. Set, it also gives this computer the Account content root. */
   sourceRow?: 'own_confirmed' | 'own_unconfirmed' | 'another_person';
@@ -188,6 +197,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
     })));
     onTestFinished(() => { vi.unstubAllGlobals(); });
 
+    const { installationPublicKey: _sourcePublicKey, ...sourceRecipient } = installationKeysAnswerFixture(sourceKey, sourceInstallationId);
     const postSpy = vi.spyOn(axios, 'post').mockImplementation(async (url) => {
       if (String(url).endsWith('/admission/verify')) {
         return {
@@ -199,6 +209,12 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
               machineId: sourceMachineId,
               installationId: sourceInstallationId,
               installationPublicKey: sourceIdentity.publicKey,
+            },
+            destinationRecipient: {
+              ...sourceRecipient,
+              ...(config.substituteSourceXWingKey ? {
+                installationXWingPublicKey: installationKeysAnswerFixture(targetKey, targetInstallationId).installationXWingPublicKey,
+              } : {}),
             },
           },
         };
@@ -456,9 +472,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
       const targetContent = createWorkspaceSyncTargetContent({
         destination: {
           machineId: targetMachineId,
-          installationId: targetInstallationId,
-          installationPublicKey: targetIdentity.publicKey,
-        },
+          installationId: targetInstallationId }, recipient: installationRecipientFixture(targetKey),
         method: scopedMethod,
         routing: writerTarget,
       });
@@ -505,7 +519,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
     };
 
     const encodeSourceReply: Parameters<typeof run>[0]['encodeSourceReply'] = async (packet, sourceRouting, result) => {
-      const receiver = openWorkspaceSyncTargetContent({
+      const receiver = await openWorkspaceSyncTargetContent({
         ciphertext: String(packet.params),
         installation: sourceIdentity,
         machineId: sourceMachineId,
@@ -649,6 +663,7 @@ describe('ApiMachineClient cross-Account E2EE projects.open writer-target callba
   );
 
   it.each([
+    { sourceContentKey: 'same', substituteSourceXWingKey: true, refusal: 'installation_key_mismatch' },
     { sourceContentKey: 'another', refusal: 'installation_key_mismatch' },
     // A destination this computer cannot open keeps the key its Home delivered.
     { sourceContentKey: 'unreadable', refusal: null },
@@ -657,7 +672,7 @@ describe('ApiMachineClient cross-Account E2EE projects.open writer-target callba
     { sourceContentKey: 'unreadable', sourceRow: 'own_unconfirmed', refusal: 'installation_key_unbound' },
     { sourceContentKey: 'unreadable', sourceRow: 'own_confirmed', refusal: null },
     { sourceContentKey: 'same', sourceRow: 'another_person', refusal: null },
-  ] as const)('sends workspace work only to a confirmed key of the destination computer ($sourceContentKey/$sourceRow)', async ({ refusal, ...source }) => {
+  ] as const)('sends workspace work only to a confirmed key of the destination computer ($sourceContentKey/$sourceRow/substituted X-Wing key: $substituteSourceXWingKey)', async ({ refusal, ...source }) => {
     await setupCrossAccountProjectOpenFixture({ custodianVariant: 'dataKey', requesterVariant: 'dataKey', workspaceActionKind: 'copy_once', ...source }, async (ctx) => {
       let sent = 0;
       ctx.setEmitWithAck(async (_event, raw) => {
@@ -674,7 +689,9 @@ describe('ApiMachineClient cross-Account E2EE projects.open writer-target callba
             installationId: ctx.targetInstallationId, role: 'manage', encryptionMode: 'e2ee' } },
       });
       if (refusal === null) await expect(opened).resolves.toEqual({ kind: 'materialized' });
-      else await expect(opened).rejects.toMatchObject({ errorCode: refusal });
+      else await expect(opened).rejects.toMatchObject({
+        errorCode: refusal, message: installationKeyRefusedMessage('that computer'),
+      });
       expect(sent).toBe(refusal === null ? 1 : 0);
     });
   });

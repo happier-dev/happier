@@ -30,7 +30,6 @@ import { isAxiosError } from 'axios';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createUserScopedSocketConnection } from '@/api/session/sockets';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isRawSessionSpawnRpcMethodV1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
@@ -809,8 +808,8 @@ export async function callExactMachineRpc(call: Readonly<{
     const createInstalledDeploymentContent = async (target: Awaited<ReturnType<typeof resolveMachineRpcContentCodec>>, attemptSignal?: AbortSignal) => {
       const routing = deploymentArchive ? createDeploymentChildExecutionProofV1(deploymentArchive.receiver.execution, deploymentArchive.origin)
         : deploymentSetupExecution?.externalActionExecution.deploymentChildRouting;
-      const { installationId, installationPublicKey } = target;
-      if (!routing || !installationId || typeof installationPublicKey !== 'string')
+      const recipient = await loadMachineRowRecipientV1(target);
+      if (!routing || !recipient)
         throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_unavailable');
       const serverHttpBaseUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
       const readOptions = attemptSignal ? { signal: attemptSignal } : {};
@@ -818,7 +817,7 @@ export async function callExactMachineRpc(call: Readonly<{
         readRow: () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readPublishedMachineRow(machineId, params.credentials, readOptions)),
         readHomeId: () => externalAction?.context.externalActionExecutionAuthorization?.binding.serverIdentityId, ...readOptions });
       return createWorkspaceSyncTargetContent({ method: `${machineId}:${params.method}`, executorKeyPin,
-        destination: { machineId, installationId, installationPublicKey: encodeBase64(decodeBase64(installationPublicKey, 'base64'), 'base64url') },
+        destination: { machineId, installationId: recipient.installationId }, recipient,
         routing });
     };
     const operation = runWithSocket(async (socket, connect, attemptSignal, reusedTarget) => {

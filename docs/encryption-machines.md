@@ -338,9 +338,10 @@ sealing, the sealing owner compares the Ed25519 key with the expected fingerprin
 It uses `installation_key_mismatch` and `installation_key_unbound` for pin
 failures.
 
-**One format.** Actions, requester Session starts, Handoffs, Workflow triggers
-and kept schedules seal their installation packets to the computer's X-Wing
-key. They share the installation key check and box opener. The pin names the Ed25519 key, so the
+**One format.** Actions, requester Session starts, Handoffs, Workflow triggers,
+kept schedules, and Workspace Sync requests sent between computers seal their
+installation packets to the recipient computer's X-Wing key. They share the
+installation key check and box opener. The pin names the Ed25519 key, so the
 X-Wing key beside it needs its own proof (`assertXWingKeyNamedV1`):
 
 - A pin from the Account's own binding names both keys. Another X-Wing key is
@@ -351,6 +352,11 @@ X-Wing key beside it needs its own proof (`assertXWingKeyNamedV1`):
   with them, and the sender checks it against the pinned Ed25519 key. Home hands
   it only to somebody who may send that computer work: beside a request it
   admitted, or in the read of that one computer by its id. A list has neither.
+
+Workspace Sync sends work only after the recipient key passes this check. A
+refusal tells the person how to recover and sends no sync request. The request
+carries one random symmetric reply key because the X-Wing box already delivers
+it privately, and only that call's replies need it.
 
 A Full computer sends that signature at every daemon start. A Restricted
 computer sends it once, when it enrolls. For a hosted one Home made the row

@@ -244,7 +244,7 @@ describe('ApiMachineClient machine admission transport', () => {
           callerAuthority: 'account_automation', callerInputConstraints: constraints, workspaceWrites: 'allow' } });
       const sourceMethod = `source-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
       const installedSourceContent = createWorkspaceSyncTargetContent({ destination: { machineId: 'source-parent',
-        installationId: 'writer-installation', installationPublicKey: Buffer.from(writer.publicKey).toString('base64url') },
+        installationId: 'writer-installation' }, recipient: installationRecipientFixture(writer),
         method: sourceMethod, routing: source });
       const sealedParams = await socketRpcCodec.encodeParams(installedSourceContent, input,
         { method: sourceMethod, callId: 'a'.repeat(32) });
@@ -315,8 +315,7 @@ describe('ApiMachineClient machine admission transport', () => {
       const content = ordinary ? { mode: 'e2ee' as const, cipher: {
         encryptRaw: async (value: unknown) => accountCipher.encodeBase64(accountCipher.encrypt(machineKey, 'dataKey', value)),
         decryptRaw: async (value: string) => accountCipher.decrypt(machineKey, 'dataKey', accountCipher.decodeBase64(value)),
-      } } : createWorkspaceSyncTargetContent({ destination: { machineId, installationId: admission.installationId,
-        installationPublicKey: identityStore.identity.publicKey }, method, routing });
+      } } : createWorkspaceSyncTargetContent({ destination: { machineId, installationId: admission.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(identityStore.identity.publicKey, 'base64url') }), method, routing });
       const callId = 'b'.repeat(32);
       const reply = await rpc.handleRequest({ method, params: await socketRpcCodec.encodeParams(content, params, { method, callId }),
         machineAdmission: admission, callerAuthority: 'account_automation', callerInputConstraints: constraints,
@@ -405,7 +404,7 @@ describe('ApiMachineClient machine admission transport', () => {
           installationId: fixture.targetChildInstallationId, method: raw.method, requestId: String(raw.requestId),
           params: raw.params, workspaceSyncSourceRouting: routing, publicKey: chosenKey.publicKey,
           signature: execution.machineSignature })).toBe(true);
-        const receiver = content.openWorkspaceSyncTargetContent({ ciphertext: String(raw.params),
+        const receiver = await content.openWorkspaceSyncTargetContent({ ciphertext: String(raw.params),
           installation: identity(fixture.controller.installationId, sourceKey), machineId: fixture.sourceRef.machineId,
           method: raw.method, routing });
         if (!receiver) throw new Error('The installed SOURCE could not open its packet');
@@ -635,14 +634,14 @@ describe('ApiMachineClient machine admission transport', () => {
           expect(raw.workspaceSyncSourceExecution).toBeDefined();
           sourceHomeVerified = true;
         }
+        const { installationPublicKey: _key, ...parentRecipient } = installationKeysAnswerFixture(parentIdentity, parentIdentity.installationId);
         // This is the already independently verified Home response boundary;
         // genuine original-D issuance and packet validation have their SQL suite.
         return { status: 200, data: { v: 1, ok: true, ...(!parent && raw.workspaceSyncSourceRouting ? {
           destinationInstallation: { machineId: 'source-parent', installationId: parentIdentity.installationId,
             installationPublicKey: parentIdentity.publicKey },
-          ...(encryptedGuest ? { destinationRecipient: (({ installationPublicKey: _named, ...recipient }) => recipient)(
-              installationKeysAnswerFixture(parentKey, parentIdentity.installationId)),
-            receivingMachineAdmission: root.binding.workspaceSyncAdmission?.source } : {}) } : {}) } };
+          destinationRecipient: parentRecipient,
+          ...(encryptedGuest ? { receivingMachineAdmission: root.binding.workspaceSyncAdmission?.source } : {}) } : {}) } };
       },
       handleAdditionalSocketAck: async raw => {
         if (!raw || typeof raw !== 'object' || !('method' in raw)
@@ -1127,8 +1126,8 @@ describe('ApiMachineClient machine admission transport', () => {
     identityStore.identity = { version: 1, installationId: 'target-child-installation', createdAt: 1,
       publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
     const childIdentity = identityStore.identity;
-    const physicalEndpoint = { machineId: 'parent', installationId: parentIdentity.installationId,
-      installationPublicKey: parentIdentity.publicKey };
+    const { installationPublicKey, ...recipient } = installationKeysAnswerFixture(parentIdentity, parentIdentity.installationId);
+    const physicalEndpoint = { machineId: 'parent', installationId: parentIdentity.installationId, installationPublicKey, recipient };
     const credentials = { token: [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
       Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url'), 'fixture-signature'].join('.'), encryption: null };
     const client = new ApiMachineClient(credentials.token, { ...createMachine('plain'), id: 'target-child' });
@@ -1264,6 +1263,7 @@ describe('ApiMachineClient machine admission transport', () => {
         ...(constraints ? { callerInputConstraints: constraints } : {}), workspaceWrites: 'allow' } });
     const physicalEndpoint = { machineId: 'target-parent', installationId: parentIdentity.installationId,
       installationPublicKey: parentIdentity.publicKey };
+    const { installationPublicKey: _publicKey, ...destinationRecipient } = installationKeysAnswerFixture(parentIdentity, parentIdentity.installationId);
     const request = HandoffTargetReplacementPreflightV1Schema.parse({ v: 1, operationId: root.binding.requestId,
       serverId: workspaceTransportHomeId, machineId: targetAdmission.machineId, targetPath: routing.target.targetRootPath });
     const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT;
@@ -1289,7 +1289,7 @@ describe('ApiMachineClient machine admission transport', () => {
       if (receivingParent || body.method === `${physicalEndpoint.machineId}:${method}`) {
         expect(body.workspaceSyncTargetRouting).toEqual(targetRouting);
       }
-      return { status: 200, data: { v: 1, ok: true, destinationInstallation: physicalEndpoint } };
+      return { status: 200, data: { v: 1, ok: true, destinationInstallation: physicalEndpoint, destinationRecipient } };
     });
     const get = vi.spyOn(axios, 'get').mockImplementation(async () => {
       throw new Error('A chosen TARGET child must not borrow the physical parent Account codec');
@@ -1345,7 +1345,7 @@ describe('ApiMachineClient machine admission transport', () => {
     }));
     const incomingMethod = `${targetAdmission.machineId}:${method}`;
     const content = createWorkspaceSyncTargetContent({ destination: { machineId: targetAdmission.machineId,
-      installationId: childIdentity.installationId, installationPublicKey: childIdentity.publicKey }, method: incomingMethod, routing });
+      installationId: childIdentity.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(childIdentity.publicKey, 'base64url') }), method: incomingMethod, routing });
     const callId = 'c'.repeat(32);
     try {
       const result = await chosen.handleRequest({ method: incomingMethod,
@@ -1354,7 +1354,7 @@ describe('ApiMachineClient machine admission transport', () => {
         callerInputAuthorization: root, workspaceSyncSourceWriterTargetRouting: routing });
       const decoded = await socketRpcCodec.decodeResult(content, { ok: true, result }, callId);
       if (kind === 'requester-owned') {
-        expect(decoded).toEqual({ type: 'not_required', physicalEndpoint });
+        expect(decoded).toEqual({ type: 'not_required', physicalEndpoint: { ...physicalEndpoint, recipient: destinationRecipient } });
         expect(forwarded).toBe(true);
         expect(physicalReceiverReached).toBe(true);
       } else {

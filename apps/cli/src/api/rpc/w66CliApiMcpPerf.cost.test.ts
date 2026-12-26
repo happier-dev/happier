@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import * as installationStore from '@/daemon/identity/store';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -10,6 +13,10 @@ import {
   openWorkspaceSyncTargetContent,
 } from './workspaceSyncTargetContent';
 import { assertMcpRuntimeRegistrationSecretFree } from '@/mcp/hosted/safety';
+
+beforeEach(() => {
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -70,9 +77,9 @@ describe('W66-PKGS-SDK-MCP-P5 CLI API & MCP cost contracts', () => {
       },
     });
     const method = 'target:remove';
-    const source = createWorkspaceSyncTargetContent({ destination, method, routing });
+    const source = createWorkspaceSyncTargetContent({ destination, recipient: installationRecipientFixture(keys), method, routing });
     const initial = await socketRpcCodec.encodeParams(source, { kind: 'remove' }, { method, callId: '11'.repeat(16) });
-    const target = openWorkspaceSyncTargetContent({ ciphertext: String(initial), installation, machineId: 'target', method, routing });
+    const target = await openWorkspaceSyncTargetContent({ ciphertext: String(initial), installation, machineId: 'target', method, routing });
     expect(target).not.toBeNull();
 
     const OriginalTextEncoder = globalThis.TextEncoder;

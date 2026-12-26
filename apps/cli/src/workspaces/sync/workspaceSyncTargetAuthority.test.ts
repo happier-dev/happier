@@ -1,3 +1,5 @@
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { installationKeysAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -7,7 +9,7 @@ import { connect } from 'node:net';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema,
   projectExternalActionManagedAdmissionV1, deriveWorkspaceSyncRelationshipId,
@@ -47,6 +49,10 @@ import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/works
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
+
+beforeEach(() => {
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+});
 
 const socketIo = vi.hoisted(() => vi.fn());
 // Genuine transport boundary; the exact-Machine codec and managed observation reader remain real.
@@ -229,6 +235,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
             machineId: proofMachineId, installationId: proofInstallationId, accountId: isWriter ? 'owner' : 'target-owner',
             rpcAdmission: { context: proofAdmission, method: binding.method, callerInputAuthorization: binding.root,
               workspaceSyncSourceWriterTargetRouting: binding.routing, workspaceSyncSourceExecution: binding.packet } } })).toBe(true);
+        const { installationPublicKey, ...destinationRecipient } = installationKeysAnswerFixture(installed, binding.installationId);
         const admitted = current;
         if (!isWriter && binding.method === `${binding.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`) {
           prepareAdmissionReads += 1;
@@ -236,7 +243,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
         }
         return admitted ? { status: 200, data: { v: 1, ok: true, ...(isWriter ? { destinationInstallation: {
           machineId: binding.machineId, installationId: binding.installationId,
-          installationPublicKey: Buffer.from(installed.publicKey).toString('base64url') } } : {}) } }
+          installationPublicKey }, destinationRecipient } : {}) } }
           : { status: 403, data: { error: 'access_denied' } };
       } });
     if (!fixture.targetParent) throw new Error('Independent target runtime was not composed');
@@ -268,8 +275,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
     const method = `${machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`;
     const packetMethod = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const content = installedContent.createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
-      installationId: fixture.controller.installationId,
-      installationPublicKey: Buffer.from(installedWriter.publicKey).toString('base64url') }, method: packetMethod, routing: source });
+      installationId: fixture.controller.installationId }, recipient: installationRecipientFixture(installedWriter), method: packetMethod, routing: source });
     const packetParams = await socketRpcCodec.encodeParams(content, input, { method: packetMethod, callId: 'a'.repeat(32) });
     const packet = socketSchemas.WorkspaceSyncSourceExecutionV1Schema.parse({ method: packetMethod, requestId: 'independent-source-packet',
       params: packetParams, externalActionExecution: execution.createExternalActionMachineRpcExecution({ context: {
@@ -458,9 +464,10 @@ describe('bind-child replacement approval at the physical target owner', () => {
               ...fixture.controller, accountId: 'owner', rpcAdmission: { context: binding.routing.source.sourceContext.machineAdmission,
                 method: String(raw.method), callerInputAuthorization: binding.root,
                 workspaceSyncSourceWriterTargetRouting: binding.routing } } })).toBe(true);
+          const { installationPublicKey, ...destinationRecipient } = installationKeysAnswerFixture(targetKey, 'target-parent-installation');
           return { status: 200, data: { v: 1, ok: true, destinationInstallation: {
             machineId: wrongDestination ? 'another-target-machine' : 'target-parent', installationId: 'target-parent-installation',
-            installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64url') } } };
+            installationPublicKey }, destinationRecipient } };
         }
         if (!binding || !raw || typeof raw !== 'object' || !('context' in raw) || !('method' in raw)
           || !('proof' in raw) || !('callerInputAuthorization' in raw) || !('workspaceSyncSourceWriterTargetRouting' in raw)) {
@@ -626,8 +633,9 @@ describe('bind-child replacement approval at the physical target owner', () => {
       const loan = await fixture.probeTarget();
       expect(loan).not.toHaveProperty('kind');
       if (!('kind' in loan)) await loan.release();
+      const { installationPublicKey, ...recipient } = installationKeysAnswerFixture(identity, identity.installationId);
       const physicalEndpoint = { machineId: admission.machineId, installationId: identity.installationId,
-        installationPublicKey: identity.publicKey };
+        installationPublicKey, recipient };
       binding = { root, routing: prepareRouting };
       const prepareTarget = () => sourceAuthority.prepareBootstrapAtTarget({ v: 1, bootstrapOperationId: operationId,
         owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: fixture.sourceRef.machineId,

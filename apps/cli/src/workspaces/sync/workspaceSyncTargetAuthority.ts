@@ -39,7 +39,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { WorkspaceSyncTargetRoutingV1, WorkspaceSyncSourceWriterTargetRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
-import type { MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import type { WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { lstat, readdir, realpath, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, normalize, resolve } from 'node:path';
 
@@ -101,7 +101,7 @@ export type WorkspaceSyncTargetBootstrapPrepareRequest = Readonly<
 export type WorkspaceSyncTargetBootstrapReleaseRequest = Readonly<
   WorkspaceSyncTargetBootstrapReleaseV1 & Readonly<{ targetMachineId: string; signal?: AbortSignal;
     admittedTarget?: Readonly<{ machineId: string; rootPath: string; targetManaged?: WorkspaceSyncLocalManagedTarget }>;
-    physicalEndpoint?: MachineInstallationPublicIdentityV1 }>
+    physicalEndpoint?: WorkspaceSyncPhysicalEndpointV1 }>
 >;
 /** Existing target RPCs sent by the actually admitted child socket, never the source custodian. */
 export type WorkspaceSyncTargetPhaseDescriptor = Readonly<{
@@ -122,9 +122,9 @@ export type WorkspaceSyncTargetPhaseDescriptor = Readonly<{
   request: unknown;
   routing: Omit<WorkspaceSyncTargetRoutingV1, 'targetContext'>;
   /** Exact public managed controller or Home-witnessed recipient; never a Machine access grant. */
-  physicalEndpoint?: MachineInstallationPublicIdentityV1;
+  physicalEndpoint?: WorkspaceSyncPhysicalEndpointV1;
   /** The Home-verified recipient of a direct bootstrap, available before its reply. */
-  onBootstrapTargetWitnessed?: (endpoint: MachineInstallationPublicIdentityV1) => void;
+  onBootstrapTargetWitnessed?: (endpoint: WorkspaceSyncPhysicalEndpointV1) => void;
   /** Current reviewed retirement continuation; never inherited from the native create. */
   callerInputAuthorization?: RpcHandlerContext['callerInputAuthorization'];
   /** Live containing operation ports; transported only by the private request continuation. */
@@ -1096,7 +1096,8 @@ export function createWorkspaceSyncTargetAuthority(
     const publicController = child?.managedMachine?.controllerAccess;
     const physicalEndpoint = child && publicController && resolveWorkspaceSyncExecutionMachineIdV1(mapped.endpoint) !== machineId
       ? { machineId: child.controller.machineId, installationId: child.controller.installationId,
-        installationPublicKey: publicController.installationPublicKey } : undefined;
+        installationPublicKey: publicController.installationPublicKey,
+        ...(publicController.recipient ? { recipient: publicController.recipient } : {}) } : undefined;
     return { machineId: resolveWorkspaceSyncExecutionMachineIdV1(mapped.endpoint), rootPath: mapped.endpoint.rootPath,
       approvalRoot: mapped.endpoint.id === workspace.ref.id ? null : workspace.ref.rootPath,
       facts, workspace: workspace.ref, endpoint: mapped.endpoint, physicalEndpoint };

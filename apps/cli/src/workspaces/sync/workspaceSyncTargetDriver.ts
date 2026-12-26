@@ -20,7 +20,7 @@ import {
   resolveWorkspaceSyncRelationshipEndpointRoles,
 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import type { MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import type { WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -46,7 +46,7 @@ export type DriverBootstrapPrepareInput = Readonly<{
   relationship?: WorkspaceSyncRelationshipV1;
   target: DriverTargetLocator;
   context?: RpcHandlerContext;
-  expectedPhysicalEndpoint?: MachineInstallationPublicIdentityV1;
+  expectedPhysicalEndpoint?: WorkspaceSyncPhysicalEndpointV1;
 }>;
 
 export type DriverBootstrapPrepareResult = Readonly<{
@@ -58,7 +58,7 @@ export type DriverBootstrapReleaseInput = Readonly<{
   bootstrapOperationId: string; targetWorkspaceRefId: string; targetMachineId: string;
   targetRootPath?: string; targetManaged?: WorkspaceSyncLocalManagedTarget;
   reason: 'abort' | 'copy_committed' | 'relationship_committed';
-  physicalEndpoint?: MachineInstallationPublicIdentityV1;
+  physicalEndpoint?: WorkspaceSyncPhysicalEndpointV1;
   admittedTarget?: Readonly<{ machineId: string; rootPath: string; targetManaged?: WorkspaceSyncLocalManagedTarget }>;
   context?: RpcHandlerContext; signal?: AbortSignal;
 }>;

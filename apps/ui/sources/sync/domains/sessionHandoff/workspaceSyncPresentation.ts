@@ -3,6 +3,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isInstallationKeyRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import type { PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { WorkspaceSyncSetAttention } from './workspaceSyncRelationshipModel';
 import type { WorkspaceSyncStatusSnapshot } from './workspaceSyncStatusStore';
@@ -39,6 +40,7 @@ export type WorkspaceSyncStateTranslationKey =
     | 'workspaceSync.state.stopped';
 
 export type WorkspaceSyncErrorTranslationKey =
+    | 'deploymentRecovery.remedy.installation_key_unbound'
     | 'workspaceSync.error.componentUnavailable'
     | 'workspaceSync.error.machineOffline'
     | 'workspaceSync.error.machinesUnreachable'
@@ -177,6 +179,7 @@ export function resolveWorkspaceSyncStateTranslationKey(value: unknown): Workspa
 /** Keep daemon diagnostics behind the UI boundary and present the next useful action. */
 export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): WorkspaceSyncErrorTranslationKey | null {
     if (typeof value !== 'string' || value.length === 0) return null;
+    if (isInstallationKeyRefusalV1(value)) return 'deploymentRecovery.remedy.installation_key_unbound';
     switch (value) {
         case 'engine_unavailable':
         case 'mutagen_fork_release_commit_required':

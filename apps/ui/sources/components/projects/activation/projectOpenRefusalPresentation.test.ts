@@ -3,9 +3,15 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { t } from '@/text';
 import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { INSTALLATION_KEY_REFUSAL_CODES_V1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { projectOpenRefusalPresentation, readProjectOpenPrivateDestinationReview } from './projectOpenRefusalPresentation';
 
 describe('Project Open refusal presentation', () => {
+    it.each(INSTALLATION_KEY_REFUSAL_CODES_V1)('shows computer key recovery for %s', code => {
+        expect(projectOpenRefusalPresentation(code, null)).toEqual({
+            title: t('deploymentRecovery.remedy.installation_key_unbound'), details: [code],
+        });
+    });
     it('shows the credential repair supplied by the owning clone failure', () => {
         expect(projectOpenRefusalPresentation('REMOTE_AUTH_REQUIRED', null, {
             kind: 'auth_required', label: 'Sign in on the selected machine.',

@@ -4,7 +4,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { HandoffTargetReplacementApprovalV1Schema } from './handoffTargetReplacementApprovalV1.js';
-import { MachineInstallationPublicIdentityV1Schema } from '../../../machines/identity/installationKeySchemas.js';
+import { MachineInstallationPublicIdentityV1Schema, MachineInstallationRecipientPublicationV1Schema } from '../../../machines/identity/installationKeySchemas.js';
 import { WorkspaceRefV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../../json/storedReadSchema.js';
 import { ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
@@ -649,13 +649,19 @@ export const HandoffTargetReplacementPreflightV1Schema = lazyZodSchema(() => z.s
 }));
 export type HandoffTargetReplacementPreflightV1 = z.infer<typeof HandoffTargetReplacementPreflightV1Schema>;
 
+export const WorkspaceSyncPhysicalEndpointV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachineInstallationPublicIdentityV1Schema.shape,
+  recipient: z.optional(MachineInstallationRecipientPublicationV1Schema),
+}));
+export type WorkspaceSyncPhysicalEndpointV1 = Readonly<z.infer<typeof WorkspaceSyncPhysicalEndpointV1Schema>>;
+
 export const HandoffTargetReplacementPreflightResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('not_required'), physicalEndpoint: z.optional(MachineInstallationPublicIdentityV1Schema),
+  z.strictObject({ type: z.literal('not_required'), physicalEndpoint: z.optional(WorkspaceSyncPhysicalEndpointV1Schema),
     targetWorkspace: z.optional(WorkspaceRefV1Schema) }),
   z.strictObject({
     type: z.literal('approval_required'),
     approval: HandoffTargetReplacementApprovalV1Schema,
-    physicalEndpoint: z.optional(MachineInstallationPublicIdentityV1Schema),
+    physicalEndpoint: z.optional(WorkspaceSyncPhysicalEndpointV1Schema),
     targetWorkspace: z.optional(WorkspaceRefV1Schema),
   }),
 ]));
@@ -780,7 +786,7 @@ export const WorkspaceSyncTargetBootstrapPrepareResultV1Schema = lazyZodSchema((
   created: z.boolean(),
   rootFingerprint: WorkspaceSyncHexDigestV1Schema,
   policyDigest: WorkspaceSyncHexDigestV1Schema,
-  physicalEndpoint: z.optional(MachineInstallationPublicIdentityV1Schema),
+  physicalEndpoint: z.optional(WorkspaceSyncPhysicalEndpointV1Schema),
   /** Existing physical owner row for binding an admitted finite effect. */
   targetWorkspace: z.optional(WorkspaceRefV1Schema),
   copyOnceBaseline: z.optional(WorkspaceManifestSchema),

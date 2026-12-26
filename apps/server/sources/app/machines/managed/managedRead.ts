@@ -296,6 +296,7 @@ async function readExactManagedMachineForActorInTx(tx: Tx, row: StoredManagedMac
 
 const MANAGED_CONTROLLER_ACCESS_SELECT = {
     kind: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+    installationXWingPublicKey: true, installationXWingKeySignature: true,
 } as const;
 type ManagedControllerAccessRow = Parameters<typeof projectManagedControllerAccess>[0];
 

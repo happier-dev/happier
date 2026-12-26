@@ -32,6 +32,7 @@ import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicatio
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { resolveCurrentMachinesRecipientAccountIdsInTx, resolveMachineAccessForActorsInTx } from "@/app/machines/machineAccess";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { isMachineOperationSupportedForRequester, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
 import { resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/plugins/availability/claimableMaterializations";
@@ -85,14 +86,20 @@ export function readManagedReviewedDeclaration(facts: unknown): ManagedDeclarati
         retention: parsed.data.retentionCapabilities, acquireCredentialRequests: [] };
 }
 /** Public installation carrier only; its containing preset/resource owns caller admission. */
-export function projectManagedControllerAccess(controller: Readonly<{
+export function projectManagedControllerAccess(controller: Pick<Parameters<typeof projectMachineInstallationRecipient>[0],
+    'installationXWingPublicKey' | 'installationXWingKeySignature'> & Readonly<{
     kind: string; accountId: string; installationId: string | null; installationPublicKey: Uint8Array | null;
     revokedAt: Date | null; replacedByMachineId: string | null;
 }> | null | undefined, expected: Readonly<{ installationId: string }>) {
     if (!controller || controller.kind !== 'persistent' || classifyMachineAvailabilityState(controller) !== 'available'
         || controller.installationId !== expected.installationId || !controller.installationPublicKey) return null;
+    const recipient = projectMachineInstallationRecipient({
+        installationXWingPublicKey: controller.installationXWingPublicKey,
+        installationXWingKeySignature: controller.installationXWingKeySignature,
+    });
     const parsed = ManagedControllerAccessV1Schema.safeParse({ custodian: { accountId: controller.accountId },
-        installationPublicKey: encodeBase64(new Uint8Array(controller.installationPublicKey), 'base64url').replace(/=+$/u, '') });
+        installationPublicKey: encodeBase64(new Uint8Array(controller.installationPublicKey), 'base64url').replace(/=+$/u, ''),
+        ...(recipient ? { recipient } : {}) });
     return parsed.success ? parsed.data : null;
 }
 export type ManagedDeclaration = Pick<MachineProvisionerContributionV1, "resourceKind" | "actions" | "schemaVersion" | "launchSchema" | "resourceSchema" | "billing" | "retention" | "reconciliation" | "credentialPurposeRequirements" | "nativeCredentialDelivery"> & Readonly<{

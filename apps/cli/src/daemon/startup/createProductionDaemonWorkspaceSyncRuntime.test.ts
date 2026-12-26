@@ -1,3 +1,6 @@
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import * as installationStore from '@/daemon/identity/store';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -7,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { requesterSessionCredentialPath } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { tmpdir } from 'node:os';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { z } from 'zod';
@@ -47,6 +50,10 @@ import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createPlainProjectAccountRefRow, createProjectAccountRowsHttpBoundary, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { configuration } from '@/configuration';
+
+beforeEach(() => {
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+});
 
 const socketIo = vi.hoisted(() => vi.fn());
 vi.mock('socket.io-client', () => ({ io: socketIo }));
@@ -523,7 +530,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
           callerAuthority: 'present_user', workspaceWrites: 'allow' } });
       const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
       const content = installedContent.createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
-        installationId: sourceInstallation.installationId, installationPublicKey: sourceInstallation.publicKey }, method, routing });
+        installationId: sourceInstallation.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(sourceInstallation.publicKey, 'base64url') }), method, routing });
       const params = await socketRpcCodec.encodeParams(content, request, { method, callId: 'b'.repeat(32) });
       const sourceExecution = socketSchemas.WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'persistent-source-packet', params,
         externalActionExecution: execution.createExternalActionMachineRpcExecution({ context: {
@@ -2913,7 +2920,7 @@ describe('source handoff through real daemon controllers', () => {
     const installedTarget = installedIdentities.get(fixture.targetRef.machineId)!;
     const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const content = installedContent.createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
-      installationId: installedSource.installationId, installationPublicKey: installedSource.publicKey }, method, routing: sourceRouting });
+      installationId: installedSource.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(installedSource.publicKey, 'base64url') }), method, routing: sourceRouting });
     const params = await socketRpcCodec.encodeParams(content, projectInput, { method, callId: 'a'.repeat(32) });
     const sourceExecution = socketSchemas.WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'ready63-source-packet', params,
       externalActionExecution: execution.createExternalActionMachineRpcExecution({ context: {

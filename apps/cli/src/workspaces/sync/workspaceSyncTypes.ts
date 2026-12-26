@@ -2,7 +2,7 @@ import { computeWorkspaceSyncPolicyDigest as computeCanonicalWorkspaceSyncPolicy
 import type { WorkspaceSyncConflictResolutionResultV1, WorkspaceSyncConflictResolutionV1, ReadWorkspaceSyncFileResultV1, ReadWorkspaceSyncFileV1, WorkspaceContentPolicyV1, WorkspaceSyncConflictPageRequestV1, WorkspaceSyncConflictPageV1, WorkspaceSyncConflictInspectRpcRequestV1, WorkspaceSyncConflictInspectRpcResultV1, WorkspaceSyncCopyOnceV1, WorkspaceSyncRelationshipV1, WorkspaceSyncRelationshipsListRpcRequestV1, WorkspaceSyncRelationshipsListRpcResultV1, WorkspaceSyncStatusV1, HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
 import type { WorkspaceRootOwnershipHandle } from './workspaceSyncRootOwnership';
 import type { ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import type { MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import type { WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { WorkspaceSyncStatusWatchRequestV1, WorkspaceSyncStatusWatchResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
@@ -58,7 +58,7 @@ export type WorkspaceSyncRequesterTarget = Readonly<{
   context: RpcHandlerContext;
   admittedTarget?: Readonly<{ machineId: string; rootPath: string; targetManaged?: Pick<ManagedWorkspaceRefV2, 'managedId' | 'controller'> }>;
   /** Home-proven TARGET installation; both releases address it. */
-  physicalEndpoint?: MachineInstallationPublicIdentityV1;
+  physicalEndpoint?: WorkspaceSyncPhysicalEndpointV1;
   /** The installed SOURCE writer's release context for that endpoint. */
   cleanupContext: RpcHandlerContext;
 }>;

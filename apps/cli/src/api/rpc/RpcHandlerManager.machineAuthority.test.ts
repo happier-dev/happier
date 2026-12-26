@@ -1,4 +1,7 @@
-import { expect, it, vi } from 'vitest';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import * as installationStore from '@/daemon/identity/store';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, expect, it, vi } from 'vitest';
 import axios, { AxiosHeaders } from 'axios';
 import { resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -33,6 +36,10 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+
+beforeEach(() => {
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+});
 
 it.each([
   { authority: 'present_user', mode: 'plain' }, { authority: 'account_automation', mode: 'plain' },
@@ -560,7 +567,7 @@ it('admits a Backup receiver Setup child only on the Manage receiver its root re
     holderMachineId: 'receiver', holderInstallationId: installed.installationId });
   const setup = request('receiver');
   const params = StrictJsonValueSchema.parse(await socketRpcCodec.encodeParams(createWorkspaceSyncTargetContent({ method: setup.method, routing: image,
-    destination: { machineId: 'receiver', installationId: installed.installationId, installationPublicKey: installed.publicKey } }),
+    destination: { machineId: 'receiver', installationId: installed.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(installed.publicKey, 'base64url') }) }),
   plan('receiver'), { method: setup.method, callId: '72'.repeat(16) }));
   expect(await receiver('receiver').handleRequest({ ...setup, params, workspaceSyncSourceExecution: {
     ...setup.workspaceSyncSourceExecution, params, externalActionExecution: {

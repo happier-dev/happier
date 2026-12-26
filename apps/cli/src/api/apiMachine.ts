@@ -142,7 +142,8 @@ import { resolveMachinePendingResetStartCapability, resolveMachineSessionInputAd
 import { createCurrentMachineExecutionOriginContextResolver } from './machine/resolveCurrentMachineExecutionOriginContext';
 import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
-import { MachineInstallationPublicIdentityV1Schema, type MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { WorkspaceSyncPhysicalEndpointV1Schema, type WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { installationKeyRefusedMessage } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import { isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, WorkspaceSyncSeedCarrierV1Schema,
     type WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
@@ -5358,7 +5359,7 @@ export class ApiMachineClient {
                     requireCurrentAdmission: false, routing: { workspaceSyncSourceWriterTargetRouting } });
             }
             if (input.routing.phase === 'release' && input.physicalEndpoint) {
-                const physicalEndpoint = MachineInstallationPublicIdentityV1Schema.parse(input.physicalEndpoint);
+                const physicalEndpoint = WorkspaceSyncPhysicalEndpointV1Schema.parse(input.physicalEndpoint);
                 if (input.method !== RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE
                     || input.machineId !== physicalEndpoint.machineId
                     || !isDeepStrictEqual(input.routing, workspaceSyncSourceWriterTargetRouting.target)
@@ -5619,7 +5620,7 @@ export class ApiMachineClient {
         accountServerId: string;
         requireCurrentAdmission: boolean;
         signedEffectActionId?: string;
-        physicalEndpoint?: MachineInstallationPublicIdentityV1;
+        physicalEndpoint?: WorkspaceSyncPhysicalEndpointV1;
         physicalEndpointInstallationId?: string;
         onBootstrapTargetWitnessed?: WorkspaceSyncTargetPhaseDescriptor['onBootstrapTargetWitnessed'];
         seedCarrier?: Readonly<{ publicKey: string; onGranted: (carrier: WorkspaceSyncSeedCarrierV1) => void }>;
@@ -5688,16 +5689,18 @@ export class ApiMachineClient {
                 : Object.assign(new Error(message), { code: 'peer_unavailable' });
             return markRpcRequestDisposition(error, disposition);
         };
-        // Home names the destination's key; this computer confirms it before it seals.
-        const loadDestination = async (destination: MachineInstallationPublicIdentityV1,
-            recipient: Readonly<{ installationXWingPublicKey: string; installationXWingKeySignature?: string }> | undefined) => {
-            if (!recipient) throw unavailable();
-            return await loadInstallationKeysV1({ ...recipient, installationPublicKey: destination.installationPublicKey });
-        };
-        const sealToDestination = async (destination: MachineInstallationPublicIdentityV1,
-            routing: Parameters<typeof createWorkspaceSyncTargetContent>[0]['routing']): Promise<SocketRpcContent> => {
+        const recipientUnavailable = (machineId: string) => createActionExecuteFailureError({
+            ok: false, errorCode: 'installation_key_unbound', error: installationKeyRefusedMessage('that computer'),
+            effectAttempted: false, details: { machineId, recovery: 'restart_daemon' },
+        });
+        // Use the publication carried by the existing admission or managed controller address.
+        const sealToDestination = async (destination: WorkspaceSyncPhysicalEndpointV1,
+            routing: Parameters<typeof createWorkspaceSyncTargetContent>[0]['routing'],
+            publication: WorkspaceSyncPhysicalEndpointV1['recipient']) => {
             const readMachine = this.lifecycleDependencies.readWorkspaceSyncParentMachine;
             try {
+                if (!publication) throw recipientUnavailable(destination.machineId);
+                const recipient = await loadInstallationKeysV1({ ...publication, installationPublicKey: destination.installationPublicKey });
                 const executorKeyPin = this.getMachineEncryptionMode() === 'plain' ? undefined : await readRecipientMachineExecutorKeyPin({
                     credentials: input.credentials, machineId: destination.machineId, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
                     readRow: () => runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, () => readPublishedMachineRow(
@@ -5705,7 +5708,9 @@ export class ApiMachineClient {
                     readHomeId: () => this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? null,
                     ...(readMachine ? { readMachine: (machineId, options) => readMachine(input.credentials, machineId, options) } : {}),
                     ...(input.signal ? { signal: input.signal } : {}) });
-                return createWorkspaceSyncTargetContent({ destination, method: `${input.machineId}:${input.method}`, routing, executorKeyPin });
+                const content = createWorkspaceSyncTargetContent({ destination, recipient, method: `${input.machineId}:${input.method}`,
+                    routing, executorKeyPin });
+                return { content, recipient };
             } catch (error) { throw markRpcRequestDisposition(error, 'notSent'); }
         };
         if (!socket?.connected || !admission || !installation || !custodianAccountId
@@ -5776,7 +5781,7 @@ export class ApiMachineClient {
                 || destination.installationId !== seedRouting.sourceWriterTarget.sourceWriter.installationId
                 || this.socket !== socket || !socket.connected || this.projectionSchedulingClosed
                 || configuration.activeServerId !== this.machineRuntimeServerId) throw unavailable();
-            const content = await sealToDestination(destination, seedRouting);
+            const { content } = await sealToDestination(destination, seedRouting, verified?.destinationRecipient);
             return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
                 params: input.request, content,
                 workspaceSyncSeedRouting: seedCarrier ? { ...seedRouting, carrierPublicKey: seedCarrier.publicKey } : seedRouting,
@@ -5810,7 +5815,7 @@ export class ApiMachineClient {
                 || input.physicalEndpointInstallationId && destination.installationId !== input.physicalEndpointInstallationId
                 || this.socket !== socket || !socket.connected || this.projectionSchedulingClosed
                 || configuration.activeServerId !== this.machineRuntimeServerId) throw unavailable();
-            const content = await sealToDestination(destination, originalSourceRouting);
+            const { content, recipient } = await sealToDestination(destination, originalSourceRouting, verified?.destinationRecipient);
             const preparationRequest = input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN
                 ? WorkspaceSyncPrepareBetweenRequestV1Schema.parse(input.request)
                 : readRequesterWorkspaceSyncRows(signedAuthorization) && isWorkspaceSyncPreparationRoot(signedAuthorization, input.request)
@@ -5820,7 +5825,7 @@ export class ApiMachineClient {
                     purpose: { kind: 'workspace_sync_prepare', controller: { machineId: destination.machineId,
                         installationId: destination.installationId }, request: preparationRequest },
                     destinationCustodianAccountId: verified?.receivingMachineAdmission?.custodianAccountId,
-                    ...await loadDestination(destination, verified?.destinationRecipient) })
+                    ...recipient })
                 : signedAuthorization;
             if (!forwardedAuthorization || !await input.context.verifyMachineAdmissionCurrent?.()) throw unavailable();
             return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
@@ -5877,17 +5882,19 @@ export class ApiMachineClient {
                 || this.projectionSchedulingClosed) {
                 throw unavailable('notSent', { stage: 'destination_binding', reason: 'verified_destination_unavailable' });
             }
-            const content = await sealToDestination(destination, writerTarget);
+            const publication = retainedWriterRelease ? input.physicalEndpoint?.recipient : verified?.destinationRecipient;
+            const { content, recipient } = await sealToDestination(destination, writerTarget, publication);
+            const physicalEndpoint = { ...destination, recipient: publication };
             const teardown = input.retainedCheckoutTeardown;
             if (teardown && (!signedAuthorization || !(retainedWriterCopyPhase || signedCopyPhase) || writerTarget.target.phase !== 'remove')) throw unavailable();
             const authorizationForTarget = teardown && signedAuthorization ? sealRetainedCheckoutTeardownV1({
                 authorization: signedAuthorization, routing: writerTarget, request: WorkspaceSyncCommittedCopyTargetV1Schema.parse(input.request),
                 machineId: destination.machineId, installationId: destination.installationId,
-                ...await loadDestination(destination, verified?.destinationRecipient), randomBytes, data: teardown.data,
+                ...recipient, randomBytes, data: teardown.data,
             }) : signedAuthorization;
             if (writerTarget.target.phase === 'prepare' && !writerTarget.target.targetManaged
                 && destination.machineId === writerTarget.target.targetMachineId) {
-                input.onBootstrapTargetWitnessed?.(destination);
+                input.onBootstrapTargetWitnessed?.(physicalEndpoint);
             }
             // Home reads the carrier's key and forwards the routing without it, which is what the content is sealed to.
             const sentWriterTarget = seedCarrier ? { ...writerTarget, carrierPublicKey: seedCarrier.publicKey } : writerTarget;
@@ -5922,14 +5929,16 @@ export class ApiMachineClient {
             // only when D owns the admitted workspace; a bound D must retain
             // its independently verified P2 result instead.
             if (!jointTarget && parsed.targetWorkspace?.machineId !== destination.machineId) return parsed;
-            if (parsed.physicalEndpoint && !isDeepStrictEqual(parsed.physicalEndpoint, destination)) {
+            const { recipient: _published, ...destinationIdentity } = destination;
+            const { recipient: _witnessed, ...witnessedIdentity } = parsed.physicalEndpoint ?? {};
+            if (parsed.physicalEndpoint && !isDeepStrictEqual(witnessedIdentity, destinationIdentity)) {
                 throw unavailable('outcomeUnknown', { stage: 'response_binding', reason: 'destination_witness_mismatch' });
             }
-            return { ...parsed, physicalEndpoint: destination };
+            return { ...parsed, physicalEndpoint };
         }
         let content: SocketRpcContent;
         if (input.physicalEndpoint) {
-            const destination = MachineInstallationPublicIdentityV1Schema.parse(input.physicalEndpoint);
+            const destination = WorkspaceSyncPhysicalEndpointV1Schema.parse(input.physicalEndpoint);
             const routing = 'workspaceSyncSourceRouting' in input.routing ? input.routing.workspaceSyncSourceRouting
                 : 'workspaceSyncTargetRouting' in input.routing ? input.routing.workspaceSyncTargetRouting : null;
             if (!routing || destination.machineId !== input.machineId
@@ -5937,7 +5946,7 @@ export class ApiMachineClient {
             // This public identity is retained by the existing prepared operation.
             // Its codec supplies confidentiality, never authority: Home verifies the
             // exact logical child route at the receiving installed controller.
-            content = await sealToDestination(destination, routing);
+            ({ content } = await sealToDestination(destination, routing, destination.recipient));
         } else {
             const options = input.signal ? { signal: input.signal } : undefined;
             const parent = await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, async () => {

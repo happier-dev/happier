@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { OpenProjectInputV1Schema, OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, WorkspaceActivationRequestV1Schema, readProjectOpenUnsentRefusalV1 } from './openProjectV1.js';
+import { OpenProjectInputV1Schema, OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, WorkspaceActivationRequestV1Schema, projectOpenProjectRefusalV1, readProjectOpenUnsentRefusalV1 } from './openProjectV1.js';
 import { RPC_ERROR_CODES, RpcError } from '../rpc/errors.js';
 import { computeWorkspaceSyncPolicyDigest } from '../sessions/control/handoff/workspaceSyncSchemas.js';
+import { INSTALLATION_KEY_REFUSAL_CODES_V1, installationKeyRefusedMessage } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 
 describe('OpenProject V1 wire admission', () => {
+  it.each(INSTALLATION_KEY_REFUSAL_CODES_V1)('retains the unsent installation refusal in the Open action (%s)', code => {
+    const message = installationKeyRefusedMessage('that computer');
+    const refusal = readProjectOpenUnsentRefusalV1(new RpcError(message, code));
+    expect(projectOpenProjectRefusalV1(refusal)).toMatchObject({ errorCode: code, error: message, effectAttempted: false });
+  });
   it('preserves the Machine owner availability reason through the Open surface result', () => {
     for (const reason of ['machine_stopped', 'machine_suspended', 'machine_offline'] as const) {
       const error = Object.assign(new RpcError('Unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE), {

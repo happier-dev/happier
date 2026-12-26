@@ -8,18 +8,22 @@ import { WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceRout
   type WorkspaceSyncSourceWriterTargetRoutingV1, type WorkspaceSyncSourceRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import { DeploymentChildExecutionProofV1Schema, type DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/deployments/deploymentChildExecutionProofV1';
 import { DeploymentChildRoutingV1Schema, type DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
-import type { MachineInstallationIdentityV1, MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { assertExecutorKeyPinnedV1, type InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import { openInstallationSealedValue, prepareInstallationSealer, type InstallationRecipientV1,
+  type InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveBoxPublicKeyFromEd25519PublicKey, deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
-  openBoxBundleWithSecretKey, sealBoxBundle, isValidBoxBundlePublicKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+
+import { decryptWithDataKeyResult, encryptWithDataKey } from '@/api/encryption';
+import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInstalledControllerCodec';
 
 /** A deployment step names its signed step here, and an image copy its step and image; their computers can belong to different people too. */
 type InstalledWorkspaceRouting = WorkspaceSyncSourceWriterTargetRoutingV1 | WorkspaceSyncSourceRoutingV1 | WorkspaceSyncSeedRoutingV1 | WorkspaceSyncTargetRoutingV1
   | DeploymentChildExecutionProofV1 | DeploymentChildRoutingV1;
 
 const UTF8_ENCODER = new TextEncoder();
-const UTF8_DECODER = new TextDecoder();
+const REPLY_KEY_BYTES = 32;
 const WORKSPACE_SYNC_REQUEST_KIND = 'workspace_sync_target_request_v1';
 
 let cachedSchemas: ReturnType<typeof buildSchemas> | undefined;
@@ -32,7 +36,7 @@ function buildSchemas() {
     requestEnvelope: z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_request_v1'), ciphertext: z.string().check(z.minLength(1)) }),
     responseEnvelope: z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_response_v1'), ciphertext: z.string().check(z.minLength(1)) }),
     requestContent: z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_request_v1'), method: z.string().check(z.minLength(1)),
-      routing: installedRouting, replyPublicKey: z.string().check(z.minLength(1)), rpc: z.unknown() }),
+      routing: installedRouting, replyKey: z.string().check(z.minLength(1)), rpc: z.unknown() }),
     responseContent: z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_response_v1'), method: z.string().check(z.minLength(1)),
       routing: installedRouting, rpc: z.unknown() }),
   };
@@ -54,84 +58,81 @@ export function isWorkspaceSyncTargetInstalledContent(value: unknown): boolean {
   } catch { return false; }
 }
 
-/** One reply key per call; no destination Account key or retained transport cache. */
+function requestBoxContext(destination: Readonly<{ machineId: string; installationId: string }>, method: string): Uint8Array {
+  return UTF8_ENCODER.encode(createCanonicalJsonSigningInput({ kind: WORKSPACE_SYNC_REQUEST_KIND, ...destination, method }));
+}
+
+/** One symmetric reply key per call, sent privately inside the installation box. */
 export function createWorkspaceSyncTargetContent(input: Readonly<{
-  destination: MachineInstallationPublicIdentityV1;
+  destination: Readonly<{ machineId: string; installationId: string }>;
+  recipient: InstallationRecipientV1;
   method: string;
   routing: InstalledWorkspaceRouting;
-  /** From the destination Machine content this computer opened; see `readExecutorKeyPinFromMachineContentV1`. */
   executorKeyPin?: InstallationKeyPinV1 | null | undefined;
 }>): SocketRpcContent {
-  const installationPublicKey = decodeBase64(input.destination.installationPublicKey, 'base64url');
-  assertExecutorKeyPinnedV1({ machineId: input.destination.machineId, installationPublicKey, executorKeyPin: input.executorKeyPin });
-  const replySeed = entropy(32);
-  const replyPublicKeyBase64 = encodeBase64(deriveBoxPublicKeyFromSeed(replySeed), 'base64url');
-  const replySecretKey = deriveBoxSecretKeyFromSeed(replySeed);
-  const destination = { machineId: input.destination.machineId, installationId: input.destination.installationId };
-  const publicKey = deriveBoxPublicKeyFromEd25519PublicKey(installationPublicKey);
+  const { method, routing } = input;
+  const { machineId, installationId } = input.destination;
+  const destination = { machineId, installationId };
+  const seal = prepareInstallationSealer({ ...destination, ...input.recipient, executorKeyPin: input.executorKeyPin, randomBytes: entropy });
+  const replyKey = entropy(REPLY_KEY_BYTES);
+  const encodedReplyKey = encodeBase64(replyKey, 'base64url');
+  const context = requestBoxContext(destination, method);
   const { requestContent, responseEnvelope, responseContent } = getSchemas();
   return { mode: 'e2ee', cipher: {
-    encryptRaw: async rpc => JSON.stringify({ v: 1, kind: 'workspace_sync_target_request_v1', ...destination,
-      ciphertext: encodeBase64(sealBoxBundle({ recipientPublicKey: publicKey, randomBytes: entropy,
-        plaintext: UTF8_ENCODER.encode(JSON.stringify(requestContent.parse({ v: 1,
-          kind: 'workspace_sync_target_request_v1', ...destination, method: input.method, routing: input.routing,
-          replyPublicKey: replyPublicKeyBase64, rpc }))) }), 'base64url') }),
+    encryptRaw: async rpc => {
+      const header = { v: 1, kind: WORKSPACE_SYNC_REQUEST_KIND, ...destination };
+      const packet = seal(requestContent.parse({ ...header, method, routing, replyKey: encodedReplyKey, rpc }), context);
+      return JSON.stringify({ ...header, ciphertext: packet.ciphertext });
+    },
     decryptRaw: async ciphertext => {
       try {
         const outer = responseEnvelope.parse(JSON.parse(ciphertext));
         if (outer.machineId !== destination.machineId || outer.installationId !== destination.installationId) return null;
-        const opened = openBoxBundleWithSecretKey({ bundle: decodeBase64(outer.ciphertext, 'base64url'), recipientSecretKey: replySecretKey });
-        if (!opened) return null;
-        const inner = responseContent.parse(JSON.parse(UTF8_DECODER.decode(opened)));
+        const opened = decryptWithDataKeyResult(decodeBase64(outer.ciphertext, 'base64url'), replyKey);
+        if (opened.status !== 'authenticated') return null;
+        const inner = responseContent.parse(opened.value);
         return inner.machineId === destination.machineId && inner.installationId === destination.installationId
-          && inner.method === input.method && isDeepStrictEqual(inner.routing, input.routing) ? inner.rpc : null;
+          && inner.method === method && isDeepStrictEqual(inner.routing, routing) ? inner.rpc : null;
       } catch { return null; }
     },
   } };
 }
 
-/** Captures only the exact verified request's reply recipient; bad boxes never fall back to Account decoding. */
-export function openWorkspaceSyncTargetContent(input: Readonly<{
+/** Keep the initial open for dispatch and bind each continuation to the same call. */
+export async function openWorkspaceSyncTargetContent(input: Readonly<{
   ciphertext: string;
-  installation: MachineInstallationIdentityV1;
+  installation: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>;
   machineId: string;
   method: string;
   routing: InstalledWorkspaceRouting;
-}>): SocketRpcContent | null {
-  try {
-    const { requestEnvelope, requestContent, responseContent } = getSchemas();
-    const outer = requestEnvelope.parse(JSON.parse(input.ciphertext));
-    if (outer.machineId !== input.machineId || outer.installationId !== input.installation.installationId) return null;
-    const installationSecretKey = deriveBoxSecretKeyFromSeed(decodeBase64(input.installation.privateKey, 'base64url').subarray(0, 32));
-    const opened = openBoxBundleWithSecretKey({ bundle: decodeBase64(outer.ciphertext, 'base64url'),
-      recipientSecretKey: installationSecretKey });
-    if (!opened) return null;
-    const inner = requestContent.parse(JSON.parse(UTF8_DECODER.decode(opened)));
-    if (inner.machineId !== outer.machineId || inner.installationId !== outer.installationId
-      || inner.method !== input.method || !isDeepStrictEqual(inner.routing, input.routing)) return null;
-    const replyPublicKey = decodeBase64(inner.replyPublicKey, 'base64url');
-    if (!isValidBoxBundlePublicKey(replyPublicKey)) return null;
-    return { mode: 'e2ee', cipher: {
-      decryptRaw: async ciphertext => {
-        if (ciphertext === input.ciphertext) return inner.rpc;
-        try {
-          const frame = requestEnvelope.parse(JSON.parse(ciphertext));
-          if (frame.machineId !== outer.machineId || frame.installationId !== outer.installationId) return null;
-          const bytes = openBoxBundleWithSecretKey({ bundle: decodeBase64(frame.ciphertext, 'base64url'),
-            recipientSecretKey: installationSecretKey });
-          if (!bytes) return null;
-          const continued = requestContent.parse(JSON.parse(UTF8_DECODER.decode(bytes)));
-          return continued.machineId === outer.machineId && continued.installationId === outer.installationId
-            && continued.method === input.method && isDeepStrictEqual(continued.routing, input.routing)
-            && continued.replyPublicKey === inner.replyPublicKey ? continued.rpc : null;
-        } catch { return null; }
-      },
-      encryptRaw: async rpc => JSON.stringify({ v: 1, kind: 'workspace_sync_target_response_v1',
-        machineId: outer.machineId, installationId: outer.installationId,
-        ciphertext: encodeBase64(sealBoxBundle({ recipientPublicKey: replyPublicKey, randomBytes: entropy,
-          plaintext: UTF8_ENCODER.encode(JSON.stringify(responseContent.parse({ v: 1,
-            kind: 'workspace_sync_target_response_v1', machineId: outer.machineId, installationId: outer.installationId,
-            method: input.method, routing: input.routing, rpc }))) }), 'base64url') }),
-    } };
-  } catch { return null; }
+}>): Promise<SocketRpcContent | null> {
+  const { machineId, installation, method, routing } = input;
+  const destination = { machineId, installationId: installation.installationId };
+  const context = requestBoxContext(destination, method);
+  const { requestEnvelope, requestContent, responseContent } = getSchemas();
+  const open = async (ciphertext: string) => {
+    try {
+      const outer = requestEnvelope.parse(JSON.parse(ciphertext));
+      if (outer.machineId !== machineId || outer.installationId !== installation.installationId) return null;
+      const decoded = await withInstallationXWingIdentity(installation, opener => openInstallationSealedValue(outer, context, opener));
+      const inner = requestContent.parse(decoded);
+      return inner.machineId === machineId && inner.installationId === installation.installationId
+        && inner.method === method && isDeepStrictEqual(inner.routing, routing) ? inner : null;
+    } catch { return null; }
+  };
+  const inner = await open(input.ciphertext);
+  const replyKey = inner && decodeCanonicalBase64UrlFixedLength(inner.replyKey, REPLY_KEY_BYTES);
+  if (!inner || !replyKey) return null;
+  return { mode: 'e2ee', cipher: {
+    decryptRaw: async ciphertext => {
+      if (ciphertext === input.ciphertext) return inner.rpc;
+      const continued = await open(ciphertext);
+      return continued?.replyKey === inner.replyKey ? continued.rpc : null;
+    },
+    encryptRaw: async rpc => {
+      const header = { v: 1, kind: 'workspace_sync_target_response_v1', ...destination };
+      const value = responseContent.parse({ ...header, method, routing, rpc });
+      return JSON.stringify({ ...header, ciphertext: encodeBase64(encryptWithDataKey(value, replyKey), 'base64url') });
+    },
+  } };
 }

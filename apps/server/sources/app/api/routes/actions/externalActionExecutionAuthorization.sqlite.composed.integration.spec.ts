@@ -131,8 +131,6 @@ import { sealExternalActionRequestV2, openExternalActionRequestV2, prepareExtern
     openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
-import { deriveBoxPublicKeyFromEd25519PublicKey, deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
-    openBoxBundleWithSecretKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -354,6 +352,7 @@ import { ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnve
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { encrypt as encryptRpc, decrypt as decryptRpc, encodeBase64 as encodeRpcBase64 } from '../../../../../../cli/src/api/encryption';
 import { RpcHandlerManager } from '../../../../../../cli/src/api/rpc/RpcHandlerManager';
+import { createWorkspaceSyncTargetContent, openWorkspaceSyncTargetContent } from '../../../../../../cli/src/api/rpc/workspaceSyncTargetContent';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '../../../../../../cli/src/api/machine/machineRpcAuthorization';
 import { projectMachineRpcTransportAcknowledgement } from '../../../../../../cli/src/api/machine/projectMachineRpcTransportAcknowledgement';
 import { registerMachinePromptAssetTransferRpcHandlers } from '../../../../../../cli/src/api/machine/rpcHandlers.promptAssetTransfers';
@@ -16992,29 +16991,34 @@ describe("external Action execution authorization", () => {
                 // The live SOURCE packet is sealed to its installed SOURCE endpoint
                 // (child by default, or an independently shared hub controller). Home
                 // binds readable V1 Root paths independently of opaque params.
-                const sealSourceParams = (sourceInput: typeof input, sourceRouting: typeof source,
+                const sealSourceParams = async (sourceInput: typeof input, sourceRouting: typeof source,
                     recipient: typeof child = child, recipientKey: typeof childKey = childKey, selectedMethod = method) => {
-                    const inner = { v: 1, kind: 'workspace_sync_target_request_v1', machineId: recipient.id,
-                        installationId: recipient.installationId, method: selectedMethod, routing: sourceRouting,
-                        replyPublicKey: Buffer.from(deriveBoxPublicKeyFromSeed(tweetnacl.randomBytes(32))).toString('base64url'),
-                        rpc: { v: 2, k: 'req', m: selectedMethod, c: randomBytes(16).toString('hex'), p: sourceInput } };
-                    const bundle = sealBoxBundle({ recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(recipientKey.publicKey),
-                        randomBytes: tweetnacl.randomBytes, plaintext: new TextEncoder().encode(JSON.stringify(inner)) });
-                    const opened = openBoxBundleWithSecretKey({ bundle, recipientSecretKey: deriveBoxSecretKeyFromSeed(recipientKey.secretKey.subarray(0, 32)) });
-                    expect(opened).not.toBeNull();
-                    if (!opened) throw new Error('The installed SOURCE owner must decrypt the genuine packet');
-                    expect(JSON.parse(new TextDecoder().decode(opened))).toEqual(inner);
-                    return JSON.stringify({ v: 1, kind: 'workspace_sync_target_request_v1', machineId: recipient.id,
-                        installationId: recipient.installationId, ciphertext: Buffer.from(bundle).toString('base64url') });
+                    const destination = { machineId: recipient.id, installationId: recipient.installationId! };
+                    const publication = installationRecipientFixture(recipientKey, destination.installationId);
+                    const content = createWorkspaceSyncTargetContent({
+                        destination, recipient: publication, method: selectedMethod, routing: sourceRouting,
+                    });
+                    const params = await socketRpcCodec.encodeParams(content, sourceInput, {
+                        method: selectedMethod, callId: randomBytes(16).toString('hex'),
+                    });
+                    if (typeof params !== 'string') throw new Error('The installed SOURCE packet must be sealed');
+                    const opened = await openWorkspaceSyncTargetContent({
+                        ciphertext: params, machineId: destination.machineId,
+                        installation: { installationId: destination.installationId, publicKey: Buffer.from(recipientKey.publicKey).toString('base64url') },
+                        method: selectedMethod, routing: sourceRouting,
+                    });
+                    if (!opened) throw new Error('The installed SOURCE owner must open the genuine packet');
+                    expect(await socketRpcCodec.decodeRequestParams(opened, params, selectedMethod)).toMatchObject({ params: sourceInput });
+                    return params;
                 };
-                const sealedSourceParams = sealSourceParams(input, source);
+                const sealedSourceParams = await sealSourceParams(input, source);
                 const sourceExecution = { ...workspaceSyncSourceExecution, params: sealedSourceParams, externalActionExecution: { ...execution,
                     machineSignature: signExternalActionMachineRpcRequestV1({ ...signedRequest, params: sealedSourceParams, workspaceSyncSourceRouting: source,
                         privateKey: targetKey.secretKey }) } };
                 const foreignSourceExecution = { ...sourceExecution, externalActionExecution: { ...sourceExecution.externalActionExecution,
                     machineSignature: signExternalActionMachineRpcRequestV1({ ...signedRequest, params: sealedSourceParams,
                         workspaceSyncSourceRouting: source, privateKey: writerKey.secretKey }) } };
-                const writerSealedSourceParams = sealSourceParams(input, source, writer, writerKey, writerMethod);
+                const writerSealedSourceParams = await sealSourceParams(input, source, writer, writerKey, writerMethod);
                 const writerSourceExecution = { ...workspaceSyncSourceExecution, method: writerMethod, params: writerSealedSourceParams,
                     externalActionExecution: { ...execution, machineSignature: signExternalActionMachineRpcRequestV1({ ...signedRequest,
                         method: writerMethod, params: writerSealedSourceParams, workspaceSyncSourceRouting: source,
@@ -17217,7 +17221,7 @@ describe("external Action execution authorization", () => {
                     expect(issued.statusCode, issued.body).toBe(200);
                     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
                     const reviewedSource = { ...source, originalActionEnvelope: envelope };
-                    const params = sealSourceParams(reviewedInput, reviewedSource);
+                    const params = await sealSourceParams(reviewedInput, reviewedSource);
                     const packetRequestId = crypto.randomUUID();
                     const packet = { ...sourceExecution, requestId: packetRequestId, params, externalActionExecution: { ...execution,
                         authorization, machineSignature: signExternalActionMachineRpcRequestV1({ ...signedRequest,
@@ -18862,14 +18866,16 @@ describe("external Action execution authorization", () => {
             // Former second-hop host-bind forwarding from chosen D to ungranted P2 is refused on both Home and Socket.
             expect((await verifyTargetSender()).statusCode).toBe(403);
             expect((await verifyTargetSender(workspaceSyncSourceWriterTargetRouting, jointTargetRouting, writerKey.secretKey)).statusCode).toBe(403);
-            const sealedTargetParams = JSON.stringify({ v: 1, kind: 'workspace_sync_target_request_v1', machineId: targetParent.id,
-                installationId: targetParent.installationId, ciphertext: Buffer.from(sealBoxBundle({
-                    recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(targetParentKey.publicKey), randomBytes: tweetnacl.randomBytes,
-                    plaintext: new TextEncoder().encode(JSON.stringify({ v: 1, kind: 'workspace_sync_target_request_v1',
-                        machineId: targetParent.id, installationId: targetParent.installationId, method: physicalTargetMethod,
-                        routing: workspaceSyncSourceWriterTargetRouting,
-                        replyPublicKey: Buffer.from(deriveBoxPublicKeyFromSeed(tweetnacl.randomBytes(32))).toString('base64url'), rpc: targetParams })),
-                })).toString('base64url') });
+            const targetDestination = { machineId: targetParent.id, installationId: targetParent.installationId! };
+            const targetContent = createWorkspaceSyncTargetContent({
+                destination: targetDestination,
+                recipient: installationRecipientFixture(targetParentKey, targetDestination.installationId),
+                method: physicalTargetMethod,
+                routing: workspaceSyncSourceWriterTargetRouting,
+            });
+            const sealedTargetParams = await socketRpcCodec.encodeParams(targetContent, targetParams, {
+                method: physicalTargetMethod, callId: randomBytes(16).toString('hex'),
+            });
             const jointRequest = { ...request, method: physicalTargetMethod, installationId: chosenTarget.installationId!,
                 requestId: crypto.randomUUID(), params: sealedTargetParams };
             const jointExecution = { ...execution, installationId: chosenTarget.installationId!,

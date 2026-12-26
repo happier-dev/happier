@@ -664,7 +664,7 @@ export class RpcHandlerManager {
                 : targetMethod === RPC_METHODS.DAEMON_DEPLOYMENT_CHILD && workspaceSyncSourceExecution?.success
                     ? workspaceSyncSourceExecution.data.externalActionExecution.deploymentChildRouting : undefined;
             const content = installation && installedRouting && typeof request.params === 'string'
-                ? openWorkspaceSyncTargetContent({ ciphertext: request.params, installation, machineId: this.scopePrefix,
+                ? await openWorkspaceSyncTargetContent({ ciphertext: request.params, installation, machineId: this.scopePrefix,
                     method: request.method, routing: installedRouting }) : null;
             if (!content) return await respond(request, { error: 'Installed workspace target content is unavailable', errorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
             rpcContent = content;

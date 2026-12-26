@@ -913,12 +913,15 @@ function openInstallationSealedContext(sealed: z.infer<typeof SessionRequesterIn
   return plaintext.success ? plaintext.data : null;
 }
 
-function openInstallationSealedValue(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>, context: Uint8Array,
+const installationBoxTextEncoder = new TextEncoder();
+const installationBoxTextDecoder = new TextDecoder();
+
+export function openInstallationSealedValue(sealed: Pick<z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>, 'ciphertext'>, context: Uint8Array,
   installationXWing: InstallationXWingOpenerV1): unknown {
   const bytes = openXWingBoxV1({ envelope: decodeBase64(sealed.ciphertext, 'base64url'), ...installationXWing,
     purpose: 'requester-bootstrap', context });
   if (!bytes) return null;
-  try { return JSON.parse(new TextDecoder().decode(bytes)); } finally { bytes.fill(0); }
+  try { return JSON.parse(installationBoxTextDecoder.decode(bytes)); } finally { bytes.fill(0); }
 }
 
 /** A Home-admitted finite Setup leaf needs only its existing invocation codec. */
@@ -1215,13 +1218,13 @@ type InstallationSealerInput = InstallationRecipientV1 & Readonly<{
 }>;
 
 /** Check the installation once, before preparing any work for it. */
-function prepareInstallationSealer(input: InstallationSealerInput) {
+export function prepareInstallationSealer(input: InstallationSealerInput) {
   if (!isValidEd25519PublicKey(input.installationPublicKey)) throw new Error('invalid_installation_public_key');
   assertExecutorKeyPinnedV1(input);
   if (input.executorKeyPin || input.pinnedByEnvironment) assertXWingKeyNamedV1({ ...input,
     pinnedXWingPublicKey: input.executorKeyPin?.installationXWingPublicKey });
   return (plaintext: unknown, context: Uint8Array) => {
-    const ciphertext = sealXWingBoxV1({ plaintext: new TextEncoder().encode(JSON.stringify(plaintext)),
+    const ciphertext = sealXWingBoxV1({ plaintext: installationBoxTextEncoder.encode(JSON.stringify(plaintext)),
       recipientPublicKey: input.installationXWing.publicKey, purpose: 'requester-bootstrap', context,
       kem: input.installationXWing.kem, randomBytes: input.randomBytes });
     return { kind: 'installation_sealed_v1' as const, installationId: input.installationId,

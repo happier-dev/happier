@@ -310,20 +310,27 @@ export async function exerciseManagedCreatorDelete() {
 
 export async function exerciseManagedCreatorControllerProjection() {
     const { homeId, creator, custodian, controller, launch, row } = await createCreatorFixture();
-    const installationPublicKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey;
-    await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: new Uint8Array(installationPublicKey) } });
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const { installationPublicKey, installationXWingPublicKey, installationXWingKeySignature } =
+        installationRecipientAnswerFixture(keys, controller.installationId);
+    await db.machine.update({ where: { id: controller.id }, data: {
+        installationPublicKey: Buffer.from(installationPublicKey, 'base64url'),
+        installationXWingPublicKey: Buffer.from(installationXWingPublicKey, 'base64url'),
+        installationXWingKeySignature: Buffer.from(installationXWingKeySignature!, 'base64url'),
+    } });
     const credentials = [{ purpose: { consumer: launch.provider, purpose: 'native' },
         account: { service: { pluginId: launch.provider.pluginId, localId: 'native-account' }, accountId: 'private-company-connection' } }];
     await db.managedMachine.update({ where: { id: row.id }, data: { presetId: null, presetRevision: null, launch: { ...launch, credentials },
         bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'private-bootstrap' } } });
     const input = { homeId, managedId: row.id };
     const visible = unwrapManagedMachineReadV1(await getManagedMachine({ actorAccountId: creator.id, input }));
-    expect(visible.controllerAccess).toEqual({ installationPublicKey: encodeBase64(installationPublicKey, 'base64url'),
-        custodian: { accountId: custodian.id } });
+    expect(visible.controllerAccess).toEqual({ installationPublicKey, custodian: { accountId: custodian.id },
+        recipient: { installationXWingPublicKey, installationXWingKeySignature } });
     expect(visible).not.toHaveProperty('launch.credentials');
     expect(visible).not.toHaveProperty('bootstrapCredentialRef');
     const listed = (await listManagedMachines({ actorAccountId: creator.id, input: { homeId } })).machines.map(unwrapManagedMachineReadV1).find(machine => machine.id === row.id);
     expect(listed).toBeDefined();
+    expect(listed).not.toHaveProperty('controllerAccess.recipient');
     expect(listed).not.toHaveProperty('launch.credentials');
     expect(listed).not.toHaveProperty('bootstrapCredentialRef');
     const own = unwrapManagedMachineReadV1(await getManagedMachine({ actorAccountId: custodian.id, input }));

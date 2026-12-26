@@ -1,7 +1,10 @@
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import * as installationStore from '@/daemon/identity/store';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { StoredCredentials } from '@/persistence';
 import { join } from 'node:path';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, computeWorkspaceSyncPolicyDigest, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -36,6 +39,10 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
 import { composeBindChildSourcePhaseTestRuntime } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
+
+beforeEach(() => {
+  vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+});
 
 const socketIo = vi.hoisted(() => vi.fn());
 vi.mock('socket.io-client', async importOriginal => {
@@ -119,8 +126,7 @@ describe('signed Project clean preparation', () => {
     const keys = tweetnacl.sign.keyPair();
     const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const params = await socketRpcCodec.encodeParams(createWorkspaceSyncTargetContent({ destination: {
-      machineId: fixture.sourceRef.machineId, installationId: fixture.controller.installationId,
-      installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') }, method, routing }),
+      machineId: fixture.sourceRef.machineId, installationId: fixture.controller.installationId }, recipient: installationRecipientFixture(keys), method, routing }),
     envelope.input, { method, callId: 'c'.repeat(32) });
     const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user',
       machineAdmission, callerInputAuthorization: admitted.authorization, verifyMachineAdmissionCurrent: async () => true,
@@ -194,7 +200,7 @@ describe('signed Project clean preparation', () => {
     const keys = tweetnacl.sign.keyPair();
     const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const content = createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
-      installationId: fixture.controller.installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') },
+      installationId: fixture.controller.installationId }, recipient: installationRecipientFixture(keys),
       method, routing });
     const params = await socketRpcCodec.encodeParams(content, request, { method, callId: 'c'.repeat(32) });
     const sourceExecution = WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'installed-open-packet', params,
@@ -383,7 +389,7 @@ describe('signed Project clean preparation', () => {
     const keys = tweetnacl.sign.keyPair();
     const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const content = createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
-      installationId: fixture.controller.installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') },
+      installationId: fixture.controller.installationId }, recipient: installationRecipientFixture(keys),
       method, routing });
     const params = await socketRpcCodec.encodeParams(content, request, { method, callId: 'd'.repeat(32) });
     const sourceExecution = WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'member-open-packet', params,
