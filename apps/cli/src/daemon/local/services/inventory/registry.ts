@@ -26,7 +26,7 @@ import type { SessionBackgroundProgramPortV1, SessionBackgroundProgramV1 } from 
 import type { HappierProcessRoot, ResolvedProcessOwnership } from '@/daemon/processes/ownership/types';
 import { classifyProcessRole } from '@/processes/classification/classifyProcessRole';
 import type { ProcessRoleCatalog } from '@/processes/classification/processRoleCatalog';
-import { hasProcessOwnershipProof } from '@/daemon/processes/ownership/levelRules';
+import { isProvenProcessOwnership } from '@/daemon/processes/ownership/levelRules';
 import { resolveLocalServiceOwnership } from '@/daemon/processes/ownership/resolveLocalServiceOwnership';
 import { redactProcessCommand } from '@/processes/redaction/redactProcessCommand';
 import type {
@@ -423,7 +423,7 @@ export function projectSessionBackgroundPrograms(
     for (const row of ownership) {
         const owner = row.owner;
         if ((owner?.kind !== 'terminal' && owner?.kind !== 'session') || !owner.sessionId || !row.workspacePath) continue;
-        if (row.level !== 'proven' && (row.level !== 'left_behind' || !hasProcessOwnershipProof(row.evidence))) continue;
+        if (!isProvenProcessOwnership(row)) continue;
         const proc = input.processes.get(row.pid);
         if (!proc || proc.pid <= 1) continue;
         if (owner.kind === 'session') {

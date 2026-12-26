@@ -1,7 +1,12 @@
-import type { ProcessEvidence, ProcessOwnershipLevel } from './types';
+import type { ProcessEvidence, ProcessOwnershipLevel, ResolvedProcessOwnership } from './types';
 
-export function hasProcessOwnershipProof(evidence: readonly ProcessEvidence[]): boolean {
+function hasProcessOwnershipProof(evidence: readonly ProcessEvidence[]): boolean {
     return evidence.some(item => item.kind !== 'group_and_port' && item.state === 'met');
+}
+
+/** Whether the named owner is established, not guessed from a shared folder, group or port. */
+export function isProvenProcessOwnership(row: Pick<ResolvedProcessOwnership, 'level' | 'evidence'>): boolean {
+    return row.level === 'proven' || row.level === 'left_behind' && hasProcessOwnershipProof(row.evidence);
 }
 
 /** The only evidence-to-level decision; consumers project this result. */

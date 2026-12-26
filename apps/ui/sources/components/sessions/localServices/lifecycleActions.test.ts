@@ -73,6 +73,21 @@ describe('local service lifecycle action helpers', () => {
             target: { kind: 'inventory_entry', inventoryEntryId: 'bg:session-a:term-a:7711', machineId: 'machine-a', sessionId: 'session-a' } });
     });
 
+    it('stops a detected listener for the Session it belongs to, not for the one that is open', async () => {
+        const requests: Parameters<RuntimeActionExecute>[0][] = [];
+        const hook = await renderHook(() => useDetectedLocalServiceTerminateAction({ runtimeActionExecute: async request => {
+            requests.push(request);
+            return { status: 'succeeded' };
+        }, machineId: 'machine-a', sessionId: 'session-a', serverId: 'home-a' }));
+        const listener: LocalServiceLaunchTarget = { id: 'inventory:entry-a', source: 'inventory_entry', title: 'Web',
+            sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'entry-a' }, machineId: 'machine-a',
+            state: 'available', confidence: 'high', actions: ['terminate_detected'] };
+        await hook.getCurrent()!(listener);
+        await hook.getCurrent()!({ ...listener, sessionId: 'session-a' });
+        expect(requests.map(request => LocalServiceActionRequestV1Schema.parse(request.input).target))
+            .toEqual([expect.not.objectContaining({ sessionId: expect.anything() }), expect.objectContaining({ sessionId: 'session-a' })]);
+    });
+
     it('uses the Session program Stop click as confirmation while leaving the Account approval preference in force', async () => {
         const serverId = await home.addHome({ name: 'Services', serverUrl: 'https://services-stop.test', accountId: 'owner',
             serverIdentityId: 'srv_services_stop', currentAccount: true });

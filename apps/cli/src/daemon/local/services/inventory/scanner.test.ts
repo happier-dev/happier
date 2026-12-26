@@ -133,6 +133,21 @@ describe('normalizeLocalServiceScan', () => {
         expect(snapshot.entries[0]?.provenance?.process?.lineagePids).toContain(100);
         expect(LocalServiceInventoryClassificationV1Schema.safeParse(snapshot.entries[0]?.classification).success).toBe(true);
     });
+    it('names a session only for a listener proven to be its own, not one that merely runs in its folder', () => {
+        const owner = { kind: 'session' as const, sessionId: 'session-a' };
+        const scan = (kind: 'group_and_port' | 'marker', level: 'proven' | 'likely' | 'unknown') => normalizeLocalServiceScan({ machineId: 'machine-a', now: 1000, previous: null,
+            listeners: [{ address: '127.0.0.1', port: 5173, protocol: 'tcp', pid: 20 }],
+            processes: new Map([[20, { pid: 20, ppid: 1, command: 'vite', cwd: '/home/user/other-app' }]]), workspaces: [],
+            ownership: [{ pid: 20, start: { startTimeMs: 20 }, owner, ownerEnded: false, workspacePath: '/home/user', chain: [], level,
+                evidence: [kind === 'marker' ? { kind, state: 'met' as const, reason: 'marker_matches' as const }
+                    : { kind, state: 'met' as const, reason: 'same_group_port_opened_while_running' as const }] }],
+        }).entries[0]?.provenance;
+        expect(scan('marker', 'proven')?.session?.id).toBe('session-a');
+        for (const guess of [scan('group_and_port', 'likely'), scan('marker', 'unknown')]) {
+            expect(guess?.session).toBeUndefined();
+            expect(guess?.workspace?.path).toBe('/home/user');
+        }
+    });
     it('excludes only listeners owned by exact Happier process or endpoint evidence, keeping their app descendants', () => {
         const input: Parameters<typeof normalizeLocalServiceScan>[0] = {
             machineId: 'machine-a', now: 1_000, previous: null, workspaces: [],

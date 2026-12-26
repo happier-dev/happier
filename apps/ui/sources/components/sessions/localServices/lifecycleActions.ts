@@ -280,7 +280,8 @@ export function useDetectedLocalServiceTerminateAction(
                 input: buildDetectedLocalServiceTerminateRequest({
                     inventoryEntryId,
                     machineId,
-                    sessionId: sessionId ?? target.sessionId,
+                    // The program's own Session, if it has one: the computer refuses a Session that doesn't own it.
+                    sessionId: target.sessionId,
                     workspaceId: workspaceId ?? (background ? undefined : target.workspaceId),
                 }),
                 context: {

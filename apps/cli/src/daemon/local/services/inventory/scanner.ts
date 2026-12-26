@@ -1,6 +1,7 @@
 import { classifyProcessRole as classifyLocalServiceProcess } from '@/processes/classification/classifyProcessRole';
 import type { ProcessRoleCatalog } from '@/processes/classification/processRoleCatalog';
 import { createProcessLineageProjector } from '@/processes/classification/projectProcessLineage';
+import { isProvenProcessOwnership } from '@/daemon/processes/ownership/levelRules';
 import { resolveLocalServiceOwnership } from '@/daemon/processes/ownership/resolveLocalServiceOwnership';
 import { processOwnerKey, type ResolvedProcessOwnership } from '@/daemon/processes/ownership/types';
 import type { LocalServiceInventoryStoredLabel } from './labels';
@@ -217,8 +218,10 @@ export function normalizeLocalServiceScan(input: Readonly<{
         const workspaceMatch = owned?.workspacePath
             ? { workspace: { path: owned.workspacePath, association: 'process_tree' as const }, workspaceAssociationConfidence: 'high' as const }
             : matchWorkspaceAssociation({ cwd: recovered?.cwd, workspaces: input.workspaces });
-        const ownerSessionId = owned?.owner?.kind === 'session' ? owned.owner.sessionId
-            : owned?.owner && 'sessionId' in owned.owner ? owned.owner.sessionId : undefined;
+        // A program that merely runs in the Session's folder is a guess. Naming the Session offers it for Stop
+        // and to the Session's guests, so only a proven owner is named.
+        const ownerSessionId = owned?.owner && 'sessionId' in owned.owner && isProvenProcessOwnership(owned)
+            ? owned.owner.sessionId : undefined;
         const sessionAttribution = ownerSessionId ? { id: ownerSessionId } : undefined;
         const listenerProcess = listener.pid ? input.processes.get(listener.pid) : undefined;
         const listenerClassification = listenerProcess?.command
