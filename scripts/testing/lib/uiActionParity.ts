@@ -871,6 +871,11 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
           const expected = typeDefinition(callback.parent.type);
           if (ts.isFunctionTypeNode(expected)) annotation = expected.parameters[callback.parameters.indexOf(node)]?.type;
         }
+        if (!annotation && ts.isCallExpression(call) && name(call.expression) === 'useCallback'
+          && call.arguments[0] === callback && call.typeArguments?.[0]) {
+          const signature = typeDefinition(call.typeArguments[0]);
+          if (ts.isFunctionTypeNode(signature)) annotation = signature.parameters[callback.parameters.indexOf(node)]?.type;
+        }
         // useMemo<Callback | undefined>(() => available ? callback : undefined)
         // contextually types the returned callback's parameters.
         let returned: ts.Node = callback;

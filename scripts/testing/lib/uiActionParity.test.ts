@@ -44,6 +44,19 @@ test('contextual Action callbacks retain finite operands through imported parame
   ]);
 });
 
+test('explicit useCallback types expose finite Action operands', () => {
+  const report = collectUiActionParity([{
+    filePath: 'apps/ui/sources/components/Example.tsx', content: `
+      import * as React from 'react';
+      type Execute = (actionId: 'demo.edit' | 'demo.missing', input: unknown) => void;
+      React.useCallback<Execute>((id, input) => executor.execute(id, input), []);
+      React.useCallback<(id: string) => void>(id => executor.execute(id, {}), []);
+    `,
+  }], specs, []);
+  assert.deepEqual(report.actions.map(site => site.actionId), ['demo.edit', 'demo.missing']);
+  assert.deepEqual(report.findings.map(site => site.code), ['unregistered_action', 'dynamic_action']);
+});
+
 test('catalog placement iteration checks its real Action ids while unknown list producers remain findings', () => {
   const report = collectUiActionParity([
     { filePath: 'packages/protocol/src/actions/actionSpecs.ts', content: `
