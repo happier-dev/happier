@@ -6,7 +6,7 @@ import { createWorkflowActionApprovalSigningInputV1, digestWorkflowActionApprova
 
 import type { ActionExecuteFailure, ActionExecutorContext, ActionPrepareResult } from '@happier-dev/protocol';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveArmedActionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -125,8 +125,8 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
     const installation = await readOrCreateInstallationIdentity();
     if (binding.actionId !== actionId || binding.requestId !== requestId || binding.accountId !== accountId
       || binding.enrolledWorkflowRunStep?.runId !== runId || binding.machineId !== machineId) return failed('credential_scope_denied');
-    // Only a command needs the computer's own admission: it runs here, not at the Home. It goes with this one signed step.
-    const admission = actionId === 'machines.command.run' ? deps.admission : undefined;
+    // Command and SCM effects use this computer's admission for their exact signed step.
+    const admission = actionId === 'machines.command.run' || isScmActionIdV1(actionId) ? deps.admission : undefined;
     if (admission && (admission.machineAdmission.actorAccountId !== binding.accountId
       || admission.machineAdmission.machineId !== binding.machineId)) return failed('credential_scope_denied');
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization, serverId: deps.serverId,

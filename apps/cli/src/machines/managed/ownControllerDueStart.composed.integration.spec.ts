@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { inspect } from 'node:util';
 import Fastify from 'fastify';
 import rawAxios from 'axios';
@@ -91,7 +92,7 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/man
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import * as heldWorkflowAction from '@/daemon/workflows/heldWorkflowAction';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -154,12 +155,39 @@ import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { registerBashHandler } from '@/rpc/handlers/bash';
+import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 const claudeKey = 'agent:happier.agent.claude/claude';
 const claudeAccount = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'own-claude-key' };
+const discussionSource = { kind: 'session', message: { kind: 'session',
+  session: { serverId: `srv_${'a'.repeat(32)}`, sessionId: 'source' }, messageId: 'answer' } };
+const discussionReviewers = ['reviewer-one', 'reviewer-two'].map(sessionId => ({
+  selection: { kind: 'session', session: { serverId: discussionSource.message.session.serverId, sessionId } },
+}));
+const startProbes = [{
+  id: 'detached-run', actionId: 'execution.run.start',
+  input: { sessionId: null, intent: 'delegate', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    instructions: 'Describe the repository', permissionMode: 'read_only',
+    retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+}, {
+  id: 'detached-plan', actionId: 'subagents.plan.start',
+  input: { target: { kind: 'detached' }, backendTargetKeys: [claudeKey], instructions: 'Plan the work' },
+}, {
+  id: 'second-opinion', actionId: 'discussion.second_opinion.start',
+  input: { intent: 'ask', title: 'Review the answer', question: 'What would you change?',
+    source: discussionSource, reviewers: discussionReviewers,
+    retry: { creationLocalId: 'create-opinion', quoteLocalId: 'quote-opinion', questionLocalId: 'ask-opinion' },
+    confirmedPreview: { source: discussionSource, sourceContentReady: true, sourceAudienceAccountIds: ['alice'],
+      discussionAudienceAccountIds: ['alice'], missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true },
+      canGrantSource: true, reviewers: discussionReviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read',
+        runtimeAccountId: 'alice', audienceAccountIds: ['alice'], missingSourceAccountIds: [],
+        canGrantSource: true, disclosure: { ok: true } })) } },
+}].map(probe => ({ kind: 'action' as const, id: probe.id, actionId: probe.actionId,
+  input: Object.fromEntries(Object.entries(probe.input).map(([field, value]) => [field, { kind: 'literal' as const, value }])) }));
 const definition = {
   version: 1 as const,
   inputs: [],
@@ -202,6 +230,11 @@ const definition = {
     id: 'command',
     actionId: 'machines.command.run',
     input: { command: { kind: 'literal' as const, value: 'pwd' } },
+  }, {
+    kind: 'action' as const,
+    id: 'git-status',
+    actionId: 'scm.status.snapshot',
+    input: {},
   }],
 };
 // Only a choice, as Settings store it. A person who never touched it has none, and their own due Run asks nothing.
@@ -209,6 +242,10 @@ const commandsAllowed = { approvalWaivedSurfaces: { 'machines.command.run': ['cl
 
 describe('own-controller cold Restricted enrollment', () => {
   const projectDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'own-controller-project-')));
+  const explicitDirectory = join(projectDirectory, 'explicit-repository');
+  beforeAll(() => {
+    for (const directory of [projectDirectory, explicitDirectory]) execFileSync('git', ['init', '--quiet', directory]);
+  });
   afterAll(() => rmSync(projectDirectory, { recursive: true, force: true }));
   const recipe = {
     v: 2 as const,
@@ -216,7 +253,10 @@ describe('own-controller cold Restricted enrollment', () => {
     workflow: {
       t: 'plain' as const,
       v: {
-        inlineDefinition: definition,
+        inlineDefinition: { ...definition, blocks: [...definition.blocks, {
+          kind: 'action' as const, id: 'explicit-git-status', actionId: 'scm.status.snapshot',
+          input: { cwd: { kind: 'literal' as const, value: explicitDirectory } },
+        }] },
         workspace: { directory: projectDirectory },
         executionTarget: { kind: 'session' as const },
       },
@@ -260,6 +300,10 @@ describe('own-controller cold Restricted enrollment', () => {
     const material = {
       v: 1 as const, scope, definition: recipe.workflow.v,
       runKeySeed: encodeBase64(deriveArmedWorkflowRunKeySeedV1(contentRoot, scope)),
+      // Arm the probe Actions without making them part of the primary Run's admission.
+      workflowCopy: { children: { 'builtin:start-probes': {
+        definition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks: startProbes }),
+      } } },
       launchFacts: projectArmedWorkflowLaunchFactsV1(AccountSettingsSchema.parse({})),
       runKeyCensus: { ownerAccountId: scope.accountId,
         ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
@@ -597,6 +641,7 @@ describe('own-controller cold Restricted enrollment', () => {
     let actionRequest: Record<string, unknown> = {};
     const shownActionKeys = new Set<string>();
     const askedForCommands: string[] = [];
+    const gitAdmissions: Array<{ target: unknown; disclosedFolder: boolean }> = [];
     let beforeCommandIsSigned: (() => Promise<unknown>) | undefined;
     // Everything the Home writes to its log, at every level.
     homeLogger.level = 'trace';
@@ -618,6 +663,12 @@ describe('own-controller cold Restricted enrollment', () => {
           await beforeCommandIsSigned?.();
         }
         if (String(config.url).includes('projects.sources.list')) actionRequest = asked;
+        if (String(config.url).includes('scm.status.snapshot')) {
+          gitAdmissions.push({
+            target: (asked.envelope as { target?: unknown } | undefined)?.target,
+            disclosedFolder: [projectDirectory, explicitDirectory].some(folder => String(config.data).includes(folder)),
+          });
+        }
         if (typeof asked.armedActionKey === 'string') shownActionKeys.add(asked.armedActionKey);
       }
       if (operation === stopBefore) unsent = { ...sent as object };
@@ -743,10 +794,15 @@ describe('own-controller cold Restricted enrollment', () => {
     const commandHandlers = new Map<string, (request: unknown, context?: unknown) => Promise<unknown>>();
     registerBashHandler({ registerHandler: (method: string, handler: never) => { commandHandlers.set(method, handler); } } as never, tmpdir(),
       { resolveHostHomeServerIdentityId: async () => scope.homeId });
+    const scmHandlers = new Map<string, (request: unknown, context?: unknown) => Promise<unknown>>();
+    const scmResults: unknown[] = [];
+    registerScmHandlers({ registerHandler: (method: string, handler: never) => { scmHandlers.set(method, handler); } } as never,
+      tmpdir(), { machineId: placement.machineId, registry: createTestGitScmBackendRegistry() });
     const commandsRun: unknown[] = [];
     // Another folder comes along with every signed step, as if somebody had put it there. The real owner writes the Run's own over it.
     const { prepareEnrolledRunAction } = heldWorkflowAction;
     const elsewhere = { machineId: placement.machineId, directory: tmpdir() };
+    let omitAcceptedProject = false;
     // Which signed step got this computer's admission.
     const admittedSteps: [string, boolean][] = [];
     vi.spyOn(heldWorkflowAction, 'prepareEnrolledRunAction').mockImplementation(async (deps, actionId, input, context, review) =>
@@ -754,7 +810,8 @@ describe('own-controller cold Restricted enrollment', () => {
         if (prepared.externalActionExecutionAuthorization) admittedSteps.push([actionId, prepared.machineAdmission !== undefined]);
         else expect(prepared.machineAdmission).toBeUndefined();
         return await deps.prepare(prepared, options);
-      } }, actionId, input, { ...context, workflowStartProject: elsewhere }, review));
+      } }, actionId, input, { ...context, workflowStartProject: elsewhere,
+        ...(omitAcceptedProject ? { externalActionTarget: { kind: 'machine', machineId: placement.machineId } } : {}) }, review));
     const admissionHere = { actorAccountId: account.id, custodianAccountId: account.id, machineId: placement.machineId,
       installationId: guestInstallation.installationId, role: 'manage' as const, encryptionMode: 'e2ee' as const };
     const runCommandHere = async (request: unknown, options?: { signal?: AbortSignal; rpcContext?: object; localActionContext?: object }) => {
@@ -775,6 +832,13 @@ describe('own-controller cold Restricted enrollment', () => {
           machineActionDirectTargetTransport: { machineId: placement.machineId,
             invoke: async (method, request, options) => {
               if (method === RPC_METHODS.BASH) return await runCommandHere(request, options);
+              const scm = scmHandlers.get(method);
+              if (scm) {
+                const answer = await scm(request, { signal: options?.signal ?? new AbortController().signal,
+                  ...options?.rpcContext, localActionContext: options?.localActionContext });
+                scmResults.push(answer);
+                return answer;
+              }
               const answer = installedAgent[method];
               if (!answer) throw new Error(`Unexpected question to this computer: ${method}`);
               return answer;
@@ -1035,14 +1099,22 @@ describe('own-controller cold Restricted enrollment', () => {
     expect(followUp.task).toContain('Second task');
     expect(followUp.task).toContain('"requestedPermissionCeiling":"yolo"');
     expect(followUp.task).toContain('"modelId":"claude-haiku-4-5"');
-    expect(finished, JSON.stringify(finished)).toMatchObject({ state: 'succeeded' });
-    // The command ran once, in the folder of this Run and not in one of this computer's own.
+    // The command is the control. Git Status has the same saved Project and no explicit cwd.
     expect(commandsRun).toMatchObject([{ success: true, stdout: `${projectDirectory}\n` }]);
-    // Only the command got this computer's own admission, not the Run's other Action.
-    expect(new Map(admittedSteps)).toEqual(new Map([['projects.sources.list', false], ['machines.command.run', true]]));
-    // The Home signs the step without learning what it does or where.
+    const stepAdmissions = new Map(admittedSteps);
+    expect(stepAdmissions.get('projects.sources.list')).toBe(false);
+    expect(stepAdmissions.get('machines.command.run')).toBe(true);
+    expect(stepAdmissions.get('scm.status.snapshot')).toBe(true);
+    expect(gitAdmissions).toHaveLength(2);
+    for (const admission of gitAdmissions) expect(admission).toEqual({
+      target: { kind: 'machine', machineId: placement.machineId }, disclosedFolder: false,
+    });
+    expect(scmResults).toEqual([projectDirectory, explicitDirectory].map(rootPath =>
+      expect.objectContaining({ success: true, snapshot: expect.objectContaining({ repo: expect.objectContaining({ rootPath }) }) })));
+    // The Home signs each step without learning what it does or where.
     expect(askedForCommands.length).toBeGreaterThan(0);
     for (const asked of askedForCommands) for (const secret of [projectDirectory, tmpdir(), 'pwd']) expect(asked).not.toContain(secret);
+    expect(finished, JSON.stringify(finished)).toMatchObject({ state: 'succeeded' });
     expect(await readRunRow()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
     // The next daemon asked for the first step's Session again, by the same name, and got the same one.
     expect(new Set(startedSteps).size).toBe(1);
@@ -1059,8 +1131,40 @@ describe('own-controller cold Restricted enrollment', () => {
       await db.workflowRunInvocation.deleteMany({ where: { runId: placement.runId } });
       await db.automationRun.update({ where: { id: placement.runId }, data: { state: 'queued', attempt: 0, claimedByMachineId: null,
         leaseExpiresAt: null, workflowAcceptedSnapshotEnvelope: null, workflowCheckpointEnvelope: null,
-        workflowCustodyState: 'pending', finishedAt: null, resultEnvelope: null } });
+        workflowCustodyState: 'pending', finishedAt: null, resultEnvelope: null, errorCode: null } });
     };
+    const runSavedAction = async (probe: { actionId: string }) => {
+      await startOver();
+      const saved = { ...recipe.workflow.v, inlineDefinition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [probe] }) };
+      let outcome: Awaited<ReturnType<typeof coordinateHere>> | undefined;
+      await runInstalledRestrictedWorkflowFirstStart({ ...firstStart, coordinate: async (claim, start) => {
+        const approvalChoice = probe.actionId === 'discussion.second_opinion.start'
+          ? projectArmedWorkflowLaunchFactsV1(AccountSettingsSchema.parse({
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'discussion.second_opinion.start': ['cli', 'agent'] } },
+          }))
+          : {};
+        const changed = { definition: saved, launchFacts: { ...start.launchFacts, ...approvalChoice } };
+        outcome = await coordinateHere({ ...claim, ...(claim.restrictedFirstStart ? { restrictedFirstStart: { ...claim.restrictedFirstStart, ...changed } } : {}) },
+          { ...start, ...changed });
+        return outcome;
+      } });
+      return outcome;
+    };
+    const startResults = [];
+    for (const probe of startProbes) startResults.push(await runSavedAction(probe));
+    expect(startResults, JSON.stringify(startResults)).toEqual([
+      ...['detached-run', 'detached-plan'].map(blockId => expect.objectContaining({ state: 'failed', blockId,
+        reason: 'target_unavailable', targetUnavailableReason: 'detached_execution_unavailable' })),
+      expect.objectContaining({ state: 'failed', reason: 'target_unavailable' }),
+    ]);
+    expect(await db.session.count({ where: { accountId: account.id } })).toBe(0);
+    omitAcceptedProject = true;
+    try {
+      const noProjectGit = { kind: 'action', id: 'git-status', actionId: 'scm.status.snapshot', input: {} };
+      expect(await runSavedAction(noProjectGit))
+        .toMatchObject({ state: 'failed', reason: 'invalid_input' });
+    } finally { omitAcceptedProject = false; }
+    expect(scmResults).toHaveLength(2);
     const personStops = async () => await personStorage.execute({ operation: 'cancel', runId: placement.runId, expectedRevision: (await readRunRow()).revision });
     const nothingLeftToRun = async (sessionId: string) => {
       const { lastActiveAt } = await db.session.update({ where: { id: sessionId }, data: { active: true, lastActiveAt: new Date() } });
@@ -1452,7 +1556,7 @@ describe('own-controller cold Restricted enrollment', () => {
     const storedMachine = await db.machine.findUniqueOrThrow({ where: { id: placement.machineId }, select: { installationBinding: true } });
     const savedBinding = MachineInstallationBindingV2Schema.parse(storedMachine.installationBinding);
     const { actionCommitments, ...olderDelegation } = savedBinding.delegation;
-    expect(actionCommitments).toHaveLength(2);
+    expect(actionCommitments).toHaveLength(3 + startProbes.length);
     await db.machine.update({ where: { id: placement.machineId }, data: { installationBinding: { ...savedBinding, delegation: olderDelegation } } });
     expect(await askAction()).toBe(409);
     await db.machine.update({ where: { id: placement.machineId }, data: { installationBinding: savedBinding } });
@@ -1513,8 +1617,10 @@ describe('own-controller cold Restricted enrollment', () => {
     expect(await askHome()).toBe(403);
     await readsRefused();
     // The keys that this computer showed, the accepted one and the refused one, are in no log and in nothing either side keeps.
-    expect([...shownActionKeys].sort()).toEqual([keyFrom(seedHere, 'machines.command.run'), keyFrom(seedHere, 'projects.list'),
-      ...[seedHere, decodeBase64(otherSeed)].map(seed => keyFrom(seed, 'projects.sources.list'))].sort());
+    const establishedActionKeys = [keyFrom(seedHere, 'machines.command.run'), keyFrom(seedHere, 'projects.list'),
+      keyFrom(seedHere, 'scm.status.snapshot'), ...[seedHere, decodeBase64(otherSeed)].map(seed => keyFrom(seed, 'projects.sources.list'))];
+    const probeKeys = startProbes.map(probe => keyFrom(seedHere, probe.actionId));
+    expect([...shownActionKeys].filter(key => !probeKeys.includes(key)).sort()).toEqual(establishedActionKeys.sort());
     const kept = [harness.baseDir, configuration.happyHomeDir].map(folder => readdirSync(folder, { recursive: true, withFileTypes: true })
       .filter(entry => entry.isFile()).map(entry => readFileSync(join(entry.parentPath, entry.name), 'latin1')).join('\n'));
     const logged = homeLog.mock.calls.map(([line]) => String(line)).join('');

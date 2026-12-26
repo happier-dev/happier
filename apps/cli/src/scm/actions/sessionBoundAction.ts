@@ -3,6 +3,7 @@ import { readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/erro
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from '@/session/actions/cliActionDeps/machineTransport';
+import { readMachineActionProject } from '@/session/actions/cliActionDeps/readMachineActionProject';
 import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-protocol/v1';
 import { executeCapturedMachineAction } from '@/api/machine/capturedMachineAction';
 import { SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -271,6 +272,10 @@ export function createSessionBoundScmAction(
     const workspace = actionId === 'scm.commit.create' || actionId === 'scm.remote.push'
       ? (inputRecord as ScmCommitCreateActionInput | ScmRemotePushActionInput).workspace : undefined;
     const target = context.externalActionTarget;
+    const project = target?.kind === 'machine' ? target.project ?? (
+      !machineInventory && actionId !== 'scm.repository.clone' && inputRecord.cwd === undefined
+        ? readMachineActionProject(context) : undefined
+    ) : undefined;
     if (workspace && (target?.kind !== 'machine' || target.machineId !== workspace.controller.machineId
       || context.actionCaller?.kind === 'session' || context.rpcSessionAuthorization
       || (target.project && target.project.directory !== workspace.rootPath))) {
@@ -281,8 +286,7 @@ export function createSessionBoundScmAction(
     });
     const executeMachineScmAction = async (machineId: string | null, selectedInput: Readonly<Record<string, unknown>>,
       sessionAuthorization = context.rpcSessionAuthorization, sessionRoot?: string, scmSessionWorkspace?: NonNullable<RpcHandlerContext['localActionContext']>['scmSessionWorkspace']) => {
-      const selectedTarget = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : undefined;
-      const root = workspace?.rootPath ?? sessionRoot ?? selectedTarget?.project?.directory;
+      const root = workspace?.rootPath ?? sessionRoot ?? project?.directory;
       const [{ bindScmActionToSessionWorkspace }, { tryAcquireAuthoritativePluginRuntimeRegistryLease }, { executeCapturedMachineAction }] = await Promise.all([import("@/scm/actions/placement"), import("@/plugins/runtime/reload/runtimeLease"), import("@/api/machine/capturedMachineAction")]);
       const { workspace: _workspace, ...nativeInput } = selectedInput;
       const scmInput = workspace ? nativeInput : selectedInput;
@@ -388,7 +392,7 @@ export function createSessionBoundScmAction(
         ...(actionId === 'scm.status.snapshot' ? { operationStateVersion: 1 } : {}),
       };
       const request = workspace ? addressManagedWorkspace(machineInput) : root ? createTargetedActionRpcRequestV1(machineInput,
-        { kind: 'machine', machineId, project: selectedTarget?.project ?? { machineId, directory: root } }, context) : machineInput;
+        { kind: 'machine', machineId, project: project ?? { machineId, directory: root } }, context) : machineInput;
       const capture = method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE ? inputRecord as ScmComparisonCaptureInput : undefined;
       const sourceAction = !capture?.comparisonId && capture?.source?.kind === 'pullRequest' ? capture.source.locator.sourceAction : undefined;
       const invoke = () => executeCapturedMachineAction({ actionId,
@@ -471,7 +475,7 @@ export function createSessionBoundScmAction(
     }
     // An approved request says which Machine its Session is on. Without a folder of its own it still means the Session's.
     const inSessionFolder = context.defaultSessionId && target?.kind === 'machine' && !machineInventory && !workspace
-      && !target.project && inputRecord.cwd === undefined && actionId !== 'scm.repository.clone';
+      && !project && inputRecord.cwd === undefined && actionId !== 'scm.repository.clone';
     if (target?.kind === 'machine' && !inSessionFolder) {
       return await executeMachineScmAction(normalizeStringValue(target.machineId), inputRecord);
     }

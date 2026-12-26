@@ -31,6 +31,7 @@ import { readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/o
 import { executeOriginalAccountRequesterOperation } from '@/api/externalActionExecutionAuthorization';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { canUseCustodianAccountForMachineRequest, isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readMachineActionProject } from './readMachineActionProject';
 
 /** Removing or replacing a Machine starts with one Home request; a refused caller means that nothing changed. */
 function readRefusedMachineCaller(refusal: Readonly<{ status?: number; error: string }>) {
@@ -51,12 +52,8 @@ export function createCliMachineActionDeps(
     machineCommandRun: async (input, context) => {
       context.signal?.throwIfAborted();
       const target = context.externalActionTarget;
-      // A step of the one Run this computer was made for: its signed target has no folder, its host adds the Run's own.
-      // Every other caller names the folder in its target.
-      const signed = context.externalActionExecutionAuthorization?.binding;
-      const project = signed && 'authentication' in signed && signed.enrolledWorkflowRunStep ? context.workflowStartProject
-        : target?.kind === 'machine' ? target.project : undefined;
-      if (target?.kind !== 'machine' || !project || project.machineId !== target.machineId) {
+      const project = readMachineActionProject(context);
+      if (target?.kind !== 'machine' || !project) {
         return { ok: false, errorCode: 'command_target_required', error: 'Command machine and workspace are required' };
       }
       if (!await isMachineActionServerScopeCurrent({ serverId: context.serverId, machineId: target.machineId, context, signal: context.signal })) {

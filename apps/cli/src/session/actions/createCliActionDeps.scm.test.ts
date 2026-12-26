@@ -838,6 +838,21 @@ describe('exact-machine SCM Action targeting', () => {
       result: { ok: false, errorCode: sameRequest ? 'plugin_daemon_runtime_unavailable' : 'requester_session_custody_unavailable' } });
   });
 
+  it('reads the Project repository for a plain Workflow Action', async () => {
+    const { rootPath } = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-plain-workflow-' });
+    try {
+      const machineId = 'machine';
+      const git = createTestGitRpcManager({ workingDirectory: rootPath, machineId });
+      const token = 'workflow-owner';
+      const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
+        sessionId: '', mode: 'plain', ctx: null,
+        machineActionDirectTargetTransport: { machineId, invoke: (method, request) => git.call(method, request) } }));
+      await expect(executor.execute('scm.status.snapshot', {}, { surface: 'cli', authority: 'account_automation',
+        externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: rootPath } } }))
+        .resolves.toMatchObject({ ok: true, result: { success: true, snapshot: { repo: { rootPath } } } });
+    } finally { await rm(rootPath, { recursive: true, force: true }); }
+  });
+
   it('does not reuse an admitted transport for a different machine or infer a directory', async () => {
     let invoked = false;
     const executor = createActionExecutor(createCliActionDeps({
