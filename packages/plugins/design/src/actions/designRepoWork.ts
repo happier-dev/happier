@@ -478,14 +478,6 @@ export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
     return writeDesignRepoWork(checkout, input);
 }
 
-/** Whether the manifest differs only by images it adds; which images a frame shows is a hint for reading ahead. */
-function onlyAddsAssets(previous: DesignRepoManifest, next: DesignRepoManifest): boolean {
-    const scene = ({ assets: _assets, frames, ...rest }: DesignRepoManifest) => ({ ...rest,
-        frames: Object.fromEntries(Object.entries(frames).map(([id, { assetIds: _assetIds, ...frame }]) => [id, frame])) });
-    return Object.keys(previous.assets).every(assetId => Object.hasOwn(next.assets, assetId))
-        && pluginJsonValuesEqual(scene(previous), scene(next));
-}
-
 async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput,
     observed?: ObservedManifest, operands?: Awaited<ReturnType<typeof openDesignRepoManifest>>['operands']): Promise<DesignRepoSaveResult> {
     const { ref, repoSaveBasis, before, work, media } = input;
@@ -594,18 +586,15 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
             files[staged.path] = staged.hash;
         })];
     });
-    // A change inside one frame keeps its file, so Git shows what changed. New images are listed first: until the
-    // frame follows, the manifest only names images nothing shows yet.
-    const single = writes.length === 1 && writes[0]?.replace && onlyAddsAssets(previous, manifest) ? writes[0] : undefined;
+    // A single replacement keeps its Git path when there is no manifest change to publish with it.
+    const single = writes.length === 1 && writes[0]?.replace && !manifestChanged && !addedAssets.size ? writes[0] : undefined;
     if (single) {
         const file = single.frame[single.field]!;
         const path = folder + file;
-        await Promise.all(stageAssets());
-        const savedManifest = manifestChanged ? await write(ref.path, encodeDesignRepoManifest(manifest, eol), manifestHash, pathsToGuard) : manifestHash;
         const { [path]: expectedHash, ...operands } = pathsToGuard;
-        const hash = await write(path, single.bytes, expectedHash!, { ...operands, [ref.path]: savedManifest });
+        const hash = await write(path, single.bytes, expectedHash!, { ...operands, [ref.path]: manifestHash });
         files[file] = hash;
-        return { repoSaveBasis: { ...repoSaveBasis, manifestHash: savedManifest, files }, frameRevisions,
+        return { repoSaveBasis: { ...repoSaveBasis, files }, frameRevisions,
             workspaceFileWrite: { workspaceId: ref.workspaceId, path, hash } };
     }
     if (!manifestChanged && writes.length === 0 && !addedAssets.size) return { repoSaveBasis, frameRevisions };
