@@ -1004,6 +1004,10 @@ export class ApiMachineClient {
                 && requester.isCurrent() }) : null;
     }
 
+    async releaseCompletedWorkflowRuns(workflowRunId: string, accountId: string): Promise<void> {
+        await this.rpcLifecycleRegistrations.at(-1)?.releaseCompletedWorkflowRuns?.(workflowRunId, accountId);
+    }
+
     /** Project the installed detached Run owner's exact active resume attempt. */
     captureExecutionRunResumeMaterialization(runId: string, occurrenceId: string): ExecutionRunResumeMaterializationAuthority | null {
         if (this.projectionSchedulingClosed) return null;

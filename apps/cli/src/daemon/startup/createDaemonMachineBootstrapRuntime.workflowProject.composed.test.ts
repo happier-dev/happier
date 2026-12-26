@@ -70,6 +70,7 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
       const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n');
       if (r.method === 'session/new') {
         writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ native: process.env.NATIVE, cwd: process.cwd() }));
+        writeFileSync(${JSON.stringify(inputsReceipt + '.pid')}, String(process.pid));
         appendFileSync(${JSON.stringify(inputsReceipt + '.conversations')}, 'opened\\n');
       }
       if (r.method === 'session/set_config_option' && r.params.configId === 'reasoning_effort') {
@@ -331,7 +332,8 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
       const coordinate = createProductionWorkflowRunCoordinator({ token, accountId, machineId, storage,
         resolveAccountEncryption: async () => ({ kind: 'available', witness: currentness }),
         resolveControllerContext: async () => context(), isAcceptedAuthorizationCurrent: authorizationCurrentness,
-        onCommittedTransition() {}, workspaceScm: { realizeWorktree: async () => { throw new Error('Unexpected worktree'); },
+        onCommittedTransition: input.onCommittedTransition,
+        workspaceScm: { realizeWorktree: async () => { throw new Error('Unexpected worktree'); },
           inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
         execution: { credentials, serverId: 'session-home', machineAdmissionTransport: input.machineAdmissionTransport,
           resolveExistingSessionConversation: async () => null, detachedRun: { actionExecutor: executor, buildActionContext: context } } });
@@ -433,6 +435,11 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
       expect(progress.find(row => row.invocationPath.blockId === 'first')).toMatchObject({ lifecycle: 'completed', result: 'CONFIGURED JUDGE DONE' });
       expect(progress.find(row => row.invocationPath.blockId === 'producer')).toMatchObject({ lifecycle: 'completed', result: { name: 'FX44_NAMED_VALUE' } });
       expect(progress.find(row => row.invocationPath.blockId === 'consumer')).toMatchObject({ lifecycle: 'completed', result: 'FX44_CONSUMED' });
+      const fixturePid = Number(await readFile(inputsReceipt + '.pid', 'utf8'));
+      expect(fixturePid).toBeGreaterThan(1);
+      await vi.waitFor(() => {
+        expect(() => process.kill(fixturePid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      }, { timeout: 2_000 });
     }
   }
   await stopStartedRuns();

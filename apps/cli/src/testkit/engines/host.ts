@@ -685,6 +685,8 @@ export async function startRun(
     readRunAgentState: readAskState,
     readRunTranscriptSources: () => ({ rows: written.flatMap(normalizeEngineTranscriptRow), agentState: readAskState() }),
     stopRun: () => host.stop(runId),
+    releaseCompletedWorkflowRuns: (workflowRunId: string, ownerAccountId: string) =>
+      host.releaseCompletedWorkflowRuns(workflowRunId, ownerAccountId),
     waitForRunTerminal: () => host.waitForTerminal(runId),
     reopenAfterHostExit: async (message: string) => {
       await host.dispose();

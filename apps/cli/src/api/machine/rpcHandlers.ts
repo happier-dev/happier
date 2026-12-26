@@ -481,6 +481,7 @@ export type MachineRpcLifecycleRegistration = Readonly<{
   hostCapabilities: ReturnType<typeof registerCapabilitiesHandlers>;
   captureExecutionRunRequester?: ExecutionRunHostBridge['captureRequester'];
   captureExecutionRunResumeMaterialization?: ExecutionRunHostBridge['captureResumeMaterialization'];
+  releaseCompletedWorkflowRuns?: ExecutionRunHostBridge['releaseCompletedWorkflowRuns'];
   /** Close this ingress occurrence while retaining observation until actual finite settlement. */
   retireFiniteExecution(): Promise<void>;
   liveWorkProducers?: readonly LiveWorkProducerV1[];
@@ -1268,6 +1269,9 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     captureExecutionRunResumeMaterialization: (runId, occurrenceId) =>
       detachedExecutionRunManager?.captureResumeMaterialization(runId, occurrenceId) ?? null,
     captureExecutionRunRequester: async runId => (await detachedExecutionRunManager?.captureRequester(runId)) ?? null,
+    releaseCompletedWorkflowRuns: async (workflowRunId, accountId) => {
+      await detachedExecutionRunManager?.releaseCompletedWorkflowRuns(workflowRunId, accountId);
+    },
     getFiniteTerminalSessions: terminalRegistration.getSessionManager,
     disposeTerminalSessions: terminalRegistration.dispose,
     readRecordedProgramFailures: terminalRegistration.readRecordedProgramFailures,

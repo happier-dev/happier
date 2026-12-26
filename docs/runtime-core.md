@@ -6154,6 +6154,11 @@ turn authority or materialized credentials. Scoped reads and resume admission
 recover this state at the bridge owner. A live foreign host's record does not
 authorize another bridge to recreate its controller.
 
+After a Workflow commits a terminal state, the local Run bridge closes its
+settled, idle detached conversations. It preserves their published results and
+provider resume identities. During the Workflow, later steps can continue to
+send input through the same conversation.
+
 In 0.3 development, terminal detached history is removable through the existing
 [`session.delete` Action](actions.md). The bridge owns Account scope and terminal
 admission; the registry's existing per-Run writer joins pending checkpoints and

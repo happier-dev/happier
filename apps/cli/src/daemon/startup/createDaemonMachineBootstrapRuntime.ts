@@ -9,6 +9,7 @@ import type {
 import type { ConnectedServiceQuotasLoopHandle } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { MachineLiveStreamControlLeaseV1, WorkspaceSyncRuntimeReadinessV1, WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { doesRunnerBrokerReadinessResponseMatchRequestV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { logger } from '@/ui/logger';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -854,6 +855,11 @@ export function createDaemonMachineBootstrapRuntime(
           cleanupOnFailure: async () => {},
         };
       });
+      const releaseCompletedWorkflowRuns: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition']> = async ({ run }) => {
+        if (!isTerminalAutomationRunStateV3(run.state)) return;
+        try { await automationApiMachine?.releaseCompletedWorkflowRuns(run.id, run.ownerAccountId); }
+        catch { logger.warnLocalFile('[Workflow] Could not release completed Execution Runs', { runId: run.id }); }
+      };
       if (restrictedMachineScope !== undefined) {
         const scope = restrictedMachineScope;
         const createCoordinator = params.createWorkflowRunCoordinatorForMachine;
@@ -915,6 +921,7 @@ export function createDaemonMachineBootstrapRuntime(
             const enrolledRunAdmission = { machineAdmission: restrictedAdmission, verifyMachineAdmissionCurrent: canStart };
             const coordinate = await createCoordinator({
               machineId: runtimeMachineId, requesterWorkAttributionV1, enrolledRunAdmission,
+              onCommittedTransition: releaseCompletedWorkflowRuns,
               ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home' ? { homeMadeOwnComputer: true as const } : {}),
               // The sealed start is the person's part in this Run. Its steps run as for a guest, never as this computer's Account.
               runCredentials: { kind: 'requester', attribution: requesterWorkAttributionV1,
@@ -998,9 +1005,11 @@ export function createDaemonMachineBootstrapRuntime(
               fromRunClaim: true, machineAdmission: claim.machineAdmission });
             const coordinate = await params.createWorkflowRunCoordinatorForMachine!({
               machineId: runtimeMachineId,
-              onCommittedTransition: ({ run }) => {
+              onCommittedTransition: async transition => {
+                const { run } = transition;
                 try { automationApiMachine.settleCombinedSetupRun(run); }
                 catch { logger.warnLocalFile('[Workflow] Could not save the committed Setup receipt', { runId: run.id }); }
+                await releaseCompletedWorkflowRuns(transition);
               },
               runCredentials,
               savedSecretOperationContext,

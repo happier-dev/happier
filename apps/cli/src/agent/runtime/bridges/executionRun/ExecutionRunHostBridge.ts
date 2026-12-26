@@ -5153,6 +5153,43 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
   }
 
+  async releaseCompletedWorkflowRuns(workflowRunId: string, accountId: string): Promise<void> {
+    const releases: Promise<boolean>[] = [];
+    for (const [runId, controller] of this.controllers) {
+      const run = this.runs.get(runId);
+      if (run?.sessionId === null && run.originWorkflowRunId === workflowRunId
+        && (run.admittedAccountId ?? run.requesterWorkAttributionV1?.accountId) === accountId
+        && controller.kind === 'backend' && controller.workflowRunId === workflowRunId) {
+        releases.push(this.finishIdleResumableRun(runId));
+      }
+    }
+    await Promise.all(releases);
+  }
+
+  private async finishIdleResumableRun(runId: string): Promise<boolean> {
+    const controller = this.controllers.get(runId);
+    if (controller?.kind !== 'backend' || controller.turnInFlight) return false;
+    let run = this.captureRetainedState(runId);
+    if (run?.retentionPolicy !== 'resumable') return false;
+    // Native completion can precede its host-owned structured publication.
+    await joinFinishedTurnPublication(controller);
+    run = this.captureRetainedState(runId);
+    if (run?.status !== 'running' || run.retentionPolicy !== 'resumable'
+      || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
+      || isExecutionRunActive(projectExecutionRunPublicState(run, controller))
+      || !isExecutionRunResultSettled(run)) return false;
+
+    // Close native custody while keeping the result and exact resume identity.
+    controller.cancelled = true;
+    try {
+      await this.finishRun(runId, { status: 'succeeded', finishedAtMs: this.getNowMs(), summary: run.summary },
+        { output: run.latestToolResult }, run.structuredMeta);
+    } finally {
+      await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+    }
+    return true;
+  }
+
   async dispose(reason: ExecutionRunHostDisposeReason = 'host_shutdown'): Promise<void> {
     if (this.disposePromise) {
       return await this.disposePromise;
@@ -5169,28 +5206,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         .map((run) => run.runId);
 
       await Promise.allSettled(runningRunIds.map(async (runId) => {
-        let run = this.captureRetainedState(runId);
-        const controller = this.controllers.get(runId);
-        if (run?.retentionPolicy === 'resumable' && controller?.kind === 'backend'
-          && !controller.turnInFlight) {
-          // Native completion can precede its host-owned structured publication.
-          // Publication itself is active for replacement, but retirement must
-          // still join that work before deciding whether a result survived.
-          await joinFinishedTurnPublication(controller);
-          run = this.captureRetainedState(runId);
+        if (!await this.finishIdleResumableRun(runId)) {
+          await this.stopWithIntent(runId, reason === 'session_closed' ? 'explicit_stop' : 'dispose');
         }
-        if (run?.status === 'running' && run.retentionPolicy === 'resumable'
-          && controller?.kind === 'backend' && isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
-          && !isExecutionRunActive(projectExecutionRunPublicState(run, controller))
-          && isExecutionRunResultSettled(run)) {
-          // Retiring the host closes native custody, not the completed turn.
-          // Keep its published result and exact resume identity for replacement.
-          controller.cancelled = true;
-          await this.finishRun(runId, { status: 'succeeded', finishedAtMs: this.getNowMs(), summary: run.summary },
-            { output: run.latestToolResult }, run.structuredMeta);
-          return;
-        }
-        await this.stopWithIntent(runId, reason === 'session_closed' ? 'explicit_stop' : 'dispose');
       }));
 
       const remainingControllers = [...this.controllers.entries()];

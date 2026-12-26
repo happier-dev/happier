@@ -288,6 +288,28 @@ it('ends the whole background Run when its OpenCode process is silent', () => wi
   }
 }));
 
+it('releases the idle OpenCode service after its own Workflow ends', () => withOpenCodeEngine(async engine => {
+  const { vendor } = engine;
+  const workflowRunId = 'c781def2-56d1-457b-8c3d-2826a58708e1';
+  const accountId = 'workflow-requester';
+  const run = await startRun(engine, 'First workflow step', { workflowRunId, accountId });
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    await run.releaseCompletedWorkflowRuns(workflowRunId, accountId);
+    expect(vendor.running).toBe(1);
+    await vendor.say('Design candidate');
+    await vendor.finishTurn();
+    expect(await run.outcome()).toEqual(COMPLETED);
+    await run.releaseCompletedWorkflowRuns(workflowRunId, 'another-account');
+    expect(vendor.running).toBe(1);
+    await run.releaseCompletedWorkflowRuns(workflowRunId, accountId);
+    await vi.waitFor(() => expect(vendor.running).toBe(0));
+    expect(run.readRun()).toMatchObject({ status: 'succeeded' });
+  } finally {
+    await run.dispose();
+  }
+}));
+
 it.each([
   ['a command', { name: 'Bash', input: { command: 'touch notes.txt' } }, { command: 'touch notes.txt' }],
   ['a new file', { name: 'Write', input: { filePath: 'notes.txt', content: 'Buy milk' } }, { file_path: 'notes.txt', content: 'Buy milk' }],

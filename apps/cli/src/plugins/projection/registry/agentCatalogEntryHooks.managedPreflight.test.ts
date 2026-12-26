@@ -202,4 +202,34 @@ describe('scoped managed preflight service', () => {
       expectChildClosed(f.pid());
     } finally { await f.dispose(); }
   }, 60_000);
+
+  it.each(['cancel', 'deadline', 'retire'] as const)('closes concurrent OpenCode model, mode and catalog servers still starting on %s', async (event) => {
+    const f = await fixture({ bindProbe: true }, 'probeCatalogs', undefined, { holdHealth: true });
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const params = {
+      cwd: f.root, timeoutMs: 30_000, signal: caller.signal, deadlineSignal: deadline.signal,
+      accountSettings: { opencodeCliGeneration: 'stable' },
+    };
+    try {
+      if (!f.adapter?.probeModelsRaw || !f.adapter.probeModesRaw || !f.adapter.probeCatalogsRaw) {
+        throw new Error('Missing projected OpenCode probes');
+      }
+      const probes = Promise.allSettled([
+        f.adapter.probeModelsRaw(params),
+        f.adapter.probeModesRaw(params),
+        f.adapter.probeCatalogsRaw(params),
+      ]);
+      const readPids = async () => (await readFile(f.startingMarker, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(Number);
+      await expect.poll(readPids).toHaveLength(3);
+      const pids = await readPids();
+      if (event === 'cancel') caller.abort();
+      else if (event === 'deadline') deadline.abort();
+      else await f.retire();
+      expect((await probes).map(({ status }) => status)).toEqual(['rejected', 'rejected', 'rejected']);
+      await expect.poll(async () => await Promise.all(pids.map(pid => waitForProcessExit(pid, { timeoutMs: 1_000 }))), {
+        timeout: 8_000,
+      }).toEqual([true, true, true]);
+    } finally { caller.abort(); await f.dispose(); }
+  }, 30_000);
 });
