@@ -428,10 +428,13 @@ export function WorkflowRunComposer(
         ownedMachinesOnly: true,
         pool: null,
         onChangePool: undefined,
+      } : {}),
+      ...(startPlacement.onChange ? {
         onChange: (target) => {
-          if (target.machineId === startPlacement.target?.machineId) return;
+          const changedMachine = target.machineId !== startPlacement.target?.machineId;
+          if (canChooseOwnMachine && !changedMachine) return;
           startPlacement.onChange?.(target);
-          onStartPlacementRecovered?.();
+          if (changedMachine) onStartPlacementRecovered?.();
         },
       } : {}),
     });

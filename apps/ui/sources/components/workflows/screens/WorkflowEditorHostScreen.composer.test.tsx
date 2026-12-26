@@ -1980,6 +1980,57 @@ describe('editor workflow composer', () => {
         return { serverId, poolId };
     }
 
+    it('clears a refused Workflow start when Where changes to a reachable Machine', async () => {
+        const origin = new URL(appliedHome.serverUrl).origin;
+        const reachable = runBoundaries.get(origin)!;
+        const { createAnsweredMachineFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const offline = createAnsweredMachineFixture({ id: 'offline-machine', active: false });
+        const offlineRow = createPlainMachineRowFixture({ id: offline.id, accountId: 'account-a', machine: offline });
+        runBoundaries.set(origin, { ...reachable, async handle(url, init) {
+            if (url.pathname === '/v1/machines') return Response.json([offlineRow, reachable.projectMachineRow(init)]);
+            if (url.pathname === `/v1/machines/${offline.id}`) return Response.json({ machine: offlineRow });
+            return reachable.handle(url, init);
+        } });
+        const machines = [offline, createAnsweredMachineFixture(reachable.machineProjection)];
+        getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
+            machineListByServerId: { [appliedHome.serverId]: machines } });
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000006';
+        await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'review',
+            document: { text: 'Saved contents', references: [], attachments: [] } }] }));
+        home.answer(appliedHome.serverId, `/v1/artifacts/${definitionId}/access/grants`, { body: { artifactId: definitionId,
+            ownerAccountId: 'account-a', access: 'owner', grants: [] } });
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId,
+            sourceArtifactId: definitionId }) }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        try {
+            const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+            const body = () => screen.root.findByType(WorkflowEditorBody);
+            await act(async () => body().props.onChangeProjectTarget?.({ machineId: offline.id, directory: '/repo' }));
+            await screen.pressByTestIdAsync('workflow-editor-run-now');
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-start-problem-details')).not.toBeNull());
+            const reason = screen.findByTestId('workflow-run-inputs-reason-text')?.props.children;
+            expect(reason).toBe('errors.errorWithCode:machine_unavailable');
+
+            await screen.pressByTestIdAsync('workflow-start-where-chip');
+            await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+            await screen.pressByTestIdAsync(`workflow-start-where-machine-option:${reachable.machine.id}`);
+            await vi.waitFor(() => expect(body().props.projectTarget?.machineId).toBe(reachable.machine.id));
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).not.toBe(reason));
+            expect(screen.findByTestId('workflow-run-inputs-start-problem-details') === null).toBe(true);
+            expect(runStart).not.toHaveBeenCalled();
+
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await vi.waitFor(() => expect(runStart.mock.calls.map(([, project]) => project)).toEqual([
+                expect.objectContaining({ machineId: reachable.machine.id }),
+            ]));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('runs on a Machine Pool chosen in the Run composer, without moving the Workflow itself', async () => {
         const { serverId, poolId } = await seedBuildFarmPool();
         const definitionId = '8fab3a81-5e64-4000-8000-000000000004';
