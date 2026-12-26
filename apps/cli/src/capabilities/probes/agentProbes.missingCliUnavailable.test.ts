@@ -34,7 +34,8 @@ describe('provider probes with missing CLI availability', () => {
     })).resolves.toEqual({
       agentId: 'copilot',
       availableModels: [],
-      supportsFreeform: false,
+      supportsFreeform: true,
+      failureCause: { phase: 'client_start', failureReason: 'unknown', code: 'agent_cli_missing' },
       source: 'unavailable',
       cacheable: false,
       refreshError: true,

@@ -14,6 +14,8 @@ import {
 } from '@happier-dev/protocol/installables';
 import { CODEX_ACP_INSTALLABLE_DESCRIPTOR } from '@happier-dev/plugins-codex/agent/installables/codexAcp';
 
+import { withTempDir } from '@/testkit/fs/tempDir';
+
 import { getArchiveDownloadInstallableAdapter, getRuntimeInstallableAdapter } from './registry';
 
 describe('managed native computer driver', () => {
@@ -21,10 +23,12 @@ describe('managed native computer driver', () => {
     const adapter = await getRuntimeInstallableAdapter('computer-cua-driver');
     expect(adapter.capabilityId).toBe('dep.computer-cua-driver');
     expect(adapter.key).toBe('computer-cua-driver');
-    const status = await adapter.detectCapabilityStatus?.({ env: { HAPPIER_HOME_DIR: '/nonexistent/df23-computer' } });
-    expect(status).toMatchObject({ installed: false, sourceKind: 'pinned_archive' });
+    await withTempDir('happier-computer-driver-', async (homeDir) => {
+      const status = await adapter.detectCapabilityStatus?.({ env: { HAPPIER_HOME_DIR: homeDir } });
+      expect(status).toMatchObject({ installed: false, sourceKind: 'github_release_archive' });
+    });
   });
-  it('resolves the pinned native source and refuses unsupported platform installation', async () => {
+  it('resolves the native release archive and refuses unsupported platform installation', async () => {
     const adapter = getArchiveDownloadInstallableAdapter('computer-cua-driver');
     expect(adapter).not.toBeNull();
     if (!adapter) return;

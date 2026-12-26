@@ -160,6 +160,8 @@ describe('syncPackageDist', () => {
       expect(() =>
         syncPackageDist({
           packageRoot,
+          repoRoot: packageRoot,
+          lockModulePath: workspaceBundleLockModulePath,
           cpSync() {
             return undefined;
           },

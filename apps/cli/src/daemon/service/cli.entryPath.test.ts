@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { withTempDirSync } from '@/testkit/fs/tempDir';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 
 describe('resolveDaemonServiceCliRuntimeFromEnv entrypoint resolution', () => {
@@ -23,7 +23,7 @@ describe('resolveDaemonServiceCliRuntimeFromEnv entrypoint resolution', () => {
   });
 
   it('derives the bundled entrypoint for an explicit managed js runtime wrapper path', async () => {
-    withTempDirSync('happier-cli-daemon-service-entry-', (homeDir) => {
+    await withTempDir('happier-cli-daemon-service-entry-', (homeDir) => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
         HAPPIER_DAEMON_SERVICE_NODE_PATH: '/Users/test/.happier/tools/js-runtime/current/bin/happier-js-runtime',
@@ -43,7 +43,7 @@ describe('resolveDaemonServiceCliRuntimeFromEnv entrypoint resolution', () => {
   });
 
   it('infers the preview release channel from a managed preview entry path when re-execed through node', async () => {
-    withTempDirSync('happier-cli-daemon-service-preview-ring-', (homeDir) => {
+    await withTempDir('happier-cli-daemon-service-preview-ring-', (homeDir) => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
         HAPPIER_PUBLIC_RELEASE_CHANNEL: '',
@@ -74,7 +74,7 @@ describe('resolveDaemonServiceCliRuntimeFromEnv entrypoint resolution', () => {
   });
 
   it('infers the public dev release channel from an explicit managed dev entry path when argv no longer carries the lane', async () => {
-    withTempDirSync('happier-cli-daemon-service-dev-ring-', (homeDir) => {
+    await withTempDir('happier-cli-daemon-service-dev-ring-', (homeDir) => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
         HAPPIER_DAEMON_SERVICE_NODE_PATH: '/Users/test/.happier/tools/js-runtime/current/bin/happier-js-runtime',
