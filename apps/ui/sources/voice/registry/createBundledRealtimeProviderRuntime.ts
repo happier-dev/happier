@@ -47,6 +47,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
 import {
+  classifyHostedVoiceHandshakeError,
   normalizeVoiceRuntimeFailureCode,
   readSafeVoiceRuntimeFailureCode,
   readSafeVoiceRuntimeFailureFacts,
@@ -966,11 +967,7 @@ export function createBundledRealtimeProviderRuntime(
       },
     },
     resources,
-    createConnection: async (
-      session: VoiceRealtimePreparedSession,
-      attemptId: number,
-      signal: AbortSignal,
-    ) => {
+    createConnection: async (session, attemptId, signal, reason) => {
       abortIfRequested(signal);
       const microphoneMode = resourceAttempts.get(attemptId)?.microphoneMode ?? config.microphoneMode;
       closeOutputLevelWriter();
@@ -1092,7 +1089,12 @@ export function createBundledRealtimeProviderRuntime(
             },
           });
           const connection = host.createWebSocketPcmConnection({
-            driver: input.driver,
+            driver: hostedLease && reason === 'initial' ? {
+              ...input.driver,
+              async open(handlers) {
+                await input.driver.open(handlers).catch(error => { throw classifyHostedVoiceHandshakeError(error); });
+              },
+            } : input.driver,
             pcm: pcmMedia.pcm,
           });
           mediaConnection = connection;

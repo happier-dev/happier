@@ -727,6 +727,71 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it.each([true, false])('keeps the same Hosted call after a refused reconnect handshake (online: %s)', async online => {
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    const previousOnline = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+    class ReconnectingBridgeSocket extends XaiVoiceWebSocket {
+      override emit(type: string, event?: unknown): void {
+        if (type === 'error' || type === 'open') {
+          Object.defineProperty(navigator, 'onLine', { configurable: true, value: type === 'open' || online });
+        }
+        super.emit(type, event);
+      }
+    }
+    vi.stubGlobal('WebSocket', ReconnectingBridgeSocket);
+    XaiVoiceWebSocket.instances.length = 0;
+    voiceRequest.mockImplementation(path => {
+      if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-test-token',
+        leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
+        endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
+      if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+    });
+    let composed: Awaited<ReturnType<typeof environment.createRuntime>> | undefined;
+    try {
+      const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+      await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+      const call = await environment.createRuntime(browser);
+      composed = call;
+      const starting = call.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+      void starting.catch(() => {});
+      await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => XaiVoiceWebSocket.instances[0]?.readyState,
+        state => state === XaiVoiceWebSocket.OPEN);
+      const first = XaiVoiceWebSocket.instances[0]!;
+      first.emit('message', { data: JSON.stringify({ type: 'session.created', session: { id: 'sess_hosted' } }) });
+      await starting;
+      const attemptId = call.controller?.getOwnedAttemptId();
+      expect(attemptId).toBeTypeOf('number');
+      expect(call.adapter.getSnapshot()).toMatchObject({ adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID, status: 'connected' });
+
+      XaiVoiceWebSocket.refusedHandshakes = 1;
+      first.emit('close', { code: 1006, reason: '' });
+      const outcome = await waitForTestEvent(notify => {
+        const unsubscribeSocket = XaiVoiceWebSocket.subscribe(notify);
+        const unsubscribeCall = call.adapter.subscribe!(notify);
+        return () => { unsubscribeSocket(); unsubscribeCall(); };
+      }, () => {
+        const snapshot = call.adapter.getSnapshot();
+        if (snapshot.errorCode) return `ended:${snapshot.errorCode}`;
+        return XaiVoiceWebSocket.instances[2]?.readyState === XaiVoiceWebSocket.OPEN && snapshot.status === 'connected'
+          ? 'reconnected' : null;
+      }, value => value !== null);
+      expect(outcome).toBe('reconnected');
+      expect(XaiVoiceWebSocket.instances[1]?.readyState).toBe(XaiVoiceWebSocket.CLOSED);
+      expect(XaiVoiceWebSocket.instances[2]?.protocols).toEqual(first.protocols);
+      expect(call.controller?.getOwnedAttemptId()).toBe(attemptId);
+      expect(voiceRequest.mock.calls.map(([path]) => path).filter(path => path.startsWith('/v1/voice/')))
+        .toEqual(['/v1/voice/token']);
+    } finally {
+      await composed?.runtime.dispose();
+      composed?.hostLease.revoke();
+      XaiVoiceWebSocket.refusedHandshakes = 0;
+      browser.restore();
+      vi.unstubAllGlobals();
+      if (previousOnline) Object.defineProperty(navigator, 'onLine', previousOnline);
+      else Reflect.deleteProperty(navigator, 'onLine');
+    }
+  });
+
   it.each([200, 503])('preserves the final Hosted balance decline when lease release returns %s', async releaseStatus => {
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
     vi.stubGlobal('WebSocket', XaiVoiceWebSocket);

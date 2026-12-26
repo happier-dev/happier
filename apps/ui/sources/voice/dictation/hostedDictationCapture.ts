@@ -5,7 +5,7 @@ import { createDaemonSpeechPcmCapture } from '@/voice/runtime/daemonInference/Da
 import { encodePcm16LeBytesBase64 } from '@/voice/runtime/connection/Pcm16LeBase64';
 import { createLiveMicSession } from '@/voice/runtime/mic/createLiveMicSession';
 import { classifyVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
-import { recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { classifyHostedVoiceHandshakeError, recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
 
 import type { DictationCaptureOwner, VoiceDictationCaptureError } from './VoiceDictationController';
 
@@ -159,7 +159,7 @@ export function createHostedDictationCapture(deps: Readonly<{
                             }
                         },
                         onRemoteClose: reason => fail(failure(isHostedVoiceStopCause(reason) ? reason : 'transcription_failed')),
-                    });
+                    }).catch(error => { throw classifyHostedVoiceHandshakeError(error); });
                     await pcm.start();
                 } catch (error) {
                     if (!signal.aborted) {

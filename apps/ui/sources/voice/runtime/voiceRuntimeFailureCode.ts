@@ -1,7 +1,7 @@
 import { log } from '@/log';
 import { normalizeVoiceFailureCode } from '@happier-dev/protocol/voice/providerOperations';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
-import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isBrowserOffline, readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { isVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -138,6 +138,13 @@ export function readSafeVoiceRuntimeFailureCode(error: unknown): string | null {
 
 export function normalizeVoiceRuntimeFailureCode(code: unknown): string {
   return normalizeVoiceFailureCode(code) ?? 'voice_connection_failed';
+}
+
+/** Translate the transport's failed upgrade for a socket opened with a Hosted lease. */
+export function classifyHostedVoiceHandshakeError(error: unknown): unknown {
+  if (readSafeVoiceRuntimeFailureCode(error) !== 'voice_connection_failed') return error;
+  const code = isBrowserOffline() ? SERVER_UNREACHABLE_ERROR_CODE : 'voice_bridge_unavailable';
+  return Object.assign(new Error(code, { cause: error }), { code });
 }
 
 export type VoiceRuntimeFailureCause = ActionFailureCauseV1

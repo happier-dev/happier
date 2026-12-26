@@ -112,6 +112,7 @@ export type VoiceConversationControllerDeps = Readonly<{
     session: VoiceRealtimePreparedSession,
     attemptId: number,
     signal: AbortSignal,
+    reason: Parameters<VoiceRealtimeProtocolAdapter['prepare']>[0]['reason'],
   ): Promise<VoiceRealtimeConnection>;
   isSelectionCurrent(): boolean;
   onCanonicalEvent(event: VoiceRealtimeCanonicalEvent, signal: AbortSignal): Promise<void>;
@@ -774,6 +775,7 @@ export function createVoiceConversationController(
             preparation.session,
             attempt.id,
             attempt.abortController.signal,
+            reason,
           );
         } catch {
           if (!owns(attempt)) return;
@@ -1371,6 +1373,7 @@ export function createVoiceConversationController(
         preparation.session,
         attempt.id,
         attempt.abortController.signal,
+        'initial',
       );
       attempt.connection = connection;
       if (!owns(attempt) || !deps.isSelectionCurrent()) {
@@ -1438,10 +1441,12 @@ export function createVoiceConversationController(
       const failureCode = timedOut
         ? error.code
         : readSafeVoiceRuntimeFailureCode(error) ?? 'voice_connection_failed';
-      await closeAttempt(attempt, {
+      const cleanup = closeAttempt(attempt, {
         code: aborted ? 'aborted' : 'error',
         ...(!aborted && failureCode !== 'voice_connection_failed' ? { detail: failureCode } : {}),
       });
+      fireAndForget(cleanup, { tag: 'VoiceConversation.startFailureCleanup', logError: false });
+      await cleanup.catch(() => undefined);
       if (aborted) {
         settleDisconnected(attempt);
         return { status: 'aborted' };

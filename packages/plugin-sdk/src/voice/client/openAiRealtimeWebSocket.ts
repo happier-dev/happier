@@ -201,6 +201,7 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
             ...(typeof event?.code === 'number' && Number.isInteger(event.code) ? { nativeErrorCode: String(event.code) } : {}),
             ...(nativeErrorReason ? { nativeErrorReason } : {}) };
           settle(() => reject(Object.assign(error, { failureCause })));
+          if (!opened) return; // The rejected open owns the failure before a socket is established.
           handlers.onControl({ type: 'error', event_id: `${input.diagnosticPrefix}_websocket_close`, error: { code }, failureCause });
           handlers.onRemoteClose(stopCause ?? `${input.diagnosticPrefix}_websocket_closed:${String(event?.code ?? 'unknown')}`);
         });

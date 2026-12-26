@@ -3,6 +3,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { isHostedVoiceStartFailure, type HostedVoiceStartFailure } from '@/voice/minutes/hostedVoiceStartCopy';
 import { isHostedVoiceStopCause, type HostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
 import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
 import type {
@@ -47,6 +48,7 @@ export type VoiceDictationFailureReason =
     | 'provider_unavailable'
     | HostedVoiceStopCause
     | HostedVoiceStartFailure
+    | typeof SERVER_UNREACHABLE_ERROR_CODE
     | 'transcription_credentials_required'
     | 'transcription_machine_unavailable'
     | 'transcription_model_not_installed'
@@ -715,7 +717,8 @@ export function createVoiceDictationController(deps: Readonly<{
             }
             if (!failAttempt(attempt, {
                 kind: error.kind,
-                reason: isHostedVoiceStopCause(error.reason) || isHostedVoiceStartFailure(error.reason) ? error.reason : error.kind === 'provider_error'
+                reason: isHostedVoiceStopCause(error.reason) || isHostedVoiceStartFailure(error.reason)
+                    || error.reason === SERVER_UNREACHABLE_ERROR_CODE ? error.reason : error.kind === 'provider_error'
                     ? 'provider_unavailable'
                     : 'capture_failed',
             })) return;
