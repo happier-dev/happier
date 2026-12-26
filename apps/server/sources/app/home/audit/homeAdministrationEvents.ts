@@ -183,6 +183,22 @@ export async function listHomeAdministrationEventsInTx(
     });
     const page = rows.slice(0, limit);
 
+    const items = await projectHomeAdministrationEventsInTx(tx, page);
+    const last = page.length === limit ? page[page.length - 1] : undefined;
+    return {
+        status: "ok",
+        result: {
+            items,
+            nextCursor: rows.length > limit && last ? encodeHomeAuditCursor({ at: last.at.getTime(), id: last.id }) : null,
+        },
+    };
+}
+
+export async function projectHomeAdministrationEventsInTx(
+    tx: Tx,
+    page: Awaited<ReturnType<Tx["homeAdministrationEvent"]["findMany"]>>,
+): Promise<HomeAdministrationEventV1[]> {
+    if (page.length === 0) return [];
     const accountIds = new Set<string>();
     for (const row of page) {
         if (row.actorAccountId) accountIds.add(row.actorAccountId);
@@ -222,12 +238,5 @@ export async function listHomeAdministrationEventsInTx(
             ...detail,
         } as HomeAdministrationEventV1);
     }
-    const last = page.length === limit ? page[page.length - 1] : undefined;
-    return {
-        status: "ok",
-        result: {
-            items,
-            nextCursor: rows.length > limit && last ? encodeHomeAuditCursor({ at: last.at.getTime(), id: last.id }) : null,
-        },
-    };
+    return items;
 }

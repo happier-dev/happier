@@ -23,6 +23,17 @@ export function sqlTextSetSubquery(dialect: DbSqlDialect, ids: readonly string[]
     return prismaRuntime.sql`SELECT value FROM json_each(${input})`;
 }
 
+/** Bind a UTC instant for comparison with a Prisma DateTime column. */
+export function sqlTimestampParam(
+    sql: ReturnType<typeof storageSql>['sql'],
+    dialect: ReturnType<typeof storageSql>['dialect'],
+    date: Date,
+) {
+    if (dialect === 'postgres') return sql.sql`CAST(${date.toISOString()} AS TIMESTAMP)`;
+    if (dialect === 'sqlite') return sql.sql`${date.getTime()}`;
+    return sql.sql`${date}`;
+}
+
 export function storedDateTimestamp(date: Date | bigint | number | string): number {
     return new Date(typeof date === 'bigint' ? Number(date) : date).getTime();
 }

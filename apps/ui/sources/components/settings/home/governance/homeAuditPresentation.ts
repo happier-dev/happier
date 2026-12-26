@@ -1,6 +1,8 @@
 import type { AccountDisplayProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import {
     HomeAuthenticationPolicyV1Schema,
+    isHomeBillingAuditEventV1,
+    type HomeBillingHistoryEntryV1,
     TeamCreationPolicyV1Schema,
     type HomeAdministrationEventV1,
     type HomeAuthenticationPolicyV1,
@@ -13,6 +15,7 @@ import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountD
 import { resolveHomeAccountStatusPresentation } from '@/sync/domains/home/governance/homeAccountAdministration';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
+import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 
 import { HOME_EMAIL_SETTING_KEYS, homeEmailFieldForKey, type HomeEmailField } from './homeEmailSettingsForm';
 import {
@@ -502,9 +505,7 @@ export type HomeBillingLedgerEntry = Readonly<{
     amount: string | null;
 }>;
 
-export function isHomeBillingEvent(event: HomeAdministrationEventV1): event is BillingEvent {
-    return event.action.startsWith('billing.');
-}
+export { isHomeBillingAuditEventV1 as isHomeBillingEvent };
 
 /**
  * A billing event as a ledger row: line one says what happened, line two how and by whom with the note, and the
@@ -563,6 +564,26 @@ export function presentHomeBillingLedgerEvent(
         case 'billing.bulk.apply':
             return { ...base, glyph: 'users', title: t('homeGovernance.billing.timeline.bulkApplied', { count: event.summary.affectedCount }), detail: [homeBillingMeterLabel(event.summary.meter), ...tail].join(' · ') };
     }
+}
+
+export function presentHomeBillingMovement(
+    entry: Extract<HomeBillingHistoryEntryV1, { kind: 'movement' }>,
+    locale: string,
+): HomeBillingLedgerEntry {
+    const labels = {
+        charge: { glyph: 'plus-circle', title: 'homeGovernance.billing.timeline.chargeRecorded' },
+        refund: { glyph: 'arrow-counter-clockwise', title: 'homeGovernance.billing.timeline.refundRecorded' },
+        reversal: { glyph: 'arrows-down-up', title: 'homeGovernance.billing.timeline.refundReversed' },
+    } as const;
+    const label = labels[entry.movement];
+    return {
+        id: `movement:${entry.id}`,
+        date: formatHomeBillingDay(entry.at),
+        glyph: label.glyph,
+        title: t(label.title),
+        detail: entry.currency.toUpperCase(),
+        amount: formatMinorAmount(entry.grossCents, entry.currency, locale, { exact: true }),
+    };
 }
 
 function identityProviderVerb(action: Extract<HomeAdministrationEventV1['action'], `identity_provider.${string}`>, name: string): string {

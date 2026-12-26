@@ -897,63 +897,43 @@ describe('prices', () => {
 });
 
 describe('the Billing timeline', () => {
-  it('lists billing events about the person through the Activity presenter, and only those', async () => {
+  it('renders signed movements and audit events together, and opens the next history page inline', async () => {
     const home = await addHome();
+    const event = homeAdministrationEventFixture({
+      id: 'evt-credits',
+      action: 'billing.credits.adjust',
+      target: { kind: 'account', id: 'ada', profile: accountDisplayProfileFixture('Ada') },
+      summary: { meter: 'voice_seconds', amount: 6_000, key: 'k-1', reason: 'Voice outage' },
+    });
     harness.answer(home, AUDIT_PATH, {
-      body: {
-        items: [
-          homeAdministrationEventFixture({
-            id: 'evt-credits',
-            action: 'billing.credits.adjust',
-            target: {
-              kind: 'account',
-              id: 'ada',
-              profile: accountDisplayProfileFixture('Ada'),
-            },
-            summary: {
-              meter: 'voice_seconds',
-              amount: 6_000,
-              key: 'k-1',
-              reason: 'Voice outage',
-            },
-          }),
-          homeAdministrationEventFixture({
-            id: 'evt-role',
-            action: 'account.role.set',
-            target: {
-              kind: 'account',
-              id: 'ada',
-              profile: accountDisplayProfileFixture('Ada'),
-            },
-            summary: { from: 'member', to: 'admin' },
-          }),
-        ],
-        nextCursor: null,
-      },
+      body: { items: [], nextCursor: 'page-two', billingHistory: [
+        { kind: 'movement', id: 'refund', at: event.at + 1, movement: 'refund', grossCents: -219, currency: 'chf' },
+        { kind: 'audit', event },
+      ] },
     });
 
     const screen = await renderWithBilling(home);
-
-    await waitForHomeGovernance(() =>
-      expect(hasTestId(screen, 'home-billing-person-ledger:evt-credits')).toBe(
-        true,
-      ),
-    );
-    expect(hasTestId(screen, 'home-billing-person-ledger:evt-role')).toBe(
-      false,
-    );
-    expect(
-      harness.requestsFor(AUDIT_PATH).map((request) => request.input),
-    ).toContainEqual({ targetId: 'ada' });
-    const row = screen.tree.root.findByProps({
-      testID: 'home-billing-person-ledger:evt-credits',
+    await waitForHomeGovernance(() => {
+      expect(hasTestId(screen, 'home-billing-person-ledger:movement:refund')).toBe(true);
     });
-    expect(row.props.title).toBe(
-      t('homeGovernance.billing.timeline.creditsAdded'),
-    );
-    expect(row.props.amount).toBe(
-      `+${t('homeGovernance.billing.timeline.minutes', { count: '100' })}`,
-    );
+    expect(harness.requestsFor(AUDIT_PATH).map(request => request.input))
+      .toContainEqual({ targetId: 'ada', billingHistory: true, limit: 6 });
+    const row = (id: string) => screen.tree.root.findByProps({ testID: `home-billing-person-ledger:${id}` });
+    expect(row('movement:refund').props.amount).toMatch(/^-.*CHF.*2[.,]19/u);
+    expect(row('evt-credits').props.title).toBe(t('homeGovernance.billing.timeline.creditsAdded'));
+    expect(row('evt-credits').props.amount).toBe(`+${t('homeGovernance.billing.timeline.minutes', { count: '100' })}`);
+    harness.answer(home, AUDIT_PATH, {
+      body: { items: [], nextCursor: null, billingHistory: [
+        { kind: 'movement', id: 'charge', at: event.at - 1, movement: 'charge', grossCents: 1599, currency: 'usd' },
+      ] },
+    });
+    await press(screen, 'home-billing-person-timeline-all');
+    await waitForHomeGovernance(() => {
+      expect(row('movement:charge').props.amount).toBe('$15.99');
+    });
+    expect(harness.requestsFor(AUDIT_PATH).at(-1)?.input)
+      .toEqual({ targetId: 'ada', billingHistory: true, limit: 6, cursor: 'page-two' });
+    expect(hasTestId(screen, 'home-billing-person-ledger:movement:refund')).toBe(true);
   });
 });
 

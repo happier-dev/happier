@@ -9,11 +9,10 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
-  HomeAdministrationEventV1,
+  HomeBillingHistoryEntryV1,
   HomeBillingPersonGetResultV1,
 } from '@happier-dev/protocol/home/governance';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { PlanLimitCell } from '@/components/plans/PlanLimitCell';
 import {
   buildQuotaBalanceRows,
@@ -32,16 +31,17 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { useHomePagedList, type HomePagedList } from '@/hooks/home/useHomePagedList';
 import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
 import { Modal } from '@/modal';
 import type { HomePlans } from '@/sync/api/home/apiHomePlans';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import {
-  homeBillingPersonEventsRead,
   homeBillingPersonRead,
   homePlansRead,
 } from '@/sync/engine/home/governance/homeBillingReads';
+import { listHomeAudit } from '@/sync/ops/home/homeGovernanceOperations';
 import { resyncHomeBilling } from '@/sync/ops/home/homeBillingOperations';
 import { t } from '@/text';
 import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
@@ -49,8 +49,8 @@ import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import {
   isHomeBillingEvent,
   presentHomeBillingLedgerEvent,
+  presentHomeBillingMovement,
 } from '../homeAuditPresentation';
-import { homeAdministrationPersonActivityPath } from '../homeAdministrationRoutes';
 import { homeGovernanceFailureNotice } from '../homeGovernanceLabels';
 import { showHomeBillingCancelSheet } from './HomeBillingCancelSheet';
 import { showHomeBillingCreditsSheet } from './HomeBillingCreditsSheet';
@@ -68,7 +68,6 @@ import { showHomeBillingResetSheet } from './HomeBillingResetSheet';
 import { showHomeBillingSetPlanSheet } from './HomeBillingSetPlanSheet';
 import type { HomeBillingSheetSubject } from './HomeBillingSheetParts';
 
-/** The Billing timeline shows the latest few; the person's Activity holds the rest. */
 const TIMELINE_ROWS = 6;
 
 const NO_RESETS: readonly PlanReset[] = Object.freeze([]);
@@ -76,13 +75,14 @@ const NO_RESETS: readonly PlanReset[] = Object.freeze([]);
 /**
  * A person's Plan & usage on a Home that sells plans (lab cloud-admin-1205 `abPerson`), for its owners. One read of
  * `people.get` draws the plan line, who bills it and until when, this period's limits and the actions; the plans that
- * Home sells (its names, limits and prices) come from the Home's own plans; the latest billing events about them come
- * from the Home's audit, through the one presenter Activity uses. When a read fails the last one stays, with its
+ * Home sells (its names, limits and prices) come from the Home's own plans. The billing timeline pages through
+ * verified movements and the person's administration events together. When a read fails the last one stays, with its
  * time: Set plan and Cancel wait for a fresh read and for the Home's plans, credits and resets still work.
  */
 export function HomeBillingPersonSection(
   props: Readonly<{
     scope: ServerAccountScope;
+    credentialLifetime: ServerAccountScopeLifetime | null | undefined;
     accountId: string;
     name: string;
     avatarUrl: string | null;
@@ -95,16 +95,23 @@ export function HomeBillingPersonSection(
     scope,
     accountId,
   );
-  const events = useHomeAdministrationRead(
-    homeBillingPersonEventsRead,
-    scope,
-    accountId,
-  );
+  const history = useHomePagedList<HomeBillingHistoryEntryV1>({
+    key: JSON.stringify([scope.serverId, scope.accountId, accountId]),
+    lifetime: props.credentialLifetime,
+    read: async (cursor) => {
+      const outcome = await listHomeAudit({ scope, targetId: accountId, billingHistory: true, limit: TIMELINE_ROWS, cursor });
+      if (outcome.kind === 'failed') return outcome;
+      return {
+        kind: 'succeeded',
+        value: { items: outcome.value.billingHistory ?? [], nextCursor: outcome.value.nextCursor },
+      };
+    },
+  });
   const homePlans = useHomeAdministrationRead(homePlansRead, scope);
   const plans = homePlans.snapshot?.data ?? null;
   const [resyncing, setResyncing] = React.useState(false);
   const refreshBilling = billing.refresh;
-  const refreshEvents = events.refresh;
+  const refreshEvents = history.reload;
   const refreshPlans = homePlans.refresh;
   // Try again asks for everything the plan line and its sheets read.
   const retry = React.useCallback(() => {
@@ -147,15 +154,13 @@ export function HomeBillingPersonSection(
           : null)
       }
       readAt={billing.snapshot?.readAt ?? null}
-      events={events.snapshot?.data?.items ?? null}
-      eventsFailed={events.snapshot?.failure != null}
+      history={history}
       resyncing={resyncing}
       onResync={() => {
         void resync();
       }}
       onChanged={onChanged}
       onRefreshBilling={retry}
-      onRefreshEvents={refreshEvents}
     />
   );
 }
@@ -177,17 +182,13 @@ export function HomeBillingPersonView(
     failure: HomeActionFailure | null;
     /** When `person` was read; shown while a later read failed. */
     readAt: number | null;
-    /** The latest administration events about them, or null while unread. */
-    events: readonly HomeAdministrationEventV1[] | null;
-    eventsFailed: boolean;
+    history: HomePagedList<HomeBillingHistoryEntryV1>;
     resyncing: boolean;
     onResync: () => void;
     onChanged: () => void;
     onRefreshBilling: () => void;
-    onRefreshEvents: () => void;
   }>,
 ) {
-  const router = useRouter();
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const locale = getAppFormattingLocale();
@@ -201,7 +202,7 @@ export function HomeBillingPersonView(
     resyncing,
     onChanged,
     onRefreshBilling: refreshBilling,
-    onRefreshEvents: refreshEvents,
+    history,
   } = props;
   const subject = React.useMemo<HomeBillingSheetSubject | null>(
     () =>
@@ -242,14 +243,11 @@ export function HomeBillingPersonView(
   }, [locale, person?.quota]);
   const resets = person?.quota?.resets ?? NO_RESETS;
   const ledger = React.useMemo(
-    () =>
-      (props.events ?? [])
-        .filter(isHomeBillingEvent)
-        .slice(0, TIMELINE_ROWS)
-        .map((event) =>
-          presentHomeBillingLedgerEvent(event, scope.accountId, plans),
-        ),
-    [plans, props.events, scope.accountId],
+    () => history.rows.flatMap((entry) => {
+      if (entry.kind === 'movement') return [presentHomeBillingMovement(entry, locale)];
+      return isHomeBillingEvent(entry.event) ? [presentHomeBillingLedgerEvent(entry.event, scope.accountId, plans)] : [];
+    }),
+    [history.rows, locale, plans, scope.accountId],
   );
 
   const held = person !== null && failure !== null;
@@ -474,19 +472,13 @@ export function HomeBillingPersonView(
         // The section's one quiet action keeps the title line on a phone, as the lab draws it.
         actionLayout="trailing"
         action={
-          ledger.length > 0 ? (
+          history.hasMore ? (
             <SectionActionButton
               testID="home-billing-person-timeline-all"
-              destination
-              title={t('homeGovernance.billing.person.showAll')}
-              onPress={() =>
-                router.push(
-                  homeAdministrationPersonActivityPath(
-                    scope.serverId,
-                    accountId,
-                  ) as never,
-                )
-              }
+              title={t('homeGovernance.activity.showOlder')}
+              onPress={history.loadMore}
+              loading={history.status === 'loading_more'}
+              disabled={history.status === 'loading_more'}
             />
           ) : undefined
         }
@@ -512,14 +504,14 @@ export function HomeBillingPersonView(
               />
             ))}
           </TwoLineTimelineList>
-        ) : props.events ? (
+        ) : history.readAt !== null ? (
           <SurfaceStateCard
             testID="home-billing-person-timeline-empty"
             kind="empty"
             size="line"
             title={t('homeGovernance.billing.person.timelineEmpty')}
           />
-        ) : props.eventsFailed ? (
+        ) : history.failure ? (
           <SurfaceStateCard
             testID="home-billing-person-timeline-failed"
             kind="error"
@@ -527,7 +519,7 @@ export function HomeBillingPersonView(
             title={t('homeGovernance.billing.person.timelineFailed')}
             action={{
               label: t('homeGovernance.billing.person.tryAgain'),
-              onPress: refreshEvents,
+              onPress: history.reload,
             }}
           />
         ) : (

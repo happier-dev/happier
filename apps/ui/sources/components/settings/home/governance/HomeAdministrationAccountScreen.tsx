@@ -392,6 +392,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
             {billing ? (
                 <HomeBillingPersonSection
                     scope={context.scope}
+                    credentialLifetime={context.credentialLifetime}
                     accountId={detail.accountId}
                     name={name}
                     avatarUrl={detail.profile.avatarUrl ?? null}

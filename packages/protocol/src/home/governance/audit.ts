@@ -223,6 +223,34 @@ export function parseHomeAdministrationEventDetailV1(action: string, summary: un
   return parsed.success ? ({ action, summary: parsed.data } as HomeAdministrationEventDetailV1) : null;
 }
 
+type HomeBillingAuditActionV1 = Extract<HomeAdministrationActionV1, `billing.${string}`>;
+
+function isHomeBillingAuditActionV1(action: HomeAdministrationActionV1): action is HomeBillingAuditActionV1 {
+  return action.startsWith('billing.');
+}
+
+export const HOME_BILLING_AUDIT_ACTIONS_V1 = Object.freeze(
+  (Object.keys(DETAIL_SHAPES) as HomeAdministrationActionV1[]).filter(isHomeBillingAuditActionV1),
+);
+
+export function isHomeBillingAuditEventV1(event: HomeAdministrationEventV1): event is
+  Extract<HomeAdministrationEventV1, { action: HomeBillingAuditActionV1 }> {
+  return isHomeBillingAuditActionV1(event.action);
+}
+
+export const HomeBillingHistoryEntryV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('audit'), event: HomeAdministrationEventV1Schema }),
+  z.strictObject({
+    kind: z.literal('movement'),
+    id: z.string(),
+    at: z.number().check(z.int(), z.minimum(0)),
+    movement: z.enum(['charge', 'refund', 'reversal']),
+    grossCents: z.number().check(z.int()),
+    currency: z.string().check(z.regex(/^[a-z]{3}$/i)),
+  }),
+]));
+export type HomeBillingHistoryEntryV1 = z.infer<typeof HomeBillingHistoryEntryV1Schema>;
+
 export const HOME_AUDIT_PAGE_LIMIT_DEFAULT_V1 = 50;
 export const HOME_AUDIT_PAGE_LIMIT_MAX_V1 = 100;
 export const HOME_AUDIT_PAGE_CURSOR_MAX_LENGTH_V1 = 512;
@@ -232,12 +260,15 @@ export const HomeAuditListInputV1Schema = lazyZodSchema(() => z.strictObject({
   cursor: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_AUDIT_PAGE_CURSOR_MAX_LENGTH_V1)))),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(HOME_AUDIT_PAGE_LIMIT_MAX_V1))),
   targetId: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
+  /** One Account’s billing timeline. This view requires the People billing permission. */
+  billingHistory: z.optional(z.literal(true)),
 }));
 
 export type HomeAuditListInputV1 = z.infer<typeof HomeAuditListInputV1Schema>;
 
 export const HomeAuditListResultV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(HomeAdministrationEventV1Schema),
+  billingHistory: z.optional(z.array(HomeBillingHistoryEntryV1Schema)),
   nextCursor: z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_AUDIT_PAGE_CURSOR_MAX_LENGTH_V1))),
 }));
 

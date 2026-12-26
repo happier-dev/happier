@@ -6,7 +6,7 @@ import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { storageSql } from '@/storage/storageSql';
+import { sqlTimestampParam, storageSql } from '@/storage/storageSql';
 
 import { earnTeamCustomerReferralRewardsInTx, isReversedPolarReferralOrder, recordVerifiedReferralMilestoneInTx, revokeUnusedReferralRewardsForOrderInTx, type ReferralCreditRecipient } from './customerReferralRewards';
 import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativeReferralOffers';
@@ -123,16 +123,6 @@ async function recordVerifiedPolarOrderInTx(tx: Tx, order: PolarOrder) {
 }
 
 type VerifiedPolarOrderEntry = NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>;
-
-function sqlTimestampParam(
-    sql: ReturnType<typeof storageSql>['sql'],
-    dialect: ReturnType<typeof storageSql>['dialect'],
-    date: Date,
-) {
-    if (dialect === 'postgres') return sql.sql`CAST(${date.toISOString()} AS TIMESTAMP)`;
-    if (dialect === 'sqlite') return sql.sql`${date.getTime()}`;
-    return sql.sql`${date}`;
-}
 
 async function recordMeasuredOrderFeeInTx(tx: Tx, entry: VerifiedPolarOrderEntry): Promise<void> {
     await tx.billingRevenueEntry.updateMany({

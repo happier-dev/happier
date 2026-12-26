@@ -590,6 +590,7 @@ export function listHomeAudit(params: Readonly<{
     cursor?: string | null;
     limit?: number;
     targetId?: string;
+    billingHistory?: true;
 }>): Promise<HomeGovernanceQueryOutcome<HomeAuditListResultV1>> {
     return query({
         scope: params.scope,
@@ -598,6 +599,7 @@ export function listHomeAudit(params: Readonly<{
             ...(params.cursor ? { cursor: params.cursor } : {}),
             ...(params.limit ? { limit: params.limit } : {}),
             ...(params.targetId ? { targetId: params.targetId } : {}),
+            ...(params.billingHistory ? { billingHistory: true } : {}),
         },
         parse: (value) => HomeAuditListResultV1Schema.safeParse(value),
     });

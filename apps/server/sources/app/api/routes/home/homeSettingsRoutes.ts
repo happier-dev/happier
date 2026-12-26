@@ -7,6 +7,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { readAuthEmailReadinessFacts } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { listHomeAdministrationEventsInTx } from "@/app/home/audit/homeAdministrationEvents";
+import { listHomeBillingHistoryInTx } from "@/app/home/audit/homeBillingHistory";
 import { authorizeHomeAuditReadInTx, authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import {
     readHomeSettingsProjectionInTx,
@@ -174,7 +175,16 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
+            const { billingHistory, targetId, cursor, limit } = request.body;
+            if (billingHistory && !targetId) return await reply.code(400).send({ error: "invalid_home_input" as const });
             const listing = await inReadSnapshot(async (tx) => {
+                if (billingHistory && targetId) {
+                    const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
+                        actorAccountId: request.userId, request: { operation: "manage_home_settings" },
+                    });
+                    if (authorization.status === "rejected") return null;
+                    return await listHomeBillingHistoryInTx(tx, { targetId, cursor, limit });
+                }
                 const scope = await authorizeHomeAuditReadInTx(tx, {
                     actorAccountId: request.userId,
                     ...(request.body.targetId !== undefined ? { targetId: request.body.targetId } : {}),
