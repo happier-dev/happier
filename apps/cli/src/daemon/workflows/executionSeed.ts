@@ -41,13 +41,17 @@ function sameAuthoredValue(left: unknown, right: unknown): boolean {
   return sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 }
 
+function usesStepSelection(block: WorkflowBlock): block is Extract<WorkflowBlock, { kind: 'step' | 'action' | 'workflow' | 'code' | 'wait' }> {
+  return block.kind === 'step' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'wait';
+}
+
 function selectedWorkflowRole(params: Readonly<{
   definition: WorkflowDefinitionV1;
   block: WorkflowBlock;
   inputs?: Inputs;
   itemValue?: WorkflowJsonValue;
 }>): NonNullable<WorkflowDefinitionV1['roles']>[number] | undefined {
-  if (!('execution' in params.block)) return undefined;
+  if (!usesStepSelection(params.block)) return undefined;
   const resolved = resolveWorkflowEngineSelectionV1({
     defaults: params.definition.defaults,
     step: params.block.execution,
@@ -201,7 +205,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
         || !overridden && (!sameAuthoredValue(old.definition.defaults, next.definition.defaults)
         || !sameAuthoredValue(compareStructure ? enclosingSpec(old.block, retainedBranchId) : old.block,
           compareStructure ? enclosingSpec(next.block, retainedBranchId) : next.block))) return invalidCut();
-      if (!overridden && position === 'before' && 'execution' in old.block) {
+      if (!overridden && position === 'before' && usesStepSelection(old.block)) {
         const choice = readWorkflowEngineChoiceV1(old.definition.defaults, old.block.execution);
         const binding = choice && !('roleId' in choice) ? choice.kind : undefined;
         // The reused item is frozen. Only changes to local Roles can make its selection differ.

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowAcceptedSnapshotV1, walkWorkflowBlocks, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { workflowInvocationKey, WorkflowRuntimeInterruption, type WorkflowStepExecutor } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
-import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } as const;
@@ -49,14 +49,17 @@ async function sourceFacts(workflow: WorkflowDefinitionV1, inputs: Parameters<Re
     return { kind: 'completed', result: iteration ? `${step.id}:${iteration.index}` : step.id };
   });
   await expect(source.run({ runId: sourceRunId, definition: workflow, inputs, frozenChildren })).resolves.toMatchObject({ state: 'succeeded' });
-  const ids = source.store.list().map(row => row.recordId);
+  return { seededFromRunId: sourceRunId, definition: workflow, frozenChildren, inputs, facts: await captureSourceRows(source.store) };
+}
+
+async function captureSourceRows(store: ReturnType<typeof createInMemoryWorkflowCoordinatorStore>) {
+  const ids = store.list().map(row => row.recordId);
   const rootId = workflowInvocationKey({ runId: sourceRunId, blockId: '$root', scope: [], attempt: 0 });
-  const facts = await Promise.all([...new Set([rootId, ...ids])].map(async id => {
-    const { index, progress } = (await source.store.readInvocationBindingRow(id))!;
+  return Promise.all([...new Set([rootId, ...ids])].map(async id => {
+    const { index, progress } = (await store.readInvocationBindingRow(id))!;
     const { attempt, blockKind, invocationPath, frame, container, result } = progress;
     return { index, progress: { attempt, blockKind, invocationPath, frame, container, result } };
   }));
-  return { seededFromRunId: sourceRunId, definition: workflow, frozenChildren, inputs, facts };
 }
 
 describe('occurrence-seeded workflow execution', () => {
@@ -291,6 +294,64 @@ describe('occurrence-seeded workflow execution', () => {
     })).resolves.toMatchObject({ state: 'succeeded' });
     expect(calls).toEqual([['second', scope, ['right only']]]);
     expect(store.list().filter(row => row.blockKind === 'workflow').map(row => row.blockId)).toEqual(['right']);
+  });
+
+  it.each([
+    { inherited: false, edited: true },
+    { inherited: true, edited: false },
+    { inherited: true, edited: true },
+  ])('checks accepted upstream Role instructions (inherited: $inherited, edited: $edited)', async ({ inherited, edited }) => {
+    const roleId = 'local-reviewer';
+    const original = roleInstructionsFromTextV1('Check unit tests.');
+    const revised = roleInstructionsFromTextV1('Check security boundaries instead.');
+    const { execution: _execution, ...first } = step('first');
+    const materialize = async (instructions: typeof original) => {
+      const authored: WorkflowDefinitionV1 = {
+        ...definition([
+          inherited ? first : { ...first, execution: { roleId } },
+          { ...step('second', [previous]), execution: { agentTarget, conversation: { kind: 'fresh' } } },
+        ]),
+        defaults: { conversation: { kind: 'fresh' }, ...(inherited ? { roleId } : {}) },
+        roles: [{ roleId, name: 'Local Reviewer', instructions, runsAs: { kind: 'session' },
+          engine: { agentTargetKey: 'agent:happier.agent.test/test' } }],
+      };
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition: authored, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId,
+          executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace }, origin: { kind: 'direct' },
+          authorization: { principal: { kind: 'host' } } },
+        effects: { resolveTargetAvailability: async () => true },
+      });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      expect(accepted.snapshot.materializedLeaves.find(leaf => leaf.blockId === 'first')?.role)
+        .toMatchObject({ roleId, instructions });
+      return accepted.snapshot;
+    };
+    const acceptedSource = await materialize(original);
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const calls: unknown[] = [];
+    const createOwner = (rows: typeof store) => createTestWorkflowCoordinator({ store: rows, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async ({ step, input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        calls.push([step.id, input.values]);
+        return { kind: 'completed', result: step.id };
+      } });
+    await expect(createOwner(store).run({ ...acceptedSource, runId: sourceRunId })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls.splice(0)).toEqual([['first', []], ['second', ['first']]]);
+    const facts = await captureSourceRows(store);
+    const sourceAttemptId = facts.find(row => row.progress.invocationPath.blockId === 'second')!.index.id;
+    const target = await materialize(edited ? revised : original);
+    const outcome = await createOwner(createInMemoryWorkflowCoordinatorStore()).run({ ...target, runId: targetRunId, executionSeed: {
+      kind: 'replay', fromOccurrencePath: secondPath, source: { seededFromRunId: sourceRunId, sourceAttemptId,
+        definition: acceptedSource.authoredDefinition, frozenChildren: acceptedSource.frozenChildren, inputs: acceptedSource.inputs, facts },
+    } });
+    if (edited) {
+      expect(outcome).toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
+      expect(calls).toEqual([]);
+    } else {
+      expect(outcome, JSON.stringify({ outcome, calls })).toMatchObject({ state: 'succeeded' });
+      expect(calls).toEqual([['second', ['first']]]);
+    }
   });
 
   it('refuses upstream reuse when the selected workflow-local Role changes, while ignoring unrelated Role edits', async () => {
