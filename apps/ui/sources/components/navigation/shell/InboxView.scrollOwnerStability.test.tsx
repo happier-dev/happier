@@ -68,7 +68,7 @@ describe('InboxView scroll owner stability', () => {
         const { InboxView } = await import('./InboxView');
         const screen = await renderScreen(<InboxView />);
         const scrollViews = () => findAllHostTestInstances(screen.tree.root, node => node.type === 'LegendList');
-        expect(scrollViews()).toHaveLength(1);
+        await vi.waitFor(() => expect(scrollViews()).toHaveLength(1));
         expect(scrollOwner.mounts).toBe(1);
         // Usage notices are updates; the Inbox opens on Needs you.
         await screen.pressByTestIdAsync('inbox.view:updates');
@@ -89,9 +89,10 @@ describe('InboxView scroll owner stability', () => {
         seedAdmittedArtifactRows([], storage);
         const { InboxView } = await import('./InboxView');
         const screen = await renderScreen(<InboxView />);
-        const scrollView = findAllHostTestInstances(screen.tree.root, node => node.type === 'LegendList')[0];
-        expect(scrollView).toBeDefined();
-        expect(scrollView!.findAll(node => node.props.testID === 'inbox.empty')).not.toHaveLength(0);
+        const scrollViews = () => findAllHostTestInstances(screen.tree.root, node => node.type === 'LegendList');
+        await vi.waitFor(() => expect(scrollViews()).toHaveLength(1));
+        const scrollView = scrollViews()[0]!;
+        expect(scrollView.findAll(node => node.props.testID === 'inbox.empty')).not.toHaveLength(0);
         expect(screen.getTextContent()).toContain('inbox.emptyTitle');
         expect(screen.getTextContent()).toContain('inbox.emptyDescription');
     });

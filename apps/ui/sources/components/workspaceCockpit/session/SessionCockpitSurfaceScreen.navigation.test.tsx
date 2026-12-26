@@ -337,7 +337,8 @@ vi.mock('socket.io-client', async (importOriginal) => {
 vi.mock('@/components/sessions/localServices/useServicesOpenInBrowser', () => ({
     useServicesOpenInBrowser: () => () => {},
 }));
-vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
+vi.mock('@/components/sessions/model/useSessionMachineTarget', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/sessions/model/useSessionMachineTarget')>()),
     useSessionMachineDisplayIdentity: () => ({ machineId: 'machine-1', basePath: '/repo' }),
     // The Tab navigator reads the Session Resources target; no case here exercises Resources.
     useSessionMachineControlTargetState: () => ({ status: 'unavailable' as const }),
