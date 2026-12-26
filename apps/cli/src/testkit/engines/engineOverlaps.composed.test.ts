@@ -1,6 +1,10 @@
+import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { describe, expect, it, vi } from 'vitest';
 
+import { withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun.composed';
 import { withKiloEngine } from './acp';
 import { withClaudeEngine } from './claude';
 import { withCodexEngine } from './codex';
@@ -11,10 +15,19 @@ import claudeBackground from './recordings/claude-background.conversation.json';
 import codexApproval from './recordings/codex-approval.conversation.json';
 import type { SimulatedEngine, SimulatedVendor, WithSimulatedEngine } from './types';
 
+const claudeSdk = vi.hoisted(() => ({ acknowledgePrompts: true }));
+vi.mock('../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit', async importOriginal => {
+    const actual = await importOriginal<typeof import('../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit')>();
+    return { ...actual, createSdkExecFixture: () => actual.createSdkExecFixture({
+        providerExitOwnership: 'direct', acknowledgePrompts: claudeSdk.acknowledgePrompts,
+    }) };
+});
+
 const first = 'Start the work.';
 const second = 'Check the first result.';
 const third = 'Check the second result.';
 const partial = 'This part was already written.';
+const partialWithVendorEnd = `${partial}\n\nThe sample command finished.`;
 const claudeReport = claudeBackground.steps[1]!.frames.flatMap(frame =>
     frame.type === 'assistant' ? frame.message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : []);
 const report = claudeReport[0]!;
@@ -24,14 +37,17 @@ type Choice = (typeof choices)[number];
 const surfaces = ['Session', 'background Run', 'Run in a Session'] as const;
 type Surface = (typeof surfaces)[number];
 type Turn = Readonly<{ state: string; result?: unknown }>;
-type Conversation = Readonly<{
+type ReportConversation = Readonly<{
     send(text: string, choice?: Exclude<Choice, 'Stop'>): Promise<void>;
     stop(): Promise<void>;
     readWorking(): boolean;
-    readOpenAsks(): number;
-    approve(): Promise<void>;
     readTurn(): Turn | undefined;
     readTexts?(): readonly string[];
+    readReportTexts?(): readonly string[];
+}>;
+type Conversation = ReportConversation & Readonly<{
+    readOpenAsks(): number;
+    approve(): Promise<void>;
     readStream?(): string;
 }>;
 
@@ -69,6 +85,14 @@ async function withConversation(surface: Surface, engine: SimulatedEngine, run: 
                 },
             } : {}),
             ...(surface !== 'Session' ? { readStream: () => streamed } : {}),
+            ...('readRunTranscriptSources' in conversation && surface === 'background Run' ? {
+                readReportTexts() {
+                    const { rows, agentState } = conversation.readRunTranscriptSources();
+                    const view = createReducer();
+                    reducer(view, rows, agentState, [], { mainHistoryStartLoaded: true });
+                    return [...view.messages.values()].flatMap(row => row.text === null ? [] : [row.text]);
+                },
+            } : {}),
         });
     } finally {
         await conversation.dispose();
@@ -79,7 +103,7 @@ const waiting = { timeout: 5000 };
 const prompts = (vendor: SimulatedVendor, ...inputs: string[]) =>
     vi.waitFor(() => expect(vendor.prompts.map(row => row.text)).toEqual(inputs.map(text => expect.stringContaining(text))), waiting);
 
-async function finishAnswer(vendor: SimulatedVendor, conversation: Conversation, answer: string) {
+async function finishAnswer(vendor: SimulatedVendor, conversation: ReportConversation, answer: string) {
     await vendor.say(answer);
     await vendor.finishTurn();
     await vi.waitFor(() => {
@@ -178,43 +202,15 @@ describe.each(surfaces)('%s', surface => {
                 await vendor.say('Answer to the first waiting message.');
                 await vendor.finishTurn();
                 await prompts(vendor, first, second, third);
+                if (conversation.readTexts) await vi.waitFor(() =>
+                    expect(conversation.readTexts!().filter(text => text.includes('Answer to the first waiting message.')))
+                        .toEqual(['Answer to the first waiting message.']), waiting);
                 await Promise.all([queuedFirst, queuedSecond]);
                 await finishAnswer(vendor, conversation, 'Answer to the second waiting message.');
                 expect(vendor.stops).toBe(1);
             }));
         }
 
-        if (reports && surface !== 'Run in a Session' && !(surface === 'Session' && agent === 'Codex')) for (const choice of choices.filter(choice => choice !== 'add to turn' || surface === 'background Run')) {
-            const fault = surface === 'background Run';
-            (fault ? it.fails : it)(`autonomous report, then ${choice}${fault ? ' [open fault 44]' : ''}`, () => active(async (conversation, vendor) => {
-                if (agent === 'Claude') {
-                    const { frames } = claudeBackground.steps[0]!;
-                    await vendor.replay!(frames.filter(frame =>
-                        (frame.type === 'system' && frame.subtype === 'task_started')
-                        || (frame.type === 'assistant' && frame.message.content.some(block => block.type === 'tool_use'))
-                        || (frame.type === 'user' && frame.message.content.some(block => block.type === 'tool_result'))));
-                }
-                await finishAnswer(vendor, conversation, 'The work is running in the background.');
-                const finishReport = await beginReport(vendor, agent);
-                await vi.waitFor(() => expect(conversation.readWorking()).toBe(true), waiting);
-                if (surface === 'Session') await vi.waitFor(() => expect(conversation.readTexts!()).toContain(report), waiting);
-                if (choice === 'Stop') {
-                    await conversation.stop();
-                    await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting);
-                    await prompts(vendor, first);
-                } else {
-                    const send = conversation.send(second, choice);
-                    void send.catch(() => undefined);
-                    if (choice !== 'stop and send') await finishReport();
-                    await send;
-                    await prompts(vendor, first, second);
-                    await finishAnswer(vendor, conversation, 'Answer after the background report.');
-                }
-                await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting);
-                expect(vendor.stops).toBe(choice === 'Stop' || choice === 'stop and send' ? 1 : 0);
-                if (conversation.readTexts) await vi.waitFor(() => expect(conversation.readTexts!().filter(text => text.includes(report))).toEqual([report]), waiting);
-            }));
-        }
 
         if (agent === 'Codex') {
             it('settles when Stop crosses the vendor’s successful end', () => active(async (conversation, vendor) => {
@@ -225,11 +221,14 @@ describe.each(surfaces)('%s', surface => {
                 await conversation.stop();
                 await vi.waitFor(() => {
                     expect(conversation.readWorking()).toBe(false);
-                    expect(conversation.readTurn()?.state).toBe('completed');
-                    if (conversation.readTexts) expect(conversation.readTexts().filter(text => text.includes(partial)))
-                        .toEqual([surface === 'Session' ? partial : `${partial}\n\nThe sample command finished.`]);
-                    else if (surface === 'background Run') {
-                        expect(conversation.readTurn()?.result).toEqual({ kind: 'text', value: `${partial}\n\nThe sample command finished.` });
+                    const turn = conversation.readTurn();
+                    // The vendor sends completion from inside the interrupt. Either can settle first.
+                    expect(['completed', 'cancelled']).toContain(turn?.state);
+                    if (surface === 'Session') {
+                        const written = conversation.readTexts!().filter(text => text.includes(partial));
+                        expect([[partial], [partialWithVendorEnd]]).toContainEqual(written);
+                    } else {
+                        expect([partial, partialWithVendorEnd].map(value => ({ kind: 'text', value }))).toContainEqual(turn?.result);
                     }
                 }, waiting);
                 expect(vendor.stops).toBe(1);
@@ -255,6 +254,181 @@ describe.each(surfaces)('%s', surface => {
                 expect(vendor.stops).toBe(1);
                 expect(conversation.readTurn()?.state).toBe('cancelled');
             }, true));
+        }
+    });
+});
+
+async function withQueuedSessionRun(engine: SimulatedEngine, run: (conversation: ReportConversation) => Promise<void>) {
+    const rows = new Map<string, NormalizedMessage>();
+    await withAdmittedSessionRun({
+        parentRuntime: true,
+        directOwner: true,
+        resume: true,
+        verifiedRunPendingSender: 'authenticatedAccount',
+        observeTranscriptObservation(input) {
+            const row = SessionTranscriptObservationInputSchema.parse(input);
+            if (typeof row.content !== 'object' || row.content.t !== 'plain') return;
+            const message = normalizeRawMessage(row.localId, row.localId, row.createdAt, row.content.v, {
+                sidechainId: row.sidechainId ?? undefined,
+            });
+            if (message) rows.set(row.localId, message);
+        },
+        async run({ bridge, credentials, nativeOpen, requesterWorkAttributionV1, serverHttpBaseUrl, session, start }) {
+            if (!bridge) throw new Error('Expected the Session Run host');
+            nativeOpen.mockImplementation((request, context) => engine.runtime.sessions!.open({
+                ...request, cwd: engine.cwd,
+                launchEnvironment: { ...request.launchEnvironment, values: { ...engine.env } },
+            }, { ...context, services: { ...context.services, ...engine.services } }));
+            const { runId } = await start({ instructions: '', runClass: 'long_lived', retentionPolicy: 'resumable' });
+            const unsubscribe = session.subscribeExecutionRunPendingTarget(id => bridge.reconcilePendingExecutionRunTarget(id));
+            const state = () => bridge.getPublic(runId);
+            const conversation: ReportConversation = {
+                async send(text, choice) {
+                    const kind = choice === 'stop and send' ? 'send_now'
+                        : choice === 'add to turn' ? 'steer_if_active' : 'enqueue';
+                    const response = await fetch(`${serverHttpBaseUrl}/v2/sessions/${session.sessionId}/execution-runs/${runId}/pending`, {
+                        method: 'POST',
+                        headers: { authorization: `Bearer ${credentials.token}`, 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            v: 1, localId: text, targetMachineId: requesterWorkAttributionV1.machineId,
+                            requestedAction: { v: 1, kind },
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text },
+                                meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } },
+                        }),
+                    });
+                    expect(response.status, await response.text()).toBe(200);
+                },
+                async stop() {
+                    const turns = state()?.inputTurns;
+                    const turn = turns?.current ?? turns?.last;
+                    if (!turns || !turn) throw new Error('No Run turn to stop');
+                    const result = await bridge.cancelCurrentTurn(runId, { occurrenceId: turns.occurrenceId, turnId: turn.turnId });
+                    expect(result).toMatchObject({ ok: true });
+                },
+                readWorking: () => state()?.turnInFlight === true,
+                readTurn: () => state()?.inputTurns?.last,
+                readTexts() {
+                    const view = createReducer();
+                    reducer(view, [...rows.values()], null, [], { mainHistoryStartLoaded: true });
+                    const sidechainId = state()?.sidechainId;
+                    return (sidechainId ? view.sidechains.get(sidechainId) ?? [] : [...view.messages.values()])
+                        .flatMap(row => row.text === null ? [] : [row.text]);
+                },
+            };
+            try {
+                await conversation.send(first);
+                await run(conversation);
+            } finally {
+                unsubscribe();
+                await bridge.stop(runId);
+            }
+        },
+    });
+}
+
+async function startClaudeBackgroundTask(vendor: SimulatedVendor) {
+    const { frames } = claudeBackground.steps[0]!;
+    await vendor.replay!(frames.filter(frame =>
+        (frame.type === 'system' && frame.subtype === 'task_started')
+        || (frame.type === 'assistant' && frame.message.content.some(block => block.type === 'tool_use'))
+        || (frame.type === 'user' && frame.message.content.some(block => block.type === 'tool_result'))));
+}
+
+async function startReport(conversation: ReportConversation, vendor: SimulatedVendor, agent: string) {
+    await prompts(vendor, first);
+    await vi.waitFor(() => expect(conversation.readWorking()).toBe(true), waiting);
+    if (agent === 'Claude') await startClaudeBackgroundTask(vendor);
+    await finishAnswer(vendor, conversation, 'The work is running in the background.');
+    const finish = await beginReport(vendor, agent);
+    await vi.waitFor(() => expect(conversation.readWorking()).toBe(true), waiting);
+    return finish;
+}
+
+describe.each(surfaces)('%s', surface => {
+    const reportEngines = engines.filter(([agent]) => agent === 'Codex' || (agent === 'Claude' && surface !== 'Run in a Session'));
+    describe.each(reportEngines)('%s', (agent, withEngine) => {
+        if (agent === 'Claude') {
+            const fault = surface === 'background Run';
+            (fault ? it.fails : it)(
+                `keeps the Claude report when Claude starts an overlapping message after its report${fault ? ' [open fault 46]' : ''}`,
+                { timeout: 60_000 },
+                async () => {
+                    // Claude's command_lifecycle frame decides when the vendor takes the person's message.
+                    claudeSdk.acknowledgePrompts = false;
+                    try {
+                        await withClaudeEngine(async engine => {
+                            const { vendor } = engine;
+                            const reaches = () => vendor.replay!(claudeBackground.steps[0]!.frames.filter(
+                                frame => frame.type === 'command_lifecycle' && frame.state === 'started'));
+                            const firstReceived = Promise.withResolvers<void>();
+                            const opening = withConversation(surface, engine, async conversation => {
+                                await firstReceived.promise;
+                                await startClaudeBackgroundTask(vendor);
+                                await finishAnswer(vendor, conversation, 'The work is running in the background.');
+                                const reportFrames = claudeBackground.steps[1]!.frames;
+                                await vendor.replay!(reportFrames.filter(frame => frame.type === 'system' && frame.subtype === 'task_notification'));
+                                const send = conversation.send(second);
+                                void send.catch(() => undefined);
+                                await prompts(vendor, first, second);
+                                await vendor.say(report);
+                                await vendor.replay!(reportFrames.filter(frame => frame.type === 'result'));
+                                await reaches();
+                                await send;
+                                await finishAnswer(vendor, conversation, 'Answer after the overlapping report.');
+                                const readReportTexts = conversation.readReportTexts ?? conversation.readTexts!;
+                                await vi.waitFor(() => expect(readReportTexts().filter(text => text.includes(report))).toEqual([report]), waiting);
+                                const nextSend = conversation.send(third);
+                                void nextSend.catch(() => undefined);
+                                await prompts(vendor, first, second, third);
+                                await reaches();
+                                await nextSend;
+                                await finishAnswer(vendor, conversation, 'Answer to the next message.');
+                            });
+                            void opening.catch(() => undefined);
+                            try {
+                                await prompts(vendor, first);
+                                await reaches();
+                            } catch (error) {
+                                firstReceived.reject(error);
+                            } finally {
+                                firstReceived.resolve();
+                                await opening;
+                            }
+                        });
+                    } finally {
+                        claudeSdk.acknowledgePrompts = true;
+                    }
+                },
+            );
+        }
+        for (const choice of choices) {
+            if (choice === 'add to turn' && surface === 'Session') continue;
+            const fault = surface === 'background Run' || (surface === 'Run in a Session' && choice === 'Stop');
+            (fault ? it.fails : it)(`autonomous report, then ${choice}${fault ? ' [open fault 44]' : ''}`, { timeout: 60_000 }, () => withEngine(engine => {
+                const exercise = async (conversation: ReportConversation) => {
+                    const { vendor } = engine;
+                    const finish = await startReport(conversation, vendor, agent);
+                    if (choice === 'Stop') {
+                        await conversation.stop();
+                        await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting);
+                        await prompts(vendor, first);
+                    } else {
+                        const send = conversation.send(second, choice);
+                        void send.catch(() => undefined);
+                        if (surface === 'Run in a Session') await send;
+                        if (choice !== 'stop and send') await finish();
+                        await send;
+                        await prompts(vendor, first, second);
+                        await finishAnswer(vendor, conversation, 'Answer after the background report.');
+                        await prompts(vendor, first, second);
+                    }
+                    expect(vendor.stops).toBe(choice === 'Stop' || choice === 'stop and send' ? 1 : 0);
+                    if (surface === 'Session') {
+                        await vi.waitFor(() => expect(conversation.readTexts!().filter(text => text.includes(report))).toEqual([report]), waiting);
+                    }
+                };
+                return surface === 'Run in a Session' ? withQueuedSessionRun(engine, exercise) : withConversation(surface, engine, exercise);
+            }));
         }
     });
 });
