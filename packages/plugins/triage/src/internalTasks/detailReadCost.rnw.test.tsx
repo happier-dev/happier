@@ -186,7 +186,7 @@ describe('F4 + F5: triage detail read cost contracts', () => {
 
     await expect(fixture.getByText('Loaded once from exact read.')).resolves.toBeDefined();
     await expect(fixture.getByText('Shared with you · You can edit')).resolves.toBeDefined();
-    await expect(fixture.getByText('Spec · https://example.test/doc')).resolves.toBeDefined();
+    await expect(fixture.getByRole('button', { name: 'Spec' })).resolves.toBeDefined();
     expect(readCalls).toEqual(['getInternalTask']);
   });
 
