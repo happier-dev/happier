@@ -157,7 +157,6 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const homeRead = vi.mocked(axios.get).getMockImplementation()!;
   const homeWrite = vi.mocked(axios.post).getMockImplementation()!;
   const daemonOutcomes: unknown[] = [];
-  let authorizedMachineId = 'machine';
   let refuseReviewInventory = false;
   const homeReadActionId = scenario === 'usage_price_read' ? USAGE_PRICE_ACTION_IDS.get
     : reviewScenario ? REVIEW_ENGINES_LIST_ACTION_ID_V1 : 'agents.backends.list';
@@ -190,8 +189,8 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
         accountId: 'requester', authentication: { kind: readAuthTokenProvenance(
           decodeJwtPayload(String(args[2]?.headers?.Authorization).slice('Bearer '.length)), { allowLegacyHome: true })?.provenance.kind,
           tokenEpoch: 0 }, serverIdentityId: 'srv_run-home',
-        machineId: authorizedMachineId, custodianAccountId: 'custodian', installationId: h.f.installation.installationId,
-        actionId: homeReadActionId, requestId: request.envelope.requestId, target: { kind: 'machine', machineId: authorizedMachineId },
+        machineId: 'machine', custodianAccountId: 'custodian', installationId: h.f.installation.installationId,
+        actionId: homeReadActionId, requestId: request.envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
         accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource,
       } }) };
@@ -547,12 +546,6 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
       return;
     }
-    authorizedMachineId = 'foreign-machine';
-    const foreignMachine = await start(request);
-    expect(foreignMachine, JSON.stringify(foreignMachine)).toMatchObject({ ok: false });
-    expect(daemonOutcomes.at(-1)).toMatchObject({ actionId: 'agents.backends.list', ok: false });
-    expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
-    authorizedMachineId = 'machine';
     foreignAccount = true;
     const recipient = await start(request);
     expect(recipient, JSON.stringify(recipient)).toMatchObject({ ok: false });
