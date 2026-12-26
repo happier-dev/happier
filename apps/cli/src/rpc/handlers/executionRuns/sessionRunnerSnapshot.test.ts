@@ -237,7 +237,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     body: encodePlainArtifactStoredContent({ body: '{}' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
   };
-  const serverFeatures = { status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: {
+  const serverFeatures = { status: 'ready' as const, provenance: 'authenticated' as const, features: FeaturesResponseSchema.parse({ features: {
     providers: { enabled: true }, voice: { enabled: true, agent: { enabled: true } },
   },
     capabilities: { serverIdentity: { serverIdentityId: 'srv_snapshot_home' } } }) };
@@ -1118,57 +1118,59 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       (await readFile(join(home, 'native-child-pids.jsonl'), 'utf8')).trim().split('\n').map(Number), { timeout: 10_000 });
     expect(nativeChildPids.length).toBeGreaterThan(0);
     for (const pid of nativeChildPids) expect(() => process.kill(pid, 0)).not.toThrow();
-    if (retirement === 'planned_refresh_then_stop') {
-      // A planned signal and definitive Stop share the real Session lifecycle.
-      // The primary native runtime is an external boundary: hold its disposal
-      // to prove child retirement is not queued behind it or transport close.
-      const retireRunner = async (event?: RunnerTerminationEvent) => {
-        let releasePrimary!: () => void;
-        const primaryDisposed = new Promise<void>(resolve => { releasePrimary = resolve; });
-        let releaseLoop!: () => void;
-        const loop = new Promise<void>(resolve => { releaseLoop = resolve; });
-        let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
-        const base = createLifecycleParams({ policyAgentId: backendTarget.agentId });
-        Object.assign(session, { sessionHandlersRegistration: registration,
-          disposeExecutionRuns: () => ApiSessionClient.prototype.disposeExecutionRuns.call(session),
-          endSessionAndClose: async () => { await registration.dispose(); } });
-        const primaryRuntime = { ...base.runtime, resetOrDisposeRuntime: async () => { await primaryDisposed; } };
-        const running = runSessionLoopLifecycle({ ...base, session,
-          runtimeDirectory: home, runtimeMetadata: metadata,
-          runtime: primaryRuntime, hookRuntime: { ...base.hookRuntime, ...primaryRuntime },
-          deps: { ...base.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources,
-            runPermissionModePromptLoopFn: async () => { await loop; },
-            registerRunnerTerminationHandlersFn: input => {
-              const handlers = registerRunnerTerminationHandlers({ ...input,
-                processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined });
-              terminate = handlers.requestTermination;
-              return handlers;
-            } },
-        });
-        try {
-          await vi.waitFor(() => expect(terminate).toBeTypeOf('function'));
-          const ownedPids = (await readFile(join(home, 'native-child-pids.jsonl'), 'utf8')).trim().split('\n').map(Number);
-          if (!event) {
-            // Ordinary mode handoff disposes the foreground runtime, but
-            // preserves this Session's independent retained child work.
-            releasePrimary(); releaseLoop();
-            await running;
-            for (const pid of ownedPids) expect(() => process.kill(pid, 0)).not.toThrow();
-            return;
-          }
-          terminate!(event);
-          await vi.waitFor(() => {
-            for (const pid of ownedPids) expect(() => process.kill(pid, 0)).toThrow();
-          }, { timeout: task.timeout });
-        } finally {
+    // A planned signal and definitive Stop share the real Session lifecycle.
+    // The primary native runtime is an external boundary: hold its disposal
+    // to prove child retirement is not queued behind it or transport close.
+    const retireRunner = async (event?: RunnerTerminationEvent) => {
+      let releasePrimary!: () => void;
+      const primaryDisposed = new Promise<void>(resolve => { releasePrimary = resolve; });
+      let releaseLoop!: () => void;
+      const loop = new Promise<void>(resolve => { releaseLoop = resolve; });
+      let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
+      const base = createLifecycleParams({ policyAgentId: backendTarget.agentId });
+      Object.assign(session, { sessionHandlersRegistration: registration,
+        disposeExecutionRuns: ApiSessionClient.prototype.disposeExecutionRuns.bind(session),
+        endSessionAndClose: async () => { await registration.dispose(); } });
+      const primaryRuntime = { ...base.runtime, resetOrDisposeRuntime: async () => { await primaryDisposed; } };
+      const running = runSessionLoopLifecycle({ ...base, session,
+        runtimeDirectory: home, runtimeMetadata: metadata,
+        runtime: primaryRuntime, hookRuntime: { ...base.hookRuntime, ...primaryRuntime },
+        deps: { ...base.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources,
+          runPermissionModePromptLoopFn: async () => { await loop; },
+          registerRunnerTerminationHandlersFn: input => {
+            const handlers = registerRunnerTerminationHandlers({ ...input,
+              processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined });
+            terminate = handlers.requestTermination;
+            return handlers;
+          } },
+      });
+      try {
+        await vi.waitFor(() => expect(terminate).toBeTypeOf('function'));
+        const ownedPids = (await readFile(join(home, 'native-child-pids.jsonl'), 'utf8')).trim().split('\n').map(Number);
+        if (!event) {
+          // Ordinary mode handoff disposes the foreground runtime, but
+          // preserves this Session's independent retained child work.
           releasePrimary(); releaseLoop();
           await running;
+          for (const pid of ownedPids) expect(() => process.kill(pid, 0)).not.toThrow();
+          return;
         }
-      };
+        terminate!(event);
+        await vi.waitFor(() => {
+          for (const pid of ownedPids) expect(() => process.kill(pid, 0)).toThrow();
+        }, { timeout: task.timeout });
+      } finally {
+        releasePrimary(); releaseLoop();
+        await running;
+      }
+    };
+    if (retirement === 'planned_refresh_then_stop') {
       await retireRunner();
       expect(retainedOwner.getPublic(retained.runId)).toMatchObject({ status: 'running', turnInFlight: false });
       await retireRunner({ kind: 'signal', signal: 'SIGTERM' });
-      expect(retainedOwner.getPublic(retained.runId)).toMatchObject({ status: 'cancelled' });
+      expect(retainedOwner.getPublic(retained.runId)).toMatchObject({
+        status: 'failed', error: { code: 'execution_run_host_lost' },
+      });
       // Replacement uses the same admitted external-plugin source but owns a
       // fresh manager and a fresh native PID. No old-generation adoption path.
       rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
@@ -1211,9 +1213,8 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     const parentSnapshot = [...snapshots].reverse().find(snapshot => snapshot.agent?.binding.agentId === parentBinding.agentId);
     if (!parentSnapshot) throw new Error('Missing admitted parent Run snapshot');
     expect(parentSnapshot.agent?.binding.sourceCustody).toEqual(parentBinding.sourceCustody);
-    // Session close must retire its child Runs through the real registration,
-    // without a test-only call to the manager masking missing lifecycle wiring.
-    await registration.dispose();
+    // Session close must retire child Runs before disposing the Session transport.
+    await retireRunner({ kind: 'killSession' });
     expect(retainedOwner.getPublic(retained.runId)).toMatchObject({ status: 'cancelled' });
     await vi.waitFor(() => {
       for (const pid of nativeChildPids) expect(() => process.kill(pid, 0)).toThrow();

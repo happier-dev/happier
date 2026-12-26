@@ -6,6 +6,8 @@ import fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveSessionCreationTagV1, SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol';
 
+import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -14,11 +16,13 @@ import {
     createPluginTrustRecord,
 } from '@/plugins/store/install/trustIdentity';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import {
-    createAccountEncryptionCurrentnessFixture,
     createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema,
+    PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 
@@ -26,7 +30,8 @@ const PLUGIN_ID = 'acme.external.lane05-session-action';
 const ACTION_ID = 'forward-to-session-run';
 const SESSION_ID = 'c123456789012345678901234';
 const RUN_ID = 'run-lane05-dogfood';
-const ACCOUNT_TOKEN = 'lane05-external-plugin-account-token';
+const ACCOUNT_ID = 'lane05-plugin-account';
+const ACCOUNT_TOKEN = `e30.${Buffer.from(JSON.stringify({ sub: ACCOUNT_ID })).toString('base64url')}.signature`;
 
 const persistenceBoundary = vi.hoisted(() => ({
     readStoredCredentials: vi.fn(async () => ({ token: ACCOUNT_TOKEN, encryption: null })),
@@ -38,6 +43,7 @@ vi.mock('@/persistence', async (importOriginal) => ({
 }));
 
 afterEach(() => {
+    resetInMemoryAccountSettingsContextForTests();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
 });
@@ -85,9 +91,22 @@ describe('installed external plugin Lane 05 Session Action', () => {
             metadata: JSON.stringify({ sessionCreationCorrespondenceV1: correspondence }),
         });
 
-        home.get('/v1/account/encryption/currentness', async () => (
-            createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
-        ));
+        home.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async request => {
+            const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(request.body);
+            return PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+                availabilityCursor: 1, pluginIds: [], failedPluginIds: [],
+                intentReads: (pluginIds ?? []).map(pluginId => ({ pluginId, response: {
+                    availabilityCursor: 1, hostingCapability: { enabled: false },
+                    intent: null, release: null, uiArtifacts: [], packageAssets: [],
+                } })),
+            });
+        });
+        registerAccountHomeHttp(home, { accountId: ACCOUNT_ID, serverId: 'srv_lane05_plugin',
+            settings: { actionsSettingsV1: { v: 1, actions: {},
+                approvalWaivedSurfaces: { 'session.message.send': ['plugin'] } } } });
+        home.post('/v2/sessions/lookup-by-tags', async () => ({ sessions: [] }));
+        home.get('/v2/sessions', async () => ({ sessions: [], nextCursor: null, hasNext: false }));
+        home.get('/v2/sessions/archived', async () => ({ sessions: [], nextCursor: null, hasNext: false }));
         home.get(`/v2/sessions/${SESSION_ID}`, async (_request, reply) => {
             sessionReadCount += 1;
             if (
@@ -96,18 +115,17 @@ describe('installed external plugin Lane 05 Session Action', () => {
             ) return await reply.status(404).send({ error: 'not_found' });
             return { session };
         });
+        const currentnessSocket = await createRequesterCurrentnessSocketHarness();
         const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
         let registry: ResolvedExecutablePluginRuntimeRegistry | null = null;
-        vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({
-            v: 1,
-            actions: {},
-            approvalWaivedSurfaces: { 'session.message.send': ['plugin'] },
+        vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
+        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', undefined);
+        const nativeFetch = globalThis.fetch;
+        vi.stubGlobal('fetch', vi.fn(async (resource: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            const url = resource instanceof Request ? resource.url : String(resource);
+            if (new URL(url).origin !== homeUrl) return await nativeFetch(resource, init);
+            return Response.json({ features: {}, capabilities: { session: { pendingInput: { protocolVersion: 3 } } } });
         }));
-        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
-            features: {},
-            capabilities: { session: { pendingInput: { protocolVersion: 3 } } },
-        }), { status: 200 })));
 
         try {
             await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
@@ -200,7 +218,11 @@ describe('installed external plugin Lane 05 Session Action', () => {
                 },
             });
 
-            const resolvedContributes = await resolveMergedContributionRegistry({ happyHomeDir });
+            const resolvedContributes = await resolveMergedContributionRegistry({
+                happyHomeDir,
+                accountStorageDependencies: { readCredentials: persistenceBoundary.readStoredCredentials,
+                    resolveBaseUrl: () => homeUrl },
+            });
             const contributes = Object.freeze({
                 ...resolvedContributes,
                 // Production obtains this from the installed Machine
@@ -211,8 +233,9 @@ describe('installed external plugin Lane 05 Session Action', () => {
                     [PLUGIN_ID]: 'materialization-lane05-plugin-current',
                 }),
             });
-            expect(contributes.activationTargets.find((target) => target.pluginId === PLUGIN_ID))
-                .toMatchObject({ provenance: 'external' });
+            expect(contributes.activationTargets.find((target) => target.pluginId === PLUGIN_ID)).toMatchObject({
+                provenance: 'external',
+            });
             const generationAuthority = await readCurrentCommittedPluginGenerations(
                 resolvePluginStorePaths({ happyHomeDir }),
                 {},
@@ -220,8 +243,13 @@ describe('installed external plugin Lane 05 Session Action', () => {
             if (!generationAuthority) {
                 throw new Error('Expected committed external plugin generation authority');
             }
-            registry = await runWithServerHttpBaseUrl(homeUrl, async () => (
-                await resolveExecutablePluginRuntimeRegistry({
+            registry = await runWithServerHttpBaseUrl(homeUrl, async () => {
+                const settings = await bootstrapAccountSettingsContext({
+                    credentials: await persistenceBoundary.readStoredCredentials(),
+                    mode: 'blocking', refresh: 'force', expectedAccountEncryptionMode: 'plain', allowCacheFallback: false,
+                });
+                expect(settings.source).toBe('network');
+                return await resolveExecutablePluginRuntimeRegistry({
                     happyHomeDir,
                     contributes,
                     generationAuthority,
@@ -234,8 +262,8 @@ describe('installed external plugin Lane 05 Session Action', () => {
                             localId: request.localId,
                         };
                     },
-                })
-            ));
+                });
+            });
             await registry.activateContributionsOnDemand([{
                 pluginId: PLUGIN_ID,
                 family: 'actions',
@@ -289,22 +317,24 @@ describe('installed external plugin Lane 05 Session Action', () => {
 
             // Permit the plugin's public sessions.get read, then revoke before
             // the canonical session.message.send Action resolves its target.
-            // This proves the host does not turn the handle into cached write
-            // authority. The public Session adapter preserves uncertainty when
-            // current Action authorization fails before it can prove admission.
+            // The grant disappears after the public read. Home filters the
+            // revoked Session from lookup and listing, so the Action refuses
+            // before a second Machine admission.
             denyAfterSessionReadCount = sessionReadCount + 1;
-            await expect(invoke('lane05-dogfood-revoked')).resolves.toEqual({
+            await expect(invoke('lane05-dogfood-revoked')).resolves.toMatchObject({
                 status: 'executed',
                 value: {
-                    status: 'outcomeUnknown',
-                    localId: expect.any(String),
-                    code: 'session_input_action_execution_failed',
+                    status: 'rejected',
+                    code: 'session_input_target_unavailable',
+                    failureCause: { phase: 'session.message.target_lookup' },
                 },
             });
+            expect(sessionReadCount).toBeGreaterThan(denyAfterSessionReadCount);
             expect(admissions).toHaveLength(1);
         } finally {
             restoreHttp();
             await registry?.dispose();
+            await currentnessSocket.close();
             await home.close();
             await Promise.all([
                 rm(happyHomeDir, { recursive: true, force: true }),
