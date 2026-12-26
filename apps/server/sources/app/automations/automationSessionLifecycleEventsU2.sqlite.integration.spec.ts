@@ -394,10 +394,10 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: 5 }] },
         });
         let step = 0;
-        const spend = async (sessionId: string, accountId: string, usd: number) => {
+        const spend = async ({ sessionId, accountId, turnId }: typeof current, usd: number) => {
             step += 1;
             const outcome = await ingestUsageEvent(accountId, {
-                sessionId, observedAt: Date.now(), agentId: "claude", modelId: "test-model", source: "provider", scope: "turn_delta",
+                sessionId, turnId, observedAt: Date.now(), agentId: "claude", modelId: "test-model", source: "provider", scope: "turn_delta",
                 externalKey: `usage-${step}`, isCumulative: false,
                 tokens: { input: 10, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 20 },
                 cost: { reportedUsd: usd, estimatedUsd: null, currency: "USD", costSource: "provider_reported" },
@@ -405,15 +405,17 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             expect(outcome).toMatchObject({ status: 200 });
         };
         const runs = () => db.automationRun.count({ where: { triggerId: trigger.id } });
-        await spend(current.sessionId, current.accountId, 3);
-        await spend(other.sessionId, other.accountId, 50);
-        await spend(current.sessionId, current.accountId, 1.5);
+        await spend(current, 3);
+        await spend(other, 50);
+        await spend(current, 1.5);
         // The amount is compared after the answer to the Agent's computer, so give a wrong start the time to appear.
         await new Promise(resolve => setTimeout(resolve, 500));
         expect(await runs()).toBe(0);
-        await spend(current.sessionId, current.accountId, 1);
+        await spend(current, 1);
         await vi.waitFor(async () => expect(await runs()).toBe(1), { timeout: 10_000 });
-        await spend(current.sessionId, current.accountId, 20);
+        const row = await db.automationRun.findFirstOrThrow({ where: { triggerId: trigger.id }, select: automationRunCauseSelect });
+        expect(decodeAutomationRunCause(row)).toMatchObject({ evidence: { sourceTurnId: current.turnId } });
+        await spend(current, 20);
         await new Promise(resolve => setTimeout(resolve, 500));
         expect(await runs()).toBe(1);
     });

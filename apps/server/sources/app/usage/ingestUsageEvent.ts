@@ -36,7 +36,7 @@ export async function ingestUsageEvent(accountId: string, input: UsageEventInges
         const result = await recordUsageEvent(accountId, request);
         if (result.ok) {
             // The Agent's computer need not wait for what a reached cost starts.
-            if (request.sessionId) void admitSessionCostAutomationRuns(accountId, request.sessionId, poolTransport).catch(error => log(
+            if (request.sessionId) void admitSessionCostAutomationRuns(accountId, { sessionId: request.sessionId, turnId: request.turnId }, poolTransport).catch(error => log(
                 { module: 'automation-session-lifecycle', level: 'error' }, `Session cost triggers failed: ${error}`));
             return { status: 200, body: { success: true, eventId: result.event.id, createdAt: result.event.createdAt.getTime() } };
         }

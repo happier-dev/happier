@@ -375,7 +375,8 @@ function occurrenceKeyParts(input:
           input.triggerId,
           input.evidence.event,
           input.evidence.sourceSessionId,
-          input.evidence.sourceTurnId ?? '',
+          // Cost keeps the existing once-per-Session identity even when its cause can name a turn.
+          input.evidence.event === 'costThresholdReached' ? '' : input.evidence.sourceTurnId ?? '',
           input.evidence.signalId ?? String(input.evidence.occurredAt),
         ];
       }
