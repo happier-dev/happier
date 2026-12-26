@@ -7,6 +7,7 @@ import { t } from '@/text';
 import type { ProjectsTreeProject } from './projectsTreeRows';
 import type { AddProjectFromRemoteWorkspaceInput } from './useAddProjectFromRemoteWorkspace';
 import { readPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
+import type { SystemTaskBridgeListenerSet } from '@/components/systemTasks/types';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -32,6 +33,19 @@ const executeHostAction = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/ops/actions/defaultActionExecutor', () => ({
   createDefaultActionExecutor: () => ({ execute: executeHostAction }),
 }));
+
+const taskBridge = vi.hoisted(() => ({
+  start: vi.fn(async () => 'setup-win'),
+  cancel: vi.fn(async () => {}),
+  respond: vi.fn(async () => {}),
+  subscribe: vi.fn(async (_taskId: string, _listeners: SystemTaskBridgeListenerSet) => () => {}),
+}));
+vi.mock('@/components/systemTasks/createSystemTaskBridge', () => ({
+  createSystemTaskBridge: () => taskBridge,
+}));
+vi.mock('@/modal', async () =>
+  (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module,
+);
 
 vi.mock('@/components/settings/machines/managed/useAttachableRemoteWorkspaces', () => ({
   useAttachableRemoteWorkspaces: () => attachableStateMock.current,
@@ -377,18 +391,31 @@ describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
 
   it('sets up the selected Windows Remote Host from the unsupported folder chooser', async () => {
     const scope = { serverId: 'srv-1', accountId: 'acc-1' };
-    const [scopeOwner, catalog, preparation, surface] = await Promise.all([
+    const [scopeOwner, catalog, preparation, surface, tasks, modal] = await Promise.all([
       import('@/sync/domains/scope/activeServerAccountScope'),
       import('@/sync/store/settings/remoteHostCatalogSnapshot'),
       import('@/components/ui/pathBrowser/ManagedWorkspacePreparation'),
       import('@/components/ui/surfaces/SurfaceStateCard'),
+      import('@/components/systemTasks'),
+      import('@/modal'),
     ]);
     const capture = vi.spyOn(scopeOwner, 'captureActiveServerAccountScopeLifetime').mockReturnValue({
       scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
     });
     const readScope = vi.spyOn(scopeOwner, 'getActiveServerAccountScope').mockReturnValue(scope);
     catalog.applyAcknowledgedRemoteHostCatalog(scope, [], 17, true);
-    executeHostAction.mockResolvedValue({ ok: true, result: { status: 'task_started', taskId: 'setup-win' } });
+    executeHostAction.mockImplementation(async () => {
+      const taskId = await tasks.getDefaultSystemTaskRunner().start({
+        protocolVersion: 1, kind: 'remote.ssh.manageHost.v1', params: {
+          action: 'daemonService.installOrUpdate', ssh: { target: 'user@win', auth: 'password' },
+        },
+      });
+      taskBridge.subscribe.mock.calls[0]![1].onEvent({
+        protocolVersion: 1, taskId, tsMs: 1, type: 'prompt',
+        data: { kind: 'ssh.trustHost', promptId: 'host-key', host: 'win', fingerprint: 'SHA256:fixture', keyType: 'ssh-ed25519' },
+      });
+      return { ok: true, result: { status: 'task_started', taskId } };
+    });
     const attach = vi.fn(async () => ({ kind: 'unsupported_platform' as const }));
     const onAdd = vi.fn(async (_input: AddProjectFromRemoteWorkspaceInput) => {});
     attachableStateMock.current = {
@@ -399,6 +426,7 @@ describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
       }],
     };
     try {
+      const overlay = await renderScreen(<modal.ModalProvider />);
       const screen = await renderScreen(
         <ProjectsAddMenu testID="add" machines={[]} onAdd={async () => {}}
           remote={{ serverId: scope.serverId, onAdd }} />,
@@ -406,6 +434,7 @@ describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
       await screen.pressByTestIdAsync('add');
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
       await act(async () => { screen.findAllByType(DropdownMenu)[0]!.props.onSelect('remote:host:ssh-binding'); });
+      expect(screen.findAllByType(DropdownMenu)[0]!.props.open).toBe(false);
       const input = onAdd.mock.calls[0]![0];
       const onCancel = vi.fn();
       const chooser = await renderScreen(
@@ -436,6 +465,34 @@ describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
         { hostId: 'saved-windows-host', expectedRevision: 17 },
         { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId },
       );
+      expect(overlay.findByTestId('system-task-progress-card')).not.toBeNull();
+      expect(modal.Modal.show).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        chrome: expect.objectContaining({ title: 'Windows', phonePresentation: 'sheet' }),
+      }));
+      const progressSheetId = vi.mocked(modal.Modal.show).mock.results[0]!.value;
+      await vi.waitFor(() => expect(overlay.findByTestId('ssh-host-key.trust')).not.toBeNull());
+      expect(modal.Modal.show).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        chrome: expect.objectContaining({ testID: 'ssh-host-key-modal' }),
+      }));
+      await overlay.pressByTestIdAsync('ssh-host-key.trust');
+      expect(taskBridge.respond).toHaveBeenCalledWith('setup-win', { trusted: true });
+      const listeners = taskBridge.subscribe.mock.calls[0]![1];
+      vi.mocked(modal.Modal.prompt).mockResolvedValueOnce('fixture-password');
+      await act(async () => listeners.onEvent({
+        protocolVersion: 1, taskId: 'setup-win', tsMs: 2, type: 'prompt',
+        data: { kind: 'ssh.password', promptId: 'password', target: 'user@win' },
+      }));
+      expect(taskBridge.respond).toHaveBeenCalledWith('setup-win', { password: 'fixture-password' });
+      await overlay.pressByTestIdAsync('system-task-progress-cancel');
+      expect(taskBridge.cancel).toHaveBeenCalledWith('setup-win');
+      expect(overlay.findByTestId('system-task-progress-card')).not.toBeNull();
+      await act(async () => listeners.onResult({
+        protocolVersion: 1, taskId: 'setup-win', ok: false,
+        error: { code: 'cancelled', message: 'Stopped' },
+      }));
+      expect(overlay.findByTestId('system-task-progress-card')).toBeNull();
+      expect(modal.Modal.hide).toHaveBeenCalledWith(progressSheetId);
+      expect(modal.Modal.alert).not.toHaveBeenCalled();
     } finally {
       capture.mockRestore();
       readScope.mockRestore();

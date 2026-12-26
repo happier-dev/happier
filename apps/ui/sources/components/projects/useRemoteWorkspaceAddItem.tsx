@@ -13,7 +13,10 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { remoteHostsUnavailableTitle, useRemoteHostsAvailability } from '@/components/settings/remoteHosts/collection/remoteHostsAvailability';
 import { useRemoteHostOutcomeActions } from '@/components/settings/remoteHosts/useRemoteHostOutcomeActions';
-import { getDefaultSystemTaskRunner } from '@/components/systemTasks';
+import { getDefaultSystemTaskRunner, useSystemTaskSnapshot, type SystemTaskRunner } from '@/components/systemTasks';
+import { SystemTaskProgressCard } from '@/components/systemTasks/SystemTaskProgressCard';
+import { Modal } from '@/modal';
+import type { CustomModalInjectedProps } from '@/modal/types';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { getRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 
@@ -37,6 +40,22 @@ const STATUS_KEY = {
   starting: 'projects.identity.serverFolderStatusStarting',
 } as const;
 
+function RemoteWorkspaceSetupProgress(props: CustomModalInjectedProps & Readonly<{
+  runner: SystemTaskRunner;
+  taskId: string;
+  title: string;
+  cancel: () => void;
+}>) {
+  const { runner, taskId, title, cancel, onClose } = props;
+  const snapshot = useSystemTaskSnapshot(runner, taskId);
+  const result = snapshot?.result;
+  React.useEffect(() => {
+    if (result) onClose();
+  }, [result, onClose]);
+  if (!snapshot || result) return null;
+  return <SystemTaskProgressCard snapshot={snapshot} title={title} onCancel={cancel} />;
+}
+
 /**
  * "A folder on a server…" lists workspaces from connected Accounts and saved Remote Hosts.
  * Reads follow the open submenu and continue through preparation of the chosen workspace.
@@ -56,7 +75,8 @@ export function useRemoteWorkspaceAddItem(
   const { remote, menuOpen, testID } = input;
   const remoteHosts = useRemoteHostsAvailability();
   const scope = useActiveServerAccountScope(remote?.serverId ?? null, Boolean(remote));
-  const { setupAsMachine } = useRemoteHostOutcomeActions({ runner: getDefaultSystemTaskRunner(), scope });
+  const runner = getDefaultSystemTaskRunner();
+  const { setupAsMachine } = useRemoteHostOutcomeActions({ runner, scope });
   const [submenuOpened, setSubmenuOpened] = React.useState(false);
   const [preparing, setPreparing] = React.useState(false);
   const [chosenAccount, setChosenAccount] = React.useState<string>();
@@ -377,7 +397,20 @@ export function useRemoteWorkspaceAddItem(
           .onAdd({
             name: host.title,
             controllerMachineId: host.controller.machineId,
-            onSetUpAsMachine: () => { void setupAsMachine(host.workspaceId, catalogRevision); },
+            onSetUpAsMachine: () => {
+              void setupAsMachine(host.workspaceId, catalogRevision, (task) => {
+                Modal.show({
+                  component: RemoteWorkspaceSetupProgress,
+                  props: { runner, ...task },
+                  chrome: {
+                    kind: 'card', title: host.title, phonePresentation: 'sheet',
+                    scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' },
+                  },
+                  closeOnBackdrop: true,
+                  webPlacement: 'top',
+                });
+              });
+            },
             attach: async ({ signal, onApprovalPending, forceAcquire }) => {
               const ready = await readyListing(signal);
               if (!ready) return { kind: 'failed', code: signal.aborted ? 'aborted' : 'target_unavailable', message: null };
@@ -455,7 +488,7 @@ export function useRemoteWorkspaceAddItem(
         .finally(() => setPreparing(false));
       return true;
     },
-    [readyListing, remote, router, scope, setupAsMachine, state],
+    [readyListing, remote, router, runner, scope, setupAsMachine, state],
   );
 
   return { item, select };

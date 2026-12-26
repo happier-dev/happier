@@ -597,12 +597,9 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
             ? t('settings.remoteHostsSshTunnelGroupTitle')
             : (activeTaskTitle ?? t('settings.remoteHostsActiveTaskTitle'));
     const cancelActiveTask = React.useCallback(() => {
-        const taskId = remoteHostOutcomeActions.activeTaskSnapshot?.taskId
-            ?? sshTunnelControl.activeTaskSnapshot?.taskId
-            ?? activeTaskId;
-        if (!taskId) return;
-        void runner.cancel(taskId);
-    }, [activeTaskId, remoteHostOutcomeActions.activeTaskSnapshot?.taskId, runner, sshTunnelControl.activeTaskSnapshot?.taskId]);
+        const taskId = combinedTaskSnapshot?.taskId;
+        if (taskId) remoteHostOutcomeActions.cancelTask(taskId);
+    }, [combinedTaskSnapshot?.taskId, remoteHostOutcomeActions.cancelTask]);
 
     return {
         ...gates,

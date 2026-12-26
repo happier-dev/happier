@@ -144,15 +144,27 @@ export function useRemoteHostOutcomeActions(options: Readonly<{
         return result.ok && !refusal ? result.result : null;
     }, [options.catalogRevision, options.scope]);
 
-    const setupAsMachine = React.useCallback(async (hostId: string, expectedRevision = options.catalogRevision) => {
+    const cancelTask = React.useCallback((taskId: string) => {
+        void options.runner.cancel(taskId);
+    }, [options.runner]);
+
+    const setupAsMachine = React.useCallback(async (
+        hostId: string,
+        expectedRevision = options.catalogRevision,
+        onStarted?: (task: Readonly<{ taskId: string; title: string; cancel: () => void }>) => void,
+    ) => {
         const result = await executeHostAction('remote_hosts.setup_as_machine', hostId, expectedRevision);
         if (result && typeof result === 'object' && 'status' in result && result.status === 'task_started'
             && 'taskId' in result && typeof result.taskId === 'string') {
-            setActiveTaskId(result.taskId);
-            setActiveTaskTitle(t('settings.remoteHostsSetupAsMachineTitle'));
+            const { taskId } = result;
+            const title = t('settings.remoteHostsSetupAsMachineTitle');
+            // Present progress before the runner replays any outstanding SSH prompt.
+            onStarted?.({ taskId, title, cancel: () => cancelTask(taskId) });
+            setActiveTaskId(taskId);
+            setActiveTaskTitle(title);
             setActiveTaskKind('setupAsMachine');
         }
-    }, [executeHostAction, options.catalogRevision]);
+    }, [cancelTask, executeHostAction, options.catalogRevision]);
 
     const configureRelayAccess = React.useCallback(async (remoteHost: RemoteHost) => {
         await executeHostAction('remote_hosts.relay.use', remoteHost.id);
@@ -186,7 +198,7 @@ export function useRemoteHostOutcomeActions(options: Readonly<{
             return;
         }
 
-        if (!result.ok) {
+        if (!result.ok && activeTaskSnapshot.status !== 'canceled') {
             const message = resolveSystemTaskFailureMessage(result.error) ?? t('settings.remoteHostsSetupAsMachineFailed');
             Modal.alert(t('common.error'), message);
         }
@@ -197,12 +209,14 @@ export function useRemoteHostOutcomeActions(options: Readonly<{
     }, [
         activeTaskKind,
         activeTaskSnapshot?.result,
+        activeTaskSnapshot?.status,
         options.onSshTunnelEnsured,
     ]);
 
     return {
         activeTaskSnapshot,
         activeTaskTitle,
+        cancelTask,
         connectFromThisDevice,
         setupAsMachine,
         configureRelayAccess,
