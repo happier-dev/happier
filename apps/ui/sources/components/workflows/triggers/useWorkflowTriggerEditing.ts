@@ -4,7 +4,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import * as React from 'react';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
@@ -301,8 +301,9 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         const state = stateRef.current;
         const captured = draft === undefined ? state : { ...state, draft };
         const capturedIdentities = identitiesRef.current;
-        const fallbackLifetime = params.accountLifetime === undefined ? captureActiveServerAccountScopeCurrentness() : null;
-        const lifetime = params.accountLifetime ?? fallbackLifetime;
+        const fallbackLifetime = params.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : null;
+        const scopedLifetime = params.accountLifetime ?? fallbackLifetime;
+        const lifetime = scopedLifetime ?? (params.accountLifetime === undefined ? captureActiveServerAccountScopeCurrentness() : null);
         const current = () => mounted.current && identityRef.current === captured.identity && lifetime?.isCurrent() === true && isCurrent();
         if (!current()) return 'stale';
         if (!isWorkflowTriggerDraftDirty(captured.draft)) return 'saved';
@@ -392,7 +393,6 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                 : remaining.updates[failedId]?.trigger ?? captured.set?.triggers.find(row => row.id === failedId);
             const exactTurnError = formatExactTurnAutomationError(outcome.error);
             const failedAdd = failedId === undefined ? remaining.adds[0] : undefined;
-            const scopedLifetime = params.accountLifetime ?? (fallbackLifetime && 'scope' in fallbackLifetime ? fallbackLifetime : null);
             const recovery = exactTurnError?.kind === 'stale' && failedAdd && isExactTurnWorkflowTrigger(failedAdd.trigger)
                 && scopedLifetime
                 ? {
