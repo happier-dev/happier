@@ -63,7 +63,7 @@ describe('ProviderCompatibilitySection', () => {
             requiresEndpointOverride: true, effectiveSource: 'template',
         });
         const screen = await renderScreen(<ProviderEndpointOverridesSection
-            endpoints={[endpoint]} machineSelected onSetOverride={() => {}} onSetHeaders={() => {}}
+            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={() => {}}
             localizeText={(value) => String(value)}
         />);
         expect(screen.findAllByType(FieldValueItem).map(field => field.props.value)).toEqual(['', '']);
@@ -105,7 +105,7 @@ describe('ProviderCompatibilitySection', () => {
         });
         const onSetHeaders = vi.fn();
         const screen = await renderScreen(<ProviderEndpointOverridesSection
-            endpoints={[endpoint]} machineSelected onSetOverride={() => {}} onSetHeaders={onSetHeaders}
+            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={onSetHeaders}
             localizeText={(value) => String(value)}
         />);
         // The shared public editor: each header is a public row whose field carries the value.
@@ -143,7 +143,7 @@ describe('ProviderCompatibilitySection', () => {
         });
         const onSetHeaders = vi.fn();
         const screen = await renderScreen(<ProviderEndpointOverridesSection
-            endpoints={[endpoint]} machineSelected={false} onSetOverride={() => {}} onSetHeaders={onSetHeaders}
+            endpoints={[endpoint]} machineSelected={false} onSetOverride={async () => true} onSetHeaders={onSetHeaders}
             localizeText={(value) => String(value)}
         />);
         const fields = screen.findAllByType(FieldValueItem);
@@ -175,7 +175,7 @@ describe('ProviderCompatibilitySection', () => {
             { endpointOverridesByMachineId: { 'machine-1': [{ endpointTemplateId: 'messages', baseUrl: url }] } },
         );
         const screen = await renderScreen(<ProviderEndpointOverridesSection
-            endpoints={[endpoint]} machineSelected onSetOverride={() => {}} onSetHeaders={() => {}}
+            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={() => {}}
             localizeText={(value) => String(value)}
         />);
         const field = (id: string) => screen.findAllByType(FieldValueItem).find((row) => row.props.fieldTestID === id);
@@ -194,7 +194,7 @@ describe('ProviderCompatibilitySection', () => {
         const override = { endpointOverrides: [{ endpointTemplateId: 'messages', baseUrl: 'https://gateway.example/v1/a/g/anthropic' }] };
         const resetSubtitle = async (template: Parameters<typeof projectEndpoint>[0]) => {
             const screen = await renderScreen(<ProviderEndpointOverridesSection
-                endpoints={[projectEndpoint(template, override)]} machineSelected={false} onSetOverride={() => {}}
+                endpoints={[projectEndpoint(template, override)]} machineSelected={false} onSetOverride={async () => true}
                 onSetHeaders={() => {}} localizeText={(value) => String(value)}
             />);
             return screen.findAllByType(Item).find((row) => row.props.title === 'settingsProviders.detail.resetEndpoint')?.props.subtitle;

@@ -124,7 +124,7 @@ describe('Provider approval reference reading', () => {
             ...input, agentTargetKey: 'agent:happier.agent.opencode/opencode', modelId: 'deepseek-flash',
         });
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
-            connections: [{ v: 1, id: actionArgs.connectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+            connections: [{ v: 1, id: input.connectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
                 role: 'named', displayName: 'Personal DeepSeek', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
         });
         const accountFixture = createProviderSettingsAccountHarness();

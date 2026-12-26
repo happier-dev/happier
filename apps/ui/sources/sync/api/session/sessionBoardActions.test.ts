@@ -254,7 +254,7 @@ describe('Session Board Action adapter', () => {
                 address: { owner: 'host', namespace: 'surface', kind: 'layout.v1', localId: 'layout' }, content: { t: 'plain', v: layout }, revision,
                 createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z' } }));
         const repository = createSessionSystemRecordRepository({ scope, request });
-        const execute = createAdapter({ scope, session, repository, request, boardEnabled: true, contentContext: { mode: 'plain' },
+        const execute = createAdapter({ scope, session, repository, request, boardEnabled: true, ownsSession: true, contentContext: { mode: 'plain' },
             capabilities: { readTranscript: true, editSessionRecords: true } });
         await execute({ actionId: 'session.board.layout.update', context: {}, input: { sessionId: session.sessionId,
             expectedLayoutRevision: revision, operation: { op: 'tab.rename', tabId: 'overview', title: 'Renamed' } } });
@@ -435,7 +435,7 @@ describe('Session Board Action adapter', () => {
         });
         await repository.refresh(session, query);
         freshnessChanges.length = 0;
-        const execute = createAdapter({ scope, session, repository, request, boardEnabled: true, contentContext: { mode: 'plain' },
+        const execute = createAdapter({ scope, session, repository, request, boardEnabled: true, ownsSession: true, contentContext: { mode: 'plain' },
             capabilities: { readTranscript: true, editSessionRecords: true } });
         await expect(execute({ actionId: 'session.board.layout.update', context: {}, input: { sessionId: session.sessionId,
             expectedLayoutRevision: revision, operation: { op: 'tab.rename', tabId: 'overview', title: 'Renamed' } } })).resolves.toMatchObject({ errorCode: 'outcome_unknown' });

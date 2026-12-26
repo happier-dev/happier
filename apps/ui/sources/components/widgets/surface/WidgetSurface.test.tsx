@@ -1255,7 +1255,8 @@ it.each([
                 inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
                 body: { kind: 'html', ...html } } } } } });
     const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
-        interactionEnabled: true, machineId: null, serverId: null, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime() };
+        interactionEnabled: true, machineId: null, serverId: null, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime(),
+        clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} };
     function BoardItem() {
         const callerHostedHtmlRuntime = useSessionCallerHostedHtmlRuntime(viewer!.serverId, session.id, runtime);
         return <SessionWidgetHost sessionId={session.id} serverId={viewer!.serverId} session={session} host="details" density="full" canEdit

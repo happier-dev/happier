@@ -18,7 +18,7 @@ import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/c
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountGroupRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountGroupRequestsV4';
-import { QualifiedConnectedAccountGroupMemberMutationV4Schema, type QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountGroupMemberAddV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, type QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -151,7 +151,8 @@ async function sharedPoolHome(options: Readonly<{ mode: 'plain' | 'e2ee'; shared
         })),
     } });
     fixture.home.answer(fixture.serverId, 'POST /v4/connect/qualified/group/members', { select: input => {
-        const mutation = QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(input);
+        const mutation = QualifiedConnectedAccountGroupMemberAddV4Schema.parse(input);
+        if (!('connectedAccountId' in mutation)) throw new Error('Expected to add an owned account');
         const current = fixture.groups()[0];
         const next: PoolWire = { ...current, generation: current.generation + 1, members: [...current.members, {
             v: 1, connectedAccountId: mutation.connectedAccountId, priority: 100, enabled: true, state: {}, createdAt: 0, updatedAt: 0,
@@ -196,7 +197,7 @@ async function renderPoolAdd(fixture: Awaited<ReturnType<typeof sharedPoolHome>>
     function PoolPage() {
         const pools = fixture.useQualifiedConnectedAccountGroups({ serverId: fixture.serverId, service });
         const group = pools.groups[0];
-        return group && pools.execution.ready ? <QualifiedPoolDetailView group={group} serviceLabel="Codex"
+        return group && pools.execution?.ready ? <QualifiedPoolDetailView group={group} serviceLabel="Codex"
             accounts={accounts} mutations={pools} error={pools.error} hasTeamShares={hasTeamShares} /> : null;
     }
     const screen = await renderScreen(<PoolPage />);
@@ -229,7 +230,7 @@ describe('useQualifiedConnectedAccountGroups', () => {
         expect(record.shares).toEqual([{ ...fixture.first, source: { ...fixture.first.source, accountIds: ['old', 'new'] } }]);
         expect(fixture.events.at(-1)).toBe('pool');
         expect(fixture.events.slice(0, -1)).toContain('record');
-        expect(fixture.groups()[0].members.map(member => member.connectedAccountId)).toEqual(['new']);
+        expect(fixture.groups()[0].members).toMatchObject([{ connectedAccountId: 'new' }]);
     });
 
     it('shows the record failure and can retry the same add with the Pool unchanged', async () => {
@@ -284,7 +285,7 @@ describe('useQualifiedConnectedAccountGroups', () => {
         const { pressAdd } = await renderPoolAdd(fixture, options.shared);
         await pressAdd();
         await waitForHomeGovernance(() => expect(fixture.events).toEqual(['pool']));
-        expect(fixture.groups()[0].members.map(member => member.connectedAccountId)).toEqual(['new']);
+        expect(fixture.groups()[0].members).toMatchObject([{ connectedAccountId: 'new' }]);
     });
 
     it('opens the selected pool with one Action read and merges it into the live profile', async () => {
