@@ -323,7 +323,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
           await observeMissing(tracked);
           continue;
         }
-        if (!isPidPresent(pid)) {
+        if (runState === null && !isPidPresent(pid)) {
           if (isShuttingDown?.() === true) {
             return;
           }

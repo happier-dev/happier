@@ -55,7 +55,7 @@ it('warms the Session runner and loads its attach owner without loading the turn
     expect(stdout).toContain('hold: engineLoaded=false\n');
     expect(stdout).toContain('intent: engineLoaded=true\n');
     expect(stdout).toContain('attach: turnLifecycleLoaded=false\n');
-    // The Session needs the Agents package at its start, so the waiting host has it ready; prices it doesn't.
-    expect(JSON.parse(stdout.match(/^hold: deferredLoaded=(.+)$/m)?.[1] ?? 'null')).toEqual(['Agents barrel', 'built-in skill content']);
+    // The held runner warms the narrow Agent projection and leaves the Agents barrel and price table deferred.
+    expect(JSON.parse(stdout.match(/^hold: deferredLoaded=(.+)$/m)?.[1] ?? 'null')).toEqual(['built-in skill content']);
   });
 }, 120_000);

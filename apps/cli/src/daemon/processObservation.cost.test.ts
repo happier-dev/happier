@@ -2,6 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const observed = vi.hoisted(() => ({ paths: [] as string[] }));
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs')>();
+  const readFileSync = ((...args: Parameters<typeof original.readFileSync>) => {
+    observed.paths.push(String(args[0]));
+    return original.readFileSync(...args);
+  }) as typeof original.readFileSync;
+  return { ...original, readFileSync };
+});
 vi.mock('node:fs/promises', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs/promises')>();
   return { ...original, open: (...args: Parameters<typeof original.open>) => {
