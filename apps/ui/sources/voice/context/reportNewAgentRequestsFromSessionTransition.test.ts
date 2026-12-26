@@ -53,10 +53,10 @@ it('discloses a request only for its qualified Home without the active duplicate
   });
   useVoiceTargetStore.getState().setPrimaryActionSessionAddress(active);
   useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([active]);
-  reportNewAgentRequestsFromSessionTransition(null, remoteSession);
+  reportNewAgentRequestsFromSessionTransition({ ...remoteSession, agentState: null }, remoteSession);
   expect(received).toEqual([]);
   useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([remote]);
-  reportNewAgentRequestsFromSessionTransition(null, remoteSession);
+  reportNewAgentRequestsFromSessionTransition({ ...remoteSession, agentState: null }, remoteSession);
   expect(received).toEqual([]);
   storage.setState((state) => ({ sessionListRowsByServerId: {
     ...state.sessionListRowsByServerId,
@@ -73,6 +73,8 @@ it('discloses a request only for its qualified Home without the active duplicate
     } },
   } }));
   reportNewAgentRequestsFromSessionTransition(null, remoteSession);
+  expect(received).toEqual([]);
+  reportNewAgentRequestsFromSessionTransition({ ...remoteSession, agentState: null }, remoteSession);
   expect(received.join('\n')).toContain('REMOTE REQUEST SECRET');
   expect(received.join('\n')).toContain('REMOTE TITLE');
   expect(received.join('\n')).not.toContain('ACTIVE PRIVATE TITLE');

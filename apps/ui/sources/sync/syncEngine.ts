@@ -382,6 +382,7 @@ import { scmStatusSync } from '@/scm/scmStatusSync';
 import { ingestWorkspaceMutationMessages } from '@/scm/refresh/workspaceMutationIngestionRuntime';
 import { projectManager } from './runtime/orchestration/projectManager';
 import { voiceHooks } from '@/voice/context/voiceHooks';
+import { isTimestampAfterVoiceSessionAttemptStart } from '@/voice/session/voiceSessionStore';
 import type { Message, TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
 import { isRecoveredHistoryTranscriptObservation, type TranscriptMessageMetadataUpdate } from '@happier-dev/session-core/messages';
 import { EncryptionCache } from './encryption/encryptionCache';
@@ -16886,10 +16887,12 @@ class Sync {
     private applyMessages = (
         sessionId: string,
         messages: NormalizedMessage[],
-        /** `alreadyThere`: the page a Session opens with. Voice takes it as context, never as news. */
+        /** `alreadyThere`: the page a Session opens with. Its messages supply Voice context. */
         options?: { notifyVoice?: boolean; replaceExisting?: boolean; alreadyThere?: boolean }
     ) => {
-        const session = storage.getState().sessions[sessionId] ?? null;
+        const state = storage.getState();
+        const session = state.sessions[sessionId] ?? null;
+        const wasTranscriptLoaded = state.sessionMessages[sessionId]?.isLoaded === true;
         const notificationAddress = normalizeSessionAddress(session?.serverId, sessionId);
         const externalSessionLink = readExternalSessionLinkFromSession(session);
         const transcriptAuthority = session && externalSessionLink ? this.resolveTranscriptAuthority(session, externalSessionLink) : null;
@@ -16962,9 +16965,10 @@ class Sync {
             if (notificationAddress && m.length > 0) {
                 voiceHooks.onMessages(notificationAddress, m, { alreadyThere: options?.alreadyThere === true });
             }
-            const latestReadyEventSeq = (result as { latestReadyEventSeq?: number }).latestReadyEventSeq;
-            if (notificationAddress && result.hasReadyEvent && this.shouldNotifyReadySeq(notificationAddress.serverId, sessionId, latestReadyEventSeq)
-                && options?.alreadyThere !== true) {
+            if (notificationAddress && result.hasReadyEvent
+                && this.shouldNotifyReadySeq(notificationAddress.serverId, sessionId, result.latestReadyEventSeq)
+                && (options?.alreadyThere !== true || (!wasTranscriptLoaded
+                    && isTimestampAfterVoiceSessionAttemptStart(result.latestReadyEventAt)))) {
                 voiceHooks.onReady(notificationAddress, m);
             }
         }

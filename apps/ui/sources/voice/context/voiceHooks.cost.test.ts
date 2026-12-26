@@ -48,14 +48,14 @@ it.each(['realtime', 'local'] as const)('announces each native request once per 
     const pending = { ...session, agentState: { requests: {
         'native-request-1': { tool: 'Bash', kind: 'permission', arguments: { command: 'pwd' } },
     } } };
-    for (let echo = 0; echo < 18; echo++) reportNewAgentRequestsFromSessionTransition(null, pending);
+    for (let echo = 0; echo < 18; echo++) reportNewAgentRequestsFromSessionTransition(session, pending);
     expect(spoken).toHaveLength(1);
-    reportNewAgentRequestsFromSessionTransition(null, { ...pending, agentState: { requests: {
+    reportNewAgentRequestsFromSessionTransition(session, { ...pending, agentState: { requests: {
         'native-request-2': { tool: 'Bash', kind: 'permission', arguments: { command: 'pwd' } },
     } } });
     expect(spoken).toHaveLength(2);
     voiceHooks.onVoiceStopped();
-    reportNewAgentRequestsFromSessionTransition(null, pending);
+    reportNewAgentRequestsFromSessionTransition(session, pending);
     expect(spoken).toHaveLength(3);
 });
 

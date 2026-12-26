@@ -322,7 +322,7 @@ function admitTurnEnd(address: SessionAddress, messages?: readonly Message[]) {
     voiceAttemptSessionWatches.delete(sessionAddressKey(address));
   }
   if (VOICE_CONFIG.DISABLE_READY_EVENTS || toldByWatch) return null;
-  const sink = getVoiceContextSinkForSession(address.sessionId, 'automatic_session_update');
+  const sink = getVoiceContextSinkForSession(address.sessionId);
   if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return null;
 
   const policy = resolvePolicy(address);
@@ -369,7 +369,7 @@ export const voiceHooks = {
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS) return;
     const sessionId = address.sessionId;
-    const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
+    const sink = getVoiceContextSinkForSession(sessionId);
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
     if (!readVoicePrivacySettings(storage.getState().settings).sharePermissionRequests) return;
 
@@ -472,7 +472,7 @@ export const voiceHooks = {
     const sessionId = address.sessionId;
     const toldByWatch = isToldByWatch(address, messages, alreadyThere);
     if (VOICE_CONFIG.DISABLE_MESSAGES) return;
-    const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
+    const sink = getVoiceContextSinkForSession(sessionId);
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
     const policy = resolvePolicy(address);
     const level = policy.level;

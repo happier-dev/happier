@@ -519,6 +519,11 @@ export function getVoiceSessionAttemptStartedAt(): number | null {
   return activeAttemptStartedAt;
 }
 
+export function isTimestampAfterVoiceSessionAttemptStart(timestamp: number | null | undefined): boolean {
+  const startedAt = getVoiceSessionAttemptStartedAt();
+  return timestamp != null && startedAt != null && timestamp > startedAt;
+}
+
 export function getVoiceSessionEndedAttempt(): VoiceSessionEndedAttempt | null {
   return endedAttempt;
 }

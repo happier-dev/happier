@@ -2486,7 +2486,6 @@ export function createBundledRealtimeProviderRuntime(
       if (!runtime!.getActiveControlSessionId() || !config.resolveSurfaceCapabilities(settings)) return null;
       return {
         hostAuthoredContext,
-        canReceiveAutomaticSessionUpdates: runtime!.hasActivePersonInput,
         sendContextualUpdate: (update) => { sendContextEvents(config.encodeContextUpdate(update), false); },
         sendTextMessage: sendHostText,
       };

@@ -234,7 +234,6 @@ export type VoiceConversationController = Readonly<{
   isAnswering(): boolean;
   /** When the person stopped speaking, until Voice's first sound, the person's next words or the end of the work. */
   silentSince(): number | null;
-  hasActivePersonInput(): boolean;
   canCommitInput(): boolean;
   canHoldToTalk(): boolean;
   beginHoldToTalk(): VoiceHeldInput | null;
@@ -1822,7 +1821,6 @@ export function createVoiceConversationController(
     isAnswerOwed,
     isAnswering,
     silentSince: () => current?.silentSince ?? null,
-    hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,
     canCommitInput,
     canHoldToTalk,
     beginHoldToTalk,

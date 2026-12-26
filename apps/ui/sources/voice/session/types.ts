@@ -75,7 +75,6 @@ export type VoiceAdapterContextChannel = Readonly<{
    */
   sendTextMessage(text: string | VoiceHostTextNow, context?: string, admit?: () => boolean): void;
   announceAssistantText?(text: string, admit?: () => boolean): void;
-  canReceiveAutomaticSessionUpdates?(): boolean;
 }>;
 
 export type VoiceAdapterRuntimeActionResult =

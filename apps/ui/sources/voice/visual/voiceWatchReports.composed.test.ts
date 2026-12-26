@@ -34,7 +34,8 @@ import { composeExecutionRunWorkerUpdateV1 } from '@happier-dev/protocol/session
 import type { ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 import type { MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import type { ComputerScreenStreamRequest } from '@/components/computer/ComputerScreenStreamScope';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { setRouteAnchorSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { storage } from '@/sync/domains/state/storage';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { t } from '@/text';
@@ -657,6 +658,174 @@ describe('a result that still waits to be said', () => {
             call.endReply('stop_watching');
             await settled();
             expect(call.spokenTexts()).toEqual([]);
+        });
+    });
+});
+
+describe('a call before the person speaks', () => {
+    const question = 'Should I open the blue folder?';
+    const requests = { 'open-folder': { kind: 'user_action' as const, tool: 'AskUserQuestion', createdAt: 1,
+        arguments: { questions: [{ question, options: [{ label: 'Yes' }, { label: 'No' }] }] } } };
+    const prepareSession = (agentState: { requests: typeof requests } | null) => {
+        const serverId = environment.accountConnection.home.id;
+        const session = createSessionFixture({ id: 'blue-folder', serverId, active: true, encryptionMode: 'plain',
+            metadata: { path: '/notes', host: 'notes.test' }, agentState });
+        environment.sessionHttp.replaceSession(session.id, {
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, active: true, metadata: session.metadata }),
+            agentState: agentState ? JSON.stringify(agentState) : null,
+        });
+        return session;
+    };
+
+    beforeEach(async () => {
+        const { voice } = storage.getState().settings;
+        await environment.configureVoice({ ...voice, canApproveRequests: true,
+            privacy: { ...voice.privacy, sharePermissionRequests: true, shareToolNames: true, shareToolArgs: true,
+                shareRecentMessages: true },
+            ui: { ...voice.ui, updates: { ...voice.ui.updates, activeSession: 'snippets' } },
+        });
+    });
+
+    it('reads a new question once and accepts the answer as the first words', async () => {
+        const session = prepareSession(null);
+        storage.getState().applySessions([session]);
+        const { sync } = await import('@/sync/syncEngine');
+        const { handleUpdate } = sync as unknown as { handleUpdate(update: unknown): Promise<void> };
+        await sync.ensureSessionVisibleForMessageRoute(session.id, { forceRefresh: true, hydrateMessages: false });
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+        const answerMethod = `${session.id}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`;
+        sessionRpc.mockImplementation(method => method === answerMethod ? { ok: true } : undefined);
+        await withCall(async call => {
+            useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: environment.accountConnection.home.id, sessionId: session.id });
+            const pushQuestion = async (version: number) => {
+                const createdAt = Date.now();
+                environment.sessionHttp.updateAgentState(session.id, { requests }, version);
+                await handleUpdate({ id: `question-${version}`, seq: version, createdAt,
+                    body: { t: 'update-session', id: session.id, pendingPermissionRequestCount: 0,
+                        pendingUserActionRequestCount: 1, pendingRequestObservedAt: createdAt,
+                        agentState: { version, value: JSON.stringify({ requests }) } } });
+                await settled();
+            };
+            expect(call.replyRequests()).toBe(0);
+            await pushQuestion(2);
+            expect(storage.getState().sessions[session.id]?.agentState?.requests).toEqual(requests);
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining(question)]));
+            call.beginReply('read_question');
+            call.playReply('read_question');
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+            call.endReply('read_question');
+            for (const source of call.speaker.sources) source.onended?.();
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).not.toBe('speaking'));
+            await pushQuestion(3);
+            expect(call.spokenTexts()).toEqual([expect.stringContaining(question)]);
+            expect(call.replyRequests()).toBe(1);
+
+            expect(await call.askFor('Yes', 'answerUserActionRequest', {
+                sessionId: session.id, requestId: 'open-folder', answers: [{ question, values: ['Yes'] }],
+            })).toMatchObject({ ok: true });
+            expect(sessionRpc.mock.calls.filter(([method]) => method === answerMethod)).toEqual([
+                [answerMethod, expect.objectContaining({ id: 'open-folder', answers: { [question]: ['Yes'] } })],
+            ]);
+        });
+    });
+
+    it.each([true, false])('keeps an existing open question quiet (loaded before the call: %s)', async loaded => {
+        const session = prepareSession({ requests });
+        if (loaded) storage.getState().applySessions([session]);
+        await withCall(async call => {
+            const { sync } = await import('@/sync/syncEngine');
+            useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: environment.accountConnection.home.id, sessionId: session.id });
+            await sync.ensureSessionVisibleForMessageRoute(session.id, { forceRefresh: true, hydrateMessages: false });
+            expect(storage.getState().sessions[session.id]?.agentState?.requests).toEqual(requests);
+            await settled();
+            expect(call.spokenTexts()).toEqual([]);
+            expect(call.replyRequests()).toBe(0);
+        });
+    });
+
+    it.each(['socket hydration', 'list snapshot'] as const)('reads a new question on the first document from %s', async source => {
+        const serverId = environment.accountConnection.home.id;
+        const { sync } = await import('@/sync/syncEngine');
+        const delivery = sync as unknown as {
+            handleUpdate(update: unknown): Promise<void>;
+            fetchSessions(options: { awaitSessionListHydration: true; prioritizeSessionIds: string[] }): Promise<unknown>;
+        };
+        await withCall(async call => {
+            const session = prepareSession(null);
+            storage.getState().applyServerScopedSessionListRows(serverId, [createSessionListRenderableSessionFixture(session)], {
+                source: 'ordinary', mode: 'append',
+            });
+            useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId, sessionId: session.id });
+            expect(storage.getState().sessions[session.id]).toBeUndefined();
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[session.id]).toBeDefined();
+            expect(call.replyRequests()).toBe(0);
+            const createdAt = Date.now();
+            const liveRequests = { 'open-folder': { ...requests['open-folder'], createdAt } };
+            environment.sessionHttp.replaceSession(session.id, {
+                ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, active: true, metadata: session.metadata }),
+                seq: 2, updatedAt: createdAt, agentStateVersion: 2, agentState: JSON.stringify({ requests: liveRequests }),
+            });
+            if (source === 'socket hydration') setRouteAnchorSessionId(session.id, serverId);
+            try {
+                await delivery.handleUpdate({ id: 'list-row-question', seq: 2, createdAt,
+                    body: { t: 'update-session', id: session.id, pendingPermissionRequestCount: 0,
+                        pendingUserActionRequestCount: 1, pendingRequestObservedAt: createdAt,
+                        agentState: { version: 2, value: JSON.stringify({ requests: liveRequests }) } } });
+                if (source === 'list snapshot') {
+                    expect(storage.getState().sessions[session.id]).toBeUndefined();
+                    await delivery.fetchSessions({ awaitSessionListHydration: true, prioritizeSessionIds: [session.id] });
+                }
+                await vi.waitFor(() => expect(storage.getState().sessions[session.id]?.agentState?.requests).toEqual(liveRequests));
+                await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining(question)]));
+                await sync.ensureSessionVisibleForMessageRoute(session.id, { forceRefresh: true, hydrateMessages: false });
+                await settled();
+                expect(call.spokenTexts()).toEqual([expect.stringContaining(question)]);
+                expect(call.replyRequests()).toBe(1);
+            } finally {
+                if (source === 'socket hydration') setRouteAnchorSessionId(null);
+            }
+        });
+    });
+
+    it.each([true, false])('only reads the first transcript result if it finished during the call (%s)', async duringCall => {
+        const { sync } = await import('@/sync/syncEngine');
+        const serverId = environment.accountConnection.home.id;
+        const answerText = 'The blue folder is ready.';
+        await withCall(async call => {
+            const session = prepareSession(null);
+            storage.getState().applyServerScopedSessionListRows(serverId, [createSessionListRenderableSessionFixture(session)], {
+                source: 'ordinary', mode: 'append',
+            });
+            useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId, sessionId: session.id });
+            expect(storage.getState().sessionMessages[session.id]?.isLoaded).not.toBe(true);
+            expect(call.replyRequests()).toBe(0);
+            const createdAt = duringCall ? Date.now() : 1;
+            const respond = voiceRequest.getMockImplementation()!;
+            const storedMessage = (seq: number, content: unknown) => ({
+                id: `folder-message-${seq}`, seq, localId: null, sidechainId: null,
+                content: { t: 'plain', v: { role: 'agent', content } }, createdAt, updatedAt: createdAt,
+            });
+            voiceRequest.mockImplementation((path, init) => path === `/v1/sessions/${session.id}/messages`
+                ? Response.json({ hasMore: false, nextAfterSeq: null, messages: [
+                    storedMessage(1, { type: 'acp', provider: 'claude', data: { type: 'message', message: answerText } }),
+                    storedMessage(2, { type: 'event', id: 'folder-ready', data: { type: 'ready' } }),
+                ] })
+                : respond(path, init));
+
+            await sync.ensureSessionVisibleForMessageRoute(session.id, { forceRefresh: true, awaitMessageHydration: true });
+            expect(storage.getState().sessionMessages[session.id]).toMatchObject({
+                isLoaded: true, latestReadyEventSeq: 2, latestReadyEventAt: createdAt,
+            });
+            const expected = duringCall ? [expect.stringContaining(answerText)] : [];
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual(expected));
+            // Once the first page records the sequence, a later projection is an echo.
+            const delivery = sync as unknown as { handleUpdate(update: unknown): Promise<void> };
+            await delivery.handleUpdate({ id: 'folder-ready-echo', seq: 2, createdAt, body: {
+                t: 'update-session', id: session.id, latestReadyEventSeq: 2, latestReadyEventAt: createdAt,
+            } });
+            await settled();
+            expect(call.spokenTexts()).toEqual(expected);
+            expect(call.replyRequests()).toBe(duringCall ? 1 : 0);
         });
     });
 });

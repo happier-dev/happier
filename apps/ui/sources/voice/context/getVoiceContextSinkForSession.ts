@@ -7,11 +7,9 @@ import {
 import type { VoiceContextSink } from './VoiceContextSink';
 import { resolveVoiceProviderIdFromSettings } from '@/voice/settings/resolveVoiceProviderId';
 
-type ContextDelivery = 'explicit_or_ui' | 'automatic_session_update';
-
-function createProjectedContextSink(adapterId: string, voiceSettings: unknown, delivery: ContextDelivery): VoiceContextSink | null {
+function createProjectedContextSink(adapterId: string, voiceSettings: unknown): VoiceContextSink | null {
     const channel = resolveVoiceAdapterContextChannel(adapterId, voiceSettings);
-    if (!channel || (delivery === 'automatic_session_update' && channel.canReceiveAutomaticSessionUpdates?.() === false)) return null;
+    if (!channel) return null;
     return {
         hostAuthoredContext: channel.hostAuthoredContext,
         sendContextualUpdate: (_sessionId, update, contextClass) => channel.sendContextualUpdate(update, contextClass),
@@ -30,12 +28,12 @@ function resolveActiveOwnerAdapterId(): string | null {
     return snapshot.adapterId;
 }
 
-export function getVoiceContextSinkForSession(_sessionId: string, delivery: ContextDelivery = 'explicit_or_ui'): VoiceContextSink | null {
+export function getVoiceContextSinkForSession(_sessionId: string): VoiceContextSink | null {
     // The settings owner already normalized this state at ingress.
     const voiceSettings = storage.getState().settings.voice;
     const activeOwnerAdapterId = resolveActiveOwnerAdapterId();
     if (activeOwnerAdapterId) {
-        return createProjectedContextSink(activeOwnerAdapterId, voiceSettings, delivery);
+        return createProjectedContextSink(activeOwnerAdapterId, voiceSettings);
     }
 
     const providerId = resolveVoiceProviderIdFromSettings(voiceSettings);
@@ -45,6 +43,6 @@ export function getVoiceContextSinkForSession(_sessionId: string, delivery: Cont
     // must never revive a stale SDK/session object from selected settings alone.
     const selectedAdapter = getVoiceAdapterRegistry().get(providerId);
     return selectedAdapter?.engineKind === 'local'
-        ? createProjectedContextSink(providerId, voiceSettings, delivery)
+        ? createProjectedContextSink(providerId, voiceSettings)
         : null;
 }

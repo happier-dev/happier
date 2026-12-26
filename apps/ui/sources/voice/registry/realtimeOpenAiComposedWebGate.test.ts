@@ -1114,26 +1114,23 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const fresh = XaiVoiceWebSocket.instances.at(-1)!;
       expect(mintRequests).toHaveBeenCalledTimes(2);
       const startFrame = fresh.sent.length;
-      const { voiceHooks } = await import('@/voice/context/voiceHooks');
-      // Replay the newly applied Ready notification that can arrive from sync
-      // just after the new socket connects, before this attempt has speech.
-      const coding = createSessionFixture({ id: 'late-coding-ready', serverId: getActiveServerSnapshot().serverId });
-      storage.setState(state => ({ sessions: { ...state.sessions, [coding.id]: coding } }));
-      await act(async () => voiceHooks.onReady({ sessionId: coding.id, serverId: getActiveServerSnapshot().serverId }));
+      const { sync } = await import('@/sync/syncEngine');
+      const { handleUpdate } = sync as unknown as { handleUpdate(update: unknown): Promise<void> };
+      const coding = createSessionFixture({ id: 'late-coding-ready', serverId: getActiveServerSnapshot().serverId,
+        latestReadyEventSeq: 2 });
+      storage.getState().applySessions([coding]);
+      const pushReady = (seq: number, latestReadyEventSeq: number) => act(async () => {
+        await handleUpdate({ id: `ready-${seq}`, seq, createdAt: Date.now(),
+          body: { t: 'update-session', id: coding.id, latestReadyEventSeq, latestReadyEventAt: Date.now() } });
+      });
       const responseFrames = () => fresh.sent.slice(startFrame).map(frame => JSON.parse(frame).type)
         .filter(type => type === 'conversation.item.create' || type === 'response.create');
-      expect(responseFrames()).toEqual([]);
 
-      await act(async () => {
-        fresh.emit('message', { data: JSON.stringify({
-          type: 'input_audio_buffer.committed', event_id: 'fresh-commit', item_id: 'fresh-input',
-        }) });
-      });
-      // The same Session observation is still delivered after genuine input.
-      await vi.waitFor(async () => {
-        await act(async () => voiceHooks.onReady({ sessionId: coding.id, serverId: getActiveServerSnapshot().serverId }));
-        expect(responseFrames()).toContain('response.create');
-      });
+      // The Home can echo the prior Ready after a fresh start. The next Ready can speak in this quiet call.
+      await pushReady(3, 2);
+      expect(responseFrames()).toEqual([]);
+      await pushReady(4, 4);
+      await vi.waitFor(() => expect(responseFrames()).toContain('response.create'));
     } finally {
       await dock.unmount();
       unsubscribe();
