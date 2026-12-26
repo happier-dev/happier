@@ -184,7 +184,6 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
       {repositoryReview.files.map(file => <React.Fragment key={file.workflow}>
         <Item title={file.path} subtitle={t(`workflows.destination.repository.${file.consent}`)} />
         <SectionContentRow continuesRow>
-          <FieldValue value={file.digest} code />
           <CodeBlockView code={file.yaml} language="yaml" wrap showCopyButton />
         </SectionContentRow>
       </React.Fragment>)}

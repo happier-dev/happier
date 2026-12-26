@@ -89,7 +89,7 @@ const restart = {
 } as const;
 
 describe('native confirmation of a carried executor review', () => {
-  it('shows the exact reviewed YAML and digest for each Repository Workflow file', async () => {
+  it('shows the exact reviewed YAML without its checksum for each Repository Workflow file', async () => {
     const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
     const definition = { version: 1, blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check the result' } }] };
     const files = ['first', 'called'].map((name, index) => {
@@ -103,7 +103,7 @@ describe('native confirmation of a carried executor review', () => {
     try {
       for (const file of files) {
         expect(screen.getTextContent()).toContain(file.path);
-        expect(screen.getTextContent()).toContain(file.digest);
+        expect(screen.getTextContent()).not.toContain(file.digest);
         expect(screen.getTextContent()).toContain(file.yaml.trim());
       }
     } finally {
