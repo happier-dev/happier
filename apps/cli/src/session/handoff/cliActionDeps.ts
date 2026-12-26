@@ -4,6 +4,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { HandoffTargetReplacementPreflightResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1, WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import type { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -154,7 +155,14 @@ export function createCliSessionHandoffActionDeps(
       } catch (error) {
         // Both the in-process signed sender and the exact target RPC can throw a typed refusal.
         const errorCode = readRpcErrorCode(error) ?? readActionErrorCodeV1(error) ?? 'target_unavailable';
-        return refuse({ ...readActionFailureEnvelope(error), ok: false, errorCode, error: errorCode }, error);
+        return refuse({
+          ...readActionFailureEnvelope(error),
+          ok: false,
+          errorCode,
+          ...(errorCode === WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1
+            ? { error: WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1, effectAttempted: false }
+            : { error: errorCode }),
+        }, error);
       }
     },
     sessionHandoffStart: async ({

@@ -52,6 +52,7 @@ import { createRequesterWorkspaceSyncFixture } from './createRequesterWorkspaceS
 import { prepareProjectServiceMoveChildren } from '@/daemon/local/services/actions/projectServiceMoveChildren';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { registerMachineWorkspaceSyncRpcHandlers, resolvePrivateWorkspaceSyncTargetExecution } from '@/api/machine/rpcHandlers.workspaceSync';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -2090,7 +2091,10 @@ it.skipIf(process.platform !== 'linux').each(['ask', 'allow'] as const)(
     const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo, sourceCustodianAccountId: 'requester',
       sourceResourceMode: 'e2ee', accountMode: 'e2ee', guestAgentPolicy: policy, originalActionHomeHttp: true });
     const result = await setup.askAsSessionAgent(setup.request);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'workspace_sync_client_required' });
+    expect(result, JSON.stringify(result)).toMatchObject({
+      ok: false, errorCode: 'workspace_sync_client_required', error: WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1,
+      effectAttempted: false,
+    });
     expect(setup.approvalArtifacts.size).toBe(0);
     expect(setup.custodianRows).toEqual(setup.custodianBefore);
     await expect(readdir(setup.targetPath)).resolves.toEqual([]);
