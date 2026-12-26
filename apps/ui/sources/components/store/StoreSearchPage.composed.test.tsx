@@ -385,6 +385,41 @@ it('lists the built-in pets in an all-kind search though no pet catalog answers 
         .map((row: { key: string }) => row.key)).toContain('pet|builtIn|blink'));
 });
 
+it.each(['search', 'bots'] as const)('finds standalone Bot templates in %s', async surface => {
+    const { default: StoreBotsKindSurface } = await import('./StoreBotsKindSurface');
+    const home = `https://standalone-bots-${surface}.test`;
+    const sources = ['garden', 'kitchen'].map(name => ({
+        id: `user:${name}-bots`, title: name, format: 'happier-catalog' as const,
+        kinds: ['botTemplate' as const], url: `${home}/${name}.json`, enabled: true, addedAt: 1,
+    }));
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(home, { key: 'registry-sources',
+        value: { v: 2, disabledSourceIds: [], sources } }, 'updated', {
+        handleRequest: async path => {
+            const source = sources.find(entry => new URL(entry.url).pathname === path);
+            return source ? Response.json({ v: 1, kind: 'happier-catalog',
+                items: [{ summary: { sourceId: source.id, kind: 'botTemplate',
+                    itemId: `${source.title}-bot`, title: `The ${source.title} assistant`, version: '2' } }],
+            }) : null;
+        },
+    });
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+    const pathname = surface === 'bots' ? '/plugins/bots' : '/plugins';
+    const target = resolveDestinationRefFromHref(catalog, surface === 'bots' ? pathname : '/plugins?view=search')!;
+    const filters = { source: { include: sources.map(source => source.id), exclude: [] } };
+    const screen = await renderWindowedScreen(<DestinationInstanceHost tabId={surface}
+        ref={{ ...target, params: { ...target.params, filters: JSON.stringify(filters), query: 'assistant' } }}
+        pathname={pathname} focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {}, setParams: () => {} }}>
+        <AppPaneProvider>{surface === 'bots' ? <StoreBotsKindSurface kind="bot" input={{ mode: 'browse', presented: true }} />
+            : <StoreSearchPage presented />}</AppPaneProvider>
+    </DestinationInstanceHost>);
+    await waitForHomeGovernance(() => {
+        const titles = screen.findAllByType(Directory).flatMap(node => node.props.rows.map((row: { title: string }) => row.title));
+        expect(titles).toContain('The garden assistant');
+        expect(titles).toContain('The kitchen assistant');
+    });
+});
+
 it('leaves a kind page\'s query and rows still when Discover re-renders without new curation facts', async () => {
     const { Page } = await setup('curation-locality');
     const screen = await renderWindowedScreen(<Page kind="mcpServer" />);

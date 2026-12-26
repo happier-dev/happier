@@ -14,13 +14,14 @@ import { BOTS_GLYPH } from '@/components/sessions/bots/botsGlyph';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
 import { t } from '@/text';
-import { Directory, StoreKindFrame, useSourceTitle, type DirectoryRow } from './StoreKindPage';
+import { Directory, StoreKindFrame, useOpenRegistryItem, useRegistryRows, useSourceTitle, type DirectoryRow } from './StoreKindPage';
 import type { StoreKindSurfaceInput } from './StoreKindSurface';
 import { useReceivedBotTemplates } from './catalog/useReceivedBotTemplates';
 import { useStoreBotTemplateItem, type StoreBotTemplateItemRef } from './catalog/useStoreBotTemplateItem';
 import { StoreDirectoryUnavailable } from './StoreDirectoryUnavailable';
 import { useStoreDirectorySources } from './StoreSearch';
 import { BundledBotTemplateSection } from './BundledBotTemplateSection';
+import { storeKinds } from './catalog/storeKinds';
 import { useStoreBotCardAnatomy } from './storeBotCardAnatomy';
 
 const NO_FILTERS = {};
@@ -33,7 +34,7 @@ const NO_GROUPS: readonly [] = [];
 const BOT_CARD_MIN_WIDTH = 300;
 const BOT_CARD_MARK_PX = 32;
 
-/** Native Bot discovery is a projection of Plugin catalogs and received Artifact headers. */
+/** Bots come from bundled, shared, and Store templates. */
 export default function StoreBotsKindSurface(props: Readonly<{ kind: string; input: StoreKindSurfaceInput }>) {
     const { presented } = props.input;
     const directory = useStoreDirectoryState();
@@ -44,8 +45,11 @@ export default function StoreBotsKindSurface(props: Readonly<{ kind: string; inp
     const browsing = presented && directory.state !== null && selected === null;
     const { sourceIds } = useStoreDirectorySources(directory.state?.filters ?? NO_FILTERS, browsing);
     const list = useRegistryItems({ kind: 'plugin', contributionFamily: 'botTemplates', query, sourceIds }, browsing);
+    const standalone = storeKinds.botTemplate.useList({ query, sourceIds }, { presented: browsing });
     const received = useReceivedBotTemplates(query, browsing);
     const sourceTitle = useSourceTitle();
+    const openRegistry = useOpenRegistryItem();
+    const standaloneRows = useRegistryRows(standalone, openRegistry, sourceTitle);
     const anatomy = useStoreBotCardAnatomy();
     const router = useRouter();
     const scope = useAccountSettingsScope();
@@ -114,7 +118,12 @@ export default function StoreBotsKindSurface(props: Readonly<{ kind: string; inp
             <Directory kind="bot" label={t('botTemplates.fromStore')} rows={storeRows} groups={NO_GROUPS}
                 presentation="grid" minCardWidth={BOT_CARD_MIN_WIDTH} anatomy={anatomy}
                 list={list} query={query} sourceTitle={sourceTitle}
+                showEmptyState={!standalone.loading && standaloneRows.rows.length === 0 && !standalone.error}
                 emptyState={<EmptyState testID="store.kind.bot.store.empty" layout="line" title={t('capabilities.store.emptyBody')} />} />
+            {standalone.loading || standaloneRows.rows.length > 0 || standalone.error ? <Directory kind="botTemplate"
+                label={t('botTemplates.fromStore')} rows={standaloneRows.rows} groups={NO_GROUPS}
+                presentation="grid" minCardWidth={BOT_CARD_MIN_WIDTH} anatomy={anatomy}
+                list={standalone} query={query} sourceTitle={sourceTitle} showEmptyState={false} /> : null}
         </>}
     </StoreKindFrame>;
 }

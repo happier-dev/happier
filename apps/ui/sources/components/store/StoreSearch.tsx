@@ -11,7 +11,7 @@ import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
 import { StoreAppKind, StoreThemeKind, StorePetKind, StoreDesignTemplateKind, StoreDesignSystemKind, StoreWorkflowKind, StoreAssetKind, StoreStarterKind, StoreBrowserExtensionKind, StoreMcpKind, StoreSkillKind, StoreAgentKind, StoreProviderKind, StorePluginKind, StoreSoftwareKind, StoreLibraryKindList,
     type StoreKindList } from './StoreKindScreen';
-import { storeKinds, STORE_BROWSE_KIND_ORDER, STORE_LIBRARY_KINDS, type StoreBrowseKind, type StoreDemand, type StoreKind, type StoreListInput } from './catalog/storeKinds';
+import { storeKinds, STORE_SEARCH_KIND_ORDER, STORE_LIBRARY_KINDS, type StoreBrowseKind, type StoreDemand, type StoreKind, type StoreListInput } from './catalog/storeKinds';
 import { compileStoreDemandMatcher, storeColumnAdapter, storeDemandMatches, storeRowFacts, type StoreColumnField, type StoreSearchRow } from './catalog/storeColumnAdapter';
 
 export type StoreSearchLists = Readonly<{ [Kind in StoreBrowseKind]?: StoreKindList<Kind> }>;
@@ -102,7 +102,7 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
     const kinds = React.useMemo(() => {
         const matchesKind = compileStoreDemandMatcher(filters, ['kind']);
         const allowsNullSource = sourceIds === undefined && storeDemandMatches(filters, { source: null });
-        return STORE_BROWSE_KIND_ORDER.filter(kind => (!props.kind || props.kind === kind) && matchesKind({ kind: [kind] })
+        return STORE_SEARCH_KIND_ORDER.filter(kind => (!props.kind || props.kind === kind) && matchesKind({ kind: [kind] })
             && (kind !== 'provider' && kind !== 'software' || allowsNullSource));
     }, [props.kind, filters.kind, filters.source, sourceIds]);
     const input = React.useMemo<StoreListInput>(() => ({ query, sourceIds, softwareTarget: props.softwareTarget, scope, interactiveSearch: true }),

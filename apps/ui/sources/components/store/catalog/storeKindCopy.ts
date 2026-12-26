@@ -8,7 +8,7 @@ export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; des
     switch (kind) {
         case 'theme': return { title: t('themeStore.title'), description: t('themeStore.description'), search: t('themeStore.search') };
         case 'pet': return { title: t('settingsPets.title'), description: t('settingsPets.store.description'), search: t('settingsPets.store.search') };
-        case 'bot': return { title: t('botTemplates.storeTitle'), description: t('botTemplates.storeDescription'), search: t('botTemplates.storeSearch') };
+        case 'botTemplate': case 'bot': return { title: t('botTemplates.storeTitle'), description: t('botTemplates.storeDescription'), search: t('botTemplates.storeSearch') };
         case 'app': return { title: t('capabilities.store.kinds.app.title'), description: t('capabilities.store.kinds.app.description'), search: t('capabilities.store.kinds.app.search') };
         case 'designSystem': return { title: t('capabilities.store.kinds.designSystem.title'), description: t('capabilities.store.kinds.designSystem.description'), search: t('capabilities.store.kinds.designSystem.search') };
         case 'designTemplate': return { title: t('capabilities.store.kinds.designTemplate.title'), description: t('capabilities.store.kinds.designTemplate.description'), search: t('capabilities.store.kinds.designTemplate.search') };

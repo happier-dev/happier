@@ -205,9 +205,8 @@ function registryListing(Listing: React.ComponentType<RegistryListingProps>): St
 }
 
 /** What people make in Happier and publish as it is. Bot templates are the one such kind with a page of its own. */
-export type StoreLibraryKind = Exclude<Wave2CommunityArtifactKindV1, 'botTemplate'>;
-export const STORE_LIBRARY_KINDS: readonly StoreLibraryKind[] =
-    WAVE2_COMMUNITY_ARTIFACT_KINDS_V1.filter((kind): kind is StoreLibraryKind => kind !== 'botTemplate');
+export type StoreLibraryKind = Wave2CommunityArtifactKindV1;
+export const STORE_LIBRARY_KINDS: readonly StoreLibraryKind[] = WAVE2_COMMUNITY_ARTIFACT_KINDS_V1;
 export function isStoreLibraryKind(kind: string): kind is StoreLibraryKind {
     return STORE_LIBRARY_KINDS.some(candidate => candidate === kind);
 }
@@ -272,6 +271,7 @@ export const storeKinds = {
     prompt: libraryKind('prompt', 'work'),
     promptBundle: libraryKind('promptBundle', 'work'),
     role: libraryKind('role', 'work'),
+    botTemplate: libraryKind('botTemplate', 'agents'),
     // A Crew's listing also shows who is in it.
     crew: { ...libraryKind('crew', 'work'), openListing: registryListing(StoreCrewKindListing) },
     launchProfile: libraryKind('launchProfile', 'work'),
@@ -299,5 +299,6 @@ export type StoreKind = keyof typeof storeKinds;
 export const STORE_KIND_ORDER: readonly StoreKind[] = Object.keys(storeKinds) as StoreKind[];
 /** The kinds the Store itself lists. */
 export type StoreBrowseKind = { [Kind in StoreKind]: (typeof storeKinds)[Kind]['useList'] extends undefined ? never : Kind }[StoreKind];
-export const STORE_BROWSE_KIND_ORDER: readonly StoreBrowseKind[] =
+export const STORE_SEARCH_KIND_ORDER: readonly StoreBrowseKind[] =
     STORE_KIND_ORDER.filter((kind): kind is StoreBrowseKind => storeKinds[kind].useList !== undefined);
+export const STORE_BROWSE_KIND_ORDER = STORE_SEARCH_KIND_ORDER.filter(kind => kind !== 'botTemplate');
