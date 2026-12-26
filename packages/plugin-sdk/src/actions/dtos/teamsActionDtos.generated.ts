@@ -65,6 +65,10 @@ export type TeamsActionInputById = {
         executionMachineId?: string | undefined;
         application?: ActionDtoShape_fedb09e60fd0dcff;
         applications?: undefined | ActionDtoShape_a173bf581490c207[];
+        brokerModel?: undefined | {
+            resourceId: string;
+            modelId: string;
+        };
         cursor?: string | undefined;
         limit?: number | undefined;
     };
