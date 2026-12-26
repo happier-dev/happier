@@ -254,10 +254,10 @@ it('keeps equal census refreshes quiet, retains a good value on failure, and pub
         await refresh();
         expect(hook.getCurrent().status).toBe('ready');
         expect(hook.getCurrent().environments).toBe(good.environments);
+        // Apps of other people stay hidden from this person; that is an answer, not a failed read.
         coverage = 'partial';
         await refresh();
-        expect(hook.getCurrent().status).toBe('unavailable');
-        expect(hook.getCurrent()).not.toBe(good);
+        expect(hook.getCurrent().status).toBe('ready');
         coverage = 'complete';
         await refresh();
         expect(hook.getCurrent().status).toBe('ready');

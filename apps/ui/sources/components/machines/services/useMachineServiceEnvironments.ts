@@ -64,10 +64,12 @@ function censusEntry(lifetime: ServerAccountScopeLifetime, serverId: string, mac
           account = await captureLazyActionAccountContext(serverId, signal);
           if (account.accountId !== lifetime.scope.accountId || !account.serverIdentityId) throw new Error('deployment_references_unavailable');
           const readPage = createUiMachineDeploymentReferenceReader(account);
+          // Partial coverage also means other people's Environments this person may not see; only a failed page is a failure.
+          let failed = false;
           const value = await readMachineDeploymentReferencesV1({ homeId: account.serverIdentityId,
-            machineId, signal }, selection => readPage(selection, signal));
+            machineId, signal }, selection => readPage(selection, signal).catch(error => { failed = true; throw error; }));
           account.assertCurrent();
-          if (!signal.aborted && lifetime.isCurrent()) publish(value);
+          if (!signal.aborted && lifetime.isCurrent()) publish(failed ? null : value);
         } catch {
           if (!signal.aborted && lifetime.isCurrent()) publish(null);
         } finally { account?.dispose(); }
@@ -133,7 +135,7 @@ export function useProjectedMachineDeploymentRoles(
     return header ? [{ ...header, environmentId: reference.id, roles: reference.deploymentRoles ?? [] }] : [];
   }), [value, loaded.headers]);
   const status = currentRead === null || environmentIds.length > 0 && !loaded.settled ? 'loading' as const
-    : currentRead.unavailable || !value || value.coverage === 'partial' || loaded.status === 'unavailable' ? 'unavailable' as const : 'ready' as const;
+    : currentRead.unavailable || !value || loaded.status === 'unavailable' ? 'unavailable' as const : 'ready' as const;
   return React.useMemo(() => ({ environments, status, refresh }), [environments, status, refresh]);
 }
 
