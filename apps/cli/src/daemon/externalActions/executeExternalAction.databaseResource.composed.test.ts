@@ -2,6 +2,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1, openExternalActionResponseV2,
@@ -13,13 +15,13 @@ import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials } from '@/persistence';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonPluginUiResourceWatchOpenResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { RpcHandler } from '@/api/rpc/types';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
@@ -37,6 +39,84 @@ const credentials = vi.hoisted(() => ({ token: `e30.${Buffer.from(JSON.stringify
 // Stored credentials are an OS boundary. Admission, crypto, registry and Resource lifecycle stay real.
 vi.mock('@/persistence', async original => ({ ...await original<typeof import('@/persistence')>(), readStoredCredentials: async () => credentials }));
 afterEach(() => resetActiveAccountSettingsSnapshotForTests());
+
+it.each([
+    { guest: 'off', owner: 'allow', outcome: 'off' },
+    { guest: 'ask', owner: 'allow', outcome: 'ask' },
+    { guest: 'allow', owner: 'off', outcome: 'run' },
+] as const)('uses guest $guest / owner $owner at the Restricted contributed Action', async ({ guest, owner, outcome }) => {
+    const guestId = 'link-only-guest';
+    const ownerId = 'resource-owner';
+    credentials.encryption = null;
+    const settings = (choice: 'off' | 'ask' | 'allow') => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { [DATABASE_DESCRIBE_ACTION_ID_V1]: choice === 'off' ? { enabled: false }
+            : choice === 'ask' ? { approvalRequiredSurfaces: ['ui'] } : {} } });
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ actionsSettingsV1: settings(owner) }),
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+    let reads = 0;
+    const database = definePlugin({ id: DATABASE_PLUGIN_ID_V1, version: '0.0.0', entrypoints: { daemon: './daemon.mjs' },
+        actions: { describe: { title: 'Describe database', surfaces: ['ui'], inputSchema: { type: 'object', additionalProperties: true },
+            resultSchema: { type: 'object', properties: { read: { type: 'boolean' } }, required: ['read'], additionalProperties: false }, run: async () => { reads++; return { read: true }; } } } });
+    const target = { kind: 'machine' as const, machineId: 'resource-machine' };
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: database.manifest,
+        files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: database.activate }) }],
+        async resolveContributes(happyHomeDir) { return createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })); },
+        runtimeOptions: { resolveCurrentMachineId: () => target.machineId,
+            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_resource', machineId: target.machineId }) } });
+    try {
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            actionAutomations: createEmptyActionAutomationPort(ownerId), readActionsSettings: () => settings(owner),
+            listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(fixture.registry, selection),
+            invokeContributedAction: createCommittedContributedActionInvoker({
+                daemonHoldsApprovalWaiter: true,
+                requestCurrentIntent: async () => { throw new Error('The caller must review in the UI'); },
+                acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
+            }),
+        });
+        const binding = { serverIdentityId: 'srv_resource', accountId: guestId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
+            actionId: 'action.invoke' as const, requestId: `guest-policy-${guest}`, target };
+        const input = { action: parseQualifiedPluginActionId(DATABASE_DESCRIBE_ACTION_ID_V1)!, input: {
+            operation: 'describe', target: { kind: 'managed_deployment', environment: {
+                serverId: 'srv_resource', projectSourceId: 'source', environmentId: 'environment',
+            }, targetLinkId: 'data-link', contribution: { pluginId: 'happier.neon', contributionId: 'database' },
+            platformProjectId: 'project', branchId: 'branch', database: 'selected' },
+        } };
+        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+        const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation',
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: tweetnacl.randomBytes });
+        const admission = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-home-proof', binding: {
+            ...binding, contributedActionId: DATABASE_DESCRIBE_ACTION_ID_V1, custodianAccountId: ownerId, machineId: target.machineId,
+            installationId: 'installation', admittedMachineRole: 'use', accountEncryptionMode: 'plain', restrictedTarget: true,
+            deploymentReadAdmission: projectDeploymentReadAdmissionV1(binding.actionId, input),
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        } });
+        const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId,
+            account: { accountId: guestId, serverId: 'srv_resource' }, target, authentication: binding.authentication,
+            context: { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user' },
+            requesterPolicy: { requestId: binding.requestId, input, settings: settings(guest), settingsVersion: 1, settingsWithheld: true },
+        });
+        if (!invocation || 'ok' in invocation) throw new Error('Expected carried requester settings');
+        const authorization = sealManagedControllerActionCodecV1({ authorization: admission, material, invocation,
+            installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+        const result = await executeExternalAction({ actionId: binding.actionId, envelope,
+            principal: { accountId: guestId, authentication: binding.authentication, authority: 'present_user' },
+            executionAuthorization: authorization, currentMachineId: target.machineId, currentAccountId: ownerId,
+            machineAdmission: { kind: 'admitted', actorAccountId: guestId, custodianAccountId: ownerId,
+                machineId: target.machineId, installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+            currentInstallationId: 'installation', currentServerId: 'srv_resource', surface: 'ui',
+            externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => true,
+            resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
+        });
+        if (result.kind !== 'response') throw new Error(JSON.stringify(result));
+        const execution = openExternalActionResponseV2({ envelope: result.response, binding, material, request: envelope });
+        if (outcome === 'run') expect(execution).toMatchObject({ ok: true, result: { read: true } });
+        if (outcome === 'off') expect(execution).toMatchObject({ ok: false, errorCode: 'plugin_action_unavailable' });
+        if (outcome === 'ask') expect(execution).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+        expect(reads).toBe(outcome === 'run' ? 1 : 0);
+    } finally { await fixture.dispose(); }
+});
 
 it.each([
     { mode: 'plain', requesterId: 'resource-owner', refusal: undefined },

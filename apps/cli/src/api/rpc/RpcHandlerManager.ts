@@ -71,7 +71,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
-import { openExternalActionRequesterAccountContextV1, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isRestrictedDeploymentReadCodecV1, openExternalActionRequesterAccountContextV1, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { readDeploymentChildRpcV1, doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -2339,7 +2339,7 @@ export class RpcHandlerManager {
     }
 
     /**
-     * An Environment member's telemetry or saved health read, sealed to this installation. Home's Environment
+     * An Environment member's read, sealed to this installation. Home's Environment
      * admission decides it (docs/encryption-machines.md). The Action executor refuses a sealed input that isn't the
      * read its signed root names.
      */
@@ -2347,10 +2347,15 @@ export class RpcHandlerManager {
         if (request.method !== this.getPrefixedMethod(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)
             && request.method !== this.getPrefixedMethod(RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW)
             || !isSocketRpcActionApiServerOriginAuthorizationContext(request.authorization)) return false;
-        const binding = readRecord(readRecord(readRecord(request.params).executionAuthorization).binding);
+        const params = readRecord(request.params);
+        const binding = readRecord(readRecord(params.executionAuthorization).binding);
         if (binding.deploymentReadAdmission === undefined) return false;
         const read = DeploymentReadAdmissionV1Schema.safeParse(binding.deploymentReadAdmission);
-        return read.success && (isSessionDeploymentTelemetryReadAdmissionV1(read.data) || 'savedHealthWatcher' in read.data);
+        if (!read.success) return false;
+        if (isSessionDeploymentTelemetryReadAdmissionV1(read.data) || 'savedHealthWatcher' in read.data) return true;
+        if (request.method !== this.getPrefixedMethod(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) || readRecord(params.envelope).v !== 2) return false;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(params.executionAuthorization);
+        return authorization.success && isRestrictedDeploymentReadCodecV1(authorization.data.binding);
     }
 
     private readServerOriginRpcFamily(request: RpcRequest) {

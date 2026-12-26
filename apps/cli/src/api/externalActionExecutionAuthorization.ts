@@ -70,7 +70,7 @@ import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkf
 import { projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1, projectDeploymentPreparationAdmissionV1,
   projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentEnvironmentMachineReadAdmissionV1, isDeploymentReadCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentReadAdmissionHomeIdV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { sealExternalActionOwnInstallationInvocationV1, isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { sealExternalActionOwnInstallationInvocationV1, isManagedControllerCodecActionV1, isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentReadCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
@@ -1936,8 +1936,10 @@ async function prepareOriginalAccountAction(
     || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }))
     ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
   let actionCrypto: Readonly<{ material: ExternalActionEncryptionMaterialV2; writePolicy: AdmittedAccountWritePolicy | 'invocation' }> | undefined;
-  let material: ExternalActionEncryptionMaterialV2 | undefined = controllerMaterial;
-  let transportMaterial: ExternalActionInvocationMaterialV2 | undefined;
+  const plainDeploymentRead = mode.mode === 'plain' && foreign && isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadCarrier);
+  let transportMaterial: ExternalActionInvocationMaterialV2 | undefined = plainDeploymentRead
+    ? { type: 'dataKey', machineKey: randomBytes(32) } : undefined;
+  let material: ExternalActionEncryptionMaterialV2 | undefined = controllerMaterial ?? transportMaterial;
   let requesterStorage: Awaited<ReturnType<typeof readAccountStorage>> | undefined;
   let currentness: AccountEncryptionCurrentnessResponse | undefined;
   // Most calls already read currentness for their seal; the rest read these public Account facts once.
@@ -1951,7 +1953,7 @@ async function prepareOriginalAccountAction(
       readMachine: async () => installed ?? await readInstalledPublication(machineId) });
     return pin === undefined && installed ? await readOwnInstalledExecutorKeyPin(installed, input.credentials, mode.mode) : pin;
   };
-  if (controllerMaterial) actionCrypto = { material: controllerMaterial, writePolicy: 'invocation' };
+  if (material) actionCrypto = { material, writePolicy: 'invocation' };
   if (mode.mode === 'e2ee') {
     if (!input.serverIdentityId) return homeIdentityUnavailable('dispatch.home_identity');
     if (workflowBinding && accountId !== publisherAccountId) return fail('content_unavailable');
@@ -2037,7 +2039,7 @@ async function prepareOriginalAccountAction(
   };
   // The Agent of a start on somebody else's computer follows this person's Off and Ask choices, so they go along.
   const startBringsChoices = encryptedRestrictedSpawn && foreign;
-  if ((transportMaterial || encryptedForeignReview || startBringsChoices) && !input.invocation?.requesterPolicy) {
+  if ((transportMaterial && !plainDeploymentRead || encryptedForeignReview || startBringsChoices) && !input.invocation?.requesterPolicy) {
     const invocation = await projectRequesterPolicy(input.invocation, transportMaterial !== undefined || startBringsChoices);
     if ('ok' in invocation) return invocation;
     input = { ...input, invocation };
@@ -2075,7 +2077,7 @@ async function prepareOriginalAccountAction(
       installationPublicKey, randomBytes });
   } : undefined;
   const requestId = input.requestId;
-  const binding = (mode.mode === 'e2ee' || telemetryRead) && material ? { serverIdentityId: input.serverIdentityId!, accountId,
+  const binding = (mode.mode === 'e2ee' || telemetryRead || plainDeploymentRead) && material ? { serverIdentityId: input.serverIdentityId!, accountId,
     ...(usageToken ? { credentialId: usageToken.credentialId }
       : workflowBinding && !('authentication' in workflowBinding) ? { credentialId: workflowBinding.credentialId }
         : { authentication: { kind: authentication.data.kind, tokenEpoch: authentication.data.tokenEpoch } }),
@@ -2290,7 +2292,7 @@ async function prepareOriginalAccountAction(
       : 'authentication' in root && root.authentication.kind === authentication.data.kind
         && root.authentication.tokenEpoch === authentication.data.tokenEpoch;
     if (!matchesRequester || root.accountId !== accountId
-      || (transportMaterial && root.custodianAccountId === root.accountId)
+      || (transportMaterial && !plainDeploymentRead && root.custodianAccountId === root.accountId)
       || root.serverIdentityId !== input.serverIdentityId || root.machineId !== destinationId
       || (telemetryRead ? !root.telemetryCollectorCodec || ('telemetryCollector' in telemetryRead && !root.deploymentTelemetryRead)
         || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
@@ -2315,6 +2317,8 @@ async function prepareOriginalAccountAction(
         || root.managedContinuation.expectedIntentRevision !== input.managedContinuation.expectedIntentRevision
         : root.managedContinuation !== undefined)
       || !await isCurrent()) return fail('admission_unavailable', 'dispatch.machine_authorization');
+    const writeRefusal = readRestrictedDeploymentDatabaseWriteRefusalV1(root);
+    if (writeRefusal) return { ...writeRefusal, effectAttempted: false };
     const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, sessionSpawnInstallation, ...signedAuthorization } = minted.authorization;
     if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
       || Boolean(root.restrictedReviewStartCodec) !== encryptedForeignReview
@@ -2436,6 +2440,8 @@ async function prepareOriginalAccountAction(
       teamPicks.push(...pickedTeam);
       if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
     }
+    const restrictedDeploymentRead = isRestrictedDeploymentReadCodecV1(root);
+    const signedForeign = root.accountId !== root.custodianAccountId;
     const prepareDelivery = async (invocation = input.invocation, signal = input.signal): Promise<Exclude<OriginalAccountActionPreparation, null>> => {
       if (signal?.aborted) return fail('cancelled');
       let authorization = signedAuthorization;
@@ -2443,9 +2449,11 @@ async function prepareOriginalAccountAction(
       try {
         // A Team Preset's start on such a controller sends no sign-in: its invocation carries this person's Action
         // settings, captured Session defaults and references to secrets. Only the signed admission names one.
-        if (isDelegatedPresetStartV1(root) && !invocation?.requesterPolicy?.actionChoices) {
+        if ((isDelegatedPresetStartV1(root) || (restrictedDeploymentRead || plainDeploymentRead && signedForeign)
+          && actionId === ACTION_INVOKE_ACTION_ID_V1)
+          && !invocation?.requesterPolicy?.actionChoices) {
           const decided = invocation?.requesterPolicy;
-          // The Preset's computer decides the steps of this start by them, never by its owner's.
+          // A controller without the person's sign-in applies their carried Action choices.
           const projected = await projectRequesterPolicy(invocation, true);
           if ('ok' in projected) return projected;
           // An Agent's start was already asked about on this person's computer; that answer stays.
@@ -2454,11 +2462,15 @@ async function prepareOriginalAccountAction(
               ...(decided.approvedAsk ? { approvedAsk: decided.approvedAsk } : {}) } } : projected;
         }
         const controllerCodecMaterial = controllerMaterial
-          ?? (isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined);
+          ?? (restrictedDeploymentRead ? transportMaterial
+            : isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined);
+        if (restrictedDeploymentRead && !controllerCodecMaterial) return fail('admission_unavailable', 'dispatch.controller_codec');
         if (controllerCodecMaterial) {
-          const key = telemetryRead ? telemetryReadInstallationPublicKey : installed?.installationPublicKey;
+          const scopedReadKey = telemetryRead ? telemetryReadInstallationPublicKey
+            : restrictedDeploymentRead ? deploymentReadCarrierInstallationPublicKey : undefined;
           const installationPublicKey = restrictedInstallationKey
-            ?? (key ? decodeBase64(key, telemetryRead || scopedController ? 'base64url' : 'base64') : undefined);
+            ?? (scopedReadKey ? decodeBase64(scopedReadKey, 'base64url') : installed?.installationPublicKey
+              ? decodeBase64(installed.installationPublicKey, scopedController ? 'base64url' : 'base64') : undefined);
           if (!installationPublicKey || authorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.controller_codec');
           try {
             // The sealing owner refuses a Home-delivered key its Environment content does not pin.
@@ -2488,19 +2500,25 @@ async function prepareOriginalAccountAction(
             if (refused) return await settleSync(refused);
             throw error;
           }
-        } else if (!restrictedSpawn && (foreign || input.invocation)) {
-          const recipientPublicKey = linkCarrierDispatch ? deploymentReadCarrierInstallationPublicKey : installed?.installationPublicKey;
+        } else if (plainDeploymentRead && transportMaterial && !signedForeign && !invocation) {
+          if (!deploymentReadCarrierInstallationPublicKey) return fail('admission_unavailable', 'dispatch.requester_installation_key');
+          authorization = sealExternalActionOwnInstallationInvocationV1({ authorization,
+            invocationSecret: transportMaterial.machineKey, randomBytes,
+            installationPublicKey: decodeBase64(deploymentReadCarrierInstallationPublicKey, 'base64url') });
+        } else if (!restrictedSpawn && (signedForeign || input.invocation)) {
+          const recipientPublicKey = linkCarrierDispatch || plainDeploymentRead
+            ? deploymentReadCarrierInstallationPublicKey : installed?.installationPublicKey;
           if (!recipientPublicKey) return fail('admission_unavailable', 'dispatch.requester_installation_key');
-          if (foreign && !retainedRequester && !pendingSessionResume) {
+          if (signedForeign && !retainedRequester && !pendingSessionResume) {
             const refusal = await foreignSealRefusal(root.custodianAccountId, encryptedForeignRun);
             if (refusal) return refusal;
           }
           // An Agent's start never takes the person's sign-in to somebody else's computer.
-          if (foreign && input.startsWithoutSignIn) return { ...fail('requester_account_material_unavailable', 'dispatch.start_without_sign_in'),
+          if (signedForeign && input.startsWithoutSignIn) return { ...fail('requester_account_material_unavailable', 'dispatch.start_without_sign_in'),
             error: "Your Agent can't start with this Preset, because its computer would need your Account sign-in. You can start it yourself in the app." };
           // A foreign custodian's content is not ours to open; its delivered key stays Home-vouched (docs/encryption.md).
           const installationPublicKey = (encryptedForeignRun ? restrictedInstallationKey : undefined)
-            ?? decodeBase64(recipientPublicKey, linkCarrierDispatch || scopedController ? 'base64url' : 'base64');
+            ?? decodeBase64(recipientPublicKey, linkCarrierDispatch || plainDeploymentRead || scopedController ? 'base64url' : 'base64');
           if (sealSavedDescribe) {
             const sealed = await sealSavedDescribe(authorization, installationPublicKey, invocation, signal);
             if ('ok' in sealed) return sealed;
@@ -2511,7 +2529,7 @@ async function prepareOriginalAccountAction(
             const refusal = readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
             if (refusal) return refusal;
             const credentials = await prepareRequesterCredentials(input.credentials, {
-              machineId: root.machineId, ownMachine: !foreign, serverHttpBaseUrl: homeUrl, signal });
+              machineId: root.machineId, ownMachine: !signedForeign, serverHttpBaseUrl: homeUrl, signal });
             const providerStorage = invocation?.selectedProviderConnection ? undefined : requesterStorage;
             const sourceConnectionId = providerStorage && requesterProviderConnectionReaderV1(actionId)?.(input.input);
             if (providerStorage && sourceConnectionId) {
@@ -2534,9 +2552,9 @@ async function prepareOriginalAccountAction(
               if (!await isCurrent()) return fail('target_unavailable', 'dispatch.provider_credentials.currentness');
               invocation = { ...invocation, selectedProviderConnection };
             }
-            const executorKeyPin = foreign ? undefined : await readOwnSignInPin(root.machineId, installedPublication);
+            const executorKeyPin = signedForeign ? undefined : await readOwnSignInPin(root.machineId, installedPublication);
             authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
-              ...(foreign ? await prepareSyncRows(signal) : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
+              ...(signedForeign ? await prepareSyncRows(signal) : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
               credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
               ...(runSignIns ? { runSignIns } : {}), ...(reviewRunKey ? { reviewRunKey } : {}),
               ...(encryptedForeignRun && installationXWing ? { installationXWing } : {}),
@@ -2579,7 +2597,7 @@ async function prepareOriginalAccountAction(
           ...(surface ? { onIssued: () => {
             const notice = { credentials: input.credentials, serverBaseUrl: homeUrl, surface } as const;
             const wake = authorization.managedFiniteWake;
-            if (foreign && authorization.requesterAccountContext && !controllerMaterial && !sealSavedDescribe && !isDelegatedPresetStartV1(root)) {
+            if (signedForeign && authorization.requesterAccountContext && !controllerMaterial && !sealSavedDescribe && !restrictedDeploymentRead && !isDelegatedPresetStartV1(root)) {
               reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
                 owner: access?.custodian?.displayName || null });
             } else if (restrictedSpawn && surface === 'cli') {

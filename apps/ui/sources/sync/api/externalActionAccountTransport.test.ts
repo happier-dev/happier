@@ -555,6 +555,24 @@ it('routes a Team Environment capture read to Home admission without a Machine g
     expect(homes.requestsFor('/v1/machines/collector')).toHaveLength(0);
 });
 
+it("lets an automation read another person's deployment on a shared Full computer with the person's sign-in", async () => {
+    if (!account) throw new Error('Expected captured Account');
+    const actionId = 'deployments.health.current';
+    const machineId = 'machine-1';
+    const input = { serverId: binding.serverIdentityId, environmentId: 'environment', targetLinkId: 'link', machineId };
+    await answerExternalActionAccountForHome(homes, serverId, {
+        actionId, machineId, installationId: 'shared-installation', tokenEpoch: 0, accessClass: 'full',
+        custodian: { accountId: 'custodian', displayName: 'Custodian' }, requesterInvocation: 'credentials',
+        execute: (received, context) => {
+            expect(received).toMatchObject(input);
+            expect(context.requesterAccountContext).toBeTruthy();
+            return { freshness: 'current' };
+        },
+    });
+    expect(await executeOriginalAccountMachineAction({ account, requestId: 'automation-health', actionId, machineId, input,
+        authority: 'account_automation' })).toEqual({ ok: true, result: { freshness: 'current' } });
+});
+
 it('admits each native stage-log read with the installation key from its Home authorization', async () => {
     if (!account) throw new Error('Expected captured Account');
     const captured = account;
@@ -601,10 +619,11 @@ it('admits each native stage-log read with the installation key from its Home au
     returnInstallationKey = false;
     expect(await read('stage-log-missing-key')).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
     expect(homes.requestsFor('/v1/actions/deployments.logs.read')).toHaveLength(2);
+
+    returnInstallationKey = true;
     expect(await read('stage-log-unreviewed', false)).toMatchObject({ ok: true, result: logPage });
     expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(0);
 
-    returnInstallationKey = true;
     substituteInstallation = true;
     expect(await read('stage-log-substituted-installation')).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
     expect(homes.requestsFor('/v1/actions/deployments.logs.read')).toHaveLength(3);

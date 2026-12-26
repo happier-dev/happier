@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -76,10 +78,47 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         };
     }
 
+    function relayRead(
+        req: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>,
+        daemonSignKey: nacl.SignKeyPair,
+        result: unknown,
+        restricted = true,
+    ) {
+        const authorization = req.executionAuthorization!;
+        const recipient = {
+            authorization, machineId: hostMachineId, installationId, serverIdentityId,
+            installationPrivateKey: daemonSignKey.secretKey,
+        };
+        expect(authorization.deploymentReadCarrierInstallationPublicKey).toBeUndefined();
+        const signIn = openExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' }, includeInvocation: true });
+        const controller = openManagedControllerActionCodecV1({ ...recipient, includeInvocation: true });
+        expect(Boolean(signIn)).toBe(!restricted);
+        const material = restricted ? controller?.material : openExternalActionInvocationTransportKeyV1(recipient);
+        if (!material) throw new Error('Expected the one-use key of this call');
+        if (restricted) expect(authorization.invocationTransportKey).toBeUndefined();
+        if (authorization.binding.actionId === 'action.invoke') {
+            expect((controller ?? signIn)?.invocation?.requesterPolicy?.actionChoices).toBeDefined();
+        }
+        const request = ExternalActionRequestEnvelopeV2Schema.parse(req.envelope);
+        const { actionId, authentication, accountId, requestId, target } = authorization.binding;
+        const binding = { serverIdentityId, actionId, authentication, accountId, requestId, target };
+        const opened = openExternalActionRequestV2({
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            envelope: request, material, binding,
+        });
+        expect(opened).not.toBeNull();
+        const { response } = prepareExternalActionResponseV2({
+            binding, material, request, executedMachineId: hostMachineId,
+            execution: { ok: true, result }, randomBytes: nacl.randomBytes,
+        });
+        return { opened, response };
+    }
+
     it.each([
-        ['signed console statement', DATABASE_STATEMENT_RUN_ACTION_ID_V1],
-        ['mounted Data list without an installation pin', DATABASE_TARGETS_LIST_ACTION_ID_V1],
-    ])('%s reaches Home with Link-only access and seals the Guest requester context', async (_label, actionId) => {
+        ['Restricted console statement', DATABASE_STATEMENT_RUN_ACTION_ID_V1, true],
+        ['Restricted mounted Data list without an installation pin', DATABASE_TARGETS_LIST_ACTION_ID_V1, true],
+        ['Full console statement absent from Machine inventory', DATABASE_STATEMENT_RUN_ACTION_ID_V1, false],
+    ] as const)('%s uses a one-use request and response and carries a sign-in only for Full', async (_label, actionId, restricted) => {
         const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const statement = makeDatabaseStatementInput();
         const mounted = actionId === DATABASE_TARGETS_LIST_ACTION_ID_V1;
@@ -118,6 +157,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                             installationId,
                             accountEncryptionMode: 'plain',
                             admittedMachineRole: 'use',
+                            ...(restricted ? { restrictedTarget: true } : {}),
                             deploymentReadAdmission: expectedAdmission,
                             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
                         },
@@ -130,22 +170,9 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
             select: body => {
                 relayCalls += 1;
                 const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                expect(req.executionAuthorization?.deploymentReadCarrierInstallationPublicKey).toBeUndefined();
-                expect(req.executionAuthorization?.requesterAccountContext).toBeDefined();
-                const opened = openExternalActionRequesterAccountContextV1({
-                    authorization: req.executionAuthorization!,
-                    purpose: { kind: 'external_action' },
-                    machineId: hostMachineId,
-                    installationId,
-                    serverIdentityId,
-                    installationPrivateKey: daemonSignKey.secretKey,
-                });
-                expect(opened).not.toBeNull();
-                expect(req.envelope).toMatchObject({ v: 1, input });
-                return {
-                    status: 200,
-                    body: { v: 1, actionId: 'action.invoke', requestId, execution: { ok: true, result: response } },
-                };
+                const sealed = relayRead(req, daemonSignKey, response, restricted);
+                expect(sealed.opened).toMatchObject({ input });
+                return { status: 200, body: sealed.response };
             },
         });
 
@@ -209,10 +236,11 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         homes.answer(serverId, '/v1/actions/action.invoke/execution-authorization', {
             select: body => {
                 const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                const admission = projectDeploymentReadAdmissionV1('action.invoke', ExternalActionRequestEnvelopeV1Schema.parse(req.envelope).input);
-                expect(admission && 'databaseTarget' in admission).toBe(true);
+                const admission = req.envelope.v === 2
+                    ? req.envelope.deploymentReadAdmission
+                    : projectDeploymentReadAdmissionV1('action.invoke', ExternalActionRequestEnvelopeV1Schema.parse(req.envelope).input);
                 if (!admission || !('databaseTarget' in admission)) throw new Error('expected a database admission');
-                if (admission.targetLinkId !== target.targetLinkId) {
+                if (admission.targetLinkId !== target.targetLinkId || admission.environmentId !== target.environment.environmentId) {
                     return { status: 403, body: { error: 'credential_scope_denied' } };
                 }
                 return { body: {
@@ -223,7 +251,13 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                             ? DATABASE_DESCRIBE_ACTION_ID_V1 : DATABASE_STATEMENT_RUN_ACTION_ID_V1,
                         requestId: req.envelope.requestId, target: { kind: 'machine', machineId: hostMachineId },
                         machineId: hostMachineId, custodianAccountId: ownerAccountId, installationId,
-                        accountEncryptionMode: 'plain', admittedMachineRole: 'use', deploymentReadAdmission: admission,
+                        accountEncryptionMode: 'plain', admittedMachineRole: 'use', restrictedTarget: true, deploymentReadAdmission: admission,
+                        ...(admission.access === 'write' ? {
+                            deploymentDatabaseAccess: {
+                                summary: { canRead: true, canWrite: false, reason: 'database_not_an_editor' },
+                                agentLevel: 'read', policyEnvironmentId: admission.environmentId, policyRevision: 1,
+                            },
+                        } : {}),
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
                     },
                     deploymentReadCarrierInstallationPublicKey: encodeBase64(daemonSignKey.publicKey, 'base64url'),
@@ -233,19 +267,13 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         homes.answer(serverId, '/v1/actions/action.invoke', {
             select: body => {
                 const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                expect(openExternalActionRequesterAccountContextV1({
-                    authorization: req.executionAuthorization!, purpose: { kind: 'external_action' },
-                    machineId: hostMachineId, installationId, serverIdentityId, installationPrivateKey: daemonSignKey.secretKey,
-                })).not.toBeNull();
-                const admission = projectDeploymentReadAdmissionV1('action.invoke', ExternalActionRequestEnvelopeV1Schema.parse(req.envelope).input);
+                const admission = ExternalActionRequestEnvelopeV2Schema.parse(req.envelope).deploymentReadAdmission;
                 if (!admission || !('databaseTarget' in admission)) throw new Error('expected a database admission');
                 expect(admission.targetLinkId).toBe(target.targetLinkId);
-                const execution = admission.access === 'write'
-                    ? { ok: false, errorCode: 'database_not_an_editor', error: 'database_not_an_editor', effectAttempted: false }
-                    : admission.action.localId === describeAction.localId
-                        ? { ok: true, result: { ok: true, operation: 'describe', descriptor } }
-                        : { ok: true, result: { rows: [[++reads]] } };
-                return { body: { v: 1, actionId: 'action.invoke', requestId: req.envelope.requestId, execution } };
+                const result = admission.action.localId === describeAction.localId
+                    ? { ok: true, operation: 'describe', descriptor }
+                    : { rows: [[++reads]] };
+                return { body: relayRead(req, daemonSignKey, result).response };
             },
         });
         const press = (operands: unknown) => controls.commit({
@@ -274,6 +302,8 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
             await expect(press(read)).resolves.toMatchObject({ ok: true, result: { rows: [[1]] } });
             await expect(press({ ...read, target: { ...target, targetLinkId: 'sibling-link' } }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+            await expect(press({ ...read, target: { ...target, environment: { ...target.environment, environmentId: 'other-env' } } }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'plugin_surface_action_projection_unavailable' });
             await expect(press({ operation: 'statement.run', mode: 'write', target, executionMode: 'transaction',
                 statements: [{ sql: 'UPDATE test_rows SET active = 1', parameters: [] }] }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'database_not_an_editor', effectAttempted: false });
@@ -307,15 +337,17 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         expect(result).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
     });
 
-    it('refuses account_automation authority on a Link-only Guest read carrier', async () => {
+    it('allows an Account automation to read the selected deployment status without sending a sign-in', async () => {
         const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(10));
-        const input = makeDatabaseStatementInput();
-        const expectedAdmission = projectDeploymentReadAdmissionV1('action.invoke', input);
-        const requestId = 'req-ui-automation-refused-1';
+        const actionId = 'deployments.health.current';
+        const input = { serverId: serverIdentityId, environmentId: 'env-1', targetLinkId: 'link-data-1', machineId: hostMachineId };
+        const expectedAdmission = projectDeploymentReadAdmissionV1(actionId, input);
+        const requestId = 'req-ui-automation-status-1';
+        const status = { freshness: 'current' };
 
         homes.answer(serverId, `/v1/machines/${hostMachineId}`, { status: 404, body: { error: 'machine_not_found' } });
         homes.answer(serverId, '/v1/machines', { body: { machines: [] } });
-        homes.answer(serverId, '/v1/actions/action.invoke/execution-authorization', {
+        homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, {
             select: body => {
                 const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 return {
@@ -327,8 +359,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                             serverIdentityId,
                             accountId: guestAccountId,
                             authentication: { kind: 'account', tokenEpoch: 0 },
-                            actionId: 'action.invoke',
-                            contributedActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+                            actionId,
                             requestId,
                             target: { kind: 'machine', machineId: hostMachineId },
                             machineId: hostMachineId,
@@ -336,6 +367,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                             installationId,
                             accountEncryptionMode: 'plain',
                             admittedMachineRole: 'use',
+                            restrictedTarget: true,
                             deploymentReadAdmission: expectedAdmission,
                             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
                         },
@@ -345,15 +377,24 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
             },
         });
 
+        homes.answer(serverId, `/v1/actions/${actionId}`, {
+            select: body => {
+                const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                const sealed = relayRead(req, daemonSignKey, status);
+                expect(sealed.opened).toMatchObject({ input });
+                return { body: sealed.response };
+            },
+        });
+
         const result = await executeOriginalAccountMachineAction({
             account: account!,
-            actionId: 'action.invoke',
+            actionId,
             requestId,
             machineId: hostMachineId,
             authority: 'account_automation',
             input,
         });
 
-        expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+        expect(result).toEqual({ ok: true, result: status });
     });
 });

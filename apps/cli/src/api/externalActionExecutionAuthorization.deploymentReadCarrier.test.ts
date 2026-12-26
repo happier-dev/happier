@@ -9,7 +9,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -46,7 +46,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
 
   /** The guest's own Account reads. An encrypted call to another person's Machine reads both before Home mints it. */
   async function readGuestAccount(url: string, credentials: StoredCredentials) {
-    if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+    if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: credentials.encryption ? 'e2ee' : 'plain', updatedAt: 1 } };
     if (url.endsWith('/v1/account/encryption/currentness')) return createAccountEncryptionCurrentnessRequestFixture(credentials)();
     if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
     return null;
@@ -78,13 +78,21 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     };
   }
 
-  it('falls through 404 GET /v1/machines/<host> to Home mint, strips deploymentReadCarrierInstallationPublicKey, and seals requesterAccountContext', async () => {
-    const { credentials } = makeGuestCredentials();
+  it.each([
+    { mode: 'e2ee', restricted: false, own: false },
+    { mode: 'e2ee', restricted: true, own: false },
+    { mode: 'plain', restricted: false, own: false },
+    { mode: 'plain', restricted: true, own: false },
+    { mode: 'plain', restricted: false, own: true },
+  ] as const)('opens a $mode read after inventory returns 404 (restricted: $restricted, own: $own)', async ({ mode, restricted, own }) => {
+    const guest = makeGuestCredentials().credentials;
+    const credentials = mode === 'plain' ? { ...guest, encryption: null } : guest;
     const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const input = makeDatabaseStatementInput();
     const expectedAdmission = projectDeploymentReadAdmissionV1('action.invoke', input);
     const requestId = 'req-link-guest-1';
 
+    let relayFailure: unknown;
     let mintedCount = 0;
     let relayedRequest: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse> | null = null;
 
@@ -121,11 +129,12 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
               requestId,
               target: { kind: 'machine', machineId: hostMachineId },
               machineId: hostMachineId,
-              custodianAccountId: ownerAccountId,
+              custodianAccountId: own ? guestAccountId : ownerAccountId,
               installationId,
-              accountEncryptionMode: 'e2ee',
-              admittedMachineRole: 'use',
+              accountEncryptionMode: mode,
+              admittedMachineRole: own ? 'manage' : 'use',
               deploymentReadAdmission: expectedAdmission,
+              ...(restricted ? { restrictedTarget: true } : {}),
               ...(req.envelope.v === 2 && req.envelope.machineRuntimeDemand ? { machineRuntimeDemand: req.envelope.machineRuntimeDemand } : {}),
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
             },
@@ -134,18 +143,26 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
         };
       }
       if (targetUrl.endsWith('/v1/actions/action.invoke')) {
+        try {
         const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         relayedRequest = req;
         // Must have stripped deploymentReadCarrierInstallationPublicKey before relay!
         expect(req.executionAuthorization?.deploymentReadCarrierInstallationPublicKey).toBeUndefined();
-        // Must have sealed requesterAccountContext to the daemon's installation public key!
-        expect(req.executionAuthorization?.requesterAccountContext).toBeDefined();
         const recipient = { authorization: req.executionAuthorization!, machineId: hostMachineId, installationId,
           serverIdentityId, installationPrivateKey: daemonSignKey.secretKey };
         const openedContext = openExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' } });
-        expect(openedContext).not.toBeNull();
-        // The owner's Machine opens this one call with its one-use key, never with the guest's Account key.
-        const material = openExternalActionInvocationTransportKeyV1(recipient);
+        // Both carriers use a one-request key. Only Full can carry a sign-in.
+        const controller = openManagedControllerActionCodecV1({ ...recipient, includeInvocation: true });
+        if (restricted) {
+          expect(openedContext).toBeNull();
+          expect(req.executionAuthorization?.invocationTransportKey).toBeUndefined();
+          expect(controller?.invocation?.requesterPolicy?.actionChoices).toBeDefined();
+        } else {
+          if (own) expect(openedContext).toBeNull();
+          else expect(openedContext).not.toBeNull();
+          expect(controller).toBeNull();
+        }
+        const material = restricted ? controller?.material : openExternalActionInvocationTransportKeyV1(recipient);
         if (!material) throw new Error('Expected the one-use key of this call');
         const requestEnvelope = ExternalActionRequestEnvelopeV2Schema.parse(req.envelope);
         const binding = {
@@ -172,6 +189,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
           randomBytes: nacl.randomBytes,
         });
         return { status: 200, data: responseEnvelope.response };
+        } catch (error) { relayFailure = error; throw error; }
       }
       throw new Error(`Unexpected POST ${targetUrl}`);
     });
@@ -187,6 +205,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
       isCurrent: async () => true,
     });
 
+    if (relayFailure) throw relayFailure;
     expect(mintedCount, JSON.stringify(result)).toBe(1);
     expect(result).toEqual({ ok: true, result: { rows: [[1]] } });
     expect(relayedRequest).not.toBeNull();

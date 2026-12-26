@@ -12,6 +12,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import type { WorkflowDataCreationResult } from './workflowDataCreationResult';
 import { z } from 'zod/mini';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { DatabaseManagedDeploymentTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { MachineNativeEffectOperation } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import {
     DeploymentTargetRoleInputSchemasV1, DeploymentTargetRoleCommonInputV1Schema, isDeploymentTargetRuntimeRoleV1,
@@ -43,7 +44,7 @@ export type DeploymentTargetRoleAdmissionHost<Detail extends DeploymentTargetRol
     machineId: string;
     installationId?: string;
     credentialOwnerAccountId: string;
-    readConnectedAccountPurposes?(retainCleanup?: RetainInvocationCleanup): Promise<ConnectedAccountPurposes | null>;
+    readConnectedAccountPurposes?(retainCleanup?: RetainInvocationCleanup, databaseRead?: DatabaseManagedDeploymentTargetV1): Promise<ConnectedAccountPurposes | null>;
     credentials: StoredCredentials;
     serverHttpBaseUrl: string;
     resolveRequesterIdentity: import('../readDeploymentSourceIntentForHost').DeploymentSourceRequesterIdentityResolver;

@@ -212,7 +212,58 @@ it('preserves Environment failure precedence over Link failure and Link array-or
     } finally { restore(); await app.close(); }
 });
 
-it('Q020 M1: opens Environment artifact under custodian custody for foreign Link-only Guest while keeping Link/Receipt reads on Guest projection and never leaking Environment content', async () => {
+it('lends only the installed purpose reader for a Restricted guest’s exact managed database', async () => {
+    const target = {
+        kind: 'managed_deployment' as const,
+        environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' },
+        targetLinkId: 'data-link',
+        contribution: { pluginId: 'happier.neon', contributionId: 'database' },
+        platformProjectId: 'project', branchId: 'branch', database: 'selected',
+    };
+    const deploymentReadAdmission = projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, {
+        action: parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1),
+        input: { target, mode: 'read', statement: 'select 1' },
+    });
+    let current = true;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'guest-admission',
+        binding: {
+            serverIdentityId: 'home', accountId: 'guest', custodianAccountId: 'owner',
+            authentication: { kind: 'account', tokenEpoch: 0 }, restrictedTarget: true, accountEncryptionMode: 'plain',
+            actionId: ACTION_INVOKE_ACTION_ID_V1, machineId: 'controller', installationId: 'installation',
+            requestId: 'guest-database', requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine', machineId: 'controller' },
+            deploymentReadAdmission,
+            deploymentDatabaseAccess: {
+                agentLevel: 'read', policyEnvironmentId: 'environment', policyRevision: 1,
+                summary: { canRead: true, canWrite: false, reason: 'database_not_an_editor' },
+            },
+        },
+    });
+    Object.defineProperty(authorization, 'requesterHttpProjection', { value: {
+        accountId: 'guest', serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://guest-db.test',
+        accountEncryptionMode: 'plain', isCurrent: async () => current, createRequestHeaders: async () => ({}),
+    } });
+    const ownerPurposes = { owner: {} } as unknown as NonNullable<Awaited<ReturnType<NonNullable<
+        NonNullable<Awaited<ReturnType<typeof createDeploymentTargetRoleAdmissionHost>>>['readConnectedAccountPurposes']>>>>;
+    const host = await createDeploymentTargetRoleAdmissionHost({ externalActionExecutionAuthorization: authorization }, {
+        resolveRequesterIdentity: createDeploymentTargetRoleAdmissionFixture('inspect').host.resolveRequesterIdentity,
+        readCurrentMachineId: () => 'controller',
+        accountExecution: {
+            credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null },
+            serverUrl: 'https://guest-db.test', serverIdentityId: 'home', connectedAccountPurposes: ownerPurposes,
+            isCurrent: async () => current,
+        },
+    });
+    if (!host?.readConnectedAccountPurposes) throw new Error('Expected the guest read host');
+    expect(await host.readConnectedAccountPurposes()).toBeNull();
+    expect(await host.readConnectedAccountPurposes(undefined, { ...target, database: 'sibling' })).toBeNull();
+    expect(await host.readConnectedAccountPurposes(undefined, target)).toBe(ownerPurposes);
+    current = false;
+    await expect(host.readConnectedAccountPurposes(undefined, target)).rejects.toMatchObject({ code: 'authorityChanged' });
+});
+
+it.each([false, true])('keeps Link and receipt reads on the foreign Guest projection and redacts the Environment (Restricted: %s)', async restricted => {
     const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
     const header = {
         ...stored.state.environment.environment,
@@ -304,6 +355,9 @@ it('Q020 M1: opens Environment artifact under custodian custody for foreign Link
         const isCustodianBearer = request.headers.authorization === `Bearer ${custodianToken}` && !isGuestProjection;
         const authKind = isGuestProjection ? 'guest-projection' : isCustodianBearer ? 'custodian-bearer' : 'other';
         authObservations.push({ url: request.url.split('?')[0]!, authKind });
+        if (restricted && isGuestProjection && request.headers.authorization !== undefined) {
+            return reply.code(403).send({ error: 'unexpected_sign_in' });
+        }
         const artifactMatch = /^\/v1\/artifacts\/([^/?]+)$/.exec(request.url);
         if (artifactMatch) {
             const artifactId = decodeURIComponent(artifactMatch[1]!);
@@ -348,6 +402,8 @@ it('Q020 M1: opens Environment artifact under custodian custody for foreign Link
                     serverIdentityId: 'home',
                     accountId: 'guest-account',
                     authentication: { kind: 'account', tokenEpoch: 0 },
+                    accountEncryptionMode: 'plain',
+                    ...(restricted ? { restrictedTarget: true } : {}),
                     machineId: 'controller',
                     installationId: 'installation-controller',
                     custodianAccountId: 'custody-account',
@@ -381,7 +437,7 @@ it('Q020 M1: opens Environment artifact under custodian custody for foreign Link
             };
             return {
                 ...parsed,
-                requesterAccountProjection,
+                ...(!restricted ? { requesterAccountProjection } : {}),
                 requesterHttpProjection: {
                     accountId: 'guest-account',
                     serverId: 'home',
@@ -389,7 +445,8 @@ it('Q020 M1: opens Environment artifact under custodian custody for foreign Link
                     serverHttpBaseUrl: 'https://q020-m1.test',
                     accountEncryptionMode: 'plain' as const,
                     isCurrent: async () => true,
-                    createRequestHeaders: async () => ({ 'x-guest-projection': 'guest-signed', Authorization: `Bearer ${guestToken}` }),
+                    createRequestHeaders: async () => ({ 'x-guest-projection': 'guest-signed',
+                        ...(!restricted ? { Authorization: `Bearer ${guestToken}` } : {}) }),
                 },
             } as unknown as NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
         };

@@ -22,6 +22,7 @@ import { DATABASE_TARGETS_LIST_ACTION_ID_V1, isTelemetryCollectorDestructiveActi
 import { databaseAccessRefusalMessageV1, type DatabaseAccessRefusalV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { isRestrictedDeploymentReadCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readDeploymentEnvironmentInventoryPagesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -67,7 +68,7 @@ import { hasRequesterTelemetryArtifact, readOwnAccountTelemetryArtifact, readReq
 
 type AttachmentHost = Pick<DeploymentTargetRoleAdmissionHost, 'serverId' | 'machineId' | 'installationId'
     | 'credentialOwnerAccountId' | 'credentials' | 'serverHttpBaseUrl' | 'readEnvironment' | 'listEnvironmentInventory' | 'readReceipt' | 'assertCurrent'> & Readonly<{
-        readConnectedAccountPurposes?(retainCleanup?: PluginInvocationServicesSeed['retainCleanup']):
+        readConnectedAccountPurposes?(retainCleanup?: PluginInvocationServicesSeed['retainCleanup'], databaseRead?: DatabaseManagedDeploymentTargetV1):
             Readonly<{ owner: ConnectedAccountPurposeBindingOwner }> | null
             | Promise<Readonly<{ owner: ConnectedAccountPurposeBindingOwner }> | null>;
     }>;
@@ -203,7 +204,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
     };
 
     const bind = async (admission: Awaited<ReturnType<typeof readEnvironment>>, selected: ReturnType<typeof selectLink>,
-        open?: Readonly<{ access: DatabaseOperationClassV1; database: string }>,
+        open?: Readonly<{ access: DatabaseOperationClassV1; database: string; databaseRead?: DatabaseManagedDeploymentTargetV1 }>,
         registered?: Awaited<ReturnType<typeof resolveRuntimeRegistration>>) => {
         const { host, detail } = admission;
         const { contribution } = selected;
@@ -223,7 +224,11 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             && scope.serviceRefs.some(candidate => sameStrictJsonValue(candidate, service)));
         if (!scope) return refuse('deployment_access_denied');
         const purpose = { consumer: contribution.identity, purpose: scope.purpose };
-        const owner = (await host.readConnectedAccountPurposes?.(input.seed.retainCleanup))?.owner;
+        if (open?.databaseRead) {
+            if (!runtime.readRoleEndpoint) return refuse('deployment_target_role_unavailable');
+            if (principal.accountId !== host.credentialOwnerAccountId) return refuse('deployment_access_denied');
+        }
+        const owner = (await host.readConnectedAccountPurposes?.(input.seed.retainCleanup, open?.databaseRead))?.owner;
         if (!owner) return refuse('deployment_target_role_unavailable');
         const selection = await owner.resolveBindingIntentSelection({ purpose, target: principal.target,
             serviceRefs: scope.serviceRefs, signal: input.seed.signal });
@@ -815,8 +820,10 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             }
             const { target, admission, summary } = admitted;
             const selected = admitted.selected ?? refuse('target_mismatch');
-            const bound = await bind(admission, selected, { access: operation, database: target.database });
-            const providerRead = operation === 'read' && bound.runtime.readFallbackWithoutDataRole === true;
+            const databaseRead = target.kind === 'managed_deployment' && operation === 'read'
+                && binding && isRestrictedDeploymentReadCodecV1(binding) ? target : undefined;
+            const bound = await bind(admission, selected, { access: operation, database: target.database, databaseRead });
+            const providerRead = !databaseRead && operation === 'read' && bound.runtime.readFallbackWithoutDataRole === true;
             const useReadFallback = providerRead
                 && !readManagedDataRoleBinding(admission.detail.content?.bindings ?? [], target.targetLinkId, 'readOnlyPassword');
             try {

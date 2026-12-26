@@ -127,31 +127,30 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
         throw new Error(`F9 setup ${actionId} refused (${result.errorCode})`);
       return result.result;
     }
-    const catalog = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']
-      .parse(await asPerson('registries.sources.list', { kind: 'app' }))
-      .sources.find(
-        (source) =>
-          'packageContent' in source &&
-          source.origin.pluginId === 'happier.deployment.templates',
-      );
-    if (!catalog)
-      throw new Error('F9 setup daemon omitted the shipped app catalog');
-    const item = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[
-      'registries.items.read'
-    ].parse(
-      await asPerson('registries.items.read', {
-        kind: 'app',
-        sourceId: catalog.id,
-        itemId: 'postgresql',
-      }),
-    ).item;
+    const { item, catalogId } = await owner.withPersonActionClient(async execute => {
+      async function readCatalog(actionId: 'registries.sources.list' | 'registries.items.read', input: unknown) {
+        const result = await execute(actionId, input, {
+          externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
+        });
+        if (!result.ok) throw new Error(`F9 setup ${actionId} refused (${result.errorCode})`);
+        return result.result;
+      }
+      const catalog = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']
+        .parse(await readCatalog('registries.sources.list', { kind: 'app' }))
+        .sources.find(source => 'packageContent' in source && source.origin.pluginId === 'happier.deployment.templates');
+      if (!catalog) throw new Error('F9 setup daemon omitted the shipped app catalog');
+      const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await readCatalog('registries.items.read', {
+        kind: 'app', sourceId: catalog.id, itemId: 'postgresql',
+      }));
+      return { item, catalogId: catalog.id };
+    });
     if (
       item.payload.kind !== 'app' ||
       item.payload.state !== 'ready' ||
       !item.summary.version
     )
       throw new Error('F9 setup PostgreSQL app is unavailable');
-    const templateRef = { sourceId: catalog.id, itemId: 'postgresql', version: item.summary.version, ref: item.payload.ref };
+    const templateRef = { sourceId: catalogId, itemId: 'postgresql', version: item.summary.version, ref: item.payload.ref };
     const createEnvironment = async (name: string) => DeploymentEnvironmentCreateResultV1Schema.parse(
       await reviewed(
         'deployments.environments.create',

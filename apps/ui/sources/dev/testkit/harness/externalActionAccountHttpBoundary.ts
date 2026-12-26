@@ -40,7 +40,7 @@ import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deploymen
 import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { usesManagedControllerExternalActionCodecV1, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
+import { isDeploymentReadOnlyCarrierAdmissionV1, usesManagedControllerExternalActionCodecV1, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
     type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -283,8 +283,10 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             const envelope = request?.envelope ?? ExternalActionRequestEnvelopeSchema.parse(body);
             const requesterOperationRead = envelope.v === 2 && envelope.requesterOperationRead
                 && isRequesterOperationActionIdV1(params.actionId);
-            // Requester operations seal to the installation on both Account modes.
-            if ((envelope.v === 2) !== Boolean(params.encryption || requesterOperationRead)) throw new Error('Unexpected external Action fixture Account mode');
+            const plainDeploymentRead = envelope.v === 2 && !params.encryption && isDeploymentReadOnlyCarrierAdmissionV1(
+                projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: params.actionId, machineId: machine.id, envelope }));
+            // Requester operations and deployment reads seal to the installation on both Account modes.
+            if ((envelope.v === 2) !== Boolean(params.encryption || requesterOperationRead || plainDeploymentRead)) throw new Error('Unexpected external Action fixture Account mode');
             const target = envelope.target;
             if (!target || (request && request.machineId !== machine.id) || (target.kind === 'session'
                 ? !request || target.sessionId !== params.sessionId
@@ -346,7 +348,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
                     v: 1, token: `test-external-action-authorization:${envelope.requestId}`,
                     ...(requesterOperationRead ? { requesterOperationReadInstallationPublicKey: encodeBase64(installation.publicKey, 'base64url') } : {}),
-                    ...(isExactDeploymentBuildLogCarrierAdmissionV1(deploymentReadAdmission, machine.id)
+                    ...(plainDeploymentRead || isExactDeploymentBuildLogCarrierAdmissionV1(deploymentReadAdmission, machine.id)
                         && deploymentReadAdmission.installationId === machine.installationId
                         ? { deploymentReadCarrierInstallationPublicKey: encodeBase64(installation.publicKey, 'base64url') } : {}),
                     binding: {
@@ -391,7 +393,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 authentication: { kind: 'account' as const, tokenEpoch: params.tokenEpoch },
                 actionId: params.actionId, target };
             // Another person's computer opens these requests with its own key only, e.g. a change to a Sync link.
-            const usesControllerCodec = requesterOperationRead || (params.encryption !== undefined && request?.executionAuthorization !== undefined
+            const usesControllerCodec = requesterOperationRead || ((params.encryption !== undefined || plainDeploymentRead) && request?.executionAuthorization !== undefined
                 && !request.executionAuthorization.invocationTransportKey && usesManagedControllerExternalActionCodecV1(request.executionAuthorization.binding));
             const controllerCodec = usesControllerCodec
                 ? openManagedControllerActionCodecV1({ authorization: request?.executionAuthorization,

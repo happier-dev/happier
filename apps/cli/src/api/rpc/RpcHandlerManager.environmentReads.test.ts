@@ -11,7 +11,7 @@ import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { authorizeMachineRpcRequest } from '../machine/machineRpcAuthorization';
 import { RpcHandlerManager } from './RpcHandlerManager';
 
-it('leaves telemetry and saved health reads of an Environment to its members and asks for a share for everything else', async () => {
+it('lets Home-admitted Environment reads reach the handler and requires a Machine share for other requests', async () => {
     const serverId = 'srv_home', environmentId = 'environment', machineId = 'controller', installationId = 'installation';
     const manager = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'e2ee',
         encryptionKey: new Uint8Array(32).fill(5), encryptionVariant: 'dataKey', logger: () => {},
@@ -24,7 +24,7 @@ it('leaves telemetry and saved health reads of an Environment to its members and
             verifyMachineAdmission: async () => true }, source) });
     const reached = vi.fn();
     manager.registerHandler(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, async () => { reached(); return { reached: true }; });
-    const call = async (actionId: string, input: object, method: string = EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) => {
+    const call = async (actionId: string, input: object, method: string = EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, restrictedTarget?: true) => {
         reached.mockClear();
         const target = { kind: 'machine' as const, machineId };
         const principal = { accountId: 'member', authentication: { kind: 'account' as const, tokenEpoch: 1 }, authority: 'present_user' as const };
@@ -38,6 +38,7 @@ it('leaves telemetry and saved health reads of an Environment to its members and
             params: { actionId, principal, envelope, placement: { machineId, target }, executionAuthorization: { v: 1, token: 'checked-by-the-action-executor',
                 binding: { actionId, accountId: 'member', authentication: principal.authentication, target, machineId, installationId,
                     custodianAccountId: 'owner', serverIdentityId: serverId, admittedMachineRole: 'use', requestId: envelope.requestId,
+                    accountEncryptionMode: 'e2ee', ...(restrictedTarget ? { restrictedTarget } : {}),
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), deploymentReadAdmission, ...sealedForInstallation } } },
         }, undefined, 'authenticated_home_socket');
         const refusal = result && typeof result === 'object' && 'errorCode' in result ? result : null;
@@ -65,4 +66,9 @@ it('leaves telemetry and saved health reads of an Environment to its members and
     const placed = { serverId, environmentId, targetLinkId: 'link', machineId };
     expect(await call('deployments.logs.read', { ...placed, deploymentId: 'deployment', installationId, kind: 'runtime' })).toMatchObject(refused);
     expect(await call('deployments.health.current', placed)).toMatchObject(refused);
+    expect(await call('deployments.health.current', placed, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, true)).toEqual(passed);
+    expect(await call(ACTION_INVOKE_ACTION_ID_V1, {
+        action: parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1)!,
+        input: { scope: { kind: 'environment', environment: { serverId, projectSourceId: 'source', environmentId } } },
+    }, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, true)).toEqual(passed);
 });

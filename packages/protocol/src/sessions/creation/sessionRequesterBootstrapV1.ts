@@ -16,6 +16,7 @@ import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { SessionRolesV1Schema } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { RequestPluginDataV1Schema, type RequestPluginDataV1 } from '../../plugins/data/requestPluginDataV1.js';
+import { isDeploymentReadCarrierAdmissionV1, readAdmittedDeploymentDatabaseAccessFailureV1, type DeploymentReadAdmissionV1 } from '../../deployments/deploymentReadAdmissionV1.js';
 import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
 import type { DeploymentSavedHealthWatcherPinV1 } from '../../deployments/deploymentTelemetryV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -980,10 +981,32 @@ export function isManagedControllerCodecActionV1(binding: Readonly<{
       && binding.managedAdmission?.actionId === binding.actionId;
 }
 
+/** The unsigned carrier is only a candidate for preparing an invocation envelope. */
+export function isDeploymentReadOnlyCarrierAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined): boolean {
+  return isDeploymentReadCarrierAdmissionV1(admission) && (!('access' in admission) || admission.access === 'read');
+}
+
+function isRestrictedDeploymentGuestV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return 'authentication' in binding && binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId;
+}
+
+/** Use the installation codec without a sign-in for a signed Restricted guest read. */
+export function isRestrictedDeploymentReadCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return isRestrictedDeploymentGuestV1(binding) && isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission);
+}
+
+export function readRestrictedDeploymentDatabaseWriteRefusalV1(binding: ExternalActionExecutionAuthorizationV1['binding']) {
+  const { deploymentReadAdmission, deploymentDatabaseAccess } = binding;
+  if (!isRestrictedDeploymentGuestV1(binding) || !deploymentReadAdmission || !('databaseTarget' in deploymentReadAdmission)
+    || deploymentReadAdmission.access !== 'write' || !deploymentDatabaseAccess) return null;
+  return readAdmittedDeploymentDatabaseAccessFailureV1(deploymentReadAdmission, deploymentDatabaseAccess.summary);
+}
+
 /** Account roots and reviewed Setup leaves carry this codec; ordinary PAT roots use their own transport. */
 export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true || binding.telemetryCollectorCodec === true
-    || binding.requesterOperationRead === true || isDelegatedPresetStartV1(binding) || isManagedControllerCodecActionV1(binding)
+    || binding.requesterOperationRead === true || isDelegatedPresetStartV1(binding) || isRestrictedDeploymentReadCodecV1(binding)
+    || isManagedControllerCodecActionV1(binding)
     && ('authentication' in binding || isReviewedMachineSetupCodecV1(binding));
 }
 
@@ -1347,17 +1370,23 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}) };
 }
 
+/** Plain deployment reads can use the installation's one-use key even when Home admits own custody. */
+export function isPlainDeploymentReadInvocationTransportV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return 'authentication' in binding && binding.accountEncryptionMode === 'plain'
+    && isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission);
+}
+
 function readInvocationTransportKeyBinding(authorization: ExternalActionExecutionAuthorizationV1) {
   const { binding } = authorization;
-  if (binding.accountEncryptionMode !== 'e2ee'
-    || !binding.custodianAccountId || binding.accountId === binding.custodianAccountId) return null;
+  if (!isPlainDeploymentReadInvocationTransportV1(binding) && (binding.accountEncryptionMode !== 'e2ee'
+    || !binding.custodianAccountId || binding.accountId === binding.custodianAccountId)) return null;
   const { serverIdentityId, accountId, machineId, installationId, requestId, requestEnvelopeDigest } = binding;
   const placement = { serverIdentityId, accountId, machineId, installationId, requestId, requestEnvelopeDigest };
-  if ('authentication' in binding) return { kind: 'external_action_invocation_key' as const,
+  if ('authentication' in binding) return { kind: 'external_action_invocation_key' as const, mode: binding.accountEncryptionMode ?? 'e2ee',
     binding: { ...placement, ...(binding.workflowActionOrigin ? { workflowRunId: binding.workflowActionOrigin.runId } : {}) } };
   if (authorization.requesterAccountContext || !isOriginalSessionInputAccountActionCustody(binding)
     || binding.target.kind !== 'session') return null;
-  return { kind: 'external_action_token_session_invocation_key' as const,
+  return { kind: 'external_action_token_session_invocation_key' as const, mode: 'e2ee' as const,
     binding: { ...placement, credentialId: binding.credentialId, actionId: binding.actionId, sessionId: binding.target.sessionId } };
 }
 
@@ -1377,7 +1406,7 @@ function sealInvocationTransportKey(input: SealInvocationKeyInputV1 & Readonly<{
     ...(input.sessionDataKey ? { sessionDataKey: encodeBase64(input.sessionDataKey) } : {}),
   });
   return sealInstallationContext({ ...input, plaintext, installationId: binding.installationId, machineId: binding.machineId,
-    accountEncryptionMode: 'e2ee',
+    accountEncryptionMode: input.transportBinding.mode,
     ...(kind === 'external_action_token_session_invocation_key' ? { executorKeyPin: input.executorKeyPin ?? null } : {}),
   });
 }
@@ -1394,7 +1423,7 @@ export function sealExternalActionApiTokenInvocationV1(input: SealInvocationKeyI
   return { ...authorization, invocationTransportKey: sealInvocationTransportKey({ ...input, transportBinding }) };
 }
 
-/** A computer that holds the person's sign-in and none of their keys seals its own Session's request to itself. */
+/** Seal the invocation key when the installation already has the requester's sign-in. */
 export function sealExternalActionOwnInstallationInvocationV1(input: Omit<SealInvocationKeyInputV1, 'sessionDataKey' | 'executorKeyPin'> & Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
 }>): ExternalActionExecutionAuthorizationV1 {

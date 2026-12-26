@@ -95,7 +95,7 @@ import { isHomeClearInputActionSpecV1 } from '@happier-dev/protocol/actions/home
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { projectManagedCreationContinuationV1, SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isPlainDeploymentReadInvocationTransportV1, isRestrictedDeploymentReadCodecV1, projectManagedCreationContinuationV1, SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessionScopedBinding';
 import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
@@ -477,7 +477,8 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     if (readForeignSessionCollectorRelaySourceV1(root) && !collectorAdmission) return refuseRootRelay('machine_signature');
     const rootAction = PublicActionIdSchema.safeParse(root.actionId);
     // An Action that takes no sign-in can't bring one: its sealer refuses it. A Restricted computer may get it too.
-    const bringsNoSignIn = rootAction.success && getActionSpec(rootAction.data).originalExecution?.requesterCredentials === 'none';
+    const bringsNoSignIn = isRestrictedDeploymentReadCodecV1(root)
+        || rootAction.success && getActionSpec(rootAction.data).originalExecution?.requesterCredentials === 'none';
     if (authorization.requesterAccountContext && !bringsNoSignIn) {
         const effectiveAccessClass = root.restrictedTarget ? 'restricted'
             : root.fullRequesterStart ? 'full'
@@ -1517,7 +1518,8 @@ export function registerExternalActionRoutes(
                 }
                 const readScope = authorization.binding.deploymentReadAdmission;
                 const deploymentReadCarrier = readScope && (
-                    ('scopedDeploymentReadCarrier' in admission && admission.scopedDeploymentReadCarrier === true)
+                    (body.data.envelope.v === 2 && isPlainDeploymentReadInvocationTransportV1(authorization.binding))
+                    || ('scopedDeploymentReadCarrier' in admission && admission.scopedDeploymentReadCarrier === true)
                     || (principal.authority === 'present_user' && 'authentication' in principal && principal.authentication.kind === 'account'
                         && isExactDeploymentBuildLogCarrierAdmissionV1(readScope, receivingMachineId)
                         && readScope.installationId === authorization.binding.installationId));

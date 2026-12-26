@@ -70,7 +70,7 @@ import { admitAccountWritePolicy, type AccountScopedCryptoMaterial,
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { isReviewedChildRecipientPurposeV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
+import { isPlainDeploymentReadInvocationTransportV1, isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { verifyRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
@@ -1248,8 +1248,10 @@ async function admitRequesterAccountActionContextForAccount(
       || invocationRoot.target.kind !== 'machine' || invocationRoot.target.machineId !== selectedProviderConnection.machineId)) {
       return refused('selected_provider_connection');
     }
+    const plainDeploymentRead = isPlainDeploymentReadInvocationTransportV1(invocationRoot);
     const foreignInvocation = foreignRequester && (selectedProviderConnection !== undefined
-      || parsed.data.invocationTransportKey !== undefined && expectedMode === 'e2ee');
+      || parsed.data.invocationTransportKey !== undefined
+        && (expectedMode === 'e2ee' || plainDeploymentRead));
     // D1: another person's Machine receives the requester's sign-in and no Account key.
     const accountMaterialWithheld = (input.foreignReceiver === true || invocationRoot.accountId !== invocationRoot.custodianAccountId)
       && expectedMode === 'e2ee' && credentials.encryption === null;
@@ -1336,7 +1338,9 @@ async function admitRequesterAccountActionContextForAccount(
     let accountSettingsContext: AccountSettingsContext | null;
     if (foreignInvocation) {
       // A stored Ask's replay consumes the person's Allow, so it skips the device-policy check.
-      if (!input.approvedAskReplay) assertRequesterActionPolicy(input.invocation?.requesterPolicy, invocationRoot);
+      if (!input.approvedAskReplay && (!plainDeploymentRead || invocationRoot.actionId === ACTION_INVOKE_ACTION_ID_V1)) {
+        assertRequesterActionPolicy(input.invocation?.requesterPolicy, invocationRoot);
+      }
       accountSettingsContext = null;
     } else if (foreignCustodySettingsWithheld) {
       if (input.invocation?.requesterPolicy?.sessionApproval || input.invocation?.requesterPolicy?.approvedAsk) {
@@ -1956,10 +1960,11 @@ async function prepareRequesterAccountActionContextWithCustody(
         ...(retainForOperation ? { retainForOperation } : {}) }), input.signal);
       if (!prepared) { await admitted.dispose(); return refused(phase); }
       const { mode } = admitted.accountEncryptionCurrentness;
-      const recipientTransport = hasBox && input.purpose.kind === 'external_action'
-        && usesRecipientSealedExternalActionTransportV2({
-          foreignCustodian: root.data.binding.accountId !== root.data.binding.custodianAccountId, accountEncryptionMode: mode,
-        });
+      const recipientTransport = input.purpose.kind === 'external_action'
+        && (root.data.invocationTransportKey && isPlainDeploymentReadInvocationTransportV1(binding)
+          || hasBox && usesRecipientSealedExternalActionTransportV2({
+            foreignCustodian: binding.accountId !== binding.custodianAccountId, accountEncryptionMode: mode,
+          }));
       return { ...prepared, dispose: admitted.dispose, resolveEncryption: admitted.resolveEncryption,
         ...(recipientTransport ? { recipientTransport: {
           machineId: input.machineId, installationId: input.installationId, serverIdentityId: input.serverIdentityId,

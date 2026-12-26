@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema,
@@ -7,7 +8,8 @@ import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readDeploymentTargetLinkForHost } from '../readTargetLinkForHost';
-import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { isRestrictedDeploymentReadCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -101,17 +103,25 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         && tokenArtifacts !== null
         && (!context.externalActionCredential || context.externalActionCredential.accountId === bindingAccountId),
     );
-    if (authorization
-        ? (!sameAccountCaptured && !sameAccountApiToken && (!requester || !authorization.requesterAccountProjection)) || !authorization.requesterHttpProjection
-        : context.externalActionCredential || context.rpcSessionAuthorization || !captured) return null;
-    const credentials = requester?.credentials ?? captured?.credentials;
     const projection = authorization?.requesterHttpProjection;
-    const serverId = projection?.serverIdentityId ?? captured?.serverIdentityId;
-    const serverHttpBaseUrl = requester?.serverHttpBaseUrl ?? captured?.serverUrl;
     const machineId = config.readCurrentMachineId() ?? captured?.machineId;
+    // The receiving Action has opened the one-use box. Its Home projection powers
+    // scoped reads; installed custody is used only for deployment content.
+    const scopedRead = authorization && projection && captured
+        && isRestrictedDeploymentReadCodecV1(authorization.binding)
+        && projection.accountId === bindingAccountId && projection.serverIdentityId === bindingServerIdentityId
+        && capturedAccountId === authorization.binding.custodianAccountId
+        && captured.serverIdentityId === bindingServerIdentityId && machineId === authorization.binding.machineId
+        && normalizeServerHttpBaseUrl(projection.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(captured.serverUrl);
+    if (authorization
+        ? (!scopedRead && !sameAccountCaptured && !sameAccountApiToken && (!requester || !authorization.requesterAccountProjection)) || !projection
+        : context.externalActionCredential || context.rpcSessionAuthorization || !captured) return null;
+    const credentials = scopedRead ? captured.credentials : requester?.credentials ?? captured?.credentials;
+    const serverId = projection?.serverIdentityId ?? captured?.serverIdentityId;
+    const serverHttpBaseUrl = projection?.serverHttpBaseUrl ?? requester?.serverHttpBaseUrl ?? captured?.serverUrl;
     const credentialOwnerAccountId = credentials ? readAccountIdFromToken(credentials.token) : null;
     if (!credentials || !serverId || !serverHttpBaseUrl || !machineId || !credentialOwnerAccountId
-        || projection && projection.accountId !== credentialOwnerAccountId) return null;
+        || projection && !scopedRead && projection.accountId !== credentialOwnerAccountId) return null;
     const requesterOperation = readRequesterAccountActionContext(authorization);
     const saved = authorization
         ? requesterOperation?.savedSecretOperationContext ?? (sameAccountCaptured || sameAccountApiToken ? captured?.savedSecretOperationContext : undefined)
@@ -151,7 +161,11 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         dispatchReceipt: async () => refuse('unsupported_action'),
     });
     const storage = deployment.deploymentAction!;
-    const artifacts = tokenArtifacts ?? createEnvironmentDeployerArtifactStore({ requester: credentials, installed: captured?.credentials,
+    const artifacts = scopedRead ? createAccountArtifactStore({
+        serverIdentityId: serverId,
+        accountContent: { accountId: credentialOwnerAccountId, encryption: credentials.encryption },
+        getAccountEncryptionMode: async () => projection.accountEncryptionMode ?? 'unknown',
+    }) : tokenArtifacts ?? createEnvironmentDeployerArtifactStore({ requester: credentials, installed: captured?.credentials,
         serverHttpBaseUrl, context }) ?? createCredentialedAccountArtifactStore(credentials);
     const open = async (artifactId: string, current: ActionExecutorContext) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.read(artifactId, {
         signal: current.signal, prepareRecipients: false, includeSharedAudience: false,
@@ -179,7 +193,16 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
     );
     let requesterPurposes: ReturnType<typeof createRequesterConnectedAccountPurposeBindingRuntime> | undefined;
     let qualifiedV4SupportPromise: Promise<ReturnType<typeof resolveQualifiedConnectedAccountAtomicV4Negotiation>> | undefined;
-    const readConnectedAccountPurposes: NonNullable<DeploymentTargetRoleAdmissionHost['readConnectedAccountPurposes']> = async retainCleanup => {
+    const readConnectedAccountPurposes: NonNullable<DeploymentTargetRoleAdmissionHost['readConnectedAccountPurposes']> = async (retainCleanup, databaseRead) => {
+        if (scopedRead) {
+            const { deploymentReadAdmission, deploymentDatabaseAccess } = authorization.binding;
+            if (!databaseRead || !deploymentReadAdmission || !('databaseTarget' in deploymentReadAdmission)
+                || deploymentReadAdmission.access !== 'read' || !deploymentDatabaseAccess?.summary.canRead
+                || !sameStrictJsonValue(deploymentReadAdmission.databaseTarget, databaseRead)
+                || !captured.connectedAccountPurposes) return null;
+            await assertCurrent(context);
+            return captured.connectedAccountPurposes;
+        }
         if (!config.connectedAccountRuntimeRegistry) return null;
         // The installed purpose owner already carries Account custody for this
         // daemon. Use it when ingress proved the requester is that custodian.

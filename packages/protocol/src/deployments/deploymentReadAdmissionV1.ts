@@ -1,4 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
+import type { ActionExecuteFailure } from '../actions/executor/types.js';
+import { databaseAccessRefusalMessageV1, type DatabaseAccessSummaryV1 } from '../databases/databaseAccessSummaryV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { DeploymentHealthReadInputV1Schema, DeploymentHealthCurrentInputV1Schema,
@@ -198,6 +200,16 @@ export function readDeploymentDatabaseReadAccessSetupV1(admission: DeploymentRea
     environmentId: admission.environmentId, targetLinkId: admission.targetLinkId,
     requiresDatabaseWriter: create, allowsBindingWrite: !create || admission.databaseReadAccessMode === 'apply',
   };
+}
+
+export function readAdmittedDeploymentDatabaseAccessFailureV1(
+  admission: Extract<DeploymentReadAdmissionV1, { databaseTarget: unknown }>,
+  access: DatabaseAccessSummaryV1,
+): ActionExecuteFailure | null {
+  if (access.canRead && (admission.access !== 'write' || access.canWrite
+    || readDeploymentDatabaseReadAccessSetupV1(admission)?.requiresDatabaseWriter === false)) return null;
+  const errorCode = access.reason ?? 'deployment_target_role_unavailable';
+  return { ok: false, errorCode, error: access.reason ? databaseAccessRefusalMessageV1(access.reason) : errorCode };
 }
 
 export function readDeploymentDatabaseReadAccessBindingChildV1(root: Readonly<{

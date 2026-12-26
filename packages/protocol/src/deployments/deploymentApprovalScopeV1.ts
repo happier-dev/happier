@@ -6,7 +6,7 @@ import { artifactSavedByFromActionContextV1 } from '../artifacts/artifactBinaryV
 import { readRecord } from '../inputs/inputRecords.js';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, isDatabaseActionIdV1, isTelemetryCollectorDestructiveActionV1, type DatabaseActionIdV1 } from '../actions/actionIdsDatabaseV1.js';
 import { databaseActionOperationClass, isSavedDatabaseQueryReadActionV1 } from '../actions/databaseActionMetadata.js';
-import { readDeploymentDatabaseReadAccessSetupV1, readDeploymentTelemetryEnvironmentAddressV1, readDeploymentTelemetryEnvironmentSourceV1 } from './deploymentReadAdmissionV1.js';
+import { readAdmittedDeploymentDatabaseAccessFailureV1, readDeploymentTelemetryEnvironmentAddressV1, readDeploymentTelemetryEnvironmentSourceV1 } from './deploymentReadAdmissionV1.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isDelegatedActionRequesterV1 } from '../actions/delegatedRequesterV1.js';
 import { DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
@@ -217,12 +217,8 @@ async function resolveDatabaseTargetApprovalScope(read: NonNullable<ActionExecut
   if (signedScope && 'databaseTarget' in signedScope) {
     const admitted = binding?.deploymentDatabaseAccess;
     if (!admitted || !sameStrictJsonValue(signedScope.databaseTarget, target.data)) return failure('deployment_access_denied');
-    const { canRead, canWrite, reason } = admitted.summary;
-    // Review applies only to effects already admitted by the Home.
-    if (!canRead || (signedScope.access === 'write' && !canWrite
-      && readDeploymentDatabaseReadAccessSetupV1(signedScope)?.requiresDatabaseWriter !== false)) {
-      return databaseAccessFailure(reason, 'deployment_target_role_unavailable');
-    }
+    const refusal = readAdmittedDeploymentDatabaseAccessFailureV1(signedScope, admitted.summary);
+    if (refusal) return refusal;
     const inherited = admitted.policyEnvironmentId !== environmentId;
     return resolveAdmittedDatabaseApprovalScope(actionId, input, { id: environmentId, purpose: inherited ? 'preview' : 'standard',
       ...(inherited ? { previewTemplateEnvironmentId: admitted.policyEnvironmentId } : {}), dataAgentAccess: admitted.agentLevel });

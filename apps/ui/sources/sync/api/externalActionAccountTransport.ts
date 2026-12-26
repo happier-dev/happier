@@ -54,6 +54,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentReadCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
     type InstallationKeyPinV1, type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
@@ -1127,7 +1128,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ? { ...cryptoOutcome.value, material: resent.requestKey } : cryptoOutcome.value;
     }
     const recipientTransport = accountCrypto?.kind === 'recipient_transport' ? accountCrypto : undefined;
-    const transportMaterial = recipientTransport?.material;
+    const plainDeploymentRead = params.accountMode === 'plain' && (foreignGuest || !custody)
+        && isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadCarrier ?? projectDeploymentReadAdmissionV1(binding.actionId, input));
+    const transportMaterial = recipientTransport?.material ?? (plainDeploymentRead
+        ? resent?.requestKey ?? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
     let selectedProviderConnection: Extract<ReturnType<typeof selectProviderConnectionForActionV1>, { ok: true }>['selectedProviderConnection'] | undefined;
     let requesterSettings: ReturnType<typeof settingsParse> | undefined;
     if (providerCatalogPromise) {
@@ -1152,8 +1156,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
 
     // Captures this person's own Action settings for the receiving Machine to decide by.
-    const attachRequesterPolicy = async (settingsWithheld = recipientTransport !== undefined): Promise<ActionExecuteResult | null> => {
-        if (!('authentication' in binding) || params.invocation?.requesterPolicy) return null;
+    const attachRequesterPolicy = async (settingsWithheld = recipientTransport !== undefined, requireChoices = false): Promise<ActionExecuteResult | null> => {
+        const decided = params.invocation?.requesterPolicy;
+        if (!('authentication' in binding) || decided && (!requireChoices || decided.actionChoices)) return null;
         try {
             // The receiver takes this decision as sent, so read the Settings from the Home:
             // held Settings can be older, or carry a change the Home has not saved.
@@ -1198,7 +1203,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             });
             if (!invocation) return failure('admission_unavailable');
             if ('ok' in invocation) return invocation;
-            params = { ...params, invocation };
+            params = { ...params, invocation: decided && invocation.requesterPolicy
+                ? { ...invocation, requesterPolicy: { ...decided, actionChoices: invocation.requesterPolicy.actionChoices } } : invocation };
         } catch (error) {
             if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
             return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
@@ -1221,8 +1227,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         params = { ...params, invocation: { ...params.invocation, selectedProviderConnection } };
     }
 
-    const material = codecMaterial && (telemetryRead || custody?.accountMode === 'e2ee') ? codecMaterial : accountCrypto?.material;
-    if (custody && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
+    const material = codecMaterial && (telemetryRead || custody?.accountMode === 'e2ee') ? codecMaterial
+        : transportMaterial ?? accountCrypto?.material;
+    if (custody && !plainDeploymentRead && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
     const publicOperands = { ...operands, ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
         ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}) };
     const sessionSpawnFirstInputCreationTag = spawnInput && account.credentialAuthorityKind === 'account'
@@ -1296,7 +1303,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const root = authorization.data.binding;
         const signedForeign = root.custodianAccountId !== root.accountId;
         if (root.accountId !== account.accountId || root.serverIdentityId !== account.serverIdentityId
-            || (transportMaterial && !signedForeign)
+            || (transportMaterial && !plainDeploymentRead && !signedForeign)
             || (deploymentReadCarrier && !retainedRoot && accountCrypto?.kind === 'account_owner'
                 && accountCrypto.writePolicy.writeRule === 'current' && signedForeign)
             || root.machineId !== receivingMachineId
@@ -1310,6 +1317,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || root.authentication.tokenEpoch !== binding.authentication.tokenEpoch
             || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId: binding.actionId,
                 machineId: mintRequest.machineId, envelope: mintRequest.envelope })) return failure('admission_unavailable');
+        const writeRefusal = readRestrictedDeploymentDatabaseWriteRefusalV1(root);
+        if (writeRefusal) return { ...writeRefusal, effectAttempted: false };
         const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, sessionSpawnInstallation, ...signedAuthorization } = authorization.data;
         if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
             || root.movesSession?.sessionId !== params.movesSession?.sessionId
@@ -1555,25 +1564,29 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
         const wakeDisclosure = wake?.requesterCredentialDisclosure;
         const workflowDisclosure = params.workflowPlacement && foreignGuest ? custody?.custodian : undefined;
+        const restrictedDeploymentRead = isRestrictedDeploymentReadCodecV1(root);
+        const deploymentReadDisclosure = deploymentReadCarrier && signedForeign && !restrictedDeploymentRead;
         // Account automation has no person's sign-in to carry to another person's Machine.
-        if ((wakeDisclosure || workflowDisclosure || deploymentReadCarrier) && (params.authority === 'account_automation'
-            || (workflowDisclosure || deploymentReadCarrier) && params.invocation?.authority === 'account_automation')) {
+        if ((wakeDisclosure || workflowDisclosure || deploymentReadDisclosure) && (params.authority === 'account_automation'
+            || (workflowDisclosure || deploymentReadDisclosure) && params.invocation?.authority === 'account_automation')) {
             return failure('requester_account_material_unavailable');
         }
         // A Team Preset's start on such a controller sends no sign-in: its invocation carries this person's Action
         // settings, captured Session defaults and references to secrets. Only the signed admission names one.
         const controllerCodecMaterial = codecMaterial
-            ?? (isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
-        const managedControllerCodec = encryptedRestrictedSpawn || encryptedForeignReview || root.telemetryCollectorCodec === true
+            ?? (restrictedDeploymentRead ? transportMaterial
+                : isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
+        const managedControllerCodec = restrictedDeploymentRead || encryptedRestrictedSpawn || encryptedForeignReview || root.telemetryCollectorCodec === true
             || foreignGuest && (isManagedControllerCodecActionV1(root) || isDelegatedPresetStartV1(root));
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         if (managedControllerCodec && controllerCodecMaterial) {
-            const telemetryKey = telemetryRead ? telemetryReadInstallationPublicKey : undefined;
+            const scopedReadKey = telemetryRead ? telemetryReadInstallationPublicKey
+                : restrictedDeploymentRead ? deploymentReadCarrierInstallationPublicKey : undefined;
             const installationPublicKey = restrictedInstallationPublicKey
-                ?? (telemetryKey ? decodeBase64(telemetryKey, 'base64url') : custody?.installationPublicKey);
+                ?? (scopedReadKey ? decodeBase64(scopedReadKey, 'base64url') : custody?.installationPublicKey);
             if (!installationPublicKey || wake) return failure('admission_unavailable');
-            if (isDelegatedPresetStartV1(root)) {
-                const refused = await attachRequesterPolicy(true);
+            if (isDelegatedPresetStartV1(root) || restrictedDeploymentRead && binding.actionId === ACTION_INVOKE_ACTION_ID_V1) {
+                const refused = await attachRequesterPolicy(true, restrictedDeploymentRead);
                 if (refused) return refused;
             }
             try {
@@ -1605,8 +1618,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (refused) return refused;
                 throw error;
             }
-        } else if (deploymentReadCarrier
-            && (buildLogInstallationId === undefined || params.invocation || root.custodianAccountId !== account.accountId)) {
+        } else if (plainDeploymentRead && transportMaterial && !signedForeign && !params.invocation) {
+            if (!deploymentReadCarrierInstallationPublicKey) return failure('admission_unavailable');
+            executionAuthorization = sealExternalActionOwnInstallationInvocationV1({ authorization: executionAuthorization,
+                invocationSecret: transportMaterial.machineKey, randomBytes: getRandomBytes,
+                installationPublicKey: decodeBase64(deploymentReadCarrierInstallationPublicKey, 'base64url') });
+        } else if ((deploymentReadCarrier || plainDeploymentRead)
+            && (buildLogInstallationId === undefined || params.invocation || signedForeign)) {
+            const credentialRefusal = readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
+            if (credentialRefusal) return credentialRefusal;
+            if (plainDeploymentRead && signedForeign && binding.actionId === ACTION_INVOKE_ACTION_ID_V1) {
+                const refused = await attachRequesterPolicy(true, true);
+                if (refused) return refused;
+            }
             if (!deploymentReadCarrierInstallationPublicKey) return failure('admission_unavailable');
             try {
                 const credentials = await prepareRequesterAccountCredentials(account, { machineId: executionAuthorization.binding.machineId,

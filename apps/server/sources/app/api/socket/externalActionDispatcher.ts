@@ -71,6 +71,7 @@ import { usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protoco
 import { areAccountScopedWritesAllowedForFence, readAccountScopedWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { isPlainDeploymentReadInvocationTransportV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isExternalActionInvocationTransportFrameV2, isExternalActionResponseInRequestFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { inTx } from '@/storage/inTx';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
@@ -514,6 +515,10 @@ async function isAccountActionTransportCiphertextAllowed(
     // A limited token has no Account key. Its request has its own key, so the Account's write rule doesn't apply.
     if (envelope.invocationKeys) {
         return 'credentialId' in authorization.binding && isExternalActionInvocationTransportFrameV2(ciphertext, 'current');
+    }
+    if (isPlainDeploymentReadInvocationTransportV1(authorization.binding)) {
+        return authorization.invocationTransportKey?.installationId === authorization.binding.installationId
+            && isExternalActionInvocationTransportFrameV2(ciphertext, 'current');
     }
     return await inTx(async tx => {
         const { binding, requesterAccountContext, invocationTransportKey } = authorization;
