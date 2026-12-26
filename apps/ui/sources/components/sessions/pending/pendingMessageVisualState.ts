@@ -721,7 +721,7 @@ export function resolvePendingMessageEditMode(
     message: PendingMessage | DiscardedPendingMessage,
     viewer: ServerAccountScope | null,
     session: PendingSessionAccess | null,
-    requestedMode?: 'withdraw',
+    requestedMode?: 'edit' | 'withdraw',
 ): 'edit' | 'withdraw' | null {
     if (!session || !canManagePendingMessages(session)) return null;
     const takenIn = requestedMode === 'withdraw' || 'discardedAt' in message
