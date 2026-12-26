@@ -1,0 +1,16 @@
+{
+  "agent": "Pi",
+  "cli": "1.12.0",
+  "madeWith": "Isolated Pi RPC with /fixture-note registered in a local extension, emitting pi.sendMessage with display true.",
+  "name": "shows a custom extension message",
+  "input": "/fixture-note",
+  "steps": [
+    {
+      "frames": [
+        {"type":"message_start","message":{"role":"custom","customType":"fixture-note","content":"Sample extension note","display":true,"timestamp":1798280968316}},
+        {"type":"message_end","message":{"role":"custom","customType":"fixture-note","content":"Sample extension note","display":true,"timestamp":1798280968316}}
+      ],
+      "shown": "Sample extension note"
+    }
+  ]
+}
