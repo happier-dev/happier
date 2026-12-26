@@ -2747,6 +2747,8 @@ describe('SessionView (direct sessions)', () => {
     // Home refuses the person's own read of the Session, before the computer or the cloud is asked.
     { name: 'a computer Session', cloud: false, sources: [teamSource('team-a')], read: teamRefusal, signInTeam: 'team-a' },
     { name: 'a cloud Session', cloud: true, sources: [teamSource('team-a')], read: teamRefusal, signInTeam: 'team-a' },
+    { name: 'a Session read whose refusal names the Team', cloud: false, sources: [teamSource('team-a'), teamSource('team-b')],
+      read: { status: 403, body: { ...teamRefusal.body, signInTeamId: 'team-b' } }, signInTeam: 'team-b' },
     // Home's refusal of the cloud Resume names the Team itself.
     { name: 'a cloud Resume whose refusal names the Team', cloud: true, sources: [teamSource('team-a'), teamSource('team-b')], read: null, signInTeam: 'team-b' },
     { name: 'a Session shared through two Teams', cloud: false, sources: [teamSource('team-a'), teamSource('team-b')], read: teamRefusal, signInTeam: null },

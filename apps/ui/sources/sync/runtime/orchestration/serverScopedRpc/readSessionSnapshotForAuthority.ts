@@ -11,7 +11,8 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { createTaskLimiter } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
-import type { SessionByIdPrefetchedRead } from '@/sync/engine/sessions/sessionById';
+import { isSessionTeamAuthenticationRefusalCode, type SessionByIdPrefetchedRead } from '@/sync/engine/sessions/sessionById';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionBatchForAuthority, SessionPartsHttpError } from './readSessionBatchForAuthority';
 import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -43,9 +44,18 @@ export class SessionSnapshotReadError extends Error {
     constructor(
         readonly errorCode: string,
         readonly httpStatus?: number,
+        signInTeamId?: string,
     ) {
         // A Send that fails on this read shows its message to the person.
-        super(errorCode === 'unauthorized' ? createNotAuthenticatedError().message : t('externalSessions.browseContentPreviewFailed'));
+        const message = errorCode === 'unauthorized' ? createNotAuthenticatedError().message : t('externalSessions.browseContentPreviewFailed');
+        super(message, isSessionTeamAuthenticationRefusalCode(errorCode) ? {
+            cause: {
+                ok: false,
+                errorCode,
+                error: errorCode,
+                ...(signInTeamId ? { details: { signInTeamId } } : {}),
+            } satisfies ActionExecuteFailure,
+        } : undefined);
         this.name = 'SessionSnapshotReadError';
     }
 }
@@ -108,6 +118,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
         throw new SessionSnapshotReadError(
             result.errorCode ?? 'unavailable',
             result.httpStatus,
+            result.signInTeamId,
         );
     }
     // Hydration may omit failed optional turns. Required evidence must not turn
