@@ -877,8 +877,17 @@ export async function expectColdHomeLaunch(
                         });
                         await click();
                         expect(keyExchanges).toBeGreaterThan(0);
+                        // The live connection can also hit the refused bearer while a request is recovering it.
+                        socketRefused = true;
+                        const closed = activeSocket!;
+                        await act(async () => {
+                            closed.connected = false;
+                            for (const listener of closed.listeners('disconnect')) listener('io server disconnect');
+                        });
+                        await vi.waitFor(() => expect(phase()).toBe('auth_failed'), { timeout: 8000 });
                         await staysOpen('a renewal the Home could not answer');
                         failsExchange = false;
+                        // The Home answers the next request while the connection still knows about the first 401.
                         await click();
                     }
                     await vi.waitFor(() => expect(card()).not.toBeNull(), { timeout: 8000 });

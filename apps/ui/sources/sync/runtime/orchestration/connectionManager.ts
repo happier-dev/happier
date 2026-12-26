@@ -309,16 +309,33 @@ async function isSignInRefused(snapshot: Readonly<ReturnType<typeof getActiveSer
     }
 }
 
+function requireSignInAgainAfterRefusal(
+    snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>,
+    refused: AuthCredentials,
+    stillApplies: () => boolean,
+): Promise<void> {
+    return requireSignInAgain(snapshot, refused, { kind: 'auth_failed', status: 401, code: 'unauthorized', retryable: false },
+        async () => stillApplies() && readHomeCredentialObservation(snapshot.serverId)?.token === refused.token,
+        // A revoked device stops showing its Account at once. An unsaved editor can't hold the page open.
+        async () => { await flushMountedWindowDrafts(); return true; });
+}
+
+/** A Home request can settle renewal while the focused connection is already in auth_failed. */
+export async function publishConfirmedHomeSignInRefusal(serverId: string, token: string): Promise<void> {
+    const snapshot = getActiveServerSnapshot();
+    if (!areServerProfileIdentifiersEquivalent(snapshot.serverId, serverId)) return;
+    const refused = readHomeCredentialObservation(snapshot.serverId);
+    if (refused?.token !== token) return;
+    await requireSignInAgainAfterRefusal(snapshot, refused, () => true);
+}
+
 function checkAppliedSignInRefusal(): void {
     if (focusedConnection?.phase !== 'auth_failed' || !isAppliedActiveServerRuntimeAvailable()) return;
     const snapshot = getActiveServerSnapshot();
     fireAndForget((async () => {
         const refused = await TokenStorage.getCredentialsForServerUrl(snapshot.serverUrl, { serverId: snapshot.serverId });
         if (!refused || !await isSignInRefused(snapshot, refused)) return;
-        await requireSignInAgain(snapshot, refused, { kind: 'auth_failed', status: 401, code: 'unauthorized', retryable: false },
-            async () => focusedConnection?.phase === 'auth_failed',
-            // A revoked device stops showing its Account at once. An unsaved editor can't hold the page open.
-            async () => { await flushMountedWindowDrafts(); return true; });
+        await requireSignInAgainAfterRefusal(snapshot, refused, () => focusedConnection?.phase === 'auth_failed');
     })(), { tag: 'connectionManager.appliedSignInRefused' });
 }
 

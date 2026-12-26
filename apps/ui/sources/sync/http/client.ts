@@ -982,7 +982,8 @@ async function requestAtEndpoint<T>(
                 break;
             }
 
-            if (context.serverId) {
+            const { serverId } = context;
+            if (serverId) {
                 // The separate refresh credential survives an expired bearer. Use
                 // the one storage owner before the 401 path retires that bearer.
                 const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
@@ -990,7 +991,7 @@ async function requestAtEndpoint<T>(
                 try {
                     renewed = await refreshStoredCredentialsForServer({
                         serverUrl: context.endpointUrl,
-                        serverId: context.serverId,
+                        serverId,
                         credentials: { token: usedToken },
                         force: true,
                         runtimeOrigin: context.runtimeOrigin,
@@ -998,11 +999,13 @@ async function requestAtEndpoint<T>(
                         ...(homeCarrier ? { homeCarrier } : {}),
                     });
                 } catch (error) {
-                    // A request on a captured target doesn't report its 401 by itself. Once the Home refuses the renewal
-                    // too, the connection has to know, so an open page can ask the person to sign in again.
                     if (signInReportScope && isSignInRenewalRefusal(error)) {
+                        const refusedToken = usedToken;
                         reportServerReachabilityProbeResult(context.endpointUrl, { status: 'auth_failed', statusCode: 401 }, signInReportScope,
-                            followsCredentialBinding && context.credentials ? context.credentials.token : usedToken, context.certificateEndpoint);
+                            followsCredentialBinding && context.credentials ? context.credentials.token : refusedToken, context.certificateEndpoint);
+                        fireAndForget(import('@/sync/runtime/orchestration/connectionManager').then(({ publishConfirmedHomeSignInRefusal }) =>
+                            publishConfirmedHomeSignInRefusal(serverId, refusedToken)),
+                            { tag: 'serverFetch.confirmedSignInRefusal' });
                     }
                     // A reachable Home can still have a temporary refresh
                     // failure. Keep the separate credential for the next try.
