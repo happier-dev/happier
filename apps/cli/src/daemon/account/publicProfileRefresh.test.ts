@@ -52,7 +52,7 @@ describe('native Account public-profile refresh participant', () => {
     if (before.kind !== 'ready' || after.kind !== 'ready') throw new Error('Expected remote published record');
     expect(after.record.layout).toEqual(before.record.layout);
     expect(after.record.appearance).toEqual(before.record.appearance);
-    expect(f.requests.filter(request => request.method !== 'GET' && !['/v2/usage/query', '/v2/sessions/read-batch'].includes(request.path))).toEqual([
+    expect(f.requests.filter(request => request.method !== 'GET' && !['/v2/usage/query-batch', '/v2/sessions/read-batch'].includes(request.path))).toEqual([
       { method: 'PUT', path: '/v1/account/public-profile/snapshot' },
     ]);
     expect(Object.keys(f.refreshes[0]!).sort()).toEqual(['query', 'snapshot']);
@@ -188,7 +188,7 @@ describe('native Account public-profile refresh participant', () => {
     await vi.advanceTimersByTimeAsync(0);
     await vi.waitFor(() => expect(f.scheduler.getSnapshot().purposes.accountMaintenance?.counters.suppressed).toBe(1), { interval: 0 });
     expect(f.refreshes).toEqual([]);
-    expect(f.requests.filter(request => request.method !== 'GET' && !['/v2/usage/query', '/v2/sessions/read-batch'].includes(request.path))).toEqual([]);
+    expect(f.requests.filter(request => request.method !== 'GET' && !['/v2/usage/query-batch', '/v2/sessions/read-batch'].includes(request.path))).toEqual([]);
     expect(f.scheduler.getSnapshot().purposes.accountMaintenance?.counters).toMatchObject({ written: 0, suppressed: 1 });
     const requestCount = f.requests.length;
     await vi.advanceTimersByTimeAsync(DAY_MS - 1);

@@ -3,7 +3,7 @@ import fastify, { type FastifyInstance } from 'fastify';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { PublicProfileOwnerReadV1Schema, PublicProfilePublishBodyV1Schema, DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PublicProfilePolicyV1Schema } from '@happier-dev/protocol/account/publicProfile';
-import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -40,9 +40,10 @@ describe('public-profile CLI captured Account binding', () => {
         eventCount: 1, asOfMs: endMs, historyComplete: false }], missingDimensions: [], ranked: [], range: { startMs, endMs, complete: false } },
     });
     app.get('/v1/account/public-profile', async () => owner);
-    app.post('/v2/usage/query', async request => {
-      expect(request.body).toMatchObject({ population: 'public_eligible_personal' });
-      return accounting;
+    app.post('/v2/usage/query-batch', async request => {
+      const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      expect(queries).toMatchObject([{ population: 'public_eligible_personal' }]);
+      return { v: 1, results: queries.map(query => ({ query, value: accounting })) };
     });
     const published: unknown[] = [];
     app.post('/v1/account/public-profile/publish', async request => {

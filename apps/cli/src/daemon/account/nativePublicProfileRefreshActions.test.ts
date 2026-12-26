@@ -54,7 +54,7 @@ describe('native public-profile Account Action adapter', () => {
     const f = await fixture(policy);
     await expect(f.actions.refresh(context())).resolves.toMatchObject({ ok: false, errorCode: code });
     expect(f.refreshes).toEqual([]);
-    expect(f.requests.filter(request => request.method !== 'GET' && !['/v2/usage/query', '/v2/sessions/read-batch'].includes(request.path))).toEqual([]);
+    expect(f.requests.filter(request => request.method !== 'GET' && !['/v2/usage/query-batch', '/v2/sessions/read-batch'].includes(request.path))).toEqual([]);
   });
 
   it('runs default Allowed CLI refresh through real Usage computation and acknowledges only the facts-only HTTP snapshot effect', async () => {
@@ -63,7 +63,7 @@ describe('native public-profile Account Action adapter', () => {
       result: { kind: 'updated', record: { state: 'published', snapshot: { facts: { tokens: 10 } } } } });
     expect(f.refreshes).toHaveLength(1);
     expect(Object.keys(f.refreshes[0]!).sort()).toEqual(['query', 'snapshot']);
-    expect(f.requests.filter(request => request.method !== 'GET' && !['/v2/usage/query', '/v2/sessions/read-batch'].includes(request.path))).toEqual([
+    expect(f.requests.filter(request => request.method !== 'GET' && !['/v2/usage/query-batch', '/v2/sessions/read-batch'].includes(request.path))).toEqual([
       { method: 'PUT', path: '/v1/account/public-profile/snapshot' },
     ]);
   });

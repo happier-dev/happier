@@ -4,7 +4,7 @@ import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, P
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { normalizeUsageQuery, resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema, isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -61,7 +61,7 @@ export async function createNativePublicProfileRefreshFixture(options: {
   let pendingAck: { accepted(): void; released: Promise<void> } | undefined;
   app.addHook('onRequest', async request => {
     expect(request.headers.authorization).toBe('Bearer captured');
-    requests.push({ method: request.method, path: request.url });
+    requests.push({ method: request.method, path: request.url.split('?')[0]! });
   });
   app.get('/v1/account/public-profile', async () => {
     const pending = pendingRead;
@@ -72,8 +72,10 @@ export async function createNativePublicProfileRefreshFixture(options: {
     }
     return owner;
   });
-  app.post('/v2/usage/query', async (request, reply) => {
-    const query = UsageAnalyticsQueryRequestSchema.parse(request.body);
+  app.post('/v2/usage/query-batch', async (request, reply) => {
+    const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+    const [query] = queries;
+    if (queries.length !== 1 || !query) throw new Error('Expected one public Usage query');
     expect(query.population).toBe('public_eligible_personal');
     if (!usageAvailable) return reply.code(503).send({ error: 'usage_unavailable' });
     const startMs = query.dateRange?.startMs;
@@ -84,7 +86,7 @@ export async function createNativePublicProfileRefreshFixture(options: {
     const asOfMs = Date.now() - sourceLagMs;
     // Schema-valid admitted service response: no metadata-based local eligibility
     // shortcut, private-history fallback, or synthetic public snapshot.
-    return UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1, tokens, cost },
+    const value = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1, tokens, cost },
       contributions: [{ id: 'private-request', observedAtMs: asOfMs - 1, sessionId: 'private-session', turnId: 'personal',
         agentId: 'codex', modelId: null, machineId: null, projectKey: 'private-project', workspaceId: null,
         source: 'personal', eventCount: 1, sourceContext: { path: 'runtime', execution: 'happier' }, tokens, cost }],
@@ -92,6 +94,7 @@ export async function createNativePublicProfileRefreshFixture(options: {
         range: { startMs, endMs, complete: false }, sources: [{ source: 'personal', path: 'runtime', status: 'available',
           eventCount: 1, asOfMs, historyComplete: false }] },
     });
+    return { v: 1, results: [{ query, value }] };
   });
   app.get('/v1/account/encryption/currentness', async () => AccountEncryptionCurrentnessResponseSchema.parse({
     mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
