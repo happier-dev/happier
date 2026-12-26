@@ -72,6 +72,8 @@ const CARD = Object.freeze({
   boardColumnMinWidth: 160,
   /** The default narrowest grid card; one column at a 390 pt phone. */
   gridMinCardWidth: HAPPIER_COLLECTION_GRID_MIN_CARD_WIDTH_PX,
+  /** Two cards across a phone are under this width: beside its ⋯ a name needs two lines, and the row keeps room for them. */
+  twoLineTitleBelow: 200,
   /** The list row's transparent focus-ring edge (1 each side) around the card's own edge. */
   rowLayerEdge: 2 * HAPPIER_PAGE_METRICS.cardFocusEdgePx,
 });
@@ -233,6 +235,8 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   minHeight?: number;
   /** A grid card's preview band height: the frame's edge wraps the band, and its header starts below it. */
   previewInset?: number;
+  /** How many lines the title may take (one by default). */
+  titleLines?: number;
   /** A grid card's frame takes its cell's height where the grid row stretches (web). */
   fillsCell?: boolean }>): ReactElement {
   const { item, anatomy } = props;
@@ -293,6 +297,7 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   // Like a two-line list row, a card whose facts carry the byline says the designation there, not after the title.
   const titleSuffix = anatomy.byline === undefined ? anatomy.titleSuffix : undefined;
   return <HappierWidgetFrame frameStyle="card" placement="board" anatomy={previewCard ? 'previewItem' : 'item'} testID={testID === undefined ? undefined : `${testID}:chrome`}
+    titleLines={props.titleLines}
     cardStyle={[boardCardStyle, { backgroundColor: palette.sheet, borderColor: palette.sheetBorder }, props.minHeight === undefined ? null : { minHeight: props.minHeight },
       props.previewInset ? { paddingTop: props.previewInset } : null, props.fillsCell && Platform.OS === 'web' ? CELL_FILL_STYLE : null]}
     mark={inlineMark ? undefined : mark} title={titleSuffix || anatomy.titleMeta ? <View pointerEvents="none" style={[card.lineStyle, { flexWrap: 'wrap' }]}>
@@ -637,6 +642,8 @@ type GridGeometry = Readonly<{
   paged?: boolean;
   /** Zero when the anatomy draws no preview band. */
   previewHeight: number;
+  /** A narrow preview card's name takes two lines; every card keeps their room, so a row stays one height. */
+  titleLines?: 2;
 }>;
 
 /** Which of a card's optional slots this grid keeps: those at least one of its cards fills (every card keeps them). */
@@ -720,9 +727,10 @@ function useGridGeometryResolver(width: number | null, minCardWidth: number, con
     }
     if (previewHeight > 0) {
       // The band, the title beside the mark over its `where` line (reserved while any card has one), then the foot.
-      const cardHeight = CARD.rowLayerEdge + 2 + previewHeight + card.padding + text.title + (slots.place ? F.previewPlaceGapPx + text.meta : 0)
+      const titleLines = columns > 1 && cardWidth < CARD.twoLineTitleBelow * textScale ? 2 : 1;
+      const cardHeight = CARD.rowLayerEdge + 2 + previewHeight + card.padding + titleLines * text.title + (slots.place ? F.previewPlaceGapPx + text.meta : 0)
         + (slots.facts ? F.headerGapPx + text.meta + card.padding : card.padding);
-      return { compact: false, columns, cardWidth, cardHeight, previewHeight, fitContent: columns === 1 };
+      return { compact: false, columns, cardWidth, cardHeight, previewHeight, fitContent: columns === 1, ...(titleLines === 2 ? { titleLines } : {}) };
     }
     const content = contentHeightAtNormalText === null ? 0 : Math.ceil(contentHeightAtNormalText * textScale);
     // A face card's mark shares the title's line; a catalog card's stands on its own identity row above the title.
@@ -832,7 +840,7 @@ function GridCardView<Item>(props: Readonly<{
       // takes the whole grid's height under React Native's Yoga errata, and every card stretched to it on iOS.
       testID={testID} style={GRID_CARD_ITEM_STYLE}
     >
-      <BoardCard item={item} anatomy={anatomy} selected={false} previewInset={geometry.previewHeight} fillsCell
+      <BoardCard item={item} anatomy={anatomy} selected={false} previewInset={geometry.previewHeight} titleLines={geometry.titleLines} fillsCell
         minHeight={geometry.fitContent ? undefined : geometry.cardHeight - CARD.rowLayerEdge} />
     </List.Item>
   );

@@ -303,6 +303,8 @@ export type HappierWidgetFrameProps = Readonly<{
   mark?: ReactNode;
   /** A string is drawn in the frame's title step; an element (a rename field) is drawn as-is. */
   title: ReactNode;
+  /** How many lines a string title may take before it is cut (one by default). */
+  titleLines?: number;
   /**
    * The source, quiet beside the title (or under it on a phone): its name, or — when it is a bound
    * value — a descriptor the frame draws with the pin or follow glyph.
@@ -503,7 +505,8 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
     const { y, height } = event.nativeEvent.layout;
     if (y > height / 2 && widthPx !== null) setFitWrapped({ source: sourceKey, widthPx });
   };
-  const sourceWrappedBelow = (below && !item && !row) || fitBelow;
+  // Under a preview band the caption also leaves the card's ⋯ to the title's line and runs to the card's edge.
+  const sourceWrappedBelow = (below && !item && !row) || fitBelow || (previewItem && !isEmptySlot(props.accessory));
   // Stacked under the title, the source never competes for the title's width.
   let source: ReactNode;
   if (isHappierWidgetFrameSourceDescriptor(props.source)) {
@@ -727,7 +730,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                   'title',
                   `${testID}.title`,
                   renderText,
-                  metaBelow ? HAPPIER_WIDGET_FRAME_METRICS.rowTitleLines : undefined,
+                  metaBelow ? HAPPIER_WIDGET_FRAME_METRICS.rowTitleLines : props.titleLines,
                   props.frameStyle,
                 )}
               </View>
