@@ -153,13 +153,17 @@ describe('SessionDetailsPanel simulator runtime wiring', () => {
         }
         await waitForHomeGovernance(() => expect(screen.tree.findByType(SessionSimulatorPreviewPane).props.viewModel.devices).toHaveLength(removed ? 1 : 2));
         const model = screen.tree.findByType(SessionSimulatorPreviewPane).props.viewModel;
-        expect(model.selectedSimulatorId).toBe(removed ? 'sim_1' : 'sim_2');
-        expect(model.devices.filter((device: { selected: boolean }) => device.selected).map((device: { simulatorId: string }) => device.simulatorId)).toEqual([removed ? 'sim_1' : 'sim_2']);
+        expect(model.selectedSimulatorId).toBe(removed ? null : 'sim_2');
+        expect(model.devices.filter((device: { selected: boolean }) => device.selected).map((device: { simulatorId: string }) => device.simulatorId)).toEqual(removed ? [] : ['sim_2']);
         const { paneUiState } = await import('@/sync/domains/state/filePaneUiState');
         const { normalizePersistedPaneScopes } = await import('@/components/appShell/panes/model/paneScopePersistence');
         const saved = paneUiState.read('session:s1');
         expect(saved).toBeTruthy();
         expect(normalizePersistedPaneScopes({ 'session:s1': saved! }, false)['session:s1'].simulatorPreviewSelectedId).toBe('sim_2');
+        if (removed) {
+            await act(async () => screen.tree.findByType(SessionSimulatorPreviewPane).props.actions.selectDevice('sim_1'));
+            expect(screen.tree.findByType(SessionSimulatorPreviewPane).props.viewModel.selectedSimulatorId).toBe('sim_1');
+        }
     });
 
     it('discovers devices on opening the Simulator picker and leaves visible and hidden tabs idle', async () => {

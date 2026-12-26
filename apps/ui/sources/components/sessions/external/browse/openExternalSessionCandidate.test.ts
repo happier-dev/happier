@@ -49,7 +49,7 @@ describe('openExternalSessionCandidate', () => {
         expect(readExternalSessionBrowseCandidatePath({ details: { path: ' /repo/legacy path ' } })).toBe('/repo/legacy path');
         expect(readExternalSessionBrowseCandidatePath({})).toBeNull();
     });
-    it('rejects a disabled link Action without issuing a Machine import', async () => {
+    it('links the person’s choice even with automatic linking disabled in Actions settings', async () => {
         const actionsSettingsV1 = normalizeActionsSettingsV1({ v: 1,
             actions: { 'sessions.external.link.ensure': { enabled: false } } });
         storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1 } }));
@@ -57,9 +57,9 @@ describe('openExternalSessionCandidate', () => {
             body: { content: { t: 'plain', v: { actionsSettingsV1 } }, version: 2 },
         });
         const params = input();
-        expect(await openExternalSessionCandidate(params)).toMatchObject({ ok: false });
-        expect(boundary.ensure).not.toHaveBeenCalled();
-        expect(params.openSession).not.toHaveBeenCalled();
+        expect(await openExternalSessionCandidate(params)).toBe('opened');
+        expect(boundary.ensure).toHaveBeenCalledOnce();
+        expect(params.openSession).toHaveBeenCalledWith('happier-session', params.resolveCurrentTarget(), undefined);
     });
     it('links a human choice through the Action and never grants capture consent', async () => {
         boundary.ensure.mockResolvedValueOnce({ ok: true, sessionId: 'continued', created: true });

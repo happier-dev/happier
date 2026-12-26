@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { renderHook } from '@/dev/testkit';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { Modal } from '@/modal';
 import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
 import { readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey,
@@ -26,6 +27,10 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 
+vi.mock('@/sync/domains/state/browserRecordStorage', async () =>
+    (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock());
+
+const secure = createDesktopSecureStorageBoundary();
 const target = { serverId: 'capture-home', accountId: 'alice', sessionId: 'composer', machineId: 'machine' };
 const attachmentScope = resolveSessionAttachmentDraftScope(target);
 const otherScope = resolveSessionAttachmentDraftScope({ ...target, sessionId: 'other-composer' });
@@ -51,7 +56,8 @@ function installRecentFileBoundary(payload = bytes) {
         // Hold the incorrect editor-opening path at native admission: no editor should be opened.
         return new Promise<never>(() => {});
     });
-    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: (command: string, args?: Record<string, unknown>) =>
+        command.startsWith('desktop_secure_storage_') ? secure.invoke(command, args) : invoke(command, args) });
     return invoke;
 }
 
@@ -60,16 +66,17 @@ it.each([
     { name: 'Recording.mov', kind: 'video' as const, mimeType: 'video/quicktime', payload: new Uint8Array([0, 0, 0, 20, 102, 116, 121, 112, 113, 116, 32, 32]) },
 ])('attaches recent $name to the captured composer tray as a picked file without opening Capture', async ({ name, kind, mimeType, payload }) => {
     const invoke = installRecentFileBoundary(payload);
+    const scope = resolveSessionAttachmentDraftScope({ ...target, sessionId: name });
     const picked = vi.fn();
     const hook = await renderHook(() => useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024,
-        memoryKey: sessionAttachmentDraftKey(attachmentScope), onPickedDrafts: picked }));
+        memoryKey: sessionAttachmentDraftKey(scope), onPickedDrafts: picked }));
     try {
         showRecentCaptureModal(hook.getCurrent().addPickedAttachments);
         expect(invoke).not.toHaveBeenCalled();
         await act(async () => { await readPickerSelection()({ path: `/captures/${name}`, name, kind,
             byteSize: payload.byteLength, modifiedAt: null, modifiedAtNanos: null }); });
         expect(invoke.mock.calls).toEqual([['desktop_capture_recent_read', { path: `/captures/${name}` }]]);
-        const drafts = readSessionAttachmentDrafts(attachmentScope);
+        const drafts = readSessionAttachmentDrafts(scope);
         expect(drafts).toHaveLength(1);
         expect(drafts[0]?.source.kind).toBe('web');
         if (drafts[0]?.source.kind !== 'web') throw new Error('Expected ordinary picked-file intake');
