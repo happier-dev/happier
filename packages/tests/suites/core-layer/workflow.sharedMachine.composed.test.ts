@@ -184,6 +184,8 @@ it('keeps a guest sign-in through a reconnect during its late save, and settles 
             requesterWorkAttributionV1: { ...attribution, accountId: f.server.accountId },
             env: { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' } });
         cleanups.push(async () => worker.stop());
+        // The daemon starts it with the first connection of its computer.
+        void worker.resume();
         // Let the incumbent startup catch-up finish its empty custodian claim
         // before observing the later guest wake's network effects.
         await expect.poll(() => requests.find(request => request.path.endsWith('/runs/claim')))
@@ -827,6 +829,7 @@ it.each(['while the Session of a step runs', 'before a step opens its Session', 
                 } catch (error) { fail(error); throw error; }
         } });
         cleanups.push(async () => worker.stop());
+        void worker.resume();
         expect(await completion).toMatchObject(beforeStep ? { state: 'failed', reason: 'machine_access_withdrawn' }
             : sameSession ? { state: 'interrupted', reason: 'machine_access_withdrawn' }
             : { state: 'succeeded', finalOutput: 'SHARED_MACHINE_PRIVATE_RESULT',
@@ -923,6 +926,7 @@ it.each([['Can steer', 'edit'], ['Can view', 'view']] as const)(
                 } finally { await transport.dispose(); }
             } });
         cleanups.push(async () => worker.stop());
+        void worker.resume();
         machine.onUpdate(update => {
             if (update.body.t !== 'automation-run-updated') return false;
             worker.handleServerUpdate(update);
