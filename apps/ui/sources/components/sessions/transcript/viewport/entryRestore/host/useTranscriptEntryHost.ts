@@ -280,8 +280,8 @@ export type TranscriptEntryHost = Readonly<{
  * be loaded. A handful of short waits covers cursor materialization after open; past that the
  * condition is not transient and the fill stops rather than holding the loader hostage.
  */
-const WEB_FILL_TRANSIENT_RETRY_MS = 25;
-const WEB_FILL_MAX_TRANSIENT_RETRIES = 6;
+const POST_SETTLE_FILL_TRANSIENT_RETRY_MS = 25;
+const POST_SETTLE_FILL_MAX_TRANSIENT_RETRIES = 6;
 
 export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): TranscriptEntryHost {
     const requestSessionOpenInitialFillRef = React.useRef<() => void>(() => {});
@@ -1242,6 +1242,113 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         applySessionOpenLatchEffects,
     );
 
+    // The latch requests a bottom-entry fill under this same rule, so the loops stop where
+    // it would have settled without one. `isNearOlderEdge` is only measured on web.
+    const isInitialFillSufficient = React.useCallback(() => isBottomEntryInitialFillSufficient({
+        isNearOlderEdge: deps.isViewportNearOlderEdge(),
+        isScrollable: deps.isScrollable(),
+    }), [deps.isScrollable, deps.isViewportNearOlderEdge]);
+
+    const postSettleFillRef = React.useRef<AbortController | null>(null);
+    /**
+     * Bounded fill for a session whose open has already settled: older rows land above the
+     * reader's view until the transcript can scroll and the older pager can take over.
+     */
+    const runPostSettleFill = React.useCallback(() => {
+        const controller = new AbortController();
+        deps.initialFillAbortRef.current?.abort();
+        deps.initialFillAbortRef.current = controller;
+        postSettleFillRef.current = controller;
+        const signal = controller.signal;
+        fireAndForget((async () => {
+            try {
+                // Same bounds as the open-phase loop, from the same owner — this is the same
+                // question ("how long may a fill chase sufficiency?"), so it must not grow a
+                // second answer. Being off the critical path buys latency, not licence: every
+                // page is still a request, a decrypt and a render.
+                const { budgetMs, maxNoProgressLoads } = resolveTranscriptInitialFillTuning({
+                    transcriptInitialFillBudgetMs: sync.getSyncTuning().transcriptInitialFillBudgetMs,
+                    transcriptInitialFillMaxNoProgressLoads: sync.getSyncTuning().transcriptInitialFillMaxNoProgressLoads,
+                });
+                // Sufficiency is a question about the tail reader at its settled initial end
+                // placement. The latch can hand this fill the first page before that exists: the
+                // DOM is not laid out yet (renderer content 7,164 px against a 297 / 297 px DOM
+                // viewport) or is laid out but still at scrollTop 0. Read there, the reader looks
+                // underfilled or at the older edge, and a cold open fetched, decrypted and
+                // prepended an older page the reader never asked for (issue #864; 0.3 live
+                // 2026-11-03: 300 messages per cold open instead of 150). The renderer's load
+                // signal is that settlement: Legend reports it once its containers laid out AND
+                // its initial scroll finished. The wait is bounded by one budget window, after
+                // which the geometry is read as it is, so a renderer that never reports load
+                // still fills. It is not fill progress, so the fill's own bounds start after it.
+                const placementWaitDeadlineMs = Date.now() + budgetMs;
+                while (
+                    !signal.aborted
+                    && deps.firstListPaintObservedRef.current !== true
+                    && Date.now() < placementWaitDeadlineMs
+                ) {
+                    await new Promise((resolve) => setTimeout(resolve, POST_SETTLE_FILL_TRANSIENT_RETRY_MS));
+                }
+                const startedAtMs = Date.now();
+                // The no-progress counter alone does NOT bound this: a transcript whose pages
+                // each add a couple of px of displayable height resets it every iteration and
+                // would page the whole session to cross one viewport. The open-phase loop
+                // guards that with an absolute ceiling; so must this one.
+                const absoluteFillDeadlineMs = startedAtMs + budgetMs * 5;
+                let loadsWithoutProgress = 0;
+                let transientRetries = 0;
+                let contentHeightBaselinePx = deps.listContentHeightRef.current;
+                while (!signal.aborted) {
+                    // A jump or target window that took over mid-fill owns its own loading.
+                    if (deps.jumpToSeqActiveRef.current || deps.activeTargetWindowTargetRef.current) break;
+                    if (isInitialFillSufficient() && deps.committedMessagesCount > 0) break;
+                    if (loadsWithoutProgress >= maxNoProgressLoads) break;
+                    if (Date.now() >= absoluteFillDeadlineMs) break;
+                    const result = await deps.loadOlder({ preservePrependViewport: true, showLoadingIndicator: false });
+                    if (!result || result.status === 'no_more') break;
+                    // Transient, and NOT this loop's failure. `not_ready` means the older cursor
+                    // has not been materialized yet — the common state immediately after open,
+                    // which is exactly when this runs — and `in_flight` means another owner holds
+                    // the loader. Counting either against the no-progress budget burns it on
+                    // someone else's work; giving up permanently leaves the underfilled transcript
+                    // this fill exists to prevent. So wait for the condition to clear and re-test.
+                    //
+                    // Bounded by an explicit count rather than the deadline alone: the deadline is
+                    // wall-clock, and a transient that never clears would otherwise spin against a
+                    // clock this loop does not advance.
+                    if (result.status === 'in_flight' || result.status === 'not_ready') {
+                        if (transientRetries >= POST_SETTLE_FILL_MAX_TRANSIENT_RETRIES) break;
+                        transientRetries += 1;
+                        await new Promise((resolve) => setTimeout(resolve, POST_SETTLE_FILL_TRANSIENT_RETRY_MS));
+                        continue;
+                    }
+                    transientRetries = 0;
+                    await Promise.resolve();
+                    await Promise.resolve();
+                    // Native reports new rows by estimate first. Judge the page by its laid-out height,
+                    // or an overestimate ends this fill and the measured shrink starts another.
+                    if (Platform.OS !== 'web') await deps.waitForNextVisualUpdate();
+                    const contentHeightPx = deps.listContentHeightRef.current;
+                    const madeProgress = contentHeightPx > contentHeightBaselinePx + 1;
+                    contentHeightBaselinePx = madeProgress ? contentHeightPx : contentHeightBaselinePx;
+                    loadsWithoutProgress = madeProgress ? 0 : loadsWithoutProgress + 1;
+                }
+            } finally {
+                if (postSettleFillRef.current === controller) postSettleFillRef.current = null;
+            }
+        })(), { tag: 'ChatList.postSettleFillToScrollable' });
+    }, [
+        deps.activeTargetWindowTargetRef,
+        deps.committedMessagesCount,
+        deps.firstListPaintObservedRef,
+        deps.initialFillAbortRef,
+        deps.jumpToSeqActiveRef,
+        deps.listContentHeightRef,
+        deps.loadOlder,
+        deps.waitForNextVisualUpdate,
+        isInitialFillSufficient,
+    ]);
+
     const requestSessionOpenInitialFill = React.useCallback(() => {
         if (!deps.isLoaded) return;
         if (deps.jumpToSeq != null) return;
@@ -1249,12 +1356,6 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         if (deps.sessionOpenLatch.initialFillStatus() !== 'idle') return;
         if (deps.listLayoutHeight <= 0) return;
         if (!deps.sessionOpenLatch.markInitialFillInProgress(deps.sessionId)) return;
-        // The latch requests a bottom-entry fill under this same rule, so the loops stop where
-        // it would have settled without one. `isNearOlderEdge` is only measured on web.
-        const isInitialFillSufficient = () => isBottomEntryInitialFillSufficient({
-            isNearOlderEdge: deps.isViewportNearOlderEdge(),
-            isScrollable: deps.isScrollable(),
-        });
         const entersAtBottom = deps.sessionEntryViewportRef.current?.shouldFollowBottom !== false;
         if (Platform.OS === 'web') {
             // Web can paint the newest transcript immediately: keeping historical loads
@@ -1295,78 +1396,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
             // no-progress and could exhaust `maxNoProgressLoads` without ever loading a page.
             // Filling to bottom-scrollability is not the contract for an anchored entry anyway.
             if (!entersAtBottom) return;
-            const webFillController = new AbortController();
-            deps.initialFillAbortRef.current?.abort();
-            deps.initialFillAbortRef.current = webFillController;
-            const webFillSignal = webFillController.signal;
-            fireAndForget((async () => {
-                // Same bounds as the open-phase loop, from the same owner — this is the same
-                // question ("how long may a fill chase sufficiency?"), so it must not grow a
-                // second answer. Being off the critical path buys latency, not licence: every
-                // page is still a request, a decrypt and a render.
-                const { budgetMs, maxNoProgressLoads } = resolveTranscriptInitialFillTuning({
-                    transcriptInitialFillBudgetMs: sync.getSyncTuning().transcriptInitialFillBudgetMs,
-                    transcriptInitialFillMaxNoProgressLoads: sync.getSyncTuning().transcriptInitialFillMaxNoProgressLoads,
-                });
-                // Sufficiency is a question about the tail reader at its settled initial end
-                // placement. The latch can hand this fill the first page before that exists: the
-                // DOM is not laid out yet (renderer content 7,164 px against a 297 / 297 px DOM
-                // viewport) or is laid out but still at scrollTop 0. Read there, the reader looks
-                // underfilled or at the older edge, and a cold open fetched, decrypted and
-                // prepended an older page the reader never asked for (issue #864; 0.3 live
-                // 2026-11-03: 300 messages per cold open instead of 150). The renderer's load
-                // signal is that settlement: Legend reports it once its containers laid out AND
-                // its initial scroll finished. The wait is bounded by one budget window, after
-                // which the geometry is read as it is, so a renderer that never reports load
-                // still fills. It is not fill progress, so the fill's own bounds start after it.
-                const placementWaitDeadlineMs = Date.now() + budgetMs;
-                while (
-                    !webFillSignal.aborted
-                    && deps.firstListPaintObservedRef.current !== true
-                    && Date.now() < placementWaitDeadlineMs
-                ) {
-                    await new Promise((resolve) => setTimeout(resolve, WEB_FILL_TRANSIENT_RETRY_MS));
-                }
-                const startedAtMs = Date.now();
-                // The no-progress counter alone does NOT bound this: a transcript whose pages
-                // each add a couple of px of displayable height resets it every iteration and
-                // would page the whole session to cross one viewport. The open-phase loop
-                // guards that with an absolute ceiling; so must this one.
-                const absoluteFillDeadlineMs = startedAtMs + budgetMs * 5;
-                let loadsWithoutProgress = 0;
-                let transientRetries = 0;
-                let contentHeightBaselinePx = deps.listContentHeightRef.current;
-                while (!webFillSignal.aborted) {
-                    if (isInitialFillSufficient() && deps.committedMessagesCount > 0) break;
-                    if (loadsWithoutProgress >= maxNoProgressLoads) break;
-                    if (Date.now() >= absoluteFillDeadlineMs) break;
-                    const result = await deps.loadOlder({ preservePrependViewport: true, showLoadingIndicator: false });
-                    if (!result || result.status === 'no_more') break;
-                    // Transient, and NOT this loop's failure. `not_ready` means the older cursor
-                    // has not been materialized yet — the common state immediately after open,
-                    // which is exactly when this runs — and `in_flight` means another owner holds
-                    // the loader. Counting either against the no-progress budget burns it on
-                    // someone else's work; giving up permanently leaves the underfilled transcript
-                    // this fill exists to prevent. So wait for the condition to clear and re-test.
-                    //
-                    // Bounded by an explicit count rather than the deadline alone: the deadline is
-                    // wall-clock, and a transient that never clears would otherwise spin against a
-                    // clock this loop does not advance.
-                    if (result.status === 'in_flight' || result.status === 'not_ready') {
-                        if (transientRetries >= WEB_FILL_MAX_TRANSIENT_RETRIES) break;
-                        transientRetries += 1;
-                        await new Promise((resolve) => setTimeout(resolve, WEB_FILL_TRANSIENT_RETRY_MS));
-                        continue;
-                    }
-                    transientRetries = 0;
-                    await Promise.resolve();
-                    await Promise.resolve();
-                    const contentHeightPx = deps.listContentHeightRef.current;
-                    const madeProgress = contentHeightPx > contentHeightBaselinePx + 1;
-                    contentHeightBaselinePx = madeProgress ? contentHeightPx : contentHeightBaselinePx;
-                    loadsWithoutProgress = madeProgress ? 0 : loadsWithoutProgress + 1;
-                }
-            })(), { tag: 'ChatList.webPostSettleFillToScrollable' });
+            runPostSettleFill();
             return;
         }
         deps.initialFillAbortRef.current?.abort();
@@ -1452,8 +1482,6 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.initialFillAbortRef,
         deps.initialBottomPositionOwner,
         deps.isLoaded,
-        deps.isScrollable,
-        deps.isViewportNearOlderEdge,
         deps.jumpToSeq,
         deps.listContentHeight,
         deps.listContentHeightRef,
@@ -1466,7 +1494,9 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.sessionOpenLatch,
         deps.waitForNextVisualUpdate,
         deps.wantsPinnedRef,
+        isInitialFillSufficient,
         runEntryRestoreAttempt,
+        runPostSettleFill,
         verifyWebEntryRestoreTransaction,
     ]);
     useCommittedTranscriptRef(
@@ -1500,6 +1530,53 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.sessionId,
         deps.sessionOpenLatch,
         deps.wantsPinnedRef,
+    ]);
+
+    // Session open settles against the first native height, which is built from row estimates, and
+    // open rows can collapse later (a finished tool group). Either can leave a transcript that no
+    // longer fills the viewport after its fill has settled. Nothing scrolls there, so the older
+    // pager cannot arm. Fill again on that transition only: a fill that ends short of the viewport
+    // leaves the explicit "Earlier messages" action rather than retrying on its own.
+    const nativeScrollableSessionIdRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (Platform.OS === 'web') return;
+        if (!deps.sessionId || !deps.isLoaded) return;
+        // A hidden list measures zero, and a new session entry resets the content height.
+        if (deps.listLayoutHeight <= 0) return;
+        const isOpenSettled = deps.sessionOpenLatch.initialFillStatus() === 'done';
+        if (deps.listContentHeight > 0 && deps.isScrollable()) {
+            nativeScrollableSessionIdRef.current = deps.sessionId;
+            // Auto-expansion only helps an open fill the viewport. Afterwards a collapsed group is
+            // the reader's choice and must not spring open when it shortens the transcript.
+            if (isOpenSettled) deps.sessionOpenLatch.markAutoExpandedToolCallsGroups(deps.sessionId);
+            return;
+        }
+        if (deps.listContentHeight <= 0 || !isOpenSettled) {
+            nativeScrollableSessionIdRef.current = null;
+            return;
+        }
+        if (nativeScrollableSessionIdRef.current !== deps.sessionId) return;
+        // Jumps, target windows, restored slices and an open entry restore own their own loading.
+        if (deps.jumpToSeq != null || deps.activeTargetWindowTargetRef.current) return;
+        if (deps.entrySliceWindowRef.current?.sessionId === deps.sessionId) return;
+        if (deps.anchorLookupInFlightRef.current || deps.entryRestoreOwner.hasOpenTransaction(deps.sessionId)) return;
+        nativeScrollableSessionIdRef.current = null;
+        const runningFill = postSettleFillRef.current;
+        if (runningFill && !runningFill.signal.aborted) return;
+        runPostSettleFill();
+    }, [
+        deps.activeTargetWindowTargetRef,
+        deps.anchorLookupInFlightRef,
+        deps.entryRestoreOwner,
+        deps.entrySliceWindowRef,
+        deps.isLoaded,
+        deps.isScrollable,
+        deps.jumpToSeq,
+        deps.listContentHeight,
+        deps.listLayoutHeight,
+        deps.sessionId,
+        deps.sessionOpenLatch,
+        runPostSettleFill,
     ]);
 
     return {

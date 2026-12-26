@@ -88,6 +88,7 @@ import type {
     SessionOpenEntryKind,
     SessionOpenLatchEffect,
 } from '@/components/sessions/transcript/viewport/sessionOpen/types';
+import { isNativeTranscriptScrollable } from '@/components/sessions/transcript/scroll/isNativeTranscriptScrollable';
 import { resolveSessionEntryViewportState } from '@/components/sessions/transcript/scroll/resolveSessionEntryBottomFollow';
 import type { LastNativeRestoreIndexCommand, ScrollableChatListRef } from '@/components/sessions/transcript/viewport/transcriptScrollableListTypes';
 import { createWebDomScrollObservation, type WebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
@@ -313,7 +314,12 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         return typeof width === 'number' && Number.isFinite(width) && width > 0 ? Math.round(width) : 0;
     });
     const [listLayoutWidthBucket, setListLayoutWidthBucket] = React.useState(resolveInitialTranscriptRowWidthBucket);
-    const [listContentHeight, setListContentHeight] = React.useState(0);
+    const [listContentHeight, setListContentHeightState] = React.useState(0);
+    const committedContentHeightRef = React.useRef(0);
+    const setListContentHeight = React.useCallback((height: number) => {
+        committedContentHeightRef.current = height;
+        setListContentHeightState(height);
+    }, []);
     const [nativeMountSettleStable, setNativeMountSettleStable] = React.useState(false);
     const [nativeMountSettleDeadlineReached, setNativeMountSettleDeadlineReached] = React.useState(false);
     const [nativeInitialViewportPendingObservation, setNativeInitialViewportPendingObservation] = React.useState(false);
@@ -1624,6 +1630,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         shouldCommitContentHeightState,
     } = useTranscriptNativeMountSettleLifecycle({
         closeEntryViewportOwnership,
+        committedContentHeightRef,
         composerInsetHeightRef,
         flushPendingNativeMountSettleBottomPin,
         jumpToSeqActive: props.jumpToSeq != null,
@@ -2321,11 +2328,10 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
                 // fall through to measurement-based heuristic
             }
         }
-        const layout = listLayoutHeight;
-        const content = listContentHeight;
-        if (!Number.isFinite(layout) || layout <= 0) return false;
-        if (!Number.isFinite(content) || content <= 0) return false;
-        return content > layout + 16;
+        return isNativeTranscriptScrollable({
+            contentHeight: listContentHeight,
+            layoutHeight: listLayoutHeight,
+        });
     }, [listContentHeight, listLayoutHeight, resolveWebScrollMetrics]);
     useCommittedTranscriptRef(isScrollableRef, isScrollable);
     const skipRendererOwnedContentSizePin = React.useCallback(() => false, []);
