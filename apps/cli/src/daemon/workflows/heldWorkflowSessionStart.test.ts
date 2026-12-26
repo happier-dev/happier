@@ -63,6 +63,8 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { SessionCapabilitySelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { SessionModelSelectionV2Schema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -578,11 +580,11 @@ describe('prepareHeldWorkflowSessionStart', () => {
   it('names Skills selected by the step even when the guest has no inherited Skills or prompts', async () => {
     await withGuestRun('guest', async f => {
       const start = await f.prepare(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-        { skills: { forceIncludeSkillIds: ['deploy'] } });
+        SessionCapabilitySelectionAuthoringV1Schema.parse({ skills: { forceIncludeSkillIds: ['deploy'] } }));
       const prompts = readBroughtPromptSources(readRestrictedSessionBirthCarrier(start.authorization)?.startValues?.prompts);
       const launched = await f.launch(start);
       expect(launched.ok && launched.session.restrictedStartSkills?.incomplete).toBe(true);
-      expect(prompts.incomplete).toBe(false);
+      expect(prompts).toMatchObject({ status: 'ready', incomplete: false });
     });
   });
 
@@ -602,7 +604,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const launched = await f.launch(start);
       expect(launched.ok).toBe(true);
       expect(launched.ok && launched.session.restrictedStartSkills).toBeUndefined();
-      expect(prompts.incomplete).toBe(false);
+      expect(prompts).toMatchObject({ status: 'ready', incomplete: false });
     });
   });
 
@@ -1248,7 +1250,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
   });
 
   /** The guest's own Providers as their Run brings them: one they may use here, one without its key, one that isn't on for this computer. */
-  const ids = ['work', 'other', 'elsewhere'];
+  const ids = ['work', 'other', 'elsewhere'].map(id => ProviderConnectionIdSchema.parse(id));
   const grant = { v: 1 as const, connectionSecurityFingerprint: 'connection', confirmedAt: 1 };
   const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
     connections: ids.map(id => ({ v: 1, id, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' }, role: 'named',

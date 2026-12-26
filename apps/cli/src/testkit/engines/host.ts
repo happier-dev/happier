@@ -122,7 +122,8 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
     permissionHandler: new ProviderEnforcedPermissionHandler(client, { logPrefix: '[Cloud engine fixture]' }),
     getPermissionMode: () => permissionMode, setThinking() {}, memoryRecallGuidanceEnabled: false,
   } as never);
-  const { operations } = opened;
+  const { operations, nativeRuntime } = opened;
+  if (!nativeRuntime) throw new Error('Expected the Cloud Session outcome port');
   const lifecycle = createSessionTurnLifecycle({ session: client, agentId });
   const projectTranscript = createRuntimeTranscriptProjector();
   const bridge = createKeyedStreamedTranscriptBridge({ provider: agentId, createSessionForStream: () => client });
@@ -136,7 +137,7 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
   let submitted: Promise<unknown> | undefined;
   let submitError: unknown;
   let refusal: Extract<HostProviderInputOutcomeEvidence, { type: 'input-rejected' }> | undefined;
-  operations.setOnPromptDeliveryOutcome(outcome => {
+  nativeRuntime.setOnPromptDeliveryOutcome(outcome => {
     if (outcome.type === 'input-rejected') refusal = outcome;
   });
   return {
@@ -147,19 +148,19 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
       void submitted.catch(error => { submitError = error; });
     },
     async readTurn(turnId: string) {
-      return (await client.readSessionTurnsProjection()).turns.find(row => row.turnId === turnId);
+      return (await client.readSessionTurnsProjection())?.turns.find(row => row.turnId === turnId);
     },
     waitForTurnPublication: (turnId: string) => client.awaitTurnPublication(turnId, AbortSignal.timeout(30_000)),
     readSubmitError: () => submitError,
     readRefusal: () => refusal?.diagnostic,
-    readProviderId: () => operations.readSessionIdentity().sessionId ?? resume,
+    readProviderId: () => operations.readSessionIdentity()?.sessionId ?? resume,
     async observe() {
-      await opened.nativeRuntime?.observeCloudTranscript?.();
+      await nativeRuntime.observeCloudTranscript?.();
       await projection;
     },
     stop: () => operations.cancelTurn('user'),
     async dispose() {
-      operations.setOnPromptDeliveryOutcome(null);
+      nativeRuntime.setOnPromptDeliveryOutcome(null);
       unsubscribe();
       lifecycle.dispose();
       try {

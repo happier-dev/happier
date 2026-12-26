@@ -43,7 +43,8 @@ import { computeWorkspaceSyncPolicyDigest, ExternalActionExecutionAuthorizationV
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { ApprovalExecutionV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalExecutionV2Schema, type ApprovalExecutionV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDaemonExternalActionTargetResolver, createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -123,6 +124,20 @@ type RelationshipWriteActionId = 'workspace.sync.relationship.create' | 'workspa
 /** A Replace names the link it replaces; the UI sends it under the Replace root. */
 const relationshipWriteActionId = (request: WorkspaceSyncRelationshipCreateRpcRequestV1): RelationshipWriteActionId =>
   'replaceRelationshipId' in request.actionInput ? 'workspace.sync.relationship.replace' : 'workspace.sync.relationship.create';
+
+type PreparedRequesterSyncInvocation = Readonly<{
+  request: WorkspaceSyncRelationshipCreateRpcRequestV1;
+  account: NonNullable<Awaited<ReturnType<typeof admitRequesterAccountActionContext>>>;
+  authorization: ExternalActionExecutionAuthorizationV1;
+  wire: ExternalActionExecutionAuthorizationV1;
+  envelope: ExternalActionRequestEnvelope;
+}>;
+
+type RequesterSyncActionIngress = Readonly<{
+  prepareRequesterAccountContext: NonNullable<ExternalActionIngressOwner['prepareRequesterAccountContext']>;
+  createExecutor: ReturnType<typeof createDaemonExternalActionExecution>;
+  resolveOrigin: () => Promise<Readonly<{ machineId: string; serverIdentityId: string }>>;
+}>;
 
 export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   cold?: true;
@@ -456,7 +471,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const homeActionRequests: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>[] = [];
   const homeActionRefusals: string[] = [];
   const homeActionRoutes: Array<{ actionId: string; machineId: string; phase: 'mint' | 'dispatch' }> = [];
-  const adoptHomeAuthorization = (value: unknown) => {
+  const adoptHomeAuthorization = (value: unknown): ExternalActionExecutionAuthorizationV1 => {
     const wire = ExternalActionExecutionAuthorizationV1Schema.parse(value);
     requesterRoots.set(wire.token, wire);
     return wire;
@@ -942,7 +957,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     contentPolicy: { ...content, policyDigest: computeWorkspaceSyncPolicyDigest(content) } } } satisfies WorkspaceSyncRelationshipCreateRpcRequestV1;
   const prepareInvocation = async (input: WorkspaceSyncRelationshipCreateRpcRequestV1, original?: Readonly<{
     envelope: ExternalActionRequestEnvelope; authorization: ExternalActionExecutionAuthorizationV1;
-  }>) => {
+  }>): Promise<PreparedRequesterSyncInvocation> => {
     const invocation = WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(input);
     const actionId = relationshipWriteActionId(invocation);
     const encryptionBinding = { accountId: 'member-a', serverIdentityId: installed.homeServerIdentityId,
@@ -1085,7 +1100,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       credentials: sessionCredentials, mode: 'blocking' }));
     return sessionCredentials;
   };
-  const initializeActionIngress = async () => {
+  const initializeActionIngress = async (): Promise<RequesterSyncActionIngress> => {
     if (options.allowRelationshipControls) await installTerminalSignIn();
     const shutdown = createDaemonShutdownCancellationDomains();
     const admission = createProjectWorkerAdmission({ machineId: installed.machineId,
@@ -1257,7 +1272,9 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     { sessionId: agentSessionId, isCurrent });
   };
   /** `decide: false` returns the person's review instead of approving it. */
-  const executeRelationshipAction = async (invocation: PreparedInvocation = { request, envelope, authorization }, decide = true) => {
+  const executeRelationshipAction = async (
+    invocation: PreparedInvocation = { request, envelope, authorization }, decide = true,
+  ): Promise<ActionExecuteResult | ApprovalExecutionV2> => {
     const { executor, context } = await prepareExecutorContext(invocation);
     const result = await executor.execute(relationshipWriteActionId(invocation.request), invocation.request.actionInput,
       { ...context, actionRequestId: invocation.request.operationId });

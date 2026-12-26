@@ -139,7 +139,7 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
   }) as typeof base.clients.spawn } };
   const unreadEvents = createUnreadEventReport('Claude');
   const { logger, settings, storage } = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
-  logger.debug.mockImplementation((message: string, fields?: Readonly<Record<string, unknown>>) => {
+  vi.spyOn(logger, 'debug').mockImplementation((message, fields) => {
     if (message === 'Unread Claude SDK event') unreadEvents.observe(fields?.type);
   });
   const runtime = await createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' },
