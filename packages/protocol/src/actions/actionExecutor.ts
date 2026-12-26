@@ -3642,7 +3642,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ? undefined : ctx.agentStartContext;
         let start = await resolveActionAgentStartContextV1(deps,
           { ...ctx, agentStartContext: capturedStart, callerPermissionMode: sessionStartCaller.effectiveCallerMode },
-          undefined, { readBotPause: true, ...(!roleId ? freshSessionSelection : undefined) });
+          undefined, { readBotPause: true, ...(ctx.requesterReviewRequired && !roleId && !crewId && !input.crewRowId
+            ? { purpose: 'workflow_scope' } : !roleId ? freshSessionSelection : undefined) });
         if (start && 'ok' in start) return start;
         if (!start) return actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'agent_start_context_unavailable');
         const parent = start.caller.kind === 'session' ? {
@@ -3713,7 +3714,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           preparedInput = startOperand.withInput(input);
         }
       };
-      const prepare = startsReviewedPreparation(ctx, actionId, input)
+      const prepare = ctx.requesterReviewRequired || startsReviewedPreparation(ctx, actionId, input)
         ? undefined : deps.prepareSessionSpawnNewInput;
       try {
         const input = readStartInput();
@@ -5097,9 +5098,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     let requiredDirectoryApproval: SessionCreationDirectoryApprovalV1 | null = null;
     let requiredHandoffTargetApproval: HandoffTargetReplacementApprovalV1 | null = null;
-    // The Session issuer opens the birth to select the Machine before signing. The signed start prepares its directory.
+    // The Session issuer or approving App opens the birth before signing. The signed start prepares its directory.
     if (!existingAdmission && actionId === 'session.spawn_new' && !homeSpawn?.success
-      && !options?.retainSessionBirth && deps.sessionSpawnNewDirectoryApprovalPreflight) {
+      && !options?.retainSessionBirth && !ctx.requesterReviewRequired && deps.sessionSpawnNewDirectoryApprovalPreflight) {
       const spawnInput = admittedInput === parsed.data
         ? { success: true as const, data: parsed.data as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema> }
         : SessionSpawnNewMachineActionInputV2Schema.safeParse(admittedInput);

@@ -21,9 +21,10 @@ import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/ac
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1, readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { resolveExternalActionMachineTarget } from '../externalActions/reconcileExternalActionTarget';
@@ -128,10 +129,10 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     if (!await isCallerCurrent()) return refused('preparation', 'active_session_action');
     // An encrypted person's Session on somebody else's computer: their sign-in is here, their Account key isn't.
     // This computer seals such a request to itself, for the person's own turn only.
-    const keyless = requesterRuntime?.bootstrap.accountEncryptionMode === 'e2ee' && credentials.encryption === null
-      && !isUnapprovedWorkForAnotherPersonV1({ actionCaller: sessionActionOrigin.caller,
+    const ownRequester = requesterRuntime && !isUnapprovedWorkForAnotherPersonV1({ actionCaller: sessionActionOrigin.caller,
         actionRequestAttributionV1: sessionActionOrigin.actionRequestAttributionV1,
         runtimeAccountId: requesterRuntime.bootstrap.attribution.accountId });
+    const keyless = ownRequester && requesterRuntime.bootstrap.accountEncryptionMode === 'e2ee' && credentials.encryption === null;
     const [profile, encryption] = await runWithServerHttpBaseUrl(
       serverHttpBaseUrl,
       () => Promise.all([
@@ -236,7 +237,17 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
       : sessionTargetFraming === 'caller' ? { kind: 'session', sessionId: sessionActionOrigin.caller.sessionId }
       : workflowTarget ?? { kind: 'machine', machineId: selectedMachineId };
     // A Workflow Run takes its key and its person's accounts along, which only their App holds. The App starts it here after their yes.
-    if (keyless && operation.actionId === 'workflow.run.start' && selectedMachineId === params.machineId) return { requesterAppStart: target };
+    if (keyless && operation.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && selectedMachineId === params.machineId) return { requesterAppStart: target };
+    // The guest's running Session does not hold the launch values for its child's picks.
+    // An Ask leaves those values to the guest's App, before minting an effect for this Agent.
+    if (ownRequester && params.externalActionAccountId && profile.id !== params.externalActionAccountId
+      && operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && target.kind === 'machine' && target.machineId === params.machineId) {
+      const start = SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(operation.input);
+      const picks = start.data?.capabilitySelection;
+      if (picks?.skills?.forceIncludeSkillIds?.length || picks?.mcp?.forceIncludeServerIds?.length) {
+        return { requesterAppStart: target };
+      }
+    }
     // A plugin's Action says itself when it needs what the person saved, and then asks them.
     if (keyless && (selectedMachineId !== params.machineId
       || operation.actionId !== ACTION_INVOKE_ACTION_ID_V1 && doesExternalActionConsumeRequesterAccountContentV1({ actionId: operation.actionId, input: operation.input, target }))) return ACCOUNT_KEY_NOT_HERE;

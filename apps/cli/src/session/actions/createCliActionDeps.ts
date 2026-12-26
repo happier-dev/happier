@@ -11,7 +11,7 @@ import { readSessionActionConsentOnce } from './approvals/sessionActionConsentRe
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { createActionExecuteFailureError, createActionRefusalDetailsV1, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
-import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readControllerDeploymentWorkflowCaller } from './controllerDeploymentDispatch';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1493,7 +1493,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     },
   } : null;
   // Names the computer's owner and the person's access, which the person's App confirms to the Home with its start.
-  const previewRequesterAppStart: NonNullable<ActionExecutorDeps['buildApprovalPreview']> = async ({ context, defaultPreview }) => {
+  const previewRequesterAppStart: NonNullable<ActionExecutorDeps['buildApprovalPreview']> = async ({ actionId, context, defaultPreview }) => {
     const target = context.externalActionTarget;
     const { machineAccessAction } = readEffectiveDeps?.() ?? actionDeps;
     if (target?.kind !== 'machine' || !context.runtimeAccountId || !machineAccessAction) return executionRunActionFailure('target_unavailable');
@@ -1514,7 +1514,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
       ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: context.runtimeAccountId,
         custodian, machineId: target.machineId, effectiveAccessClass }),
       // A Workflow acts there as this person, so their sign-in goes along.
-      fullSignIn: true, effectiveAccessClass } };
+      ...(actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? { fullSignIn: true } : {}),
+      effectiveAccessClass } };
   };
   const actionDeps: CliActionDeps = {
     actionAutomations: homeCredentials && workflowFamily.actionAutomationChecks
@@ -2908,7 +2909,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
     buildApprovalPreview: args => params.requesterWorkflowStart && args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
       && args.context.requesterReviewRequired
       ? { ...args.defaultPreview, requesterCredentialDisclosure: params.requesterWorkflowStart.disclosure }
-      : args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && args.context.requesterReviewRequired
+      : args.context.requesterReviewRequired
+        && (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || args.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1)
         ? previewRequesterAppStart(args)
         : approvalActionDeps.buildApprovalPreview?.(args),
     settingsDeclarationAction: settingsDeps.settingsDeclarationAction,

@@ -824,7 +824,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       ...admittedSessionBirth,
       ...(source ? { defaultSessionMachineId: source.machineId } : {}),
       ...(external ? { externalActionExecutionAuthorization: external.authorization, externalActionTarget: external.target } : {}),
-      // The person answers this start even where they allowed starts without a question: only their App can add their accounts.
+      // The person answers this start even when they allowed starts without a question. Only their App holds these values.
       ...(requesterAppStart ? { externalActionTarget: requesterAppStart, requesterReviewRequired: true } : {}),
       ...(requesterHistoryWorkspace ? { externalActionTarget: {
         kind: 'machine' as const, machineId: requesterHistoryWorkspace.machineId, project: requesterHistoryWorkspace,

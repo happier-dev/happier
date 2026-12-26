@@ -84,6 +84,7 @@ import { readAccountSettingsV2Raw, sealAccountSettingsV2RawContent } from '@/set
 import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { updateSettings, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -538,7 +539,7 @@ async function openGuestDevice(fixture: Home, guest: Awaited<ReturnType<typeof a
     approvalWaivedSurfaces: Waived = {}) => {
     const { version, writePolicy } = await runWithServerHttpBaseUrl(home.baseUrl, () => readAccountSettingsV2Raw({ credentials: device }));
     const saved = await axios.post(`${home.baseUrl}/v2/account/settings`, { expectedVersion: version, content: sealAccountSettingsV2RawContent({
-      writePolicy, credentials: device, envelopeKind: 'encrypted', randomBytes,
+      writePolicy, credentials: device, envelopeKind: guest.encryptionMode === 'plain' ? 'plain' : 'encrypted', randomBytes,
       raw: { actionsSettingsV1: { v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions, approvalWaivedSurfaces } } }) }, { headers });
     expect(AccountSettingsV2UpdateResponseSchema.parse(saved.data)).toMatchObject({ success: true });
   };
@@ -1147,6 +1148,57 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode => (['off', 'ask', 'nothing', 
     expect(read, JSON.stringify(read)).toMatchObject(expectedRead);
   }
   expect(await questions()).toBe(before + (choice === 'ask' ? 1 : 0));
+}, 180_000);
+
+it.each((['e2ee', 'plain'] as const).flatMap(mode => (['ask', 'allow', 'off'] as const)
+  .map(saved => ({ mode, saved }))))("asks a $mode Full guest to approve their Agent's picked Session start ($saved)", async ({ mode, saved }) => {
+  const actionId = 'session.spawn_new';
+  const { fixture, guest, run, bootstrap, createExecutor } = await openGuestJourney(mode, undefined, 'admin');
+  const { home, serverId } = fixture;
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
+  await device.saveActions(saved === 'off' ? { [actionId]: { disabledSurfaces: ['agent'] } }
+    : saved === 'ask' ? { [actionId]: { approvalRequiredSurfaces: ['agent'] } } : {},
+  saved === 'allow' ? { [actionId]: ['agent'] } : {});
+  await device.sendAnyRequest();
+  const capabilitySelection = {
+    skills: { v: 1, forceIncludeSkillIds: ['picked-skill'], forceExcludeSkillIds: [], excludeNativeSkillNames: [] },
+    mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: ['picked-tool'], forceExcludeServerIds: [] },
+  };
+  const input = {
+    title: 'Picked capabilities',
+    executionTarget: { serverId: home.serverId, machineId: home.machineId },
+    directory: { kind: 'path', path: home.baseDir },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    configuration: {
+      model: { value: 'gpt-5.3-codex', updatedAtMs: 1, selectionSource: 'explicit' },
+      mode: { value: null, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
+    },
+    capabilitySelection,
+  };
+  const before = await db.session.count({ where: { accountId: guest.accountId } });
+  const asksBefore = await db.artifact.count({ where: { accountId: guest.accountId } });
+  fixture.signatures.length = 0;
+  const asked = await run(actionId, input);
+  expect(fixture.signatures).toEqual([]);
+  expect(await db.session.count({ where: { accountId: guest.accountId } })).toBe(before);
+  if (saved === 'off') {
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(await db.artifact.count({ where: { accountId: guest.accountId } })).toBe(asksBefore);
+    return;
+  }
+  expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId } });
+  expect(await db.artifact.count({ where: { accountId: guest.accountId } })).toBe(asksBefore + 1);
+  const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
+  // The App reads the private review record. The public approval Action omits this preview.
+  const request = await runWithServerHttpBaseUrl(home.baseUrl, () => createCliApprovalsArtifactStore({
+    credentials: device.credentials, serverId, serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl,
+  }).approvalsGet({ artifactId, serverId }));
+  expect(request).toMatchObject({
+    status: 'open', actionId, actionArgs: { capabilitySelection },
+    executionOriginV1: { caller: { kind: 'session' }, target: { kind: 'machine', machineId: home.machineId } },
+    preview: { requesterCredentialDisclosure: { custodian: { accountId: home.accountId }, effectiveAccessClass: 'full', fullSignIn: true } },
+  });
+  expect(resolveApprovalExecutor(StoredApprovalRequestSchema.parse(request))).toEqual({ kind: 'app', placement: 'machine' });
 }, 180_000);
 
 it.each(['ask', 'allow', 'off'] as const)("leaves a Workflow that an encrypted guest's Agent wants to start to the guest's App (%s)", async saved => {
