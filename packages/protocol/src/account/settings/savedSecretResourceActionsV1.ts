@@ -1,7 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
-import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
 
 import { AccountSettingsStoredContentEnvelopeSchema } from './accountSettingsStoredContentEnvelope.js';
 import { SavedSecretCatalogAccountSummaryV1Schema, SavedSecretCatalogResultV1Schema, SavedSecretResourceRecipientEnvelopeV1Schema,
@@ -31,11 +30,12 @@ import { NotificationChannelCatalogMutationV1Schema } from './notificationChanne
 import { PromptLibraryRowMutationV1Schema } from '../../prompts/library/promptLibrarySchemasV1.js';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '../../connect/qualifiedConnectedAccountCredentialMutationV4.js';
 
+import { GrantIdSchema, SharedSavedSecretCreateInputV1Schema } from './sharedSavedSecretCreateInputV1.js';
 import { SHARED_SAVED_SECRET_ACTION_IDS_V1, type SharedSavedSecretActionIdV1, type SharedSavedSecretHomeActionIdV1 } from './savedSecretResourceActionIdsV1.js';
 export { SHARED_SAVED_SECRET_ACTION_IDS_V1, type SharedSavedSecretActionIdV1 } from './savedSecretResourceActionIdsV1.js';
 export const SharedSavedSecretActionIdV1Schema = lazyZodSchema(() => z.enum(SHARED_SAVED_SECRET_ACTION_IDS_V1));
 
-const GrantIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+export { SharedSavedSecretCreateInputV1Schema, type SharedSavedSecretCreateInputV1 } from './sharedSavedSecretCreateInputV1.js';
 const SharedResourceReferenceSchema = lazyZodSchema(() => z.string().check(z.refine(value => {
   try { return parseSavedSecretRefV1(value).kind === 'shared_resource'; } catch { return false; }
 }, 'Expected a shared Saved Secret resource reference')));
@@ -386,21 +386,6 @@ export const SharedSavedSecretListOutputV1Schema = lazyZodSchema(() => z.strictO
   resources: z.array(SavedSecretCatalogResultV1Schema),
   nextCursor: z.optional(z.nullable(ResourceIdSchema)),
 }));
-
-export const SharedSavedSecretCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
-  resourceId: ResourceIdSchema,
-  displayName: z.string().check(z.minLength(1), z.maxLength(100)),
-  kind: z.enum(['apiKey', 'token', 'password', 'other']),
-  encryptionMode: z.enum(['plain', 'e2ee']),
-  storedContent: SavedSecretResourceStoredContentV1Schema,
-  accountGrants: z.optional(z.array(GrantIdSchema)),
-  teamGrants: z.optional(z.array(GrantIdSchema)),
-  groupGrants: z.optional(z.array(GrantIdSchema)),
-  keyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
-  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
-}));
-
-export type SharedSavedSecretCreateInputV1 = z.infer<typeof SharedSavedSecretCreateInputV1Schema>;
 
 /** Source identities for equivalent reference rewrites owned by the promotion transaction. */
 export const SavedSecretPersonalPromotionsV1Schema = lazyZodSchema(() => z.array(z.strictObject({

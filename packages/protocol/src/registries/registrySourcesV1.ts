@@ -3,41 +3,28 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { isPortableRelativePath } from '../filesystem/portablePathSegment.js';
+import { isCatalogWebUrlV1 } from '../marketplace/catalogWebUrlV1.js';
+import { normalizeRegistrySourceUrlV1 } from './registrySourceUrlV1.js';
+import { RegistryPackageContentSourceV1Schema } from './registryPackageContentSourceV1.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import type { DeploymentTemplateV1 } from '../plugins/contributions/deploymentTemplates.js';
-import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, PUBLIC_NPM_REGISTRY_ORIGIN_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId, isCatalogWebUrlV1, normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
+import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, PUBLIC_NPM_REGISTRY_ORIGIN_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
 
-export const RegistryFormatV1Schema = lazyZodSchema(() => z.enum([
-  'skills-sh', 'git', 'design-md', 'claude-marketplace', 'mcp-registry', 'acp-registry', 'happier-catalog', 'happier-npm', 'coolify-templates', 'dokploy-templates', 'chrome-web-store', 'open-vsx', 'codex-pets', 'petdex',
-]));
-export type RegistryFormatV1 = z.infer<typeof RegistryFormatV1Schema>;
+import {
+  COMMUNITY_ARTIFACT_KINDS_V1, LEGACY_CATALOG_KINDS_V1, REGISTRY_FORMAT_KINDS_V1, RegistryFormatV1Schema,
+  RegistryKindV1Schema, type RegistryFormatV1, type RegistryKindV1,
+} from './registryFormatV1.js';
 
-const LEGACY_CATALOG_KINDS_V1 = ['skill', 'mcpServer', 'agent', 'plugin', 'app', 'browserExtension', 'theme', 'pet'] as const;
-export const WAVE2_COMMUNITY_ARTIFACT_KINDS_V1 = [
-  'botTemplate', 'prompt', 'promptBundle', 'role', 'launchProfile',
-  'board', 'widget', 'approvalProfile', 'projectSetup', 'crew',
-] as const;
-export type Wave2CommunityArtifactKindV1 = (typeof WAVE2_COMMUNITY_ARTIFACT_KINDS_V1)[number];
-const WAVE2_COMMUNITY_ARTIFACT_KIND_SET_V1: ReadonlySet<string> = new Set(WAVE2_COMMUNITY_ARTIFACT_KINDS_V1);
-export function isWave2CommunityArtifactKindV1(kind: string): kind is Wave2CommunityArtifactKindV1 {
-  return WAVE2_COMMUNITY_ARTIFACT_KIND_SET_V1.has(kind);
-}
-export const COMMUNITY_ARTIFACT_KINDS_V1 = [
-  'designSystem', 'designTemplate', 'workflow', 'asset',
-  ...WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
-] as const;
+export {
+  COMMUNITY_ARTIFACT_KINDS_V1, isWave2CommunityArtifactKindV1, REGISTRY_FORMAT_KINDS_V1, REGISTRY_KINDS_V1,
+  RegistryFormatV1Schema, RegistryKindV1Schema, WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
+  type RegistryFormatV1, type RegistryKindV1, type Wave2CommunityArtifactKindV1,
+} from './registryFormatV1.js';
+export { RegistryPackageContentPathV1Schema, RegistryPackageContentSourceV1Schema } from './registryPackageContentSourceV1.js';
+
 /** Every kind a Community Index publishes. */
 const COMMUNITY_INDEX_KINDS_V1: readonly RegistryKindV1[] = [...COMMUNITY_ARTIFACT_KINDS_V1, 'theme'];
-export const REGISTRY_KINDS_V1 = [...LEGACY_CATALOG_KINDS_V1, 'starter', ...COMMUNITY_ARTIFACT_KINDS_V1] as const;
-export const RegistryKindV1Schema = lazyZodSchema(() => z.enum(REGISTRY_KINDS_V1));
-export type RegistryKindV1 = z.infer<typeof RegistryKindV1Schema>;
-export const REGISTRY_FORMAT_KINDS_V1: Readonly<Record<RegistryFormatV1, readonly RegistryKindV1[]>> = {
-  'skills-sh': ['skill'], git: ['skill'], 'design-md': ['designSystem'], 'claude-marketplace': ['skill', 'plugin'], 'mcp-registry': ['mcpServer'],
-  'acp-registry': ['agent'], 'happier-catalog': REGISTRY_KINDS_V1, 'happier-npm': ['plugin', 'agent'],
-  'coolify-templates': ['app'], 'dokploy-templates': ['app'], 'chrome-web-store': ['browserExtension'], 'open-vsx': ['theme'],
-  'codex-pets': ['pet'], petdex: ['pet'],
-};
+
 export const RegistrySourceTokenV1Schema = lazyZodSchema(() => z.strictObject({ secretRef: z.string().check(z.minLength(1)),
   header: z.optional(z.strictObject({ name: z.string().check(z.minLength(1)), scheme: z.optional(z.enum(['Bearer', 'token'])) })),
 }));
@@ -77,12 +64,6 @@ export type RegistryRemoteSourceDescriptorV1 = RegistrySourceV1 & Readonly<{
     suppliers: readonly string[]; contributor?: Readonly<z.infer<typeof RegistrySourceContributorV1Schema>> }>;
   removable: boolean;
 }>;
-export const RegistryPackageContentPathV1Schema = lazyZodSchema(() => z.string().check(z.refine(isPortableRelativePath,
-  'Package content must use a confined portable package-relative path')));
-export const RegistryPackageContentSourceV1Schema = lazyZodSchema(() => z.strictObject({
-  pluginId: z.string().check(z.minLength(1)), pluginVersion: z.string().check(z.minLength(1)),
-  occurrenceId: z.string().check(z.minLength(1)), path: RegistryPackageContentPathV1Schema,
-}));
 export const RegistryPackageContentKindsV1Schema = lazyZodSchema(() =>
   z.array(z.enum(['app', 'starter', 'theme', ...COMMUNITY_ARTIFACT_KINDS_V1])).check(z.minLength(1)));
 export const RegistryPackagedSourceDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
@@ -119,14 +100,7 @@ export type RegistrySourcesRecordV1 = z.infer<typeof RegistrySourcesRecordV1Sche
 export const RegistrySourcesReadEnvelopeV1Schema=lazyZodSchema(()=>z.object({v:z.union([z.literal(1),z.literal(2)]),sources:z.array(z.unknown()),
   disabledSourceIds:z.optional(z.array(z.string().check(z.minLength(1))))}));
 
-export function normalizeRegistrySourceUrlV1(raw: string): string {
-  const url = new URL(raw.trim());
-  if (!isCatalogWebUrlV1(url)) throw new Error('invalid_source');
-  url.hash = ''; url.hostname = url.hostname.toLowerCase();
-  url.pathname = url.pathname.replace(/\/+$/, '');
-  if (url.hostname === 'github.com') url.pathname = url.pathname.replace(/\.git$/, '');
-  return url.toString().replace(/\/$/, '');
-}
+export { normalizeRegistrySourceUrlV1 } from './registrySourceUrlV1.js';
 export function deriveRegistrySourceIdV1(url: string, format?: RegistryFormatV1): string {
   const normalized = normalizeRegistrySourceUrlV1(url);
   const identity = format === 'design-md' ? `${format}:${normalized}` : normalized;

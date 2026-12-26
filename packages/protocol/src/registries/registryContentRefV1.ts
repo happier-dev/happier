@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { isCatalogWebUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
-import { RegistryPackageContentSourceV1Schema } from './registrySourcesV1.js';
+import { isCatalogWebUrlV1 } from '../marketplace/catalogWebUrlV1.js';
+import { RegistryPackageContentSourceV1Schema } from './registryPackageContentSourceV1.js';
 
 /** Pinned references stay independent of registry listing/manifest projections. */
 export const RegistryGitTreeRefV1Schema = lazyZodSchema(() => z.strictObject({

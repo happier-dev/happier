@@ -3,8 +3,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import type { RegistryContentRefV1 } from './registryContentRefV1.js';
 import { RegistryUpstreamV1Schema, type RegistryUpstreamV1 } from './registryUpstreamStateV1.js';
 export { RegistryUpstreamV1Schema, type RegistryUpstreamV1 } from './registryUpstreamStateV1.js';
-import { RegistrySourceStatusV1Schema, type RegistrySourceStatusV1 } from './registryListV1.js';
-import { RegistryKindV1Schema, type RegistryKindV1 } from './registrySourcesV1.js';
+import { RegistrySourceStatusV1Schema, type RegistrySourceStatusV1 } from './registrySourceStatusV1.js';
+import { RegistryKindV1Schema, type RegistryKindV1 } from './registryFormatV1.js';
 
 export const RegistrySourceFailureV1Schema = lazyZodSchema(() => {
   // The source-status owner declares success first and a nonempty failure tail.

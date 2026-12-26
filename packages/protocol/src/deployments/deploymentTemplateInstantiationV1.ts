@@ -9,7 +9,7 @@ import { DeploymentTemplateRefV1Schema, DeploymentDigestV1Schema, DeploymentComp
   DeploymentNewProjectV1Schema, hasOneDeploymentProjectV1, DeploymentTargetManagedRetentionV1Schema,
   DeploymentTextV1Schema, DeploymentStoredDefinitionInputV1Schema, DeploymentCatalogAppDefinitionInputV1Schema, DeploymentRepositoryDefinitionInputV1Schema, DeploymentFolderDefinitionInputV1Schema,
   DeploymentTemplateDomainBindingsV1Schema, type EnvironmentVariableBindingInputV1 } from './storedAppInputV1.js';
-import { SharedSavedSecretCreateInputV1Schema } from '../account/settings/savedSecretResourceActionsV1.js';
+import { SharedSavedSecretCreateInputV1Schema } from '../account/settings/sharedSavedSecretCreateInputV1.js';
 import { DeploymentTemplateV1Schema, DeploymentTemplateSecretProfileV1Schema } from '../plugins/contributions/deploymentTemplates.js';
 import { ResolvedDeploymentCreationDefaultsV1Schema, DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';

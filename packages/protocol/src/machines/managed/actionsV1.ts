@@ -20,7 +20,7 @@ import * as actionOperations from '../../actions/operations/v1.js';
 import { ActionOperationIdentifierV1Schema } from '../../actions/operations/identifierV1.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { BugReportMachineDiagnosticsSnapshotSchema } from '../../bugs/reports/machineDiagnostics.js';
-import { SharedSavedSecretCreateInputV1Schema } from '../../account/settings/savedSecretResourceActionsV1.js';
+import { SharedSavedSecretCreateInputV1Schema } from '../../account/settings/sharedSavedSecretCreateInputV1.js';
 import { MachineRetentionPolicyV1Schema } from '../../account/settings/machineRetentionDefaultsV1.js';
 import { ManagedAcquireAgentStartV1Schema, ManagedAcquireStartV1Schema } from './agentStartV1.js';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '../../workflows/workflowIdsV1.js';

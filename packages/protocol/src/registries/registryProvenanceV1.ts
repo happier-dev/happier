@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { RegistryFormatV1Schema } from './registrySourcesV1.js';
+import { RegistryFormatV1Schema } from './registryFormatV1.js';
 import { RegistryPackageContentRefV1Schema, RegistryRemoteContentRefV1Schema } from './registryContentRefV1.js';
 
 /** Where an installed registry item came from; persisted in Account settings and item records. */

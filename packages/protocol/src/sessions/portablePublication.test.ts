@@ -111,10 +111,10 @@ describe('portable Protocol Session publication owners', () => {
     expect('zodSchemaToJsonSchemaObject' in generalSessions).toBe(false);
   });
 
-  // This entry includes the Machine admission, whose signed contracts reach encryption and plugin registries.
-  // It must still run without Node; the narrow entries below must stay small as well.
-  it('keeps the General Sessions projection free of Node-only modules', async () => {
-    expect((await bundledRealmClosure(generalPublicationCase)).nodeImports).toEqual([]);
+  it('keeps the General Sessions projection outside Node-only modules and the marketplace source registry', async () => {
+    const closure = await bundledRealmClosure(generalPublicationCase);
+    expect(closure.nodeImports).toEqual([]);
+    expect(closure.moduleIds.filter((id) => id.includes('/marketplace/marketplaceSourceRegistryV1'))).toEqual([]);
   }, 60_000);
 
   for (const testCase of publicationCases) {

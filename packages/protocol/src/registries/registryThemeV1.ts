@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { mergeThemeProfileDocumentEdit, parseThemeProfileDocument, ThemeMiniatureDataSchema, type ThemeProfileDocument } from '../account/settings/themeProfiles.js';
 import { ThemeImportIssueCodeSchema } from '../account/settings/themeProfileExternalThemeImportVsCode.js';
 import { RegistryContentRefV1Schema } from './registryContentRefV1.js';
-import { normalizeRegistrySourceUrlV1 } from './registrySourcesV1.js';
+import { normalizeRegistrySourceUrlV1 } from './registrySourceUrlV1.js';
 
 export const RegistryThemeIssueV1Schema = lazyZodSchema(() => z.union([
   z.enum(['checksum_mismatch', 'manifest_mismatch', 'invalid_package']), ThemeImportIssueCodeSchema,

@@ -15,7 +15,7 @@ import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { SESSION_PERMISSION_MODES } from '../sessions/metadata/sessionPermissionModes.js';
 import { AuthProviderIdSchema, normalizeAuthMethodId } from '../auth/providers.js';
 import { normalizeAccountServiceEndpoint } from '../auth/accountServiceEndpoint.js';
-import { normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
+import { normalizeMarketplaceSourceUrlV1 } from '../marketplace/catalogWebUrlV1.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
