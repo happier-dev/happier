@@ -4957,17 +4957,6 @@ function requireGeneratorPublicationLease(lease: ProjectionPublicationLease | un
   return lease;
 }
 
-async function withGeneratorPublicationLock<T>(
-  operation: (context: WorkspaceBundleLockContext) => Promise<T>,
-  heldLockValue: string | undefined = process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD,
-): Promise<T> {
-  return await withWorkspaceBundleLock(operation, {
-    lockPath: resolveWorkspaceBundleLockPath(CANONICAL_GENERATOR_REPO_ROOT),
-    heldLockValue,
-    errorLabel: 'bundled plugin semantic publication',
-  });
-}
-
 export type BundledPluginPublicationResult = Readonly<{
   publishedPackageNames: readonly string[];
   failures: readonly BundledPluginPublicationFailure[];
@@ -5033,7 +5022,11 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     // Checks validate current source and projections without publishing. Only
     // writers participate in publication custody and its admission ordering.
     if (options.mode === 'check') return await generate();
-    return await withGeneratorPublicationLock(generate);
+    return await withWorkspaceBundleLock(generate, {
+      lockPath: resolveWorkspaceBundleLockPath(options.rootDir),
+      heldLockValue: process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD,
+      errorLabel: 'bundled plugin semantic publication',
+    });
   } finally {
     timing.phase('generation-and-publication');
   }

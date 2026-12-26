@@ -7,7 +7,7 @@ import { createSourceFile, isIdentifier, isObjectLiteralExpression, isPropertyAs
 import { describe, expect, it, vi } from 'vitest';
 import { defineAccountCollection, projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
 import { readBundledPluginPublicationFailures } from '../../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
-import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
+import { resolveWorkspaceBundleLockPath, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { importPluginAuthorRuntimeModules, main, publishBundledPluginEntries, publishBundledPluginSemanticProjection } from './generateBundledPluginEntries.ts';
 import { parseGeneratorCliArgs } from './bundledPlugins/options.ts';
 import { createPackageLayoutSandbox, writeBundledPluginSourceInputs, writeCliBundledHostPackage, writeWorkspacePackageFixture } from '../__tests__/testkit/packageLayoutSandbox.ts';
@@ -476,8 +476,7 @@ describe('scoped bundled publication', () => {
       writeCliBundledHostPackage({ happyCliDir: fixture.happyCliDir,
         bundledDependencies: ['inspector', 'neighbor', 'fixture-acp', 'openai', 'xai'].map(id => `@happier-dev/plugins-${id}`) });
 
-      // main() owns the actual checkout's publication lease. Exercise its same
-      // canonical operation under this sandbox's real lease, as isolation tests do.
+      // Exercise the canonical publication operation under this sandbox's lease.
       await withWorkspaceBundleLock(lease => publishBundledPluginEntries(
         parseGeneratorCliArgs(['--root', fixture.repoRoot, '--mode', 'write', '--workspace', 'plugins-openai']), lease,
       ), { lockPath: join(fixture.repoRoot, 'publication.lock') });
@@ -495,6 +494,21 @@ describe('scoped bundled publication', () => {
     } finally { fixture.cleanup(); }
   });
 
+  it('respects the publication lease of the output checkout', async () => {
+    const fixture = await createScopedPublicationFixture();
+    const lockPath = resolveWorkspaceBundleLockPath(fixture.repoRoot);
+    try {
+      await withWorkspaceBundleLock(async () => {
+        vi.stubEnv('HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED', '0');
+        await expect(main(['--root', fixture.repoRoot, '--mode', 'write', '--workspace', 'plugins-inspector']))
+          .rejects.toThrow(`Workspace publication lease is busy: ${lockPath}`);
+      }, { lockPath });
+    } finally {
+      vi.unstubAllEnvs();
+      fixture.cleanup();
+    }
+  });
+
   it.each([false, true])('scoped write reports an invalid target without replacing its publication (packageArtifacts=%s)', async (packageArtifacts) => {
     const fixture = await createScopedPublicationFixture();
     try {
@@ -504,7 +518,25 @@ describe('scoped bundled publication', () => {
       const asset = readFileSync(assetPath, 'utf8');
       const artifact = readFileSync(artifactPath, 'utf8');
       writeFileSync(join(fixture.repoRoot, 'packages/plugins/inspector/src/manifest.ts'), 'throw new Error("Target manifest is mid-edit");');
-      const result = await main(['--root', fixture.repoRoot, '--mode', 'write', '--workspace', 'plugins-inspector', ...(packageArtifacts ? ['--package-artifacts'] : [])]);
+      const args = ['--root', fixture.repoRoot, '--mode', 'write', '--workspace', 'plugins-inspector'];
+      let result: unknown;
+      if (packageArtifacts) {
+        result = await main([...args, '--package-artifacts']);
+      } else {
+        const cli = await new Promise<{ code: number; stdout: string }>((resolve, reject) => {
+          execFile(process.execPath, ['--conditions=happier-source', '--experimental-strip-types',
+            '--import', fileURLToPath(new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
+            fileURLToPath(new URL('./generateBundledPluginEntries.ts', import.meta.url)),
+            ...args],
+          { cwd: fixture.repoRoot, env: { ...process.env, HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact' } },
+          (error, stdout) => {
+            if (error && typeof error.code !== 'number') { reject(error); return; }
+            resolve({ code: error?.code ?? 0, stdout });
+          });
+        });
+        expect(cli.code).toBe(1);
+        result = JSON.parse(cli.stdout.trim().split('\n').at(-1) ?? '');
+      }
       expect(result).toEqual({ publishedPackageNames: [], failures: [expect.objectContaining({
         packageName: '@happier-dev/plugins-inspector', diagnostic: expect.objectContaining({
           code: 'plugin_manifest_invalid', message: expect.stringContaining('Target manifest is mid-edit'),
@@ -515,23 +547,6 @@ describe('scoped bundled publication', () => {
       expect(readFileSync(artifactPath, 'utf8')).toBe(artifact);
       await expect(main(['--root', fixture.repoRoot, '--mode', 'check', '--workspace', 'plugins-inspector']))
         .rejects.toThrow(/Target manifest is mid-edit/u);
-      if (!packageArtifacts) {
-        const cli = await new Promise<{ code: number; stdout: string }>((resolve, reject) => {
-          execFile(process.execPath, ['--conditions=happier-source', '--experimental-strip-types',
-            '--import', fileURLToPath(new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
-            fileURLToPath(new URL('./generateBundledPluginEntries.ts', import.meta.url)),
-            '--root', fixture.repoRoot, '--mode', 'write', '--workspace', 'plugins-inspector'],
-          { cwd: fixture.repoRoot, env: { ...process.env, HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact' } },
-          (error, stdout) => {
-            if (error && typeof error.code !== 'number') { reject(error); return; }
-            resolve({ code: error?.code ?? 0, stdout });
-          });
-        });
-        expect(cli.code).toBe(1);
-        expect(JSON.parse(cli.stdout.trim().split('\n').at(-1) ?? '')).toEqual(result);
-        expect(readFileSync(assetPath, 'utf8')).toBe(asset);
-        expect(readFileSync(artifactPath, 'utf8')).toBe(artifact);
-      }
     } finally { fixture.cleanup(); }
   });
 
