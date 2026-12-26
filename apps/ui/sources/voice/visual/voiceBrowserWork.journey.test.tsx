@@ -17,7 +17,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 
 import { t } from '@/text';
-import { renderScreen } from '@/dev/testkit';
+import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { loadBrowserAutomationMachineForTests, loadBrowserDaemonRuntimeForTests } from '@/dev/testkit/harness/browserDaemonRuntime';
 import { voiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -178,7 +178,8 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
 
     const heard: { text: string; continues: boolean }[] = []; // What the call's model hears after its tool call was answered.
     const announcements: string[] = [];
-    registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
+    const interruptReply = vi.fn(async () => {});
+    registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', interrupt: interruptReply, resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
         sendContextualUpdate() {}, sendTextMessage(message: string | VoiceHostTextNow, _context?: string, admit?: () => boolean) {
             if (admit?.() === false) return;
             const { text, continuesPersonTurn } = readVoiceHostText(message);
@@ -239,6 +240,10 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
             publishRegisteredBrowserViews();
         },
         closeTab: unmountBrowser,
+        interruptReply,
+        startSpeaking() {
+            setVoiceSessionSnapshot({ ...snapshot, status: 'connected', mode: 'speaking' });
+        },
         disconnectVoice() {
             setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false });
         },
@@ -987,7 +992,12 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => { void draft.feature.controlSharedWork('stop'); }} />);
         const press = (name: string) => card.pressByTestIdAsync(`voice-browser-work-${name}`);
         await act(async () => { await draft.fill('#to', 'nora@example.test'); });
-        await press('pause');
+        await act(async () => {
+            draft.startSpeaking();
+            const pause = card.findAllByTestId('voice-browser-work-pause').find(node => typeof node.props.onPress === 'function');
+            invokeTestInstanceHandler(pause, 'onPress', { nativeEvent: {} }, 'Voice Pause');
+        });
+        expect(draft.interruptReply).toHaveBeenCalledWith({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, replyOnly: true });
         const waiting = draft.fill('#subject', 'Kickoff notes');
         await new Promise(resolve => { setTimeout(resolve, 20); });
         expect(document.querySelector<HTMLInputElement>('#subject')!.value).toBe('');

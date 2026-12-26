@@ -144,7 +144,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
                 <RoundButton size="small" display="secondary" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
             </> : null}
             {(phase === 'working' || phase === 'sending') && !hold ? <>
-                {phase === 'working' && !asked ? <RoundButton size="small" display="secondary" testID={`${TESTID}-pause`} title={t('voicePresence.browserWork.pause')} onPress={work.pause} /> : null}
+                {phase === 'working' && !asked ? <RoundButton size="small" display="secondary" testID={`${TESTID}-pause`} title={t('voicePresence.browserWork.pause')} onPress={() => work.pause()} /> : null}
                 <RoundButton size="small" display="inverted" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
             </> : null}
             {!stopBeside && (phase === 'working' || phase === 'sending')
