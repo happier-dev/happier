@@ -27,25 +27,6 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-// A publication build recompiles the complete bundled closure from source rather than
-// reusing published outputs, so it is bounded by that build, not by an incremental one.
-const DEFAULT_PUBLICATION_BUILD_TIMEOUT_MS = 30 * 60_000;
-const MAX_PUBLICATION_BUILD_TIMEOUT_MS = 2 * 60 * 60_000;
-
-function resolveCliPublicationBuildTimeoutMs({ env, timeoutMs }) {
-  if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)) {
-    return timeoutMs;
-  }
-  const raw = String(env?.HAPPIER_CLI_PUBLICATION_BUILD_TIMEOUT_MS ?? '').trim();
-  if (!raw) return DEFAULT_PUBLICATION_BUILD_TIMEOUT_MS;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed)) return DEFAULT_PUBLICATION_BUILD_TIMEOUT_MS;
-  return Math.min(
-    MAX_PUBLICATION_BUILD_TIMEOUT_MS,
-    Math.max(DEFAULT_PUBLICATION_BUILD_TIMEOUT_MS, parsed),
-  );
-}
-
 /**
  * @param {{ repoRoot?: string; packageRoot?: string }} [options]
  * @returns {string}
@@ -94,23 +75,18 @@ export function resolveCliPublicationBuildSteps(options = {}) {
  *   exec?: (command: string, args: string[], options?: import('node:child_process').ExecFileSyncOptions) => unknown;
  *   env?: NodeJS.ProcessEnv;
  *   stdio?: import('node:child_process').StdioOptions;
- *   timeoutMs?: number;
  * }} [options]
  */
 export function buildCliPublication(options = {}) {
   const exec = options.exec ?? execFileSync;
   const env = options.env ?? process.env;
   const stdio = options.stdio ?? 'inherit';
-  const timeout = resolveCliPublicationBuildTimeoutMs({
-    env,
-    timeoutMs: options.timeoutMs,
-  });
+  // No limit here: a cold build of every plugin takes over an hour on GitHub, and the job has its own.
   for (const step of resolveCliPublicationBuildSteps(options)) {
     exec(step.command, step.args, {
       cwd: step.cwd,
       env: { ...env, ...step.env },
       stdio,
-      timeout,
     });
   }
 }

@@ -75,18 +75,17 @@ describe('CLI publication build', () => {
     )).toBe(true);
   });
 
-  it('accepts a bounded environment override for a complete source-rebuilt closure', () => {
+  it('leaves the length of a cold build to its caller', () => {
     const timeouts: unknown[] = [];
     buildCliPublication({
       packageRoot,
-      env: { HAPPIER_CLI_PUBLICATION_BUILD_TIMEOUT_MS: '5400000' },
       exec: (_command, _args, options) => {
         timeouts.push(options?.timeout);
         return '';
       },
     });
 
-    expect(timeouts).toEqual([5_400_000, 5_400_000]);
+    expect(timeouts).toEqual([undefined, undefined]);
   });
 
   it('stops at the first failing step instead of packing an unfinished closure', () => {

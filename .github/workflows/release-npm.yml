@@ -314,9 +314,12 @@ jobs:
     permissions:
       contents: read
       actions: read
-    timeout-minutes: 120
+    # The CLI build alone takes 71 to 88 minutes here, and packing follows.
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
     env:
+      # As in the CLI tests: without it, compiling the whole CLI used up this 16 GB machine and the job was lost.
+      GOMEMLIMIT: 9GiB
       HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.channel == 'production' && 'production' || 'preview' }}
     outputs:
       sha: ${{ steps.meta.outputs.sha }}

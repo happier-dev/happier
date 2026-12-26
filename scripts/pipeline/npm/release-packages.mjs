@@ -159,7 +159,7 @@ function npmPack(pkgDir, opts) {
       env: { ...process.env },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'inherit'],
-      timeout: 10 * 60_000,
+      // The helper first checks and copies the packages it ships and then gives npm pack its own ten minutes.
     }).trim();
     const { filename, tgzPath } = resolvePackedTarball(raw, {
       cwd: pkgDir,
@@ -518,12 +518,13 @@ async function main() {
         // current source, the bundled plugin inventory is regenerated from those outputs,
         // and the CLI dist build runs after that regeneration.
         for (const step of resolveCliPublicationBuildSteps({ repoRoot })) {
-          run(opts, step.command, step.args, { cwd: step.cwd, env: step.env });
+          // The release job's own limit bounds a cold build of every plugin; it takes over an hour on GitHub.
+          run(opts, step.command, step.args, { cwd: step.cwd, env: step.env, timeoutMs: 0 });
         }
         if (runTests) {
           run(opts, 'pnpm', ['run', 'prepublishOnly'], { cwd: withinRepo(repoRoot, 'apps/cli') });
         }
-        run(opts, process.execPath, ['scripts/bundleWorkspaceDeps.mjs', '--artifact'], { cwd: withinRepo(repoRoot, 'apps/cli') });
+        run(opts, process.execPath, ['scripts/bundleWorkspaceDeps.mjs', '--artifact'], { cwd: withinRepo(repoRoot, 'apps/cli'), timeoutMs: 0 });
       },
     });
   }
