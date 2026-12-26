@@ -1787,11 +1787,12 @@ export function createExecutionRunRpcActionExecutor(
         && context.actionCaller.sessionId === params.context.sessionId) {
         const cause = context.actionRequestAttributionV1;
         const requester = cause?.requester;
-        // An admitted turn's attribution describes who asked. Only the exact Session's
-        // authenticated requester stamp can give that person local observation custody.
-        if (requester && cause?.persona.sessionId === params.context.sessionId) {
+        // The turn names Home's identity; the verified Session stamp is stored under the local profile.
+        const homeIdentity = params.context.readHomeServerIdentityId?.();
+        if (requester && homeIdentity && requester.serverId === homeIdentity
+          && cause?.persona.serverId === homeIdentity && cause.persona.sessionId === params.context.sessionId) {
           const stamp = await params.context.readRequesterWorkAttributionV1?.();
-          if (stamp?.accountId === requester.accountId && stamp.serverId === requester.serverId) {
+          if (stamp?.accountId === requester.accountId) {
             context = { ...context, requesterWorkAttributionV1: stamp };
           }
         }

@@ -279,6 +279,8 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const causalAuthority = () => ({ kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: permission });
   const protectedGuest = scenario === 'protected_guest_run_observation';
   const guest = h.f.bootstrap.attribution;
+  const homeIdentity = 'srv_run-home';
+  let turnHome = homeIdentity;
   let turnRequester = guest.accountId;
   if (scenario === 'ordinary_run_authority' || protectedGuest) {
     // The guest's hosted Session owns its Run. Home refuses the raw user-scoped
@@ -312,8 +314,9 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth },
       callerPermissionMode: permission, causalPermissionAuthority: causalAuthority(),
       ...(protectedGuest ? { actionRequestAttributionV1: { requestRef: 'source-input',
-        persona: { serverId: guest.serverId, sessionId: h.sessionId },
-        requester: { serverId: guest.serverId, accountId: turnRequester }, origin: null } } : {}),
+        // The turn carries Home's public identity, while the Session keeps its lent sign-in under a local profile.
+        persona: { serverId: homeIdentity, sessionId: h.sessionId },
+        requester: { serverId: turnHome, accountId: turnRequester }, origin: null } } : {}),
     }),
   };
   const localRpc = vi.spyOn(host.rpcHandlerManager, 'invokeLocal');
@@ -323,6 +326,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     resolveExecutionRunProfileCatalog: createRunnerExecutionRunSnapshotResolver({ sessionId: h.sessionId, machineId: 'machine' }),
     readPromptCredentials: async () => h.f.bootstrap.credentials,
     ...(protectedGuest ? { serverId: guest.serverId, runtimeAccountId: guest.accountId,
+      readHomeServerIdentityId: () => homeIdentity,
       readRequesterWorkAttributionV1: async () => guest,
       readProtectedRunSettings: async () => projectProtectedSessionRunSettings(h.requester.readAccountSettingsSnapshot()),
     } : {}),
@@ -570,6 +574,9 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       });
       expect(await runTool(EXECUTION_RUN_GET_ACTION_ID_V1, { runId })).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
       expect(await runTool(EXECUTION_RUN_LIST_ACTION_ID_V1, {})).toMatchObject({ ok: true, result: { runs: [] } });
+      turnRequester = guest.accountId;
+      turnHome = 'srv_other-home';
+      expect(await runTool(EXECUTION_RUN_GET_ACTION_ID_V1, { runId })).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
       return;
     }
     const refuse = async (input: Record<string, unknown>, errorCode: string) => {
