@@ -5298,6 +5298,21 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         await vi.waitFor(() => expect(companion()).toBeNull());
     });
 
+    it.each(['button', 'library'] as const)('shows why Run now needs a computer in Flow (%s)', async (entryPoint) => {
+        const harness = await loadHarness();
+        const onRunNow = vi.fn();
+        const commandsRef = React.createRef<import('./WorkflowEditorBody').WorkflowEditorCommands | null>();
+        const screen = await renderBody(harness, {
+            view: 'flow', onSave: () => {}, onRunNow, commandsRef,
+            projectTarget: null, projectMachines: [], onChangeProjectTarget: () => {},
+        });
+        if (entryPoint === 'button') await screen.pressByTestIdAsync('workflow-editor-run-now');
+        else await act(async () => { commandsRef.current!.runNow(); });
+        expect(screen.findByTestId('workflow-editor-settings-drawer-how-where-where')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.editor.targetRequired');
+        expect(onRunNow).not.toHaveBeenCalled();
+    });
+
     it('opens Workflow settings at the part the Starts card names, each time it is pressed (C08)', async () => {
         const harness = await loadHarness();
         const revealed: string[] = [];

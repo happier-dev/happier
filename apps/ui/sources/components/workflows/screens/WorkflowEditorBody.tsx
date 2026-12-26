@@ -1131,6 +1131,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const whereRef = React.useRef<WorkflowProjectTargetControlHandle | null>(null);
     const drawerWhereRef = React.useRef<WorkflowProjectTargetControlHandle | null>(null);
     const [detailsCompanion, setDetailsCompanion] = React.useState<WorkflowEditorCompanion | null>(null);
+    const [settingsReveal, setSettingsReveal] = React.useState<WorkflowSettingsReveal | null>(null);
+    const openSettingsDrawer = React.useCallback((part: WorkflowSettingsPart) => {
+        setSettingsReveal({ part });
+        setDetailsCompanion('settings');
+    }, []);
+    const phoneNavigation = useDeviceType() === 'phone';
+    const shownView = resolveShownWorkflowEditorView(props.view, phoneNavigation);
     /** Field-level issues stay silent until an explicit Run or Save is refused (B3). */
     const [issuesRevealed, setIssuesRevealed] = React.useState(false);
     /**
@@ -1283,12 +1290,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         whereRef.current.openPicker();
     }, [howWhereExpanded]);
     const submitRun = React.useCallback(() => {
-        if (runBlockedReason === 'steps_required') { refuse(runReason); return; }
-        // Run now is never a dead end for a missing machine: it opens the Where
-        // owner's picker in How and where it runs, and choosing continues here.
-        if (documentEditable && projectUnresolved && props.onChangeProjectTarget !== undefined && runPending !== true) {
-            if (whereRef.current !== null) whereRef.current.openPicker();
-            else {
+        if (runBlockedReason === 'target_required' && props.onChangeProjectTarget !== undefined) {
+            // Only Steps has a visible inline Where picker. The other views use the settings drawer.
+            if (shownView !== 'steps') {
+                openSettingsDrawer('defaults');
+                if (runReason !== null) announceWorkflowCommandRefused(runReason);
+            } else if (whereRef.current !== null) {
+                whereRef.current.openPicker();
+            } else {
                 pendingWherePickerRef.current = true;
                 setCardExpanded(WORKFLOW_HOW_WHERE_CARD_ID, true);
             }
@@ -1296,7 +1305,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         }
         if (runDisabled) { refuse(runReason); return; }
         onRunNow?.();
-    }, [documentEditable, onRunNow, projectUnresolved, props.onChangeProjectTarget, refuse, runBlockedReason, runDisabled, runPending, runReason, setCardExpanded]);
+    }, [onRunNow, openSettingsDrawer, props.onChangeProjectTarget, refuse, runBlockedReason, runDisabled, runReason, setCardExpanded, shownView]);
     const nameInputRef = React.useRef<TextInput | null>(null);
     // Save asked for a name: the page shows why until there is one, and the caret waits in the title.
     const [saveAskedForName, setSaveAskedForName] = React.useState(false);
@@ -1365,16 +1374,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const closeFlowPane = pane.closeRight;
     React.useEffect(() => { if (compactLayout && flowOpen) closeFlowPane(); }, [closeFlowPane, compactLayout, flowOpen]);
     const closeSettings = React.useCallback(() => setDetailsCompanion(null), []);
-    const [settingsReveal, setSettingsReveal] = React.useState<WorkflowSettingsReveal | null>(null);
-    const openSettingsDrawer = React.useCallback((part: WorkflowSettingsPart) => {
-        setSettingsReveal({ part });
-        setDetailsCompanion('settings');
-    }, []);
     const liveEventsAnchorRef = React.useRef<View | null>(null);
     const shownCompanion = detailsCompanion;
     const settingsOpen = shownCompanion !== null;
-    const phoneNavigation = useDeviceType() === 'phone';
-    const shownView = resolveShownWorkflowEditorView(props.view, phoneNavigation);
     const activeScope = useActiveServerAccountScope();
     const navigationScope = props.accountLifetime === undefined ? activeScope : props.accountLifetime?.scope ?? null;
     const writeClipboard = useClipboardWrite(navigationScope, { enabled: documentEditable });
@@ -2097,6 +2099,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 <WorkflowDocumentGridContext.Provider value="compact">
                     {/* As the step panel's rows: beside their labels in a pane, under them on a phone's sheet. */}
                     <WorkflowKindCardLabelTrack.Provider value={compactLayout ? WORKFLOW_STACKED_LABEL_TRACK : null}>
+                        {runBlockedReason === 'target_required' && runReason !== null ? (
+                            <WorkflowStatusReadout testID={`${testIDPrefix}-settings-drawer-run-reason`} text={runReason} />
+                        ) : null}
                         <WorkflowHowAndWhereCard {...howAndWhereCardProps} whereRef={drawerWhereRef} testIDPrefix={`${testIDPrefix}-settings-drawer`}
                             gutter={false} flat reveal={settingsReveal} />
                     </WorkflowKindCardLabelTrack.Provider>
