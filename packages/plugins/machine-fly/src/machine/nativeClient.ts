@@ -8,6 +8,8 @@ import { FLY_DEFAULT_IMAGE, FLY_ROLE_SCHEMAS, FlyAcquireOperationV1Schema, FlyAc
 // (cmd is deprecated); no flyctl process or secret-bearing argv is used.
 export const FLY_MACHINES_API = 'https://api.machines.dev/v1';
 const FLY_GRAPHQL_API = 'https://api.fly.io/graphql';
+// Fly Machines rejects larger exec deadlines: https://community.fly.io/t/extending-timeout-of-execute-command-machines-api-endpoint/26074
+const COMMAND_TIMEOUT_MAX_SECONDS = 60;
 // These fields are pinned to fly-go v0.9.4/schema.graphql. Native connection
 // totalCount proves emptiness without a page-size guess or an empty first page.
 const APP_INVENTORY_QUERY = `query HappierAppInventory($name: String!) {
@@ -323,7 +325,9 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
   async function exec(input: FlyResourceV1, inputRequest: FlyExecRequest): Promise<FlyExecResult> {
     const resource = FlyResourceV1Schema.parse(input);
     const args = FlyExecRequestSchema.parse(inputRequest);
-    const result = await http(`${machinePath(resource)}/exec`, 'POST', args);
+    const result = await http(`${machinePath(resource)}/exec`, 'POST', {
+      ...args, timeout: Math.min(args.timeout ?? COMMAND_TIMEOUT_MAX_SECONDS, COMMAND_TIMEOUT_MAX_SECONDS),
+    });
     if (result.kind !== 'ok') return effectFailure(result);
     const parsed = FlyExecResponseSchema.safeParse(result.value);
     if (!parsed.success) return { kind: 'unknown', reason: 'invalid-response' };

@@ -4,6 +4,8 @@ import { BILLING, CONTRIBUTION, FreestyleLaunchSchema, FreestyleOperationSchema,
 
 // Freestyle public v5 REST, OpenAPI 3.1.0 / info 0.1.0, observed 2026-11-01.
 export const FREESTYLE_API = 'https://api.freestyle.sh/v5';
+// Inline /exec-await maximum in milliseconds: https://api.freestyle.sh/
+const COMMAND_TIMEOUT_MAX_MS = 300_000;
 export function isFreestyleVmList(value: unknown): value is Readonly<{ vms: unknown[]; totalCount: number }> {
   return value !== null && typeof value === 'object' && 'vms' in value && Array.isArray(value.vms)
     && 'totalCount' in value && typeof value.totalCount === 'number';
@@ -126,8 +128,11 @@ export function createFreestyleNativeClient(request: typeof fetch, signal?: Abor
     // Native output is UTF-8 text; a private shell envelope preserves bytes, channels and status.
     const command = buildMachineProvisionerShellCommand(argv);
     const result = executionSchema.parse(await http(path(value.vmId) + '/exec-await', 'POST', {
-      command, linuxUser: 'root', stdin: inputBase64, ...(timeoutMs == null ? {} : { timeoutMs }),
+      command, linuxUser: 'root', stdin: inputBase64,
+      timeoutMs: Math.min(timeoutMs ?? COMMAND_TIMEOUT_MAX_MS, COMMAND_TIMEOUT_MAX_MS),
     }));
+    // The v5 API reports null when the vendor killed the command at its timeout.
+    if (result.statusCode === null) return null;
     if (result.statusCode !== 0) throw new NativeError('freestyle_exec_unconfirmed');
     try { return outputSchema.parse(JSON.parse(result.stdout ?? '')); } catch { throw new NativeError('freestyle_exec_unconfirmed'); }
   }
@@ -146,10 +151,14 @@ export function createFreestyleNativeClient(request: typeof fetch, signal?: Abor
       if (!home.startsWith('/')) throw new NativeError('invalid_request');
       const script = buildMachineProvisionerDaemonStartScript(environment, detachedDaemonStartArgv);
       const start = await execute(parsed.resource, ['sh', '-c', script], '', parsed.timeoutMs);
-      if (start.exitCode !== 0) throw new NativeError('freestyle_boot_unconfirmed');
+      if (!start || start.exitCode !== 0) throw new NativeError('freestyle_boot_unconfirmed');
       return { kind: 'process-configured' };
     }
     const output = await execute(parsed.resource, parsed.argv, parsed.inputBase64, parsed.timeoutMs);
+    if (output === null) {
+      return { termination: { observed: { kind: 'failed', diagnostic: { code: 'freestyle_exec_timeout', severity: 'error' } },
+        requestedBy: { kind: 'timeout' } }, stdoutBase64: '', stderrBase64: '', stdoutTruncated: false, stderrTruncated: false };
+    }
     return { termination: { observed: { kind: 'exit', exitCode: output.exitCode }, requestedBy: { kind: 'none' } },
       stdoutBase64: output.stdoutBase64, stderrBase64: output.stderrBase64, stdoutTruncated: false, stderrTruncated: false };
   }

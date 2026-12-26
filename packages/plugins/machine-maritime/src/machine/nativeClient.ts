@@ -9,6 +9,8 @@ import { readMaritimeShellOutput } from './shellOutput.js';
 
 // Maritime OpenAPI 0.1.0 and public SDK/API docs, inspected 2026-11-05.
 const origin = 'https://api.maritime.sh';
+// Computer shell commands have a separate ceiling from agents: https://maritime.sh/docs/computers#tools
+const COMPUTER_COMMAND_TIMEOUT_MAX_SECONDS = 30;
 export function isMaritimeAccountLimits(value: unknown): value is Readonly<{ plan: string }> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     && 'plan' in value && typeof value.plan === 'string' && value.plan.trim().length > 0;
@@ -146,11 +148,12 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
   }
   async function run(resource: MaritimeResource, argv: readonly string[], timeoutMs?: number | null) {
     const box = resource.kind === 'agent-box';
-    // Computer exec has the vendor's hard 30-second ceiling. Do not pretend it
-    // supports detached execution or introduce a second guest installer.
+    const computerTimeoutSeconds = timeoutMs == null || timeoutMs === 0
+      ? COMPUTER_COMMAND_TIMEOUT_MAX_SECONDS
+      : Math.min(Math.ceil(timeoutMs / 1000), COMPUTER_COMMAND_TIMEOUT_MAX_SECONDS);
     let response = await http(pathOf(resource) + '/exec', 'POST', box
       ? { command: [...argv], detached: true, ...(timeoutMs == null || timeoutMs === 0 ? {} : { timeout: timeoutMs / 1000 }) }
-      : { command: argv.map(quote).join(' '), ...(timeoutMs == null || timeoutMs === 0 ? {} : { timeoutS: Math.max(1, Math.min(30, Math.ceil(timeoutMs / 1000))) }) });
+      : { command: argv.map(quote).join(' '), timeoutS: computerTimeoutSeconds });
     let result = executionSchema.parse(await json(response));
     if (box && result.status === 'running') {
       const executionId = result.executionId;

@@ -10,7 +10,7 @@ import { createSuperserveNativeClient } from './nativeClient.js';
 function vendor(options: { readAccessToken?: boolean } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'superserve-guest-'));
   const calls: { url: URL; method: string; headers: Headers; body?: Record<string, unknown> }[] = [];
-  let present = false, status = 'active', loseCreate = false, failure = false, truncated = false, asyncPause = false;
+  let present = false, status = 'active', loseCreate = false, failure = false, truncated = false, asyncPause = false, execTimeout = false;
   let autoDeleteAt: string | undefined;
   const dto = () => ({ id: 'ssb_owned', name: 'happier-managed', status, vcpu_count: 1, memory_mib: 1024,
     created_at: '2026-11-01T00:00:00Z', metadata: { 'happier-managed-id': 'managed' },
@@ -33,6 +33,7 @@ function vendor(options: { readAccessToken?: boolean } = {}) {
         return Response.json({ path, size: bytes.length });
       }
       if (url.pathname === '/exec') {
+        if (execTimeout) return Response.json({ stdout: '', stderr: '', exit_code: 124 });
         const output = spawnSync(String(body!.command), body!.args as string[], { env: { ...process.env, HOME: home, ...(body!.env as Record<string, string> ?? {}) } });
         return Response.json({ stdout: output.stdout.toString(), stderr: output.stderr.toString(), exit_code: output.status, ...(truncated ? { truncated: true } : {}) });
       }
@@ -51,6 +52,7 @@ function vendor(options: { readAccessToken?: boolean } = {}) {
     return present ? Response.json(options.readAccessToken === false ? { ...dto(), access_token: undefined } : dto()) : Response.json({ error: { code: 'not_found' } }, { status: 404 });
   };
   return { request, calls, home, loseCreate() { loseCreate = true; }, fail() { failure = true; }, truncate() { truncated = true; },
+    timeoutExec() { execTimeout = true; },
     deferPause() { asyncPause = true; }, setStatus(value: string) { status = value; }, setDeletion(value: string) { autoDeleteAt = value; },
     cleanup() { rmSync(home, { recursive: true, force: true }); } };
 }
@@ -107,6 +109,16 @@ describe('Superserve thin HTTP qualification', () => {
       expect(v.calls.some(c => c.body?.timeout_s === 120)).toBe(true);
       expect(await client.exec({ resource, argv: ['true'], processConfig: { environment: { HOME: v.home, HAPPIER_HOME_DIR: join(v.home, '.happier') }, detachedDaemonStartArgv: ['sh', '-c', 'printf started > "$HOME/daemon-started"'] } })).toEqual({ kind: 'process-configured' });
       expect(readFileSync(join(v.home, 'daemon-started'), 'utf8')).toBe('started');
+    } finally { v.cleanup(); }
+  });
+  it.each([undefined, 899509, 1200000])('sends the pairing deadline in whole seconds for %s ms', async timeoutMs => {
+    const v = vendor();
+    try {
+      const client = createSuperserveNativeClient(v.request);
+      const acquired = await client.acquire(launch, 'managed');
+      if (acquired.kind !== 'bound') throw new Error('Missing native resource');
+      await client.exec({ resource: acquired.resource.value, argv: ['true'], ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+      expect(v.calls.find(call => call.url.pathname.endsWith('/exec'))?.body).toHaveProperty('timeout_s', 900);
     } finally { v.cleanup(); }
   });
   it('uploads stdin privately and keeps it out of every command, also when the command fails', async () => {
@@ -176,6 +188,21 @@ describe('Superserve thin HTTP qualification', () => {
       expect(await client.inspect(acquired.resource.value)).toMatchObject({ availability: 'unavailable' });
       expect(await client.destroy({ resource: acquired.resource.value })).toMatchObject({ kind: 'unknown' });
       expect(JSON.stringify(await client.inspect(acquired.resource.value))).not.toContain('private-');
+    } finally { v.cleanup(); }
+  });
+  it('distinguishes the vendor timeout from a guest command exiting with 124', async () => {
+    const v = vendor();
+    try {
+      const client = createSuperserveNativeClient(v.request);
+      const acquired = await client.acquire(launch, 'managed');
+      if (acquired.kind !== 'bound') throw new Error('Expected the sandbox to be bound');
+      await expect(client.exec({ resource: acquired.resource.value, argv: ['sh', '-c', 'exit 124'] })).resolves.toMatchObject({
+        termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 124 } },
+      });
+      v.timeoutExec();
+      await expect(client.exec({ resource: acquired.resource.value, argv: ['true'] })).resolves.toMatchObject({
+        termination: { requestedBy: { kind: 'timeout' }, observed: { kind: 'exit', exitCode: 124 } },
+      });
     } finally { v.cleanup(); }
   });
   it('forwards cancellation, retains uncertain create correlation and submits no retry', async () => {

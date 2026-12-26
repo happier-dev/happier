@@ -1,4 +1,4 @@
-import { definePlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -11,6 +11,7 @@ import {
 import { ACCOUNT_ID, ACCOUNT_PURPOSE, API_ORIGIN, GUEST_ORIGIN, connectedAccountRuntime, connectedAccountPortableRuntime } from './account.js';
 import { nativeFetch } from './machine/credentials.js';
 import { createSuperserveNativeClient } from './machine/nativeClient.js';
+import { NativeError } from './machine/transport.js';
 import { createSuperservePreparationClient, SUPERSERVE_PREPARATION_HOME, SuperservePreparationInputSchema, SuperservePreparedArtifactSchema, SuperservePreparationOperationSchema, PREPARATION_SCHEMAS } from './machine/preparation.js';
 import { BILLING, CONTRIBUTION, SuperserveLaunchSchema, SuperserveOptionsSchema, SuperserveResourceSchema, SuperserveOperationSchema, ROLE_SCHEMAS, RECONCILIATION } from './machine/schemas.js';
 
@@ -130,7 +131,14 @@ export const PLUGIN = definePlugin({
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }); } },
     exec: { ...defaults, title: { key: 'plugins.machine.superserve.actions.exec', fallback: 'Run in Superserve guest' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
-      async run(input, context) { return runtime(context).exec(input); } },
+      async run(input, context) {
+        try { return await runtime(context).exec(input); }
+        catch (error) {
+          if (error instanceof NativeError) throw new PluginError({ code: error.code,
+            ...(error.nativeCause ? { details: { nativeCause: error.nativeCause } } : {}) });
+          throw error;
+        }
+      } },
     'put-file': { ...defaults, title: { key: 'plugins.machine.superserve.actions.put-file', fallback: 'Write Superserve guest file' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) { return runtime(context).putFile(input); } },
   },

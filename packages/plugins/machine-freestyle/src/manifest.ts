@@ -1,4 +1,4 @@
-import { definePlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -9,7 +9,7 @@ import {
   MachineProvisionerPutFileResultV1Schema, type MachineProvisionerAuthorDefinitionV1, type MachineProvisionerOptionsResultV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { ACCOUNT_ID, ACCOUNT_PURPOSE, ORIGINS, connectedAccountRuntime, connectedAccountPortableRuntime, nativeFetch } from './account.js';
-import { createFreestyleNativeClient } from './machine/nativeClient.js';
+import { createFreestyleNativeClient, NativeError } from './machine/nativeClient.js';
 import { createFreestylePreparationClient, FREESTYLE_PREPARATION_HOME, FreestylePreparationInputSchema,
   FreestylePreparedArtifactSchema, FreestylePreparationOperationSchema, PREPARATION_SCHEMAS } from './machine/preparation.js';
 import { BILLING, CONTRIBUTION, FreestyleLaunchSchema, FreestyleOptionsSchema, FreestyleResourceSchema, FreestyleOperationSchema, ROLE_SCHEMAS, RECONCILIATION } from './machine/schemas.js';
@@ -128,7 +128,14 @@ export const PLUGIN = definePlugin({
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }); } },
     exec: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.exec', fallback: 'Run in Freestyle guest' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
-      async run(input, context) { return runtime(context).exec(input); } },
+      async run(input, context) {
+        try { return await runtime(context).exec(input); }
+        catch (error) {
+          if (error instanceof NativeError) throw new PluginError({ code: error.code,
+            ...(error.nativeCause ? { details: { nativeCause: error.nativeCause } } : {}) });
+          throw error;
+        }
+      } },
     'put-file': { ...defaults, title: { key: 'plugins.machine.freestyle.actions.put-file', fallback: 'Write Freestyle guest file' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) { return runtime(context).putFile(input); } },
   },

@@ -6,6 +6,21 @@ import * as entry from './index.js';
 const launch = {"snapshotId": "snapshot-one"};
 const resource = {"vmId": "vm-one", "name": "happier-managed-one", "managedId": "managed-one"};
 
+it('preserves the vendor cause when the bootstrap exec does not confirm completion', async () => {
+  const services = {
+    connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer test-token' } }) },
+    http: { request: async ({ url }: { url: string }) => {
+      expect(new URL(url).pathname).toBe('/v5/vms/vm-one/exec-await');
+      return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode('{}') };
+    } },
+  } as unknown as PluginTestServicesFixture;
+  const kit = await createPluginTestkit({ manifest: entry.PLUGIN.manifest, module: entry.PLUGIN, services });
+  try {
+    await expect(kit.invokeAction('exec', { resource, argv: ['true'] }, { surface: 'plugin' }))
+      .rejects.toMatchObject({ data: { code: 'freestyle_exec_unconfirmed' } });
+  } finally { await kit.dispose(); }
+});
+
 it.each(["acquire", "power", "destroy", "put-file"])('preserves an authored native refusal through the public %s Action', async role => {
   const refusal = new PluginError({ code: 'plugin_fetch_interceptor_failed', message: 'Reconnect the provider account',
     failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null },

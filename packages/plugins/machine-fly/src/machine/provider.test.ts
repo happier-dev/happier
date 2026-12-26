@@ -326,6 +326,12 @@ describe('Fly exact native resource adapter', () => {
     expect(String(calls[0].init?.body)).not.toContain('raw_value');
   });
 
+  it.each([undefined, 900])('sends the maximum native exec deadline for %s seconds', async timeout => {
+    const { adapter, calls } = http([{ body: { exit_code: 0, stdout: '', stderr: '' } }]);
+    await adapter.exec(resource, { command: ['true'], ...(timeout === undefined ? {} : { timeout }) });
+    expect(JSON.parse(String(calls[0].init?.body))).toHaveProperty('timeout', 60);
+  });
+
   it('configures the installed foreground daemon on the same volume-backed Machine and preserves native configuration', async () => {
     const argv = ['/persistent/.happier/cli/current/happier', 'daemon', 'start-sync'];
     const environment = { HOME: boot.homeDir, HAPPIER_HOME_DIR: boot.happyHomeDir };

@@ -5,6 +5,9 @@ import { BILLING, CONTRIBUTION, SuperserveLaunchSchema, SuperserveOperationSchem
 import { createSuperserveHttp, NativeError } from './transport.js';
 
 // Superserve OpenAPI 0.1.0, sandbox ee91ea60f1e18e4f09c3a57104582308a1636366.
+// The REST API takes whole seconds and defaults to 30. Use the existing pairing budget
+// as our ceiling. The docs do not specify a sync exec maximum: https://docs.superserve.ai/commands/overview
+const COMMAND_TIMEOUT_MAX_SECONDS = 900;
 const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1 });
 const dtoSchema = defineProtocolObject({ id: text, name: text, status: text,
@@ -148,8 +151,16 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
   async function execute(headers: Record<string, string>, argv: readonly string[], timeoutMs?: number | null, environment?: Readonly<Record<string, string>>) {
     // The REST command is text-only; a private shell envelope retains binary output and separate channels.
     const command = buildMachineProvisionerShellCommand(argv);
+    const timeoutSeconds = timeoutMs == null || timeoutMs === 0
+      ? COMMAND_TIMEOUT_MAX_SECONDS
+      : Math.min(Math.ceil(timeoutMs / 1000), COMMAND_TIMEOUT_MAX_SECONDS);
     const parsed = executionSchema.safeParse((await http(GUEST_ORIGIN + '/exec', 'POST', { command: 'sh', args: ['-c', command], user: 'root',
-      ...(environment ? { env: environment } : {}), ...(timeoutMs != null && timeoutMs > 0 ? { timeout_s: Math.ceil(timeoutMs / 1000) } : {}) }, headers)).value);
+      ...(environment ? { env: environment } : {}), timeout_s: timeoutSeconds }, headers)).value);
+    // Only the outer vendor response signals a deadline. The inner envelope
+    // can legitimately report a guest program exiting with the same code.
+    if (parsed.success && parsed.data.exit_code === 124) {
+      return { exitCode: 124, stdoutBase64: '', stderrBase64: '', timedOut: true };
+    }
     if (!parsed.success || parsed.data.exit_code !== 0 || parsed.data.truncated) throw new NativeError('superserve_exec_unconfirmed');
     try { return outputSchema.parse(JSON.parse(parsed.data.stdout)); } catch { throw new NativeError('superserve_exec_unconfirmed'); }
   }
@@ -174,7 +185,9 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
         return { kind: 'process-configured' as const };
       }
       const output = await executeWithInput(headers, parsed.argv, decodeBase64(parsed.inputBase64 ?? ''), parsed.timeoutMs);
-      return { termination: { observed: { kind: 'exit' as const, exitCode: output.exitCode }, requestedBy: { kind: 'none' as const } }, stdoutBase64: output.stdoutBase64, stderrBase64: output.stderrBase64, stdoutTruncated: false, stderrTruncated: false };
+      return { termination: { observed: { kind: 'exit' as const, exitCode: output.exitCode },
+        requestedBy: { kind: 'timedOut' in output ? 'timeout' as const : 'none' as const } },
+        stdoutBase64: output.stdoutBase64, stderrBase64: output.stderrBase64, stdoutTruncated: false, stderrTruncated: false };
     });
   }
   // Credential-sized files are never readable by others; larger payloads upload in place, without a second copy.

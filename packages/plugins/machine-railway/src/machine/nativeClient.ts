@@ -11,6 +11,8 @@ const boolean = defineProtocolUnion([defineProtocolLiteral(true), defineProtocol
 const optionalIdleTimeout = defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]).optional();
 const nativeSchema = defineProtocolObject({ id: text, environmentId: text, status: text, idleTimeoutMinutes: optionalIdleTimeout }, open);
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
+// Railway's synchronous exec limit: https://docs.railway.com/sandboxes#running-commands
+const COMMAND_TIMEOUT_MAX_SECONDS = 600;
 const checkpointSchema = defineProtocolObject({ id: text, key: text, environmentId: text, createdAt: text }, open);
 const listSchema = defineProtocolObject({
   edges: defineProtocolArray(defineProtocolObject({ node: defineProtocolObject({ id: text, environmentId: text, status: text, idleTimeoutMinutes: optionalIdleTimeout,
@@ -124,10 +126,9 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(observedAt, { kind: 'unknown', reason: code(error) })); }
   }
   function timeoutSeconds(timeoutMs?: number | null) {
-    // HTTPS exec is documented as default 120 s / maximum 600 s. Use its full native
-    // lifetime for unbounded role calls; an explicit larger request cannot be honored.
-    if (timeoutMs != null && timeoutMs > 600_000) throw new NativeError('railway_timeout_unsupported');
-    return timeoutMs == null || timeoutMs === 0 ? 600 : Math.ceil(timeoutMs / 1000);
+    return timeoutMs == null || timeoutMs === 0
+      ? COMMAND_TIMEOUT_MAX_SECONDS
+      : Math.min(Math.ceil(timeoutMs / 1000), COMMAND_TIMEOUT_MAX_SECONDS);
   }
   async function command(resource: RailwayResource, command: string, timeoutMs?: number | null) {
     const data = await graphql(execQuery, { environmentId: resource.environmentId, id: resource.sandboxId, command, timeoutSec: timeoutSeconds(timeoutMs) });
@@ -154,7 +155,6 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
     return directory;
   }
   async function execute(resource: RailwayResource, argv: readonly string[], inputBase64 = '', timeoutMs?: number | null) {
-    timeoutSeconds(timeoutMs);
     const directory = await privateDirectory(resource);
     try {
       const input = decodeBase64(inputBase64);
@@ -183,7 +183,6 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
   }
   async function exec(input: ReturnType<typeof ROLE_SCHEMAS.execInput.parse>): Promise<MachineProvisionerNativeExecResultV1> {
     const parsed = ROLE_SCHEMAS.execInput.parse(input);
-    timeoutSeconds(parsed.timeoutMs);
     if (parsed.processConfig) {
       const { environment, detachedDaemonStartArgv } = parsed.processConfig;
       const home = environment.HAPPIER_HOME_DIR;

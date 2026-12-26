@@ -10,7 +10,7 @@ import { createFreestyleNativeClient } from './nativeClient.js';
 function vendor() {
   const home = mkdtempSync(join(tmpdir(), 'freestyle-guest-'));
   const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
-  let present = false, state = 'running', loseCreate = false, failure = false, execFailure = false;
+  let present = false, state = 'running', loseCreate = false, failure = false, execFailure = false, execTimeout = false;
   let autoDeleteSeconds: number | null = null, ttlSeconds: number | null = null;
   const dto = () => ({ id: 'vm-owned', slug: 'happier-managed', state, resources: { cpu: 4, memory: 8192, storage: 32768 },
     createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', autoDeleteSeconds, ttlSeconds,
@@ -36,6 +36,7 @@ function vendor() {
     }
     if (url.pathname.endsWith('/exec-await')) {
       if (execFailure) return Response.json({}, { status: 503 });
+      if (execTimeout) return Response.json({ statusCode: null, stdout: null, stderr: null });
       const output = spawnSync('sh', ['-c', String(body?.command)], { env: { ...process.env, HOME: home },
         input: typeof body?.stdin === 'string' ? Buffer.from(body.stdin, 'base64') : undefined });
       return Response.json({ statusCode: output.status, stdout: output.stdout.toString(), stderr: output.stderr.toString() });
@@ -44,7 +45,8 @@ function vendor() {
   };
   return { home, calls, request, setState(value: string) { state = value; }, loseCreate() { loseCreate = true; },
     retention(window: number | null, ttl: number | null = null) { autoDeleteSeconds = window; ttlSeconds = ttl; },
-    failExec() { execFailure = true; }, fail() { failure = true; }, cleanup() { rmSync(home, { recursive: true, force: true }); } };
+    failExec() { execFailure = true; }, timeoutExec() { execTimeout = true; },
+    fail() { failure = true; }, cleanup() { rmSync(home, { recursive: true, force: true }); } };
 }
 const launch = { snapshotId: 'freestyle/ubuntu' };
 describe('Freestyle HTTP leaf qualification', () => {
@@ -102,13 +104,25 @@ describe('Freestyle HTTP leaf qualification', () => {
       expect(readFileSync(join(daemonHome, 'starts'), 'utf8')).toBe('started');
     } finally { v.cleanup(); }
   });
-  it('lets Freestyle apply its documented exec timeout when none is supplied', async () => {
+  it.each([undefined, 899509])('sends the maximum inline deadline for %s ms', async timeoutMs => {
     const v = vendor();
     try {
       const c = createFreestyleNativeClient(v.request), a = await c.acquire(launch, 'managed');
       if (a.kind !== 'bound') throw new Error('Missing resource');
-      await c.exec({ resource: a.resource.value, argv: ['true'] });
-      expect(v.calls.find(call => call.path.endsWith('/exec-await'))?.body).not.toHaveProperty('timeoutMs');
+      await c.exec({ resource: a.resource.value, argv: ['true'], ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+      expect(v.calls.find(call => call.path.endsWith('/exec-await'))?.body).toHaveProperty('timeoutMs', 300000);
+    } finally { v.cleanup(); }
+  });
+  it('distinguishes a vendor-confirmed command timeout from a lost reply', async () => {
+    const v = vendor();
+    try {
+      const client = createFreestyleNativeClient(v.request);
+      const acquired = await client.acquire(launch, 'managed');
+      if (acquired.kind !== 'bound') throw new Error('Expected the VM to be bound');
+      v.timeoutExec();
+      await expect(client.exec({ resource: acquired.resource.value, argv: ['true'] })).resolves.toMatchObject({
+        termination: { requestedBy: { kind: 'timeout' }, observed: { kind: 'failed' } },
+      });
     } finally { v.cleanup(); }
   });
   it('keeps paused memory/disk and truthful plan deletion rules; start/delete use the same identity', async () => {

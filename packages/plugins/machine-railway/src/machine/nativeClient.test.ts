@@ -38,6 +38,16 @@ describe('Railway documented network contracts', () => {
       v.badFile(true); expect(await client.putFile({ resource, guestPath: file, bytesBase64: 'AA==' })).toMatchObject({ kind: 'unknown' });
     } finally { v.cleanup(); }
   });
+  it.each([[undefined, 600], [899509, 600], [1234, 2]])('sends the supported exec deadline for %s ms', async (timeoutMs, expected) => {
+    const v = railwayVendor();
+    try {
+      const client = createRailwayNativeClient(v.request);
+      const resource = await bound(client);
+      await client.exec({ resource, argv: ['printf', 'deadline-probe'], ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+      expect(v.calls.find(call => call.query.includes('sandboxExec(') && String(call.variables.command).includes('deadline-probe'))
+        ?.variables.timeoutSec).toBe(expected);
+    } finally { v.cleanup(); }
+  });
   it('gives commands EOF without opening an empty stdin upload', async () => {
     const v = railwayVendor();
     try {

@@ -190,6 +190,11 @@ describe('Maritime managed-machine REST leaf', () => {
     expect(await h.client.power(resource, 'suspend')).toEqual({ kind: 'confirmed' });
     expect(await h.client.power(resource, 'resume')).toEqual({ kind: 'confirmed' });
   });
+  it.each([[undefined, 30], [899509, 30], [1234, 2]])('sends the supported computer exec deadline for %s ms', async (timeoutMs, expected) => {
+    const h = vendor();
+    await h.client.exec({ resource: computerResource, argv: ['true'], ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+    expect(await h.requests.find(request => request.url.endsWith('/exec'))!.json()).toHaveProperty('timeoutS', expected);
+  });
   it('uses detached box execution, retrieves the same execution, and returns its terminal output', async () => {
     const h = vendor({ runningExec: true });
     const result = await h.client.exec({ resource: boxResource, argv: ['sh', '-c', 'long install'], timeoutMs: 240000 });

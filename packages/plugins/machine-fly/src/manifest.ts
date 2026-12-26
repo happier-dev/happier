@@ -347,10 +347,9 @@ export const PLUGIN = definePlugin({
         // rather than silently replacing them; putFile preserves arbitrary bytes.
         const stdin = input.inputBase64 === undefined ? undefined : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(decodeBase64(input.inputBase64));
         // flyctl v0.3.214 internal/command/machine/exec.go declares the native
-        // integer timeout in seconds. Round upward so its unit conversion never
-        // shortens the host's millisecond budget; cancellation stays host-owned.
+        // integer timeout in seconds. Round upward before the native client applies Fly's ceiling.
         const result = await runtime(context).exec(input.resource, { command: [...input.argv], ...(stdin === undefined ? {} : { stdin }),
-          ...(input.timeoutMs == null ? {} : { timeout: Math.ceil(input.timeoutMs / 1000) }) });
+          ...(input.timeoutMs == null || input.timeoutMs === 0 ? {} : { timeout: Math.ceil(input.timeoutMs / 1000) }) });
         if (result.kind !== 'completed') throw nativeFailure('provider_unavailable', 'nativeCause' in result ? result.nativeCause : undefined);
         return { termination: { observed: result.exitSignal ? { kind: 'signal' as const, signal: String(result.exitSignal) }
           : { kind: 'exit' as const, exitCode: result.exitCode }, requestedBy: { kind: context.signal.aborted ? 'abort' as const : 'none' as const } },
