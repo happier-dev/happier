@@ -2570,9 +2570,9 @@ describe('voice tool handlers', () => {
   it.each(['open', 'send'] as const)('can %s the older qualified candidate offered from page two', async (action) => {
     const title = 'Winter plan';
     const newer = createSessionFixture({ id: 'winter-newer', serverId: homeA, updatedAt: 20,
-      active: true, encryptionMode: 'plain', metadata: { summaryText: title, path: '/work/newer', machineId: 'm1' } });
+      active: true, encryptionMode: 'plain', metadata: { summaryText: title, path: '/work/newer', host: 'm1', machineId: 'm1' } });
     const older = createSessionFixture({ id: 'winter-older', serverId: homeA, updatedAt: 10,
-      active: true, encryptionMode: 'plain', metadata: { summaryText: title, path: '/work/older', machineId: 'm1' } });
+      active: true, encryptionMode: 'plain', metadata: { summaryText: title, path: '/work/older', host: 'm1', machineId: 'm1' } });
     sessionDetailReplies.set(older.id, older);
     retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: newer.id }], complete: false });
     const answers = account.request.getMockImplementation()!;

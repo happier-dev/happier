@@ -974,7 +974,7 @@ export function createVoiceToolHandlers(
       { ledger, personTurnSeq: context?.personTurnSeq },
     );
     const question = !res.ok && res.errorCode === 'spoken_decision_required' ? readQuestion(sessionId, requestRecord) : null;
-    return serializeVoiceActionExecuteResult('session.user_action.answer', question ? { ...res, details: question } : res, {
+    return serializeVoiceActionExecuteResult('session.user_action.answer', !res.ok && question ? { ...res, details: question } : res, {
       failurePayload: { sessionId, requestId },
       executedPayload: { status: 'done', sessionId, requestId },
     });

@@ -1271,7 +1271,7 @@ describe('mounted Voice Brief request', () => {
         await speech.waitForInterrupted();
         expect(lifecycle?.getSnapshot().status).toBe('connected');
         expect(executeVoiceBriefOperation('retry')).toEqual({ ok: false, errorCode: 'voice_brief_not_retryable' });
-        await screen.unmount(); screen = null;
+        await screen!.unmount(); screen = null;
         // Request now navigates to Home; non-request controls still require their mounted owner.
         expect(executeVoiceBriefOperation('stop', { expectedAttemptId: attemptId! }))
             .toMatchObject({ ok: false, errorCode: 'voice_brief_unavailable' });
@@ -1293,7 +1293,7 @@ describe('mounted Voice Brief request', () => {
         });
         expect(getVoiceSessionAttemptId()).not.toBe(attemptId);
         expect(speech.spoken).toHaveLength(0);
-        expect(screen.findByTestId('voice-brief')).toBeTruthy();
+        expect(screen!.findByTestId('voice-brief')).toBeTruthy();
     });
 
     it('refuses the old Inbox request after the canonical Account lifetime retires even when the same Account is renewed', async () => {
@@ -1372,7 +1372,7 @@ describe('mounted Voice Brief request', () => {
         await act(async () => lifecycle?.stop(VOICE_AGENT_GLOBAL_SESSION_ID));
         expect(lifecycle?.getSnapshot().status).toBe('disconnected');
         expect(speech.spoken).toHaveLength(0);
-        expect(screen.findByTestId('voice-brief.retry')).toBeTruthy();
+        expect(screen!.findByTestId('voice-brief.retry')).toBeTruthy();
         await pressBriefControl('voice-brief.retry');
         await speech.waitForStarts(2);
         await act(async () => speech.connect());
