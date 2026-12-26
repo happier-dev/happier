@@ -267,6 +267,27 @@ function projectAdmissionFailure(pluginId: string, failure: Readonly<{
     };
 }
 
+function logTargetActivationRefusal(target: ActivationTarget, fact: PluginTargetActivationFact): void {
+    // Fault data can contain credentials. Log declaration identity and the
+    // activation owner's closed diagnostic codes, without exception text.
+    logger.warnLocalFile('[PLUGIN RUNTIME] Activation refused', {
+        pluginId: fact.pluginId,
+        pluginVersion: fact.pluginVersion,
+        occurrenceId: fact.occurrenceId,
+        source: fact.source,
+        target: target.account ? { realm: 'account', ...target.account } : { realm: 'daemon' },
+        required: fact.required,
+        bound: fact.bound,
+        diagnostics: fact.diagnostics.map(({ code, details }) => {
+            const cause = readPluginModuleFailureCause(details);
+            return {
+                code,
+                ...(cause ? { cause: { code: cause.code, phase: cause.phase, retryable: cause.retryable } } : {}),
+            };
+        }),
+    });
+}
+
 let registryCompositionMutationVersion = 0;
 const managedRuntimeRegistries = new WeakSet<ActivatedPluginRuntimeRegistry>();
 const runtimeRegistryPluginIds = new WeakMap<ActivatedPluginRuntimeRegistry, () => Iterable<string>>();
@@ -413,18 +434,22 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         const requiredRegistrationFacts = projectPluginTargetActivationRegistrationFacts(
             target.registrationRights,
         );
+        const publishTargetFact = (fact: PluginTargetActivationFact): void => {
+            targetActivationFacts.push(Object.freeze(fact));
+            if (fact.status === 'unavailable') logTargetActivationRefusal(target, fact);
+        };
         const admissionFailure = params.activationAdmissionFailuresByPluginId?.get(target.pluginId);
         if (admissionFailure) {
             const diagnostic = projectAdmissionFailure(target.pluginId, admissionFailure);
             appendDiagnostic(diagnosticsByPluginId, target.pluginId, diagnostic);
-            targetActivationFacts.push(Object.freeze({
+            publishTargetFact({
                 ...targetFactMetadata,
                 occurredAtMs: nowMs(),
                 status: 'unavailable',
                 required: requiredRegistrationFacts,
                 bound: Object.freeze([]),
                 diagnostics: Object.freeze([diagnostic]),
-            }));
+            });
             reportedAdmissionFailurePluginIds.add(target.pluginId);
             continue;
         }
@@ -434,14 +459,14 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         } catch (error) {
             const diagnostic = mapDaemonModuleLoadErrorToDiagnostic(error);
             appendDiagnostic(diagnosticsByPluginId, target.pluginId, diagnostic);
-            targetActivationFacts.push(Object.freeze({
+            publishTargetFact({
                 ...targetFactMetadata,
                 occurredAtMs: Date.now(),
                 status: 'unavailable',
                 required: requiredRegistrationFacts,
                 bound: Object.freeze([]),
                 diagnostics: Object.freeze([diagnostic]),
-            }));
+            });
             continue;
         }
         if (!isActivationCurrent()) {
@@ -462,14 +487,14 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                 }
                 const diagnostic = mapDaemonModuleLoadErrorToDiagnostic(error);
                 appendDiagnostic(diagnosticsByPluginId, target.pluginId, diagnostic);
-                targetActivationFacts.push(Object.freeze({
+                publishTargetFact({
                     ...targetFactMetadata,
                     occurredAtMs: Date.now(),
                     status: 'unavailable',
                     required: requiredRegistrationFacts,
                     bound: Object.freeze([]),
                     diagnostics: Object.freeze([diagnostic]),
-                }));
+                });
                 if (params.retryFailedPreparation === true
                     && readPluginModuleFailureCause(diagnostic.details)?.retryable !== false) {
                     retryableActivationPreparationPluginIds.add(target.pluginId);
@@ -499,14 +524,14 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                     : undefined,
             );
             appendDiagnostic(diagnosticsByPluginId, target.pluginId, diagnostic);
-            targetActivationFacts.push(Object.freeze({
+            publishTargetFact({
                 ...targetFactMetadata,
                 occurredAtMs: Date.now(),
                 status: 'unavailable',
                 required: requiredRegistrationFacts,
                 bound: Object.freeze([]),
                 diagnostics: Object.freeze([diagnostic]),
-            }));
+            });
             continue;
         }
         if (!isActivationCurrent()) {
@@ -544,14 +569,14 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                     : {}),
             });
             appendDiagnostics(diagnosticsByPluginId, target.pluginId, activated.diagnostics);
-            targetActivationFacts.push(Object.freeze({
+            publishTargetFact({
                 ...targetFactMetadata,
                 occurredAtMs: Date.now(),
                 status: activated.status,
                 required: requiredRegistrationFacts,
                 bound: projectPluginTargetActivationRegistrationFacts(activated.registrations),
                 diagnostics: activated.diagnostics,
-            }));
+            });
             if (activated.status === 'active') {
                 if (activationSource.sourceAuthority) {
                     activatedPluginSourceCustodies.push([

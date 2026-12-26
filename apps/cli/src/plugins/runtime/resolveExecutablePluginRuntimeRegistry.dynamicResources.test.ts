@@ -17,6 +17,7 @@ import { UsageCoachFindingSchema } from '@happier-dev/protocol/usage/coach/coach
 import { DaemonPluginUiResourceReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { logger } from '@/ui/logger';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
@@ -923,8 +924,15 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
         }
     }, 60_000);
 
-    it.each([false, true])('isolates a missing dynamic producer at its plugin boundary while a healthy peer keeps serving (activation throws: %s)', async (activationFailure) => {
-        const { happyHomeDir, pluginRoot } = await seedFixture({ registerDynamicProducer: false, activationFailure });
+    it.each([
+        { activationFailure: false, cold: false },
+        { activationFailure: true, cold: false },
+        { activationFailure: true, cold: true },
+    ])('records a missing dynamic producer activation refusal once while a healthy peer keeps serving ($activationFailure, $cold)', async ({ activationFailure, cold }) => {
+        const { happyHomeDir, pluginRoot } = await seedFixture({
+            registerDynamicProducer: false, activationFailure, dormantAction: cold,
+        });
+        const warning = vi.spyOn(logger, 'warnLocalFile');
         let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         let controller: ReturnType<typeof createPluginReloadController> | null = null;
         let lease: Awaited<ReturnType<ReturnType<typeof createPluginReloadController>['acquireRuntimeRegistry']>> | null = null;
@@ -945,14 +953,23 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
                     happyHomeDir,
                     contributes,
                     generationAuthority,
-                    pluginIds: [PLUGIN_ID, PEER_PLUGIN_ID],
+                    ...(!cold ? { pluginIds: [PLUGIN_ID, PEER_PLUGIN_ID] } : {}),
                 }),
             });
-            // This is the daemon's cold initialization/publication boundary.
-            // A plugin-local refusal must not reject its initialization task.
+            // A plugin-local refusal must not reject registry publication.
             lease = await controller.acquireRuntimeRegistry();
             runtime = lease.registry;
             expect(controller.getState().activeRegistry).toBe(runtime);
+            if (cold) {
+                expect(runtime.targetActivationFacts.some(fact => fact.pluginId === PLUGIN_ID)).toBe(false);
+            }
+            const request = {
+                expectedCallerOccurrenceId: requirePluginOccurrenceId(runtime, PLUGIN_ID),
+                callerPluginId: PLUGIN_ID,
+                resourceId: 'live-status',
+            };
+            await expect(runtime.readUiResource?.(request))
+                .rejects.toMatchObject({ code: 'plugin_resource_producer_unavailable' });
             expect(runtime.activatedPluginIds.has(PLUGIN_ID)).toBe(false);
             expect(runtime.targetActivationFacts).toEqual(expect.arrayContaining([
                 expect.objectContaining({ pluginId: PLUGIN_ID, status: 'unavailable', bound: [] }),
@@ -963,17 +980,27 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
                     expect.objectContaining({ message: expect.stringContaining('Resource fixture activation refused') }),
                 ]));
             }
-            await expect(runtime.readUiResource?.({
-                expectedCallerOccurrenceId: requirePluginOccurrenceId(runtime, PLUGIN_ID),
-                callerPluginId: PLUGIN_ID,
-                resourceId: 'live-status',
-            })).rejects.toMatchObject({ code: 'plugin_resource_producer_unavailable' });
-            await expect(runtime.openUiResourceWatch?.({
-                expectedCallerOccurrenceId: requirePluginOccurrenceId(runtime, PLUGIN_ID),
-                callerPluginId: PLUGIN_ID,
-                subscriptionId: 'missing-producer',
-                resourceId: 'live-status',
-            })).rejects.toMatchObject({ code: 'plugin_resource_producer_unavailable' });
+            const subsequentCode = cold ? 'plugin_generation_stale' : 'plugin_resource_producer_unavailable';
+            await expect(runtime.readUiResource?.(request)).rejects.toMatchObject({ code: subsequentCode });
+            await expect(runtime.openUiResourceWatch?.({ ...request, subscriptionId: 'missing-producer' }))
+                .rejects.toMatchObject({ code: subsequentCode });
+            const refusals = warning.mock.calls.filter(([message, fields]) => (
+                message === '[PLUGIN RUNTIME] Activation refused'
+                && typeof fields === 'object' && fields !== null && 'pluginId' in fields && fields.pluginId === PLUGIN_ID
+            ));
+            expect(refusals).toEqual([[
+                '[PLUGIN RUNTIME] Activation refused',
+                expect.objectContaining({
+                    pluginId: PLUGIN_ID,
+                    occurrenceId: request.expectedCallerOccurrenceId,
+                    required: expect.arrayContaining([{ family: 'resources', localId: 'live-status' }]),
+                    bound: [],
+                    diagnostics: expect.arrayContaining([expect.objectContaining({
+                        code: 'plugin_activation_failed',
+                        ...(activationFailure ? { cause: { code: 'PLUGIN_ACTIVATION_THROW', phase: 'activate', retryable: false } } : {}),
+                    })]),
+                }),
+            ]]);
             const resource = await runtime.readUiResource?.({
                 expectedCallerOccurrenceId: requirePluginOccurrenceId(runtime, PEER_PLUGIN_ID),
                 callerPluginId: PEER_PLUGIN_ID,
@@ -981,6 +1008,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
             });
             expect(new TextDecoder().decode(resource?.bytes)).toEqual(JSON.stringify({ producer: 'peer' }));
         } finally {
+            warning.mockRestore();
             delete globalThis.__HAPPIER_LIVE_RESOURCE_FIXTURE__;
             await lease?.release();
             await controller?.shutdown();
