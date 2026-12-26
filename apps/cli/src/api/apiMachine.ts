@@ -152,7 +152,7 @@ import { WorkspaceSyncCommittedCopyPreviewResultV1Schema, WorkspaceSyncCommitted
 import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { isWorkspaceSyncPreparationRoot, sealRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isOwnWorkspaceSyncProjectOpenV1, isWorkspaceSyncPreparationRoot, sealRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomBytes } from 'node:crypto';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, type UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
 import { LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, type LocalServiceTemporaryPreviewStoppedV1 } from '@happier-dev/protocol/local/services/public/v1';
@@ -5825,7 +5825,8 @@ export class ApiMachineClient {
             const { content, recipient } = await sealToDestination(destination, originalSourceRouting, verified?.destinationRecipient);
             const preparationRequest = input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN
                 ? WorkspaceSyncPrepareBetweenRequestV1Schema.parse(input.request)
-                : readRequesterWorkspaceSyncRows(signedAuthorization) && isWorkspaceSyncPreparationRoot(signedAuthorization, input.request)
+                : isWorkspaceSyncPreparationRoot(signedAuthorization, input.request)
+                    && (isOwnWorkspaceSyncProjectOpenV1(signedAuthorization.binding) || readRequesterWorkspaceSyncRows(signedAuthorization))
                     ? OpenProjectInputV1Schema.parse(input.request) : undefined;
             const forwardedAuthorization = preparationRequest
                 ? await signedAuthorization.requesterAccountProjection?.sealRequesterAccountContext?.({ authorization: signedAuthorization,

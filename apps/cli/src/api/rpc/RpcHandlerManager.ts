@@ -1318,6 +1318,11 @@ export class RpcHandlerManager {
                     return await respond(request, { error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN });
                 }
             }
+            const projectOpenPreparation = Boolean(callerInputAuthorization && sourceInputAuthorizationMatchesRequest
+                && targetMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN
+                && isWorkspaceSyncPreparationRoot(callerInputAuthorization, decryptedParams));
+            const ownProjectOpenPreparation = projectOpenPreparation && callerInputAuthorization && machineAdmission?.success
+                && machineAdmission.data.custodianAccountId === callerInputAuthorization.binding.accountId;
             if (callerInputAuthorization?.requesterAccountContext && targetMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE
                 && writerTargetInputAuthorizationMatchesRequest && admittedWriterTarget?.target.phase === 'remove') {
                 const installation = readInstallationIdentityIfExistsSync();
@@ -1328,10 +1333,9 @@ export class RpcHandlerManager {
                     machineId: this.scopePrefix, installationId: installation.installationId, installationXWing }));
                 if (!admitted || controller.signal.aborted) return await deny('requester_account_binding');
                 retainedCheckoutTeardown = admitted;
-            } else if (callerInputAuthorization?.requesterAccountContext && !deploymentArchiveChild) {
-                const sourcePreparation = sourceInputAuthorizationMatchesRequest && (isFiniteSource
-                    || targetMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN
-                    && isWorkspaceSyncPreparationRoot(callerInputAuthorization, decryptedParams));
+            } else if (callerInputAuthorization && (callerInputAuthorization.requesterAccountContext || ownProjectOpenPreparation)
+                && !deploymentArchiveChild) {
+                const sourcePreparation = projectOpenPreparation || sourceInputAuthorizationMatchesRequest && isFiniteSource;
                 if ((!serviceMoveChild && !machineInputAuthorizationMatchesRequest && !sessionInputAuthorizationMatchesRequest && !sourcePreparation) || !this.prepareRequesterAccountContext
                     || controller.signal.aborted) {
                     return await deny('requester_account_admission');

@@ -24,7 +24,7 @@ import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/ma
 import { WorkspaceSyncPhysicalEndpointV1Schema, type WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { createSocketRpcContinuation, socketRpcCodec, type SocketRpcContinuationHandler } from '@happier-dev/sync-client';
+import { createSocketRpcContinuation, socketRpcCodec, type SocketRpcContent, type SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -335,6 +335,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   readAdditionalHttpResponse?: (url: string, config?: AxiosRequestConfig) => Promise<Readonly<{ status: number; data: unknown }> | undefined>;
   readAdditionalHttpPostResponse?: (url: string, data: unknown, config?: AxiosRequestConfig) => Promise<Readonly<{ status: number; data: unknown }> | undefined>;
   handleAdditionalSocketAck?: (payload: unknown, token?: string) => Promise<unknown | undefined>;
+  targetMachineRpcContent?: SocketRpcContent;
   callWorkspaceTargetPhase?: (descriptor: WorkspaceSyncTargetPhaseDescriptor, context: RpcHandlerContext) => Promise<unknown>;
   callWorkspacePrepareBetween?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspacePrepareBetween'];
   requesterMachineAdmissionBoundary?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['requesterMachineAdmissionBoundary'];
@@ -488,7 +489,9 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     if (!payload || typeof payload !== 'object' || !('method' in payload) || typeof payload.method !== 'string' || !('params' in payload)) {
       throw new Error('Invalid RPC boundary');
     }
-    const content = { mode: 'plain' as const };
+    const content = payload.method.startsWith(`${targetRef.machineId}:`)
+      ? options.targetMachineRpcContent ?? { mode: 'plain' as const }
+      : { mode: 'plain' as const };
     const decoded = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
     if ((options.gitWorktreeSeed || options.remoteSeed || options.resolutionTransfer) && [RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
       RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE].some(method => payload.method === `${sourceRef.machineId}:${method}`)) {
@@ -510,7 +513,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       const receive = async (operation?: RpcHandlerContext['localActionContext']) => await receiver(decoded.params, { signal: new AbortController().signal,
         callerAuthority: 'present_user', machineAdmission: { actorAccountId: targetCustodianAccountId, custodianAccountId: targetCustodianAccountId,
           machineId: targetRef.machineId, installationId: options.ordinaryTarget ? targetChildInstallationId : targetParentInstallationId,
-          role: 'manage', encryptionMode: 'plain' },
+          role: 'manage', encryptionMode: content.mode },
         ...(operation ? { localActionContext: operation } : {}),
         verifyMachineAdmissionCurrent: async () => true });
       const result = 'continuation' in payload && payload.continuation === true && 'requestId' in payload && typeof payload.requestId === 'string'
@@ -1204,6 +1207,7 @@ export async function composeInstalledBindTargetTransport(
       authorizeRequest: request => authorization.authorizeMachineRpcRequest(request, { machineId,
         resolveCustodianAccountId: async () => accountId, resolveInstallationId: () => own.installationId,
         resolveHomeServerIdentityId: async () => fixture.serverId,
+        readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
         verifyMachineAdmission: admitted => authorization.verifyMachineRpcAdmissionCurrent({ ...admitted,
           ...(admitted.workspaceSyncSeedRouting ? { workspaceSyncSeedReceiver: { machineId, installationId: own.installationId, accountId } }
             : admitted.workspaceSyncTargetRouting ? { workspaceSyncTargetReceiver: { machineId, installationId: own.installationId } }
@@ -1254,7 +1258,8 @@ export async function composeInstalledBindTargetTransport(
       const incoming = { ...raw, method: raw.method, params: raw.params,
         workspaceSyncSeedRouting: deliveredSeed, workspaceSyncSourceWriterTargetRouting: seed ? undefined : b,
         machineAdmission: admission, callerAuthority: release ? 'present_user' as const : sourceRouting.sourceContext!.callerAuthority,
-        ...(!release ? { callerInputAuthorization: root, callerInputConstraints: sourceRouting.sourceContext!.callerInputConstraints } : {}) };
+        ...(!release ? { callerInputAuthorization: root, callerInputConstraints: sourceRouting.sourceContext!.callerInputConstraints,
+          sessionActionOrigin: sourceRouting.sourceContext!.sessionActionOrigin } : {}) };
       identityBoundary.mockReturnValue(installedAt(destinationMachineId));
       try {
         if (fixture.projectRowsFromHttp) {

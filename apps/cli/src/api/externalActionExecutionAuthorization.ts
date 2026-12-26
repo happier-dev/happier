@@ -174,7 +174,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { REVIEW_ARTIFACT_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { projectCarriedAskV1, type CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
-import { readWorkspaceSyncOpenCreationV1, readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
+import { readWorkspaceSyncProjectOpenV1, readsWorkspaceSyncRequestRowsV1, WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, readManagedCreationControllerV1, ReviewRunKeyV1Schema, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
@@ -2198,10 +2198,10 @@ async function prepareOriginalAccountAction(
   }
   let body: unknown = envelope;
   let preparedSync: PreparedWorkspaceSyncRequestV1 | undefined;
+  const projectOpen = actionId === 'projects.open' ? readWorkspaceSyncProjectOpenV1(input.input) : null;
   /** An encrypted person's Sync on another person's computer: this device opens the link's rows and writes the Account. */
   const prepareSyncRows = async (signal = input.signal): Promise<Readonly<{ workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }>> => {
-    if (mode.mode !== 'e2ee' || !(readsWorkspaceSyncRequestRowsV1(actionId)
-      || actionId === 'projects.open' && readWorkspaceSyncOpenCreationV1(input.input))) return {};
+    if (mode.mode !== 'e2ee' || !(readsWorkspaceSyncRequestRowsV1(actionId) || projectOpen)) return {};
     const { prepareWorkspaceSyncRequestOnDevice } = await import('@/workspaces/sync/workspaceSyncRequestDevice');
     preparedSync = await phase('workspace_sync_rows', () => prepareWorkspaceSyncRequestOnDevice({ credentials: input.credentials,
       serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, actionId, actionInput: input.input, requestId, ...(signal ? { signal } : {}) }));
@@ -2215,7 +2215,13 @@ async function prepareOriginalAccountAction(
   // Both CLI sign-ins carry requester identity without Account encryption keys.
   // API tokens still use the separate scoped transport.
   const foreignSealRefusal = async (custodianAccountId: string, scopedStart = false): Promise<ActionExecuteFailure | null> => {
-    if (input.credentials.credentialProvenance === 'api_token') return fail('requester_account_material_unavailable');
+    if (input.credentials.credentialProvenance === 'api_token') {
+      const refusal = fail('requester_account_material_unavailable');
+      return projectOpen && mode.mode === 'e2ee' ? { ...refusal, error: 'Start this copy in the Happier app.' } : refusal;
+    }
+    if (projectOpen && mode.mode === 'e2ee' && readAccountE2eeCustody(input.credentials) !== 'active') {
+      return { ...fail(WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1), error: 'Start this copy in the Happier app.' };
+    }
     if (mode.mode !== 'e2ee' || !readsAccountContentOnMachineV1(input.actionId)) return null;
     return readSessionMachineEncryptionRefusal({ actorAccountId: accountId, custodianAccountId,
       accountEncryptionMode: mode.mode, enrolled: hasSessionMachineAccountEnrollment(await readCurrentness()), scopedStart });
@@ -2527,6 +2533,8 @@ async function prepareOriginalAccountAction(
     }
     const restrictedDeploymentCarrier = isRestrictedDeploymentCarrierCodecV1(root);
     const signedForeign = root.accountId !== root.custodianAccountId;
+    const sharedCopySource = mode.mode === 'e2ee' && projectOpen?.kind === 'copy_once'
+      && root.workspaceSyncAdmission && root.workspaceSyncAdmission.source.custodianAccountId !== root.accountId;
     const prepareDelivery = async (invocation = input.invocation, signal = input.signal): Promise<Exclude<OriginalAccountActionPreparation, null>> => {
       if (signal?.aborted) return fail('cancelled');
       let authorization = signedAuthorization;
@@ -2586,7 +2594,7 @@ async function prepareOriginalAccountAction(
           if (!recipient) return fail('admission_unavailable', 'dispatch.requester_installation_key');
           authorization = sealExternalActionOwnInstallationInvocationV1({ authorization,
             invocationSecret: transportMaterial.machineKey, randomBytes, ...recipient });
-        } else if (!restrictedSpawn && (signedForeign || input.invocation)) {
+        } else if (!restrictedSpawn && (signedForeign || input.invocation || sharedCopySource)) {
           const recipient = startRecipient ?? await readAuthorizationRecipientV1(minted.authorization);
           if (!recipient) return fail('admission_unavailable', 'dispatch.requester_installation_key');
           if (signedForeign && !retainedRequester && !pendingSessionResume) {
@@ -2631,7 +2639,7 @@ async function prepareOriginalAccountAction(
               invocation = { ...invocation, selectedProviderConnection };
             }
             const executorKeyPin = signedForeign ? undefined : await readOwnSignInPin(root.machineId, installedPublication);
-            const syncRows = signedForeign ? await prepareSyncRows(signal) : undefined;
+            const syncRows = signedForeign || sharedCopySource ? await prepareSyncRows(signal) : undefined;
             authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
               ...syncRows,
               ...(syncRows?.workspaceSyncRows ? { workspaceSyncOpenInput: input.input } : {}),

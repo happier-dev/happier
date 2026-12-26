@@ -456,7 +456,16 @@ describe('ApiMachineClient machine admission transport', () => {
   it.each(['folder', 'git worktree', 'source admission refused', 'encrypted requester with Can use',
     'owned source without device confirmation', 'owned source with device confirmation',
     'owned source with a changed folder', 'owned source with a changed receiving computer',
-    'owned source with changed link rows'] as const)(
+    'owned source with changed link rows', 'owned source with a link and no requester context',
+    'owned source with a one-time copy and no requester context',
+    'owned source with a one-time copy and no device confirmation',
+    'owned source with a one-time copy to a shared computer',
+    'owned source with a one-time copy to an owned computer',
+    'shared source with a one-time copy to an owned computer',
+    'owned source with an Agent one-time copy to an owned computer',
+    'owned source with a CLI link to an owned computer',
+    'owned source with a full token one-time copy to an owned computer',
+    'owned source with refused destination admission'] as const)(
     'opens Project Sync across two installed computers: %s', async targetKind => {
     const { logger } = await import('@/ui/logger');
     // Retain the real logging sink while observing the canonical outer owner's
@@ -482,11 +491,28 @@ describe('ApiMachineClient machine admission transport', () => {
     let targetTransport: Awaited<ReturnType<typeof composeInstalledBindTargetTransport>> | undefined;
     let materialization: unknown;
     const ownSource = targetKind.startsWith('owned source');
-    const copyExpected = targetKind === 'owned source with device confirmation';
+    const agentOpen = targetKind === 'owned source with an Agent one-time copy to an owned computer';
+    const cliOpen = targetKind === 'owned source with a CLI link to an owned computer';
+    const tokenOpen = targetKind === 'owned source with a full token one-time copy to an owned computer';
+    const refusedDestination = targetKind === 'owned source with refused destination admission';
+    const nativeOwnOpen = agentOpen || cliOpen || tokenOpen || refusedDestination;
+    const copyToOwnComputer = nativeOwnOpen || targetKind.endsWith('to an owned computer');
+    const oneTimeCopy = targetKind.includes('one-time copy') || refusedDestination;
+    const callerAuthority = agentOpen || tokenOpen ? 'account_automation' as const : 'present_user' as const;
+    const actionCaller = agentOpen ? { kind: 'session' as const, sessionId: 'originating-session', starterDepth: 0, turnDepth: 0 }
+      : { kind: 'host' as const };
+    const withoutConfirmation = targetKind === 'owned source without device confirmation' || targetKind.endsWith('no device confirmation');
+    const withoutContext = targetKind === 'owned source with a link and no requester context'
+      || targetKind === 'owned source with a one-time copy and no requester context';
+    const copyExpected = cliOpen || targetKind === 'owned source with device confirmation'
+      || oneTimeCopy && !withoutContext && !withoutConfirmation;
     const sourceCustodian = ownSource ? 'project-owner' : 'owner';
-    const encryptedGuest = ownSource || targetKind === 'encrypted requester with Can use';
-    const targetCustodian = encryptedGuest ? 'target-owner' : 'project-owner';
+    const encryptedGuest = ownSource || targetKind === 'encrypted requester with Can use' || copyToOwnComputer;
+    const targetCustodian = encryptedGuest && !copyToOwnComputer ? 'target-owner' : 'project-owner';
     const actorSecret = tweetnacl.randomBytes(32);
+    const { createMachineContentCodec } = await import('@/api/machine/machineStoredContent');
+    const targetMachineKey = tweetnacl.randomBytes(32);
+    const targetMachineCodec = createMachineContentCodec({ encryptionKey: targetMachineKey, encryptionVariant: 'dataKey' });
     const { deriveAccountMachineKeyFromRecoverySecret } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
     const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
     const actorMaterial = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(actorSecret) };
@@ -495,9 +521,10 @@ describe('ApiMachineClient machine admission transport', () => {
     const actorCredentials: StoredCredentials = encryptedGuest
       ? { ...makeCredentials('project-owner'), encryption: { type: 'legacy', secret: actorSecret } }
       : makeCredentials('project-owner');
-    const chosenCredentials = encryptedGuest ? makeCredentials(targetCustodian) : actorCredentials;
+    const chosenCredentials = targetCustodian === 'project-owner' ? actorCredentials : makeCredentials(targetCustodian);
     const sourceCredentials = ownSource ? actorCredentials : makeCredentials(sourceCustodian);
-    const guestCredentials = encryptedGuest ? makeCredentials('project-owner', 'target-child') : actorCredentials;
+    const guestCredentials = encryptedGuest && !copyToOwnComputer ? makeCredentials('project-owner', 'target-child') : actorCredentials;
+    const sourceGuestCredentials = makeCredentials('project-owner', 'source-parent');
     const mode = encryptedGuest ? 'e2ee' : 'plain';
     const actorRows: ProjectAccountRowV1[] = [];
     const writerRows: ProjectAccountRowV1[] = [];
@@ -513,6 +540,7 @@ describe('ApiMachineClient machine admission transport', () => {
     let sourceAdmissionRefused = false;
     let sourceHomeVerified = false;
     let sourceRequesterPrepared = false;
+    let sourceHandlerEntered = false;
     const sourceDiagnostics: Array<{ message: string; method?: string; error?: string; outcomeCode?: string; admissionPredicate?: string }> = [];
     const forbiddenParentReads: string[] = [];
     let custodianProjectRowMutationRequests = 0;
@@ -522,6 +550,10 @@ describe('ApiMachineClient machine admission transport', () => {
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true,
       ordinaryTarget: true, gitWorktreeSeed: targetKind === 'git worktree',
       withTargetChildRuntime: true, projectRowsFromHttp: true, targetCredentials: chosenCredentials,
+      ...(copyToOwnComputer ? { targetMachineRpcContent: { mode: 'e2ee' as const, cipher: {
+        encryptRaw: async value => targetMachineCodec.encodeRpc(value),
+        decryptRaw: async ciphertext => targetMachineCodec.decodeRpc(ciphertext),
+      } } } : {}),
       ...(encryptedGuest ? { credentials: sourceCredentials } : {}),
       ...(encryptedGuest ? { requesterMachineAdmissionBoundary: {
         machineId: 'source-parent', daemonToken: sourceCredentials.token,
@@ -541,11 +573,11 @@ describe('ApiMachineClient machine admission transport', () => {
         if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'project-owner' } };
         if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: settingsContent, version: 1 } };
         const http = readHttpHeaders(config?.headers);
-        if (encryptedGuest && url.endsWith('/v1/account/encryption') && [actorCredentials.token, guestCredentials.token].some(token => http.get('Authorization') === `Bearer ${token}`)) {
+        if (encryptedGuest && url.endsWith('/v1/account/encryption') && [actorCredentials.token, guestCredentials.token, sourceGuestCredentials.token].some(token => http.get('Authorization') === `Bearer ${token}`)) {
           return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
         }
         if (url.endsWith('/v1/account/encryption/currentness')) {
-          const e2ee = encryptedGuest && [actorCredentials.token, guestCredentials.token].some(token => http.get('Authorization') === `Bearer ${token}`);
+          const e2ee = encryptedGuest && [actorCredentials.token, guestCredentials.token, sourceGuestCredentials.token].some(token => http.get('Authorization') === `Bearer ${token}`);
           return { status: 200, data: { mode: e2ee ? 'e2ee' : 'plain', version: 1,
             signingKeyFingerprint: e2ee ? 'fixture-signing' : null,
             contentKeyFingerprint: e2ee ? computeAccountEncryptionMigrateKeyFingerprintV1(
@@ -553,14 +585,20 @@ describe('ApiMachineClient machine admission transport', () => {
             settingsVersion: 1, updatedAt: 1 } };
         }
         if (copyExpected && url.endsWith('/machines/target-child')) {
+          const metadata = { host: 'target-child', platform: 'linux', homeDir: '/home/coder',
+            username: 'coder', happyCliVersion: 'test', happyHomeDir: '/home/coder/.happier' };
+          const { sealOwnResourceDataKey } = await import('@/api/encryption/resourceDataKey');
           return { status: 200, data: { machine: { id: 'target-child', active: true, installationId: targetIdentity.installationId,
-            access: { custodian: { accountId: targetCustodian, displayName: 'Target owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
-            dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
-            metadata: encodePlainMachineStoredContent({ host: 'target-child', platform: 'linux', homeDir: '/home/coder',
-              username: 'coder', happyCliVersion: 'test', happyHomeDir: '/home/coder/.happier' }) } } };
+            access: { custodian: { accountId: targetCustodian, displayName: 'Target owner' },
+              role: copyToOwnComputer ? 'manage' : 'use', resourceMode: copyToOwnComputer ? 'e2ee' : 'plain', accessState: 'ready' },
+            dataEncryptionKey: copyToOwnComputer && actorCredentials.encryption
+              ? sealOwnResourceDataKey(actorCredentials.encryption, 'machine', targetMachineKey) : MACHINE_PLAIN_DATA_KEY_MARKER,
+            metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
+            metadata: copyToOwnComputer ? targetMachineCodec.encodeStored(metadata)
+              : encodePlainMachineStoredContent(metadata) } } };
         }
         if (url.endsWith('/machines/source-parent') && (http.has(headers.EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)
-          || [actorCredentials.token, guestCredentials.token].some(token => http.get('Authorization') === `Bearer ${token}`))) {
+          || [actorCredentials.token, guestCredentials.token, sourceGuestCredentials.token].some(token => http.get('Authorization') === `Bearer ${token}`))) {
           forbiddenParentReads.push(url);
           throw Object.assign(new Error('machine_access_denied'), { response: { status: 403, data: { error: 'machine_access_denied' } } });
         }
@@ -572,6 +610,11 @@ describe('ApiMachineClient machine admission transport', () => {
       },
       readAdditionalHttpPostResponse: async (url, body, config) => {
         if (preparingChosenRequester) requesterAdmissionReads.push({ method: 'POST', path: new URL(url).pathname });
+        if (url.endsWith('/v1/account/sign-ins/other-computer')) {
+          expect(readHttpHeaders(config?.headers).get('Authorization')).toBe(`Bearer ${actorCredentials.token}`);
+          expect(body).toEqual({ machineId: 'source-parent' });
+          return { status: 200, data: { token: sourceGuestCredentials.token } };
+        }
         if (url.includes('/v1/account/project-rows/')) {
           const http = readHttpHeaders(config?.headers);
           if (url.endsWith('/mutate') && http.get('Authorization') === `Bearer ${fixture.credentials.token}` && !ownSource) {
@@ -586,7 +629,10 @@ describe('ApiMachineClient machine admission transport', () => {
               }) });
           }
           return await (http.get(headers.EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER) === root?.token
-            || [actorCredentials.token, guestCredentials.token].some(token => http.get('Authorization') === `Bearer ${token}`) ? actorRowsHttp : writerRowsHttp)(url, body);
+            || [actorCredentials.token, guestCredentials.token, sourceGuestCredentials.token].some(token => http.get('Authorization') === `Bearer ${token}`) ? actorRowsHttp : writerRowsHttp)(url, body);
+        }
+        if (refusedDestination && url.includes('/machines/target-child/') && url.endsWith('/admission/verify')) {
+          return { status: 403, data: { error: 'Forbidden' } };
         }
         if (targetKind === 'source admission refused' && url.endsWith('/admission/verify')
           && body && typeof body === 'object' && 'method' in body
@@ -663,15 +709,17 @@ describe('ApiMachineClient machine admission transport', () => {
         expect(routing.sourceMachineId).toBe('source-parent');
         expect(headers.deriveWorkspaceSyncRelationshipId(routing.operationId)).toBe(root.binding.workspaceSyncAdmission?.relationshipId);
         expect(signed.authorization.requesterAccountContext !== undefined).toBe(encryptedGuest);
-        const delivered = targetKind === 'owned source with a changed receiving computer' || targetKind === 'owned source with changed link rows'
+        const delivered = withoutContext && signed.authorization.requesterAccountContext
+          ? signSourcePacket(signed, root, { method: raw.method, requestId: String(raw.requestId), params: raw.params, routing })
+          : targetKind === 'owned source with a changed receiving computer' || targetKind === 'owned source with changed link rows'
           ? replaceSourceConfirmation(signed, { method: raw.method, requestId: String(raw.requestId), params: raw.params, routing }) : signed;
         const packet = socketSchemas.WorkspaceSyncSourceExecutionV1Schema.parse({ method: raw.method,
           requestId: raw.requestId, params: raw.params, externalActionExecution: delivered });
         sourcePacketReceived = true;
         if (!sourceReceiver || !routing.sourceContext) throw new Error('The actual physical SOURCE receiver is not ready');
         targetTransport = await composeInstalledBindTargetTransport(fixture, { operationId: routing.operationId,
-          originalRoot: root, sourceRouting: routing, releaseReason: copyExpected ? 'relationship_committed' : 'copy_committed',
-          bootstrapOperationId: encryptedGuest ? root.binding.workspaceSyncAdmission?.relationshipId : undefined,
+          originalRoot: root, sourceRouting: routing, releaseReason: copyExpected && !oneTimeCopy ? 'relationship_committed' : 'copy_committed',
+          bootstrapOperationId: encryptedGuest && !oneTimeCopy ? root.binding.workspaceSyncAdmission?.relationshipId : undefined,
           ...(encryptedGuest ? { sourceExecution: packet } : {}),
           installedIdentities: new Map([['source-parent', parentIdentity], ['target-child', targetIdentity]]) });
         return await targetTransport.withInstalledMachine('source-parent', async () => {
@@ -682,8 +730,7 @@ describe('ApiMachineClient machine admission transport', () => {
             return { ok: true, result: await sourceReceiver!.handleRequest({ ...raw, method: packet.method,
               requestId: packet.requestId, params: packet.params, workspaceSyncSourceExecution: packet,
               workspaceSyncSourceRouting: routing, externalActionExecution: delivered,
-              machineAdmission: routing.sourceContext!.machineAdmission, callerAuthority: routing.sourceContext!.callerAuthority,
-              callerInputAuthorization: delivered.authorization }) };
+              ...routing.sourceContext, callerInputAuthorization: delivered.authorization }) };
           } finally {
             await runWithServerHttpBaseUrl('https://bind-child-home.invalid', () => readProjectAccountRows({
               credentials: actorCredentials, serverId: fixture.serverId, publication: 'installed' }));
@@ -710,13 +757,20 @@ describe('ApiMachineClient machine admission transport', () => {
     const input = projectProtocol.OpenProjectInputV1Schema.parse({ serverId: fixture.serverId, machineId: fixture.targetChildRef.machineId,
       source: { kind: 'workspace', workspaceId: fixture.sourceRef.id, checkout: { serverId: fixture.serverId,
         workspaceId: fixture.sourceRef.id, machineId: fixture.sourceRef.machineId, rootPath: fixture.sourceRef.rootPath } },
-      materialization: { kind: 'sync', targetPath: fixture.targetChildRef.rootPath, workspaceAction: encryptedGuest ? { kind: 'create_relationship', mode: 'keep_both_in_sync', flushBeforeCommit: true,
+      materialization: { kind: 'sync', targetPath: fixture.targetChildRef.rootPath, workspaceAction: encryptedGuest && !oneTimeCopy ? { kind: 'create_relationship', mode: 'keep_both_in_sync', flushBeforeCommit: true,
         contentPolicy: fixture.prepareInput.action.kind === 'copy_once' ? fixture.prepareInput.action.contentPolicy : undefined }
         : fixture.prepareInput.action } });
     const envelope = headers.ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'original-public-project-open',
       target: { kind: 'machine', machineId: fixture.targetChildRef.machineId }, input });
+    const accountAuthentication = { kind: 'account' as const, tokenEpoch: 1 };
+    const tokenPrincipal = { principalId: 'project-owner', credentialId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      grant: API_TOKEN_FULL_GRANT_V1 };
     root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-verified-original-project-root', binding: {
-      accountId: 'project-owner', custodianAccountId: targetCustodian, authentication: { kind: 'account', tokenEpoch: 1 },
+      accountId: 'project-owner', custodianAccountId: targetCustodian,
+      ...(tokenOpen ? tokenPrincipal : { authentication: accountAuthentication }),
+      ...(agentOpen ? { sessionActionOrigin: { v: 1, caller: actionCaller, sourceTurnId: 'originating-turn',
+        requestId: envelope.requestId, callerPermissionMode: 'default' },
+        sessionActionSource: { machineId: fixture.sourceRef.machineId, installationId: fixture.controller.installationId } } : {}),
       accountEncryptionMode: mode, serverIdentityId: fixture.serverId, machineId: fixture.targetChildRef.machineId,
       installationId: fixture.targetChildInstallationId, actionId: 'projects.open', requestId: envelope.requestId,
       workspaceSyncAdmission: { relationshipId: headers.deriveWorkspaceSyncRelationshipId(envelope.requestId!),
@@ -724,15 +778,15 @@ describe('ApiMachineClient machine admission transport', () => {
         sourceWorkspaceRefId: fixture.sourceRef.id, source: { actorAccountId: 'project-owner', custodianAccountId: sourceCustodian,
           machineId: fixture.sourceRef.machineId, installationId: fixture.controller.installationId, role: 'manage', encryptionMode: 'plain' } },
       requestEnvelopeDigest: signing.computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target } });
-    const preparedSync = encryptedGuest ? await (await import('@/workspaces/sync/workspaceSyncRequestDevice')).prepareWorkspaceSyncRequestOnDevice({
+    const preparedSync = encryptedGuest && !nativeOwnOpen ? await (await import('@/workspaces/sync/workspaceSyncRequestDevice')).prepareWorkspaceSyncRequestOnDevice({
       credentials: actorCredentials, serverId: fixture.serverId, serverHttpBaseUrl: 'https://bind-child-home.invalid',
       actionId: 'projects.open', actionInput: input, requestId: root.binding.requestId,
     }) : undefined;
     const publicMethod = `${fixture.targetChildRef.machineId}:${RPC_METHODS.PROJECTS_OPEN}`;
-    const invocation = encryptedGuest ? (await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1')).projectExternalActionRequesterInvocationV1({
+    const invocation = encryptedGuest && !tokenOpen ? (await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1')).projectExternalActionRequesterInvocationV1({
       actionId: 'projects.open', account: { accountId: 'project-owner', serverId: fixture.serverId },
-      target: root.binding.target, authentication: { kind: 'account', tokenEpoch: 1 },
-      context: { actionCaller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
+      target: root.binding.target, authentication: accountAuthentication,
+      context: { actionCaller, surface: agentOpen ? 'agent' : 'cli', authority: callerAuthority },
       requesterPolicy: { requestId: root.binding.requestId, input, settings: { v: 1, actions: {} }, settingsVersion: 1, settingsWithheld: true,
         projectRows: await (await import('@/workspaces/activation/projectRequestDevice')).readProjectRequestRowsOnDevice({
           credentials: actorCredentials, serverId: fixture.serverId, serverHttpBaseUrl: 'https://bind-child-home.invalid',
@@ -742,19 +796,20 @@ describe('ApiMachineClient machine admission transport', () => {
     if (invocation && 'ok' in invocation) throw new Error(invocation.error);
     const { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1 } =
       await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
-    const { encodeStoredCredentials } = await import('@/persistence');
+    const { encodeRequesterCredentials } = await import('@/persistence');
     const { resolveAccountProofKeys } = await import('@/auth/accountProofKeys');
-    const credentials = encodeStoredCredentials(guestCredentials);
+    const credentials = await encodeRequesterCredentials(guestCredentials);
     const sealAtTarget = (authorization: typeof root, openInput: typeof input, confirmationInput?: typeof input, rows = preparedSync?.rows) =>
       sealExternalActionRequesterAccountContextV1({ authorization, credentials,
         purpose: { kind: 'machine_rpc', method: `${openInput.machineId}:${RPC_METHODS.PROJECTS_OPEN}`, params: openInput },
         ...(rows ? { workspaceSyncRows: rows } : {}),
-        ...(confirmationInput ? { workspaceSyncOpenInput: confirmationInput, accountProofKeys: resolveAccountProofKeys(actorCredentials) } : {}),
+        ...(confirmationInput ? { workspaceSyncOpenInput: confirmationInput } : {}),
+        ...(confirmationInput || copyToOwnComputer ? { accountProofKeys: resolveAccountProofKeys(actorCredentials) } : {}),
         ...(invocation ? { invocation } : {}),
         ...installationRecipientFixture(targetKey), randomBytes: tweetnacl.randomBytes });
     const confirmationInput = targetKind === 'owned source with a changed folder' && input.source.kind === 'workspace' && input.source.checkout
       ? { ...input, source: { ...input.source, checkout: { ...input.source.checkout, rootPath: join(fixture.sourcePath, 'other') } } }
-      : ownSource && targetKind !== 'owned source without device confirmation' ? input : undefined;
+      : ownSource && !withoutConfirmation && !nativeOwnOpen ? input : undefined;
     const sealed = sealAtTarget(root, input, confirmationInput);
     const replaceSourceConfirmation = (signed: ReturnType<typeof ExternalActionMachineRpcExecutionV1Schema.parse>, call: {
       method: string; requestId: string; params: unknown; routing: ReturnType<typeof WorkspaceSyncSourceRoutingV1Schema.parse>;
@@ -780,13 +835,16 @@ describe('ApiMachineClient machine admission transport', () => {
         purpose: { kind: 'workspace_sync_prepare', controller, request: input },
         workspaceSyncRows: preparedSync.rows, forwardedWorkspaceSyncOpenProof: proof,
         ...installationRecipientFixture(parentKey), randomBytes: tweetnacl.randomBytes });
-      return { ...signed, authorization, machineSignature: signing.signExternalActionMachineRpcRequestV1({
+      return signSourcePacket(signed, authorization, call);
+    };
+    const signSourcePacket = (signed: ReturnType<typeof ExternalActionMachineRpcExecutionV1Schema.parse>, authorization: typeof root, call: {
+      method: string; requestId: string; params: unknown; routing: ReturnType<typeof WorkspaceSyncSourceRoutingV1Schema.parse>;
+    }) => ({ ...signed, authorization, machineSignature: signing.signExternalActionMachineRpcRequestV1({
         authorizationToken: root.token, effectActionId: signed.effectActionId, target: signed.target, installationId: signed.installationId,
         event: SOCKET_RPC_EVENTS.CALL, method: call.method, requestId: call.requestId, params: call.params,
         requesterAccountContext: authorization.requesterAccountContext, workspaceSyncSourceRouting: call.routing,
         privateKey: targetKey.secretKey,
-      }) };
-    };
+      }) });
     const makeReceiver = (machineId: string, installationId: string, key: typeof targetKey, credentials: StoredCredentials) =>
       new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: (message, fields) => {
         if (machineId !== fixture.sourceRef.machineId) return;
@@ -799,6 +857,7 @@ describe('ApiMachineClient machine admission transport', () => {
       },
         authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId, resolveInstallationId: () => installationId,
           resolveCustodianAccountId: async () => machineId === fixture.sourceRef.machineId ? sourceCustodian : targetCustodian,
+          readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
           verifyMachineAdmission: ({ callerInputAuthorization, ...admitted }) => verifyMachineRpcAdmissionCurrent({ ...admitted, privateKey: key.secretKey,
             daemonToken: credentials.token, serverHttpBaseUrl: 'https://bind-child-home.invalid',
             // Ordinary chosen-child ingress verifies its Root through the real
@@ -826,6 +885,15 @@ describe('ApiMachineClient machine admission transport', () => {
           } finally { if (chosen) preparingChosenRequester = false; }
         } });
     sourceReceiver = makeReceiver(fixture.sourceRef.machineId, fixture.controller.installationId, parentKey, fixture.credentials);
+    if (ownSource && !copyExpected) {
+      const registerSourceHandler = sourceReceiver.registerHandler.bind(sourceReceiver);
+      vi.spyOn(sourceReceiver, 'registerHandler').mockImplementation((method, handler, options) => {
+        registerSourceHandler(method, (params, context) => {
+          if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN) sourceHandlerEntered = true;
+          return handler(params, context);
+        }, options);
+      });
+    }
     const chosenTarget = makeReceiver(fixture.targetChildRef.machineId, fixture.targetChildInstallationId, targetKey, chosenCredentials);
     const targetClient = runWithServerHttpBaseUrl('https://bind-child-home.invalid', () =>
       new ApiMachineClient(chosenCredentials.token, { ...createMachine('plain'), id: fixture.targetChildRef.machineId }));
@@ -862,10 +930,19 @@ describe('ApiMachineClient machine admission transport', () => {
         }
       } } : {}),
     } });
+    const machineAdmission = { actorAccountId: 'project-owner', custodianAccountId: targetCustodian,
+      machineId: fixture.targetChildRef.machineId, installationId: fixture.targetChildInstallationId,
+      role: targetCustodian === 'project-owner' ? 'manage' as const : 'use' as const, encryptionMode: 'plain' as const };
     const response = await chosenTarget.handleRequest({ method: publicMethod, requestId: 'public-project-transport', params: input,
-      originalActionEnvelope: envelope, callerInputAuthorization: sealed, callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'project-owner',
-        custodianAccountId: targetCustodian, machineId: fixture.targetChildRef.machineId, installationId: fixture.targetChildInstallationId,
-        role: encryptedGuest ? 'use' : 'manage', encryptionMode: 'plain' } });
+        originalActionEnvelope: envelope, callerInputAuthorization: sealed, callerAuthority, machineAdmission,
+        sessionActionOrigin: root.binding.sessionActionOrigin });
+    if (refusedDestination) {
+      expect(response).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+      expect(chosenRequesterPrepared).toBe(false);
+      expect(sourcePacketReceived).toBe(false);
+      await expect(readFile(join(fixture.targetPath, 'payload.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+      return;
+    }
     expect(chosenRequesterPrepared, JSON.stringify({ response, forbiddenParentReads,
       chosenRequesterEntered, requesterAdmissionReads })).toBe(true);
     if (targetKind === 'source admission refused') {
@@ -878,13 +955,15 @@ describe('ApiMachineClient machine admission transport', () => {
       await expect(readFile(join(fixture.targetPath, 'payload.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
       return;
     }
-    expect(sourcePacketReceived, JSON.stringify({ response, forbiddenParentReads, sourceDiagnostics })).toBe(true);
+    expect(sourcePacketReceived, JSON.stringify({ response, forbiddenParentReads, sourceDiagnostics,
+      settlements: settlementLog.mock.calls.filter(([message]) => message === '[Project Open] Settlement failed') })).toBe(true);
     expect(sourceHomeVerified, JSON.stringify({ response, sourceDiagnostics, materialization })).toBe(true);
     expect(custodianProjectRowMutationRequests, JSON.stringify({ response, sourceDiagnostics, custodianMutationDiagnostics,
       target: targetTransport?.observed.rpcDiagnostics })).toBe(0);
     expect(forbiddenParentReads, JSON.stringify({ response, sourceDiagnostics,
       phaseOutcomes: targetTransport?.observed.phaseOutcomes })).toEqual([]);
     if (ownSource && !copyExpected) {
+      expect(sourceHandlerEntered, JSON.stringify({ response, sourceDiagnostics })).toBe(false);
       expect(response, JSON.stringify({ response, sourceDiagnostics })).toMatchObject({
         kind: 'refused', effectAttempted: false,
         failureCause: { errorCode: 'account_key_proof_required' },
@@ -918,7 +997,7 @@ describe('ApiMachineClient machine admission transport', () => {
       phaseOutcomes: targetTransport?.observed.phaseOutcomes,
       settlementDiagnostics: settlementLog.mock.calls.filter(([message]) => message === '[Project Open] Source Sync settlement failed') })).toMatchObject({ kind: 'materialized' });
     expect(response).toMatchObject({ kind: 'opened', workspace: { machineId: fixture.targetChildRef.machineId, rootPath: fixture.targetPath } });
-    expect(targetTransport?.observed.releaseReasons).toEqual([copyExpected ? 'relationship_committed' : 'copy_committed']);
+    expect(targetTransport?.observed.releaseReasons).toEqual([copyExpected && !oneTimeCopy ? 'relationship_committed' : 'copy_committed']);
     expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
     if (!copyExpected) {
       for (const probe of [fixture.probeSource, fixture.probeTarget]) {

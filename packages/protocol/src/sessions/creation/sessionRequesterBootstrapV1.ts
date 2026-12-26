@@ -92,7 +92,7 @@ import { RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js'
 import { OpenedActionTriggerV1Schema } from '../../automations/automationActionTriggerV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { WorkflowRunSavedSourceV1Schema, type WorkflowRunSavedSourceV1 } from '../../workflows/workflowRunSourcesV1.js';
-import { readWorkspaceSyncOpenCreationV1, readsWorkspaceSyncRequestRowsV1, WorkspaceSyncRequestRowsV1Schema, type WorkspaceSyncRequestRowsV1 } from '../../workspaces/workspaceSyncRequestRowsV1.js';
+import { readWorkspaceSyncProjectOpenV1, readsWorkspaceSyncRequestRowsV1, WorkspaceSyncRequestRowsV1Schema, type WorkspaceSyncRequestRowsV1 } from '../../workspaces/workspaceSyncRequestRowsV1.js';
 import { OpenProjectInputV1Schema, type OpenProjectInputV1 } from '../../projects/openProjectV1.js';
 export { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 
@@ -560,8 +560,7 @@ function admitsWorkspaceSyncRowsV1({ authorization: { binding }, workspaceSyncRo
 }>): boolean {
   return !workspaceSyncRows || binding.accountEncryptionMode === 'e2ee'
     && (readsWorkspaceSyncRequestRowsV1(binding.actionId) && binding.accountId !== binding.custodianAccountId
-      || isProjectWorkspaceSyncOpenActionV1(binding.actionId) && binding.workspaceSyncAdmission !== undefined
-      && (binding.accountId !== binding.custodianAccountId || binding.accountId !== binding.workspaceSyncAdmission.source.custodianAccountId));
+      || isProjectWorkspaceSyncOpenActionV1(binding.actionId) && binding.workspaceSyncAdmission !== undefined);
 }
 const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
   ...installationContextRootShape(),
@@ -578,6 +577,7 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   reviewRunKey: z.optional(ReviewRunKeyV1Schema),
   /** The one Sync link this Action is about, opened by an encrypted guest's own device. */
   workspaceSyncRows: z.optional(WorkspaceSyncRequestRowsV1Schema),
+  workspaceSyncOpenInput: z.optional(OpenProjectInputV1Schema),
   /** Never an Action input: whoever records or answers with the decision doesn't have it. */
   secretAnswer: z.optional(RequestedSecretAnswerV1Schema),
 }).check(z.refine(({ authorization }) => !readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'),
@@ -1318,10 +1318,15 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   const destinationOwnerAccountId = readRequesterAccountContextTargetOwnerAccountIdV1(authorization, input.purpose);
   const ownDestination = destinationOwnerAccountId === authorization.binding.accountId;
   const projectSyncPreparation = preparation !== undefined && isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId);
-  if (projectSyncPreparation && !input.workspaceSyncRows) throw createActionExecuteFailureError({
+  const ownProjectSyncPair = projectSyncPreparation && isOwnWorkspaceSyncProjectOpenV1(authorization.binding);
+  if (projectSyncPreparation && !ownProjectSyncPair && !input.workspaceSyncRows) throw createActionExecuteFailureError({
     ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
   });
   const ownRequest = authorization.binding.accountEncryptionMode === 'e2ee' && ownDestination && !projectSyncPreparation;
+  const syncOpenInput = input.workspaceSyncRows && (input.purpose.kind === 'external_action' || input.purpose.kind === 'machine_rpc')
+    && authorization.binding.workspaceSyncAdmission?.source.custodianAccountId === authorization.binding.accountId
+    && isWorkspaceSyncPreparationRoot(authorization, input.workspaceSyncOpenInput)
+    ? OpenProjectInputV1Schema.parse(input.workspaceSyncOpenInput) : undefined;
   const carried = wake && input.invocation ? withoutSelectedProviderConnection(input.invocation) : input.invocation;
   // The content of an own encrypted call travels with its input, under the Account key.
   const invocation = carried && ownRequest ? splitExternalActionInvocationContentV1(carried).invocation : carried;
@@ -1335,6 +1340,7 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
     ...(input.runSignIns ? { runSignIns: input.runSignIns } : {}),
     ...(input.reviewRunKey ? { reviewRunKey: input.reviewRunKey } : {}),
     ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
+    ...(syncOpenInput ? { workspaceSyncOpenInput: syncOpenInput } : {}),
     ...(input.secretAnswer ? { secretAnswer: input.secretAnswer } : {}),
     ...(invocation ? { invocation } : {}) });
   const mode = authorization.binding.accountEncryptionMode;
@@ -1350,15 +1356,15 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   // Its receiving admission determines whether that installation can use the proof.
   const forwardedRequest = mode === 'e2ee' && destinationOwnerAccountId === undefined
     && (moveRecipient !== undefined || preparation !== undefined);
-  const syncOpenInput = input.workspaceSyncOpenInput;
-  const accountKeyProof = projectSyncPreparation ? input.forwardedWorkspaceSyncOpenProof
-    : (ownDestination || forwardedRequest) && input.accountProofKeys
-      ? createRequesterAccountKeyProofV1(plaintext, input.accountProofKeys)
-      : input.accountProofKeys && plaintext.workspaceSyncRows && isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId)
-        && authorization.binding.workspaceSyncAdmission?.source.custodianAccountId === authorization.binding.accountId
-        && isWorkspaceSyncPreparationRoot(authorization, syncOpenInput)
-        ? createRequesterAccountKeyProofV1(workspaceSyncOpenProofRequest(authorization.binding, syncOpenInput, plaintext.workspaceSyncRows), input.accountProofKeys)
-        : undefined;
+  const accountKeyProof = projectSyncPreparation
+    ? input.forwardedWorkspaceSyncOpenProof ?? (ownProjectSyncPair && input.accountProofKeys
+      ? createRequesterAccountKeyProofV1(workspaceSyncOpenProofRequest(authorization.binding, preparation.request, plaintext.workspaceSyncRows),
+        input.accountProofKeys)
+      : undefined)
+    : input.accountProofKeys && syncOpenInput && plaintext.workspaceSyncRows
+      ? createRequesterAccountKeyProofV1(workspaceSyncOpenProofRequest(authorization.binding, syncOpenInput, plaintext.workspaceSyncRows), input.accountProofKeys)
+      : (ownDestination || forwardedRequest) && input.accountProofKeys
+        ? createRequesterAccountKeyProofV1(plaintext, input.accountProofKeys) : undefined;
   if (ownRequest && !accountKeyProof) throw createActionExecuteFailureError({
     ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
   });
@@ -1407,11 +1413,17 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
   if (!plaintext || !('credentials' in plaintext)) return null;
   const syncOpen = input.purpose.kind === 'workspace_sync_prepare'
     && isProjectWorkspaceSyncOpenActionV1(plaintext.authorization.binding.actionId) ? input.purpose : undefined;
-  if (syncOpen && (!plaintext.workspaceSyncRows || plaintext.invocation)) return null;
+  if (syncOpen && ((!plaintext.workspaceSyncRows && !isOwnWorkspaceSyncProjectOpenV1(plaintext.authorization.binding))
+    || plaintext.invocation || plaintext.workspaceSyncOpenInput)) return null;
+  const originalOpen = plaintext.workspaceSyncOpenInput;
+  if (originalOpen && (input.purpose.kind !== 'external_action' && input.purpose.kind !== 'machine_rpc' || !plaintext.workspaceSyncRows
+    || plaintext.authorization.binding.workspaceSyncAdmission?.source.custodianAccountId !== plaintext.authorization.binding.accountId
+    || !isWorkspaceSyncPreparationRoot(plaintext.authorization, originalOpen))) return null;
   if (!input.includeInvocation) return plaintext.credentials;
   const { accountKeyProof, ...context } = plaintext;
-  const request = syncOpen && plaintext.workspaceSyncRows
-    ? workspaceSyncOpenProofRequest(plaintext.authorization.binding, syncOpen.request, plaintext.workspaceSyncRows) : context;
+  const openInput = syncOpen?.request ?? originalOpen;
+  const request = openInput
+    ? workspaceSyncOpenProofRequest(plaintext.authorization.binding, openInput, plaintext.workspaceSyncRows) : context;
   return { credentials: plaintext.credentials, provenRequest: { request, ...(accountKeyProof ? { proof: accountKeyProof } : {}) },
     ...(plaintext.workflowRunBirth ? { workflowRunBirth: plaintext.workflowRunBirth } : {}),
     ...(plaintext.workflowReplaySourceKey ? { workflowReplaySourceKey: plaintext.workflowReplaySourceKey } : {}),
@@ -1632,8 +1644,13 @@ export function isReviewedChildRecipientPurposeV1(authorization: ExternalActionE
 }
 
 function workspaceSyncOpenProofRequest(binding: ExternalActionExecutionAuthorizationV1['binding'], input: unknown,
-  rows: WorkspaceSyncRequestRowsV1) {
-  return { kind: 'workspace_sync_project_open', binding, input: OpenProjectInputV1Schema.parse(input), rows };
+  rows?: WorkspaceSyncRequestRowsV1) {
+  return { kind: 'workspace_sync_project_open', binding, input: OpenProjectInputV1Schema.parse(input), ...(rows ? { rows } : {}) };
+}
+
+export function isOwnWorkspaceSyncProjectOpenV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return binding.accountId === binding.custodianAccountId
+    && binding.workspaceSyncAdmission?.source.custodianAccountId === binding.accountId;
 }
 
 export function isWorkspaceSyncPreparationRoot(authorization: ExternalActionExecutionAuthorizationV1, request: unknown,
@@ -1641,7 +1658,7 @@ export function isWorkspaceSyncPreparationRoot(authorization: ExternalActionExec
   const binding = authorization.binding;
   if (binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return false;
   if (isProjectWorkspaceSyncPreparationActionV1(binding.actionId)) return WorkspaceSyncPrepareBetweenRequestV1Schema.safeParse(request).success;
-  const action = isProjectWorkspaceSyncOpenActionV1(binding.actionId) ? readWorkspaceSyncOpenCreationV1(request) : null;
+  const action = isProjectWorkspaceSyncOpenActionV1(binding.actionId) ? readWorkspaceSyncProjectOpenV1(request) : null;
   const source = binding.workspaceSyncAdmission;
   return action !== null && source !== undefined && binding.accountEncryptionMode === 'e2ee'
     && action.targetMachineId === binding.machineId && action.sourceWorkspaceRefId === source.sourceWorkspaceRefId

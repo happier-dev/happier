@@ -601,7 +601,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const custody = retainedRequesterCustody;
         const { retainPrivateSyncCapture } = await import('./privateProjectOpenCheckout');
         const relationshipId = requester.rows.authorization?.binding.workspaceSyncAdmission?.relationshipId;
-        const deviceRows = deviceSnapshot && relationshipId ? createWorkspaceSyncDeviceRowsCustody({
+        const deviceRows = deviceSnapshot && relationshipId && input.materialization.workspaceAction.kind === 'create_relationship'
+          ? createWorkspaceSyncDeviceRowsCustody({
           happyHomeDir: configuration.happyHomeDir, scope: 'workspace_sync_relationship', sessionId: relationshipId,
           attribution: executionIdentity.requester,
         }) : undefined;

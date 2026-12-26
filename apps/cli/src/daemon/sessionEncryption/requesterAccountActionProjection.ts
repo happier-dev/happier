@@ -54,7 +54,7 @@ import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, installedSignInCarriesAccount, readOlderSourceCredentials, requireOwnMachineAccountKeyProof, type ProvenOwnLimitedToken } from './ownMachineAccountKeys';
-import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { createAccountKeyProofRequiredFailure, createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredCredentials,
   withoutHistoricalAccountKeys, type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
@@ -68,7 +68,7 @@ import { admitAccountWritePolicy, type AccountScopedCryptoMaterial,
   type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { isReviewedChildRecipientPurposeV1, isWorkspaceSyncPreparationRoot, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isOwnWorkspaceSyncProjectOpenV1, isReviewedChildRecipientPurposeV1, isWorkspaceSyncPreparationRoot, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readRequesterWorkspaceSyncRows } from './requesterAccountActionContext';
 import { isPlainDeploymentReadInvocationTransportV1, isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
@@ -843,19 +843,20 @@ async function projectAdmittedAccountCustody(
           const { purpose, authorization: { binding } } = request;
           const recipient = purpose.kind === 'machine_rpc' ? purpose.recipient
             : purpose.kind === 'workspace_sync_prepare' ? purpose.controller : undefined;
-          const linkRows = purpose.kind === 'workspace_sync_prepare' && isProjectWorkspaceSyncOpenActionV1(binding.actionId)
-            ? readRequesterWorkspaceSyncRows(request.authorization) : undefined;
-          const credentials = await prepareRequesterCredentials(linkRows
+          const projectSource = purpose.kind === 'workspace_sync_prepare' && isProjectWorkspaceSyncOpenActionV1(binding.actionId);
+          const linkRows = projectSource ? readRequesterWorkspaceSyncRows(request.authorization) : undefined;
+          const ownProjectPair = projectSource && isOwnWorkspaceSyncProjectOpenV1(binding);
+          const credentials = await prepareRequesterCredentials(projectSource
             ? { token: bootstrap.credentials.token, encryption: null } : bootstrap.credentials, {
             machineId: recipient?.machineId ?? binding.machineId,
-            ownMachine: (readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, purpose)
+            ownMachine: ownProjectPair || (readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, purpose)
               ?? request.destinationCustodianAccountId) === stamp.accountId,
             serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, signal: input.signal });
           const sealed = sealExternalActionRequesterAccountContextV1({ ...request, credentials,
-            ...(linkRows ? { workspaceSyncRows: linkRows, forwardedWorkspaceSyncOpenProof: input.workspaceSyncOpenProof } : {
-              accountProofKeys: resolveAccountProofKeys(bootstrap.credentials),
+            ...(projectSource ? { workspaceSyncRows: linkRows, forwardedWorkspaceSyncOpenProof: input.workspaceSyncOpenProof } : {
               ...(input.invocation ? { invocation: input.invocation } : {}),
             }),
+            ...(!projectSource || ownProjectPair ? { accountProofKeys: resolveAccountProofKeys(bootstrap.credentials) } : {}),
             randomBytes: length => new Uint8Array(randomBytes(length)) });
           return await isCurrent() ? sealed : null;
         } catch (error) {
@@ -1876,6 +1877,14 @@ async function prepareRequesterAccountActionContextWithCustody(
     const hasBox = finiteWake ? Boolean(finiteWake.requesterAccountContext)
       : !runCustody && readWorkflowSetupRequesterRunId(root.data.binding) === null && Boolean(root.data.requesterAccountContext);
     const encoded = hasBox ? await openInstalledRequesterAccountContext({ ...input, authorization: root.data }) : null;
+    const projectOpenPreparation = preparation && isProjectWorkspaceSyncOpenActionV1(binding.actionId);
+    if (projectOpenPreparation && binding.accountEncryptionMode === 'e2ee'
+      && (requesterIsOwner || (targetOwnerAccountId ?? binding.workspaceSyncAdmission?.source.custodianAccountId) === binding.accountId)) {
+      if (!encoded?.provenRequest.proof) throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+      const installed = input.ownCredentials && await readOwnSignInForEncryptedRequest(input.ownCredentials, input.serverHttpBaseUrl);
+      if (!installed) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+      requireOwnMachineAccountKeyProof(installed, encoded.provenRequest);
+    }
     const retainedCredentials = custody?.credentials ?? (ownAccount ? input.ownCredentials : undefined);
     const credentials = hasBox
       ? encoded ? decodeStoredCredentials(encoded.credentials) : null
@@ -1895,15 +1904,9 @@ async function prepareRequesterAccountActionContextWithCustody(
     const resolveAuthenticatedAccountId = !hasBox && sessionCustody
       ? async () => sessionCustody.attribution.accountId
       : credentials.token === input.ownCredentials?.token ? input.resolveAuthenticatedOwnAccountId : undefined;
-    const sourceLinkRows = preparation && isProjectWorkspaceSyncOpenActionV1(binding.actionId) && encoded?.workspaceSyncRows;
-    if (encoded && sourceLinkRows && (requesterIsOwner
-      || (targetOwnerAccountId ?? binding.workspaceSyncAdmission?.source.custodianAccountId) === binding.accountId)) {
-      const installed = input.ownCredentials && await readOwnSignInForEncryptedRequest(input.ownCredentials, input.serverHttpBaseUrl);
-      if (!installed) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
-      requireOwnMachineAccountKeyProof(installed, encoded.provenRequest);
-    }
+    const sourceLinkRows = projectOpenPreparation && encoded?.workspaceSyncRows;
     const workspaceSyncOpenProof = !preparation && encoded?.workspaceSyncRows && isProjectWorkspaceSyncOpenActionV1(binding.actionId)
-      ? encoded.provenRequest.proof : undefined;
+      && binding.workspaceSyncAdmission?.source.custodianAccountId === binding.accountId ? encoded.provenRequest.proof : undefined;
     const ownCustody = encoded && requesterIsOwner && !sourceLinkRows
       ? { ownCredentials: input.ownCredentials, provenRequest: encoded.provenRequest } : undefined;
     const foreignReceiver = hasBox && !ownCustody && (input.purpose.kind === 'managed_finite_wake' || deploymentChild !== null || Boolean(sourceLinkRows));

@@ -116,7 +116,8 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { applyRepositoryWorkflowCatalogConsentOnDevice, readProjectRequestRowsOnDevice, readStartProjectOnDevice, saveProjectRequestRowsOnDevice } from '@/sync/api/projects/projectRequestDevice';
-import { readWorkspaceSyncOpenCreationV1, readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { readWorkspaceSyncProjectOpenV1, readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
@@ -988,9 +989,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let preparedSync: PreparedWorkspaceSyncRequestV1 | undefined;
     const settleSync = async (result: ActionExecuteResult) => preparedSync ? await preparedSync.settle(result) : result;
     /** The other computer opens none of this person's rows, so this device brings the ones of this link. */
-    const prepareSyncRows = async (): Promise<Readonly<{ workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }>> => {
-        if (!foreignGuest || custody.accountMode !== 'e2ee' || !(readsWorkspaceSyncRequestRowsV1(binding.actionId)
-            || binding.actionId === 'projects.open' && readWorkspaceSyncOpenCreationV1(params.input))) return {};
+    const prepareSyncRows = async (needsRows: boolean): Promise<Readonly<{ workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }>> => {
+        if (!needsRows || custody?.accountMode !== 'e2ee'
+            || !(readsWorkspaceSyncRequestRowsV1(binding.actionId) || projectOpen)) return {};
         const { prepareWorkspaceSyncRequestOnDevice } = await import('@/sync/api/projects/workspaceSyncRequestDevice');
         preparedSync = await prepareWorkspaceSyncRequestOnDevice({ account, actionId: binding.actionId,
             actionInput: params.input, requestId: binding.requestId, signal: params.signal });
@@ -1010,6 +1011,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const retainedResource = params.resourceContinuation !== undefined || params.machineServiceLogsGeneration !== undefined
         || params.managedContinuation !== undefined;
     const foreignGuest = custody !== undefined && custody.custodian.accountId !== account.accountId;
+    const projectOpen = binding.actionId === 'projects.open' ? readWorkspaceSyncProjectOpenV1(params.input) : null;
     if (params.executorKeyPin && (!foreignGuest || custody.accountMode !== 'e2ee')) return failure('present_user_required');
     // A plain move uses a Session-scoped start on the destination. Home signs its existing Session ID.
     const plainRecapMove = foreignGuest && custody.accountMode === 'plain' && params.movesSession?.dataKey === null;
@@ -1372,6 +1374,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (!authorization.success) return failure('admission_unavailable');
         const root = authorization.data.binding;
         const signedForeign = root.custodianAccountId !== root.accountId;
+        const sharedCopySource = custody?.accountMode === 'e2ee' && projectOpen?.kind === 'copy_once'
+            && root.workspaceSyncAdmission && root.workspaceSyncAdmission.source.custodianAccountId !== root.accountId;
         if (root.accountId !== account.accountId || root.serverIdentityId !== account.serverIdentityId
             || (transportMaterial && !plainDeploymentRead && !signedForeign && !isRestrictedDeploymentCarrierCodecV1(root))
             || (deploymentReadCarrier && !retainedRoot && accountCrypto?.kind === 'account_owner'
@@ -1772,7 +1776,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: controllerCodecMaterial, ...recipient, randomBytes: getRandomBytes,
-                    ...await prepareSyncRows(),
+                    ...await prepareSyncRows(signedForeign),
                     executorKeyPin: restrictedDeploymentCarrier && !signedForeign
                         ? await readSignInPin(root.machineId, true)
                         : readOpenedExecutorKeyPin(account, root.machineId) ?? (encryptedForeignReview ? null : undefined),
@@ -1853,7 +1857,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (refused) return refused;
                 throw error;
             }
-        } else if (!foreignSessionSpawn && custody && (foreignGuest || wake || params.invocation)) {
+        } else if (!foreignSessionSpawn && custody && (foreignGuest || wake || params.invocation || sharedCopySource)) {
             // The Home admitted it, but this work needs Account content there and no Account key leaves this device.
             if (foreignGuest && custody.accountMode === 'e2ee' && readsAccountContentOnMachineV1(binding.actionId)) {
                 const identity = recipientTransport ? recipientTransport.identity
@@ -1863,7 +1867,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     enrolled: hasSessionMachineAccountEnrollment(identity), scopedStart: workflowRunBirth !== undefined || encryptedForeignRun });
                 if (refusal) return refusal;
             }
-            const recipient = foreignGuest || params.invocation ? await readRecipient() : undefined;
+            const recipient = foreignGuest || params.invocation || sharedCopySource ? await readRecipient() : undefined;
             if (recipient === null) return failure('content_unavailable');
             try {
                 // The installation sealer refuses a Home-delivered key that this Account's opened Machine content does not pin.
@@ -1874,7 +1878,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const credentials = await prepareRequesterAccountCredentials(account,
                         { machineId: executionAuthorization.binding.machineId, ownMachine: !foreignGuest }, params.signal);
                     params.signal?.throwIfAborted();
-                    const syncRows = await prepareSyncRows();
+                    const syncRows = await prepareSyncRows(signedForeign || Boolean(sharedCopySource));
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
                         ...syncRows,
@@ -2411,7 +2415,15 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const handoffTargetOwnerId = handoffTargetId && !readCurrentOwnActionMachine(account, handoffTargetId)
         ? (await readActionMachineAtHome(account, handoffTargetId, params.signal)).row?.access?.custodian.accountId : undefined;
     const foreignHandoffTarget = handoffTargetOwnerId !== undefined && handoffTargetOwnerId !== account.accountId;
-    const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || foreignHandoffTarget || restrictedSpawn || finite
+    const projectOpen = params.actionId === 'projects.open' && readWorkspaceSyncProjectOpenV1(params.input);
+    const sourceMachineId = !foreignCustody && custody?.resourceMode === 'e2ee' && projectOpen && projectOpen.kind === 'copy_once'
+        ? resolveWorkspaceSyncExecutionMachineIdV1(projectOpen.checkout) : undefined;
+    const sourceOwner = sourceMachineId && !readCurrentOwnActionMachine(account, sourceMachineId)
+        ? (await readActionMachineAtHome(account, sourceMachineId, params.signal)).row?.access?.custodian.accountId
+        : undefined;
+    const sharedCopySource = sourceOwner !== undefined && sourceOwner !== account.accountId;
+    const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || foreignHandoffTarget
+        || sharedCopySource || restrictedSpawn || finite
         || custody?.managed && (runtimeDemand || readRequesterProviderMachineActionRoleV1(params.actionId))
         || reviewedInvocation || retainedResource || params.sessionTarget !== undefined;
     // Ordinary own targets retain their incumbent transport. Managed runtime

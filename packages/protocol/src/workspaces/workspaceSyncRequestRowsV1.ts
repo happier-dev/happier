@@ -51,21 +51,25 @@ export function readsWorkspaceSyncRequestRowsV1(actionId: string): boolean {
   return isWorkspaceSyncRelationshipWriteActionId(actionId) || isWorkspaceSyncRelationshipControlActionId(actionId);
 }
 
-/** Add Machine can invoke the same creation through a destination Project Open. */
-export function readWorkspaceSyncOpenCreationV1(input: unknown) {
+/** Remote Project Open can use the requesting device's two Workspace rows. */
+export function readWorkspaceSyncProjectOpenV1(input: unknown) {
   const parsed = OpenProjectInputV1Schema.safeParse(input);
   if (!parsed.success) return null;
   const { machineId, serverId, source, materialization } = parsed.data;
-  if (source.kind !== 'workspace' || !source.checkout || source.checkout.kind === 'managed'
-    || source.checkout.workspaceId !== source.workspaceId || source.checkout.serverId !== serverId
-    || materialization.kind !== 'sync' || materialization.targetManaged
+  if ((source.kind !== 'workspace' && source.kind !== 'source') || !source.checkout || materialization.kind !== 'sync') return null;
+  const { checkout } = source;
+  const selection = { sourceWorkspaceRefId: checkout.workspaceId, targetMachineId: machineId, targetPath: materialization.targetPath };
+  if (materialization.workspaceAction.kind === 'copy_once') {
+    if (resolveWorkspaceSyncExecutionMachineIdV1(checkout) === machineId) return null;
+    return { kind: 'copy_once' as const, ...selection, serverId, checkout, targetManaged: materialization.targetManaged };
+  }
+  if (source.kind !== 'workspace' || checkout.kind === 'managed' || materialization.targetManaged
     || materialization.workspaceAction.kind !== 'create_relationship') return null;
   const { mode, contentPolicy } = materialization.workspaceAction;
   const action = WorkspaceSyncRelationshipCreateActionInputV1Schema.safeParse({
-    v: 1, sourceWorkspaceRefId: source.workspaceId, targetMachineId: machineId, targetPath: materialization.targetPath,
-    mode, contentPolicy, destinationIntent: 'materialize_from_source_workspace',
+    v: 1, ...selection, mode, contentPolicy, destinationIntent: 'materialize_from_source_workspace',
   });
-  return action.success ? action.data : null;
+  return action.success ? { kind: 'create_relationship' as const, ...action.data } : null;
 }
 
 function rowsError(code: string, message: string): Error & { code: string } {
@@ -145,8 +149,20 @@ export async function prepareWorkspaceSyncRequestV1(input: Readonly<{
     return await prepareCreation(WorkspaceSyncRelationshipWriteActionInputV1Schema.parse(input.actionInput), input);
   }
   if (input.actionId === 'projects.open') {
-    const action = readWorkspaceSyncOpenCreationV1(input.actionInput);
-    if (!action) throw rowsError('invalid_action_input', 'Project Open does not create a Sync link');
+    const action = readWorkspaceSyncProjectOpenV1(input.actionInput);
+    if (!action) throw rowsError('invalid_action_input', 'Project Open does not request a remote Sync copy');
+    if (action.kind === 'copy_once') {
+      const current = await input.device.read();
+      const pair = materializeWorkspaceSyncEndpointsV1(current.workspaceRefs, {
+        serverId: action.serverId, sourceAddress: action.checkout,
+        sourceMachineId: resolveWorkspaceSyncExecutionMachineIdV1(action.checkout),
+        sourceWorkspaceRefId: action.sourceWorkspaceRefId, sourceRootPath: action.checkout.rootPath,
+        targetRootPath: action.targetPath, purpose: 'project_files_copy_once',
+        ...(action.targetManaged ? { targetManaged: action.targetManaged } : { targetMachineId: action.targetMachineId }),
+      }, { nowMs: input.device.nowMs,
+        createId: () => resolveWorkspacePathBasenameV1(action.targetPath) ?? input.device.createId() });
+      return { rows: WorkspaceSyncRequestRowsV1Schema.parse({ workspaceRefs: [pair.source, pair.target] }), async settle(result) { return result; } };
+    }
     return await prepareCreation(action, input, true);
   }
   return await prepareControl(input);
