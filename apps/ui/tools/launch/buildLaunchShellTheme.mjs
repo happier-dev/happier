@@ -22,7 +22,7 @@ export async function buildLaunchShellTheme({ uiDirectory = uiDir } = {}) {
   const loadFailure = resolve(uiDirectory, 'sources/boot/launchShellLoadFailure.web.ts');
   const result = await build({
     stdin: {
-      contents: `import { applyLaunchShellTheme } from ${JSON.stringify(entry)};\nimport { watchLaunchShellLoadFailure } from ${JSON.stringify(loadFailure)};\napplyLaunchShellTheme();\nwatchLaunchShellLoadFailure();\n`,
+      contents: `import { applyLaunchShellTheme, showLaunchShell } from ${JSON.stringify(entry)};\nimport { watchLaunchShellLoadFailure } from ${JSON.stringify(loadFailure)};\napplyLaunchShellTheme();\nshowLaunchShell();\nwatchLaunchShellLoadFailure();\n`,
       resolveDir: uiDirectory,
       sourcefile: 'launch-theme-entry.js',
       loader: 'js',

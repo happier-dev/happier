@@ -7,6 +7,7 @@ import {
   resolveThemeRuntimeVisualTheme,
   type VisualTheme,
 } from '@/theme/visualTheme';
+import { readDesktopHostKind } from '@/utils/platform/desktopHostIdentity';
 
 const preferenceField = 'themePreference' satisfies keyof LocalSettings;
 
@@ -66,4 +67,16 @@ export function applyLaunchShellTheme(): void {
   // Only reduced motion shows the poster: everyone else opens on the empty canvas and sees the live mark appear in.
   poster.setAttribute('media', '(prefers-reduced-motion: reduce)');
   document.head.appendChild(poster);
+}
+
+export function showLaunchShell(): void {
+  const { pathname } = location;
+  // Embed previews and native auxiliary windows own their canvas, including transparent presenters.
+  if (pathname.startsWith('/embed/') || (pathname.startsWith('/desktop/') && readDesktopHostKind() !== null)) return;
+
+  const root = document.documentElement;
+  root.classList.add('launch-shell', 'launch-planet');
+  const picture = new Image();
+  picture.onload = () => root.classList.add('launch-planet-arrived');
+  picture.src = `/launch-planet-${root.dataset.launchTheme}.png`;
 }

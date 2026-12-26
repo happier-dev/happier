@@ -73,9 +73,9 @@ afterAll(async () => { await browser?.close(); });
  * Opens the shell the way Expo's export ships it: the page, then the app's code from a script at the end of the body.
  * `release` lets that code arrive when the test says so, and `arrive` a picture held back by `latePicture`.
  */
-async function openShell(page: Page, launch: Launch, { latePicture = false } = {}) {
+async function openShell(page: Page, launch: Launch, { latePicture = false, pathname = '/' } = {}) {
     const html = (await readFile(`${appRoot}/public/index.html`, 'utf8'))
-        .replace('</body>', '<script src="/app.js"></script></body>');
+        .replace('</body>', '<script src="/app.js" defer></script></body>');
     let release!: () => void;
     const arrived = new Promise<void>(resolve => { release = resolve; });
     if (launch === 'fast') release();
@@ -84,7 +84,7 @@ async function openShell(page: Page, launch: Launch, { latePicture = false } = {
     if (!latePicture) arrive();
     await page.route('**/*', async route => {
         const path = new URL(route.request().url()).pathname;
-        if (path === '/') return route.fulfill({ contentType: 'text/html', body: html });
+        if (path === pathname) return route.fulfill({ contentType: 'text/html', body: html });
         if (posters.has(path)) {
             await pictureArrived;
             return route.fulfill({ contentType: 'image/png', body: posters.get(path)! });
@@ -111,9 +111,8 @@ async function openShell(page: Page, launch: Launch, { latePicture = false } = {
         };
         requestAnimationFrame(sample);
     });
-    await page.goto(`${origin}/`, { waitUntil: 'commit' });
-    if (launch !== 'fast') await page.waitForSelector('#launch-planet', { state: 'attached' });
-    if (launch !== 'fast' && !latePicture) await posterStarted(page);
+    await page.goto(`${origin}${pathname}`, { waitUntil: 'commit' });
+    if (launch === 'slow' && !latePicture && pathname === '/') await posterStarted(page);
     return { release, arrive };
 }
 
@@ -146,7 +145,7 @@ describe('launch shell poster', () => {
     it('fades in after the Loading mark\'s grace, over a picture\'s arrival, on the timing its owners set', async () => {
         const page = await browser.newPage();
         try {
-            await openShell(page, 'missing');
+            await openShell(page, 'slow');
             const shown = await poster(page);
             expect({ delay: shown.delay, duration: shown.duration, easing: shown.easing })
                 .toEqual({ delay: owners.graceMs, duration: owners.fadeMs, easing: owners.easing });
@@ -158,7 +157,8 @@ describe('launch shell poster', () => {
     it('waits for its picture: one arriving after the grace and the fade would have passed still fades in whole', async () => {
         const page = await browser.newPage();
         try {
-            const { arrive } = await openShell(page, 'missing', { latePicture: true });
+            const { arrive } = await openShell(page, 'slow', { latePicture: true });
+            await page.waitForSelector('#launch-planet', { state: 'attached' });
             await page.waitForTimeout(owners.graceMs + owners.fadeMs + 300);
             expect((await poster(page)).opacity).toBe(0);
             arrive();
@@ -186,13 +186,41 @@ describe('launch shell poster', () => {
         } finally { await page.close(); }
     });
 
-    it('stays on screen when the app\'s code cannot load', async () => {
+    it('shows the poster while a browser popup loads', async () => {
         const page = await browser.newPage();
         try {
-            await openShell(page, 'missing');
-            await page.evaluate(() => document.getElementById('launch-planet')!.getAnimations()[0]!.finished);
-            await page.waitForTimeout(500);
-            expect((await poster(page)).opacity).toBe(1);
+            await openShell(page, 'slow', { pathname: '/desktop/window' });
+            await page.waitForSelector('#launch-planet', { state: 'visible', timeout: 5000 });
+            await expect.poll(async () => (await poster(page)).opacity).toBeGreaterThan(0);
+        } finally { await page.close(); }
+    });
+
+    it('offers recovery when the App entry fails in a browser popup', async () => {
+        const page = await browser.newPage();
+        try {
+            await openShell(page, 'missing', { pathname: '/desktop/window' });
+            const retry = page.getByRole('alert').getByRole('button');
+            await retry.waitFor({ state: 'visible', timeout: 5000 });
+            expect(await retry.isEnabled()).toBe(true);
+        } finally { await page.close(); }
+    });
+
+    it.each([
+        { pathname: '/desktop/window', host: 'tauri' },
+        { pathname: '/desktop/window', host: 'electron' },
+        { pathname: '/embed/presenter', host: 'browser' },
+    ])('leaves the canvas to $host on $pathname', async ({ pathname, host }) => {
+        const page = await browser.newPage(host === 'electron' ? { userAgent: 'Mozilla/5.0 Electron/43.4.0' } : {});
+        try {
+            if (host === 'tauri') {
+                await page.addInitScript(() => {
+                    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: { invoke: () => {} } });
+                });
+            }
+            await openShell(page, 'missing', { pathname });
+            await page.waitForLoadState('load');
+            expect((await poster(page)).rect.width).toBe(0);
+            expect(await page.getByRole('alert').count()).toBe(0);
         } finally { await page.close(); }
     });
 
@@ -200,7 +228,7 @@ describe('launch shell poster', () => {
         const page = await browser.newPage();
         await page.emulateMedia({ reducedMotion: 'reduce' });
         try {
-            await openShell(page, 'missing');
+            await openShell(page, 'slow');
             const shown = await poster(page);
             expect(shown.animations).toBe(0);
             expect(shown.opacity).toBe(1);
