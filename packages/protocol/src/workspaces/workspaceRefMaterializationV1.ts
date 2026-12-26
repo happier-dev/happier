@@ -2,6 +2,7 @@ import { WorkspaceRefV1WriteSchema, ManagedWorkspaceRefV2WriteSchema, isManagedW
     type MachineWorkspaceRefV1, type ManagedWorkspaceRefV2, type WorkspaceAddressV2,
     type WorkspaceProjectFactsV1, type WorkspaceRefV1 } from './workspaceRefV1.js';
 import { resolveWorkspaceRefV1, enrichWorkspaceRefV1, resolveWorkspaceProjectKeyV1, workspaceAddressFromRefV2 } from './workspaceRefResolutionV1.js';
+import { readWorkspacePathSpellingV1 } from './readWorkspacePathSpellingV1.js';
 
 /**
  * Canonical Account Project ref materialization for a daemon-resolved workspace
@@ -25,7 +26,7 @@ export function materializeWorkspaceRefForMachineRoot(
 ): Readonly<{ workspaceRefs: readonly WorkspaceRefV1[]; workspaceRef: MachineWorkspaceRefV1; created: boolean }> {
     const serverId = input.serverId.trim();
     const machineId = input.machineId.trim();
-    const rootPath = input.rootPath.trim();
+    const rootPath = readWorkspacePathSpellingV1(input.rootPath);
     if (!serverId || !machineId || !rootPath) {
         throw Object.assign(new Error('Workspace scope is incomplete'), { code: 'workspace_ref_invalid' });
     }
@@ -98,7 +99,7 @@ export function materializeWorkspaceRefForManagedRoot(
 ): Readonly<{ workspaceRefs: readonly WorkspaceRefV1[]; workspaceRef: ManagedWorkspaceRefV2; created: boolean }> {
     const serverId = input.serverId.trim();
     const managedId = input.managedId.trim();
-    const rootPath = input.rootPath.trim();
+    const rootPath = readWorkspacePathSpellingV1(input.rootPath) ?? '';
     const controller = { machineId: input.controller.machineId.trim(), installationId: input.controller.installationId.trim() };
     const resolution = resolveWorkspaceRefV1(workspaceRefs, { v: 2, kind: 'managed', serverId, managedId, controller, rootPath });
     if (resolution.kind === 'ambiguous') {

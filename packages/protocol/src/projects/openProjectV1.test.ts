@@ -24,7 +24,7 @@ describe('OpenProject V1 wire admission', () => {
   });
 
   it('admits a managed folder attach only through the chosen controller', () => {
-    const input = { serverId: 'home', machineId: 'controller', source: { kind: 'folder', path: '/guest/project' },
+    const input = { serverId: 'home', machineId: 'controller', source: { kind: 'folder', path: '/guest/project ' },
       materialization: { kind: 'attach',
         targetManaged: { managedId: 'row', controller: { machineId: 'controller', installationId: 'installation' } } } };
     expect(OpenProjectInputV1Schema.parse(input)).toEqual(input);
@@ -46,8 +46,8 @@ describe('OpenProject V1 wire admission', () => {
   });
   it('returns the native accepted destination without fabricating a guest Machine address', () => {
     const opened = { kind: 'opened', workspace: { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'native-ref',
-      managedId: 'guest', controller: { machineId: 'controller', installationId: 'installed-controller' }, rootPath: '/guest/repo' },
-      directory: '/guest/repo', setup: 'notRequired' };
+      managedId: 'guest', controller: { machineId: 'controller', installationId: 'installed-controller' }, rootPath: '/guest/repo ' },
+      directory: '/guest/repo ', setup: 'notRequired' };
     expect(OpenProjectResultV1Schema.parse(opened)).toEqual(opened);
     expect(OpenProjectResultV1Schema.safeParse({ ...opened, workspace: { ...opened.workspace, machineId: 'guest-machine' } }).success).toBe(false);
   });

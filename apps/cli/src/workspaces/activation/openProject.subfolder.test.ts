@@ -536,8 +536,8 @@ describe('openProject with a subfolder the repository lacks', () => {
     });
   });
 
-  it('says when an attached folder belongs to no repository', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'happier-open-plain-folder-'));
+  it('opens the requested folder and retains its own workspace identity', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-open-plain-folder-')));
     temporaryRoots.push(root);
     const directory = join(root, 'notes');
     await mkdir(directory);
@@ -552,18 +552,31 @@ describe('openProject with a subfolder the repository lacks', () => {
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => url.includes('trust')
       ? { status: 200, data: { status: 'absent' } } : rows(url, body));
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
-    const invoke = () => runWithRealGitScmRuntime(() => openProject({ serverId: 'srv_test_home', machineId: 'machine',
-      source: { kind: 'folder', path: directory }, materialization: { kind: 'attach' },
-    }, { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account',
+    const invoke = async (path: string) => OpenProjectResultV1Schema.parse(await runWithRealGitScmRuntime(() => openProject(
+      OpenProjectInputV1Schema.parse({ serverId: 'srv_test_home', machineId: 'machine',
+        source: { kind: 'folder', path }, materialization: { kind: 'attach' },
+      }), { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account',
       registry, readCredentials: async () => ({ token, encryption: null }),
     }, { signal: new AbortController().signal, callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'account',
       custodianAccountId: 'account', machineId: 'machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
-    verifyMachineAdmissionCurrent: async () => true }));
-    expect(await invoke()).toMatchObject({ kind: 'opened', noRepository: true });
+    verifyMachineAdmissionCurrent: async () => true })));
+    expect(await invoke(directory)).toMatchObject({ kind: 'opened', directory, noRepository: true });
     runGit(directory, ['init', '-b', 'main']);
-    const repository = await invoke();
-    expect(repository).toMatchObject({ kind: 'opened' });
+    const repository = await invoke(directory);
+    if (repository.kind !== 'opened') throw new Error(JSON.stringify(repository));
     expect(repository).not.toHaveProperty('noRepository');
+
+    // Win32 treats trailing spaces in ordinary folder names as aliases.
+    if (process.platform !== 'win32') {
+      const spacedDirectory = join(root, 'notes ');
+      await mkdir(spacedDirectory);
+      const spaced = await invoke(spacedDirectory);
+      if (spaced.kind !== 'opened') throw new Error(JSON.stringify(spaced));
+      expect(spaced).toMatchObject({ directory: spacedDirectory, workspace: { rootPath: spacedDirectory }, noRepository: true });
+      expect(spaced.workspace.workspaceId).not.toBe(repository.workspace.workspaceId);
+      expect(await invoke(spacedDirectory)).toMatchObject({ workspace: spaced.workspace });
+      expect(await invoke(directory)).toMatchObject({ workspace: repository.workspace });
+    }
   });
 
   it('refuses an encrypted guest whose folders didn\'t come with the request before it clones anything', async () => {

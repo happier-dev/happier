@@ -492,9 +492,9 @@ describe('ProjectsListView', () => {
         expect(storage.getState().projectAccountRows?.workspaceRefs).toEqual([]);
     });
 
-    it('retains the chosen folder in Open without creating a renderer-owned checkout', async () => {
+    it.each(['/repo', '/repo '])('retains the chosen folder %j in Open without creating a renderer-owned checkout', async (path) => {
         machinesMock = [createMachine({ id: 'm1', host: 'leeroy-mbp', activeAt: Date.now() })];
-        folderSelection.path = '/repo';
+        folderSelection.path = path;
 
         const { ProjectsListView } = await import('./ProjectsListView');
         const screen = await renderProjects(<ProjectsListView />);
@@ -509,7 +509,7 @@ describe('ProjectsListView', () => {
         expect(route.params).toMatchObject({ serverId, draftId: expect.any(String) });
         const { getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         expect(getSessionDraftSnapshot({ serverId, accountId: 'account-1' }, { kind: 'projectOpen', draftId: route.params.draftId })?.document)
-            .toMatchObject({ selection: { value: { serverId, machineId: 'm1', source: { kind: 'folder', path: '/repo' },
+            .toMatchObject({ selection: { value: { serverId, machineId: 'm1', source: { kind: 'folder', path },
                 materialization: { kind: 'attach' } } } });
         expect(storage.getState().projectAccountRows?.workspaceRefs).toEqual([]);
     });

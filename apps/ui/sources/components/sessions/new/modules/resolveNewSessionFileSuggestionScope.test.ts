@@ -69,6 +69,8 @@ describe('resolveNewSessionFileSuggestionScope', () => {
         expect(canonical).toEqual({ serverId: 'server-a', machineId: 'machine-1', rootPath: '/repo/app' });
         expect(resolveNewSessionFileSuggestionScope({ ...BASE, selectedPath: '/repo/app/' })).toEqual(canonical);
         expect(resolveNewSessionFileSuggestionScope({ ...BASE, selectedPath: ' /repo//app ' })).toEqual(canonical);
+        expect(resolveNewSessionFileSuggestionScope({ ...BASE, selectedPath: '/repo/app ' }))
+            .toEqual({ ...canonical, rootPath: '/repo/app ' });
     });
 
     /** Windows is first class: the home separator decides the expansion, not the host's. */

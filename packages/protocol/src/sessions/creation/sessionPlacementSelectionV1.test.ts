@@ -67,7 +67,7 @@ describe('Session Project files placement transport', () => {
   });
   it('retains the source Machine and folder independently of a default file choice', () => {
     const selection = { kind: 'managed', projectFilesSource: {
-      target: { serverId: 'home', machineId: 'source-machine' }, directory: '/source/project',
+      target: { serverId: 'home', machineId: 'source-machine' }, directory: '/source/project ',
     } };
     expect(SessionPlacementSelectionV1Schema.parse(selection)).toEqual(selection);
   });

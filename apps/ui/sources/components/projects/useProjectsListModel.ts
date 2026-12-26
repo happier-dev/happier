@@ -302,10 +302,7 @@ export function useProjectsListModel() {
             },
         });
         if (!selected || !lifetime.isCurrent()) return;
-        const selectedRootPath = selected.path.trim();
-        if (!selectedRootPath) return;
-
-        await seedAndOpenProjectDraft({ lifetime, selection: { serverId, machineId: selected.machineId, source: { kind: 'folder', path: selectedRootPath },
+        await seedAndOpenProjectDraft({ lifetime, selection: { serverId, machineId: selected.machineId, source: { kind: 'folder', path: selected.path },
             materialization: { kind: 'attach' } }, navigate: navigateToOpen });
     }, [activeServer.serverId, machinesById, navigateToOpen, openProject]);
 

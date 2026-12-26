@@ -1,3 +1,4 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { SessionPlacementSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { FileSuggestionScope } from '@/sync/domains/input/suggestionFile';
 import { normalizeWorkspaceScopeBase, workspaceScopeFromAddress } from '@/sync/domains/workspaces/workspaceScope';
@@ -43,11 +44,11 @@ export function resolveNewSessionFileSuggestionScope(params: Readonly<{
     }
     const serverId = normalizeText(params.targetServerId);
     const machineId = normalizeText(params.selectedMachineId);
-    const selectedPath = normalizeText(params.selectedPath);
+    const selectedPath = readWorkspacePathSpellingV1(params.selectedPath);
     if (!serverId || !machineId || !selectedPath) return null;
 
-    const homeDir = normalizeText(params.selectedMachineHomeDir);
-    const resolvedPath = resolveAbsolutePath(selectedPath, homeDir || undefined).trim();
+    const homeDir = readWorkspacePathSpellingV1(params.selectedMachineHomeDir);
+    const resolvedPath = resolveAbsolutePath(selectedPath, homeDir ?? undefined);
     // `resolveAbsolutePath` leaves a home-relative path alone when it has no home directory to
     // expand it against, so a still-relative path here means the machine has not reported one
     // yet. Searching it would silently address the daemon's own directory.

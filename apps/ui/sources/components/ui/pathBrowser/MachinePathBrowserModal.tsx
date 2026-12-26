@@ -178,7 +178,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 function normalizeAbsolutePath(path: string | null | undefined): string | null {
-    const value = String(path ?? '').trim();
+    const value = path ?? '';
     if (!value) return null;
     if (value.startsWith('/')) return value.replace(/\/+$/g, '') || '/';
     if (/^[A-Za-z]:[\\/]/.test(value)) {
@@ -187,8 +187,7 @@ function normalizeAbsolutePath(path: string | null | undefined): string | null {
     return null;
 }
 
-function joinMachinePath(parentDirectoryPath: string, rawChildPath: string): string {
-    const child = String(rawChildPath ?? '').trim();
+function joinMachinePath(parentDirectoryPath: string, child: string): string {
     if (!child) return parentDirectoryPath;
 
     const normalizedAbsolute = normalizeAbsolutePath(child);
@@ -242,13 +241,12 @@ function buildInitialExpandedPaths(path: string | null): string[] {
 
 function normalizePathPrefixForRelative(root: string): string {
     if (root === '/') return '/';
-    const trimmed = root.trim();
-    if (!trimmed) return '';
-    const isWindows = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.includes('\\');
+    if (!root) return '';
+    const isWindows = /^[A-Za-z]:[\\/]/.test(root) || root.includes('\\');
     if (isWindows) {
-        return trimmed.replace(/[\\/]+$/g, '') + '\\';
+        return root.replace(/[\\/]+$/g, '') + '\\';
     }
-    return trimmed.replace(/\/+$/g, '') + '/';
+    return root.replace(/\/+$/g, '') + '/';
 }
 
 function buildInitialExpandedPathsWithinRoot(rootDirectoryPath: string, initialPath: string | null): string[] {

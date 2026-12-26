@@ -1353,7 +1353,7 @@ describe('MachinePathBrowserModal', () => {
             ? { ok: true as const, entries: [{ name: 'tmp', path: '/tmp', type: 'directory' as const }], truncated: false }
             : input.directoryPath === '/tmp' ? { ok: true as const, entries: capped, truncated: true }
                 : { ok: true as const, entries: [], truncated: false });
-        machineWorkspaceFileListMock.mockResolvedValue({ ok: true, paths: ['p03-qab-join/', 'p03-qab-join2/'], truncated: false });
+        machineWorkspaceFileListMock.mockResolvedValue({ ok: true, paths: ['p03-qab-join/', 'p03-qab-join2/', 'p03-qab-join /'], truncated: false });
         const onResolve = vi.fn();
         const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" onResolve={onResolve} onClose={vi.fn()} />);
         await waitForTestId(screen, getPathBrowserToggleTestId('/'));
@@ -1375,6 +1375,7 @@ describe('MachinePathBrowserModal', () => {
             expect(screen.findByTestId(getPathBrowserRowTestId('/tmp/p03-qab-join'))).not.toBeNull();
         }, { timeout: 3_000, interval: 50 });
         expect(screen.findByTestId(getPathBrowserRowTestId('/tmp/p03-qab-join2'))).not.toBeNull();
+        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/tmp/p03-qab-join '));
         expect(screen.findByTestId(getPathBrowserRowTestId('/tmp/a-1'))).toBeNull();
         // One name lookup in the typed folder, not a walk below it.
         expect(machineWorkspaceFileListMock).toHaveBeenCalledTimes(1);
@@ -1387,7 +1388,7 @@ describe('MachinePathBrowserModal', () => {
             confirm = screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
         }
         await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
-        expect(onResolve).toHaveBeenCalledWith('/tmp/p03-qab-join', 'machine-1');
+        expect(onResolve).toHaveBeenCalledWith('/tmp/p03-qab-join ', 'machine-1');
     });
 
     it.each([

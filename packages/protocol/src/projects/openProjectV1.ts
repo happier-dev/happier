@@ -12,6 +12,7 @@ import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../sessions/autho
 import { HandoffWorkspaceActionV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { WorkspaceAddressV2Schema, ManagedWorkspaceRefV2WriteSchema, WorkspaceRefV1WriteSchema, WorkspaceProjectFactsV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
+import { WorkspacePathSpellingV1Schema } from '../workspaces/workspacePathSpellingV1.js';
 import { ProjectSourceRepositorySelectorV1Schema } from './sources/projectSourceV1.js';
 import { WorkspaceManifestSchema, WorkspaceManifestRelativePathSchema } from '../workspaces/manifestSchema.js';
 import { OpenProjectRefusalV1Schema } from './openProjectRefusalV1.js';
@@ -20,7 +21,7 @@ import { ProjectAccountWorkspaceRefV1Schema } from './projectAccountRowsV1.js';
 export { OpenProjectRefusalV1Schema } from './openProjectRefusalV1.js';
 
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
-const PathSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine(value => !value.includes('\0'))));
+const PathSchema = lazyZodSchema(() => WorkspacePathSpellingV1Schema.check(z.refine(value => !value.includes('\0'))));
 const OpenManagedTargetSchema = lazyZodSchema(() => z.pick(ManagedWorkspaceRefV2WriteSchema, { managedId: true, controller: true }));
 
 /** Closed choices consumed by the incumbent SCM and Sync realization owners. */
