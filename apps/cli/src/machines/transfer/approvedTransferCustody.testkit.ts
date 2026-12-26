@@ -8,7 +8,8 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORI
 import { ProjectSourcesListOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { ExternalActionRequesterInvocationV1Schema, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ExternalActionRequesterInvocationV1Schema, isManagedControllerCodecActionV1, projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineInstallationProofPayloadV1Schema, MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -27,9 +28,7 @@ import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema } from '@happier-dev/protocol';
 import { prepareWorkspaceFileExport } from './prepareWorkspaceFileExport';
@@ -270,7 +269,15 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
   }, { externalActionIngressOwner: ingress });
   const context: ActionOperationRpcContext = { machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
     installationId: installation.installationId, role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
-  const invoke = async (actionId: 'daemon.filesystem.download' | 'approval.request.decide' | 'action.invoke', input: unknown, requestId: string, rpc = false,
+  const invokeRawDownloadRpc = async (input: unknown) => {
+    // Home admitted the Machine actor, with no private requester policy.
+    return await machine.invokeLocalMachineAction(RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD,
+      createTargetedActionRpcRequestV1(input, { kind: 'machine', machineId: 'machine' }), {
+        signal: cancellation.signal,
+        rpcContext: { ...context, callerAuthority: 'present_user' },
+      });
+  };
+  const invoke = async (actionId: 'daemon.filesystem.download' | 'approval.request.decide' | 'action.invoke', input: unknown, requestId: string,
     actorAccountId = 'bob', surface: 'ui' | 'agent' = 'ui', presentUserConfirmation?: ActionExecutorContext['presentUserConfirmation']) => {
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input });
@@ -282,39 +289,27 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
       accountId: actorAccountId, custodianAccountId: 'alice', authentication, accountEncryptionMode: 'plain', machineId: 'machine',
       installationId: installation.installationId, admittedMachineRole, serverIdentityId: homeId, actionId, requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target } });
-    const boxed = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-      invocation: ExternalActionRequesterInvocationV1Schema.parse({ caller: { kind: 'host' }, surface, authority,
-        ...(presentUserConfirmation ? { presentUserConfirmation } : {}) }),
-      installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
-      credentials: { token: token(actorAccountId, surface === 'agent') }, randomBytes: length => new Uint8Array(randomBytes(length)) });
-    if (rpc) {
-      const prepared = await ingress.prepareRequesterAccountContext!({ authorization: boxed });
-      if (!prepared) throw new Error('Requester RPC custody was not admitted');
-      try {
-        const options = { signal: cancellation.signal, rpcContext: { ...context,
-            transportRequestId: requestId, callerAuthority: 'present_user', callerInputAuthorization: prepared.authorization },
-          localActionContext: { surface: 'ui', authority: 'present_user', actionRequestId: requestId } } as const;
-        if (actionId === 'action.invoke') {
-          const invocation = getActionSpec('action.invoke').inputSchema.parse(input);
-          const result = DaemonPluginStructuredMessageActionExecuteResponseSchema.parse(await machine.invokeLocalMachineAction(
-            RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
-            DaemonPluginStructuredMessageActionExecuteRequestSchema.parse({ machineId: 'machine', requestId,
-              qualifiedActionId: buildQualifiedPluginContributionKey(invocation.action),
-              expectedContributorOccurrenceId: provider?.registry.readPluginOccurrenceId?.(invocation.action.pluginId),
-              input: invocation.input, executionSurface: 'ui' }), options));
-          return result.ok ? { ok: true as const, result: result.result }
-            : ActionExecuteFailureSchema.parse({ ok: false, errorCode: result.code, error: result.code });
-        }
-        const result = await machine.invokeLocalMachineAction(RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD,
-          createTargetedActionRpcRequestV1(input, target), options);
-        const failure = ActionExecuteFailureSchema.safeParse(result);
-        return failure.success ? failure.data : { ok: true as const, result };
-      } finally { await prepared.dispose(); }
-    }
+    const recipient = { installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes };
+    const confirmation = presentUserConfirmation ? { presentUserConfirmation } : {};
+    const boxed = actorAccountId !== 'alice' && isManagedControllerCodecActionV1(authorization.binding)
+      ? (() => {
+        const invocation = projectExternalActionRequesterInvocationV1({ actionId, target, authentication,
+          account: { accountId: actorAccountId, serverId: homeId },
+          context: { actionCaller: { kind: 'host' }, surface, authority, ...confirmation },
+          requesterPolicy: { requestId, input, settings: normalizeActionsSettingsV1(settings.actionsSettingsV1), settingsVersion: 1 },
+        });
+        if (!invocation || 'ok' in invocation) throw new Error('Requester download policy was not admitted');
+        return sealManagedControllerActionCodecV1({ authorization, invocation,
+          material: { type: 'dataKey', machineKey: randomBytes(32) }, ...recipient });
+      })()
+      : sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
+        invocation: ExternalActionRequesterInvocationV1Schema.parse({ caller: { kind: 'host' }, surface, authority, ...confirmation }),
+        credentials: { token: token(actorAccountId, surface === 'agent') }, ...recipient });
     // Terminal (agent) requests arrive through CLI ingress; the sealed invocation keeps its own surface.
     const outcome = await executeExternalAction({ actionId, envelope, surface: surface === 'agent' ? 'cli' : 'ui', signal: cancellation.signal,
       principal: ExternalActionServerPrincipalV1Schema.parse({ accountId: actorAccountId, authentication, authority }),
       currentMachineId: 'machine', currentServerId: homeId, currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
+      currentAccountId: 'alice',
       executionAuthorization: boxed, externalActionMachineRequestPrivateKey: decodeBase64(installation.privateKey, 'base64url'),
       verifyExecutionAuthorization: async () => true, prepareRequesterAccountContext: ingress.prepareRequesterAccountContext,
       resolveTarget: ingress.resolveTarget, resolveEncryption: ingress.resolveEncryption, executor: ingress.executor });
@@ -323,8 +318,8 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
     return outcome.response.execution;
   };
   let uiConfirmations = 0;
-  const invokeUiConfirmed = async (actionId: 'daemon.filesystem.download', input: unknown, requestId: string, rpc = false) => {
-    const review = await invoke(actionId, input, requestId, rpc);
+  const invokeUiConfirmed = async (actionId: 'daemon.filesystem.download', input: unknown, requestId: string) => {
+    const review = await invoke(actionId, input, requestId);
     expect(review).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
     if (review.ok || !review.details || typeof review.details !== 'object'
       || !('reviewDigest' in review.details) || typeof review.details.reviewDigest !== 'string') {
@@ -333,13 +328,13 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
     expect(artifact).toBeUndefined();
     expect(lifecycle.getState().publishedTransferCount).toBe(0);
     // Only the person's Confirm press is substituted. The canonical binding,
-    // encrypted requester box and receiving review comparison remain real.
+    // sealed invocation and receiving review comparison remain real.
     const confirmed = bindPresentUserActionConfirmation(actionId, input, { surface: 'ui', authority: 'present_user',
       actionCaller: { kind: 'host' }, runtimeAccountId: 'bob', serverIdentityId: homeId,
       actionRequestId: requestId, externalActionTarget: { kind: 'machine', machineId: 'machine' },
     }, review.details.reviewDigest);
     uiConfirmations++;
-    return invoke(actionId, input, requestId, rpc, 'bob', 'ui', confirmed.presentUserConfirmation);
+    return invoke(actionId, input, requestId, 'bob', 'ui', confirmed.presentUserConfirmation);
   };
   const list = async (requester: boolean | string = true) => ActionOperationListV1ResponseSchema.parse(await machine.invokeLocalMachineAction(
     ACTION_OPERATION_RPC_METHODS_V2.list, {}, requester ? { rpcContext: typeof requester === 'string'
@@ -362,7 +357,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
       }), { signal: cancellation.signal, rpcContext: { ...context, callerAuthority: 'present_user' },
         localActionContext: { surface: 'ui', authority: 'present_user' } }));
   };
-  return { directory, lifecycle, invoke, invokeUiConfirmed, invokeMountedDownload, readUiConfirmations: () => uiConfirmations, approvalCreated, list,
+  return { directory, lifecycle, invoke, invokeRawDownloadRpc, invokeUiConfirmed, invokeMountedDownload, readUiConfirmations: () => uiConfirmations, approvalCreated, list,
     readActionPhaseDiagnostics: () => localFileWarnings.mock.calls
       .filter(([message]) => message === '[external-action-phase]').map(([, diagnostic]) => diagnostic),
     readProviderActivationFacts: () => provider?.registry.targetActivationFacts ?? [],
@@ -375,7 +370,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
     })({ name: 'asset.bin', bytes: new Uint8Array([0, 255]), destination: { destinationId: 'caller-authored-destination' } }, {
       retirementSignal: new AbortController().signal, isOccurrenceCurrent: () => true,
     }),
-    approve: async (actorAccountId = 'bob') => invoke('approval.request.decide', { artifactId: artifact?.id, decision: 'approve' }, 'approve-download', false, actorAccountId),
+    approve: async (actorAccountId = 'bob') => invoke('approval.request.decide', { artifactId: artifact?.id, decision: 'approve' }, 'approve-download', actorAccountId),
     read: async (operationId: string, waitForTerminal = true) => ActionOperationGetV1ResponseSchema.parse(await machine.invokeLocalMachineAction(
       ACTION_OPERATION_RPC_METHODS_V2.get, { operationId, ...(waitForTerminal ? { waitForTerminal: true } : {}) }, { rpcContext: context })),
     cancel: (operationId: string) => machine.invokeLocalMachineAction(

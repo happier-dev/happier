@@ -22,7 +22,7 @@ describe('installed filesystem Action operation custody', () => {
       const client = createPreparedFilesystemTransferClient({
         executeAction: async (actionId, input) => {
           if (actionId !== 'daemon.filesystem.download') throw new Error(`Unexpected Action: ${actionId}`);
-          const result = await fixture.invoke(actionId, input, 'stored-recording-download', false, 'alice', 'ui');
+          const result = await fixture.invoke(actionId, input, 'stored-recording-download', 'alice', 'ui');
           admission = result;
           return result;
         },
@@ -52,7 +52,7 @@ describe('installed filesystem Action operation custody', () => {
       // The UI's no-mount provider entry uses the original Account Action;
       // raw structured RPC requires a real mounted or host-presented caller.
       const requested = await fixture.invoke('action.invoke', { action: { pluginId: DOWNLOAD_PLUGIN_ID, localId: 'download' },
-        input: { destination } }, 'provider-download', false, 'bob', presentPerson ? 'ui' : 'agent');
+        input: { destination } }, 'provider-download', 'bob', presentPerson ? 'ui' : 'agent');
       if (!requested.ok) executionFailureCode = requested.errorCode ?? null;
       if (presentPerson && requested.ok) {
         const native = FilesystemDownloadOutputSchema.safeParse(requested.result);
@@ -106,8 +106,10 @@ describe('installed filesystem Action operation custody', () => {
         url.port = String(localPort);
         return { ...candidate, url: url.toString() };
       });
+      const envelope = bindTransferEnvelope(admission);
+      if (envelope.format === 'unavailable') throw new Error(envelope.errorCode);
       const received = await requestDirectPeerTransferToFile({ transferId: receipt.prepared.transferId,
-        endpointCandidates, destinationPath: receivedPath, envelope: bindTransferEnvelope(admission),
+        endpointCandidates, destinationPath: receivedPath, envelope,
         expectedSizeBytes: receipt.prepared.sizeBytes, expectedManifestHash: receipt.prepared.manifestHash,
         fetchFn: async (url, init) => {
           const response = await fetch(url, init);
@@ -141,7 +143,7 @@ describe('installed filesystem Action operation custody', () => {
     const fixture = await setup(false, true);
     try {
       expect(await fixture.invoke('action.invoke', { action: { pluginId: DOWNLOAD_PLUGIN_ID, localId: 'download' },
-        input: { destination: { destinationId: 'revoked-provider-reader' } } }, 'revoked-provider-download', false, 'bob', 'agent'))
+        input: { destination: { destinationId: 'revoked-provider-reader' } } }, 'revoked-provider-download', 'bob', 'agent'))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       const before = fixture.originalRootVerifications();
       fixture.revokeRequester();
@@ -157,8 +159,20 @@ describe('installed filesystem Action operation custody', () => {
       expect(fixture.lifecycle.getState().publishedTransferCount).toBe(0);
     } finally { await fixture.close(); }
   });
-  it.each(['decision', 'direct', 'rpcDecision', 'rpcDirect'] as const)('retains requester download custody through %s', async route => {
-    const nativeUiReview = route === 'decision' || route === 'rpcDecision';
+  it.each([true, false])('refuses guest download over raw RPC without requester policy (Ask: %s)', async ask => {
+    const fixture = await setup(ask);
+    try {
+      await writeFile(join(fixture.directory, 'annotation.png'), 'fixture');
+      const request = { rootPath: fixture.directory, path: 'annotation.png', asZip: false,
+        destination: { destinationId: 'annotation-reader' } };
+      expect(await fixture.invokeRawDownloadRpc(request))
+        .toMatchObject({ ok: false, errorCode: 'filesystem_requester_account_authority_unavailable' });
+      expect((await fixture.list()).items).toEqual([]);
+      expect(fixture.lifecycle.getState().publishedTransferCount).toBe(0);
+    } finally { await fixture.close(); }
+  });
+  it.each(['decision', 'direct'] as const)('retains requester download custody through %s', async route => {
+    const nativeUiReview = route === 'decision';
     const fixture = await setup(nativeUiReview);
     try {
       const bytes = Buffer.from([137, 80, 78, 71, 0, 255]);
@@ -171,8 +185,8 @@ describe('installed filesystem Action operation custody', () => {
           try {
             if (actionId !== 'daemon.filesystem.download') throw new Error(`Unexpected Action: ${actionId}`);
             const result = nativeUiReview
-              ? await fixture.invokeUiConfirmed(actionId, input, 'annotation-download', route === 'rpcDecision')
-              : await fixture.invoke(actionId, input, 'annotation-download', route === 'rpcDirect');
+              ? await fixture.invokeUiConfirmed(actionId, input, 'annotation-download')
+              : await fixture.invoke(actionId, input, 'annotation-download');
             admission = result;
             const receipt = FilesystemDownloadOutputSchema.safeParse(result.ok ? result.result : null);
             if (receipt.success && receipt.data.success && receipt.data.status === 'accepted') operationId = receipt.data.operationId;
@@ -211,7 +225,7 @@ describe('installed filesystem Action operation custody', () => {
     const fixture = await setup(false, true);
     try {
       expect(await fixture.invoke('action.invoke', { action: { pluginId: DOWNLOAD_PLUGIN_ID, localId: 'download' },
-        input: { destination: { destinationId: 'stopped-provider-reader' } } }, 'stopped-provider-download', false, 'bob', 'agent'))
+        input: { destination: { destinationId: 'stopped-provider-reader' } } }, 'stopped-provider-download', 'bob', 'agent'))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       const accepted = await fixture.approve('alice');
       expect(accepted, accepted.ok ? undefined : `${accepted.errorCode}: ${accepted.error}`)
@@ -233,7 +247,7 @@ describe('installed filesystem Action operation custody', () => {
     let tunnel: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>> | undefined;
     try {
       expect(await fixture.invoke('action.invoke', { action: { pluginId: DOWNLOAD_PLUGIN_ID, localId: 'download' },
-        input: { destination: { destinationId: 'failed-provider-reader' } } }, 'failed-provider-download', false, 'bob', 'agent'))
+        input: { destination: { destinationId: 'failed-provider-reader' } } }, 'failed-provider-download', 'bob', 'agent'))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       const accepted = await fixture.approve('alice');
       expect(accepted).toMatchObject({ ok: true, result: { execution: { ok: true, result: { status: 'accepted' } } } });
