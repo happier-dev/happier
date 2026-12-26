@@ -1768,6 +1768,43 @@ uploads, copy destinations, Composer media and Session attachments while
 the protected writer profile is active. If admission is unavailable, the UI
 aborts the staged import before reading or sending data.
 
+### Classic transfer routes
+
+The App reads the exact Machine's finite publication before an ordinary
+prepared transfer. Found and Registry skill downloads, Composer media staging
+and inspection, and prepared Computer recordings already use that carrier.
+The publication declares support for the carrier. Each prepared operation
+supplies its own transfer recipient and admission.
+
+The following users still reach the classic chunk format:
+
+- Session owners and guests upload attachments and preview them through the
+  Session RPC. Guests can lack the Machine inventory. A prepared Machine upload
+  returns a path. Session preview consumes an opaque handle issued by the
+  Session's attachment owner, and the prepared export has no handle request.
+  Moving the pair requires preserving the Session's requester and file custody.
+- Agents and CLI Actions read Found skills on another computer through their
+  requester-scoped Machine RPC. That caller has no finite publication in its
+  existing transfer input. Reads against its own computer use the local reader.
+- Voice users export captured diagnostic audio through the daemon's confirmed
+  artifact export. The prepared export has no request for that artifact and
+  confirmation. Legacy bundled speech inference audio also has its own stream
+  and result contract.
+- Deployment operators upload restore files through the restore-specific raw
+  Machine RPC. The restore Action consumes the resulting upload handle.
+- Older Apps and computers use their original bulk file, attachment and skill
+  RPCs. The Home retains the classic Machine relay for older computer-to-computer
+  handoff clients. A 0.2 endpoint uses the contracts it shipped. In particular,
+  its asset download uses an asset reference and its attachment upload returns
+  a path. The current Found bundle and Session attachment handle require their
+  own contracts. A daemon can also stage Composer media through a classic local
+  call whose bytes stay inside the process.
+
+A recording of Home traffic for a classic transfer can expose the contents of
+files, attachments, skills and voice recordings if the classic key exchange and
+any enclosing transport encryption are later broken. File names and sizes
+follow the protection of the metadata envelope carrying them.
+
 ## Machine metadata + daemon state
 
 The 0.3 Machine data-key reader dispatches by the exact stored envelope tag
