@@ -123,13 +123,25 @@ function computeSandboxWallet(
     return { availableIncluded, availablePurchased, hasOwnHours: entries.some(entry => entry.credits > 0) };
 }
 
-/** Of one source of hours: what this month includes, less what active leases hold. Bought time is the person's own. `Infinity` where nothing is metered. */
-export async function readSandboxWalletInTx(tx: Tx, owner: Readonly<{ accountId: string; teamId: string | null }>, allowance: ResolvedAllowance, now: Date = new Date()) {
-    const { accountId, teamId } = owner;
-    const entries = await tx.sandboxCreditEntry.findMany({
-        where: { accountId, teamId, bucket: { in: ['included', 'purchased'] } },
+type SandboxWalletOwner = Readonly<{ accountId: string; teamId: string | null }>;
+
+function readSandboxWalletEntriesInTx(tx: Tx, { accountId, teamId }: SandboxWalletOwner, buckets: Array<'included' | 'purchased'>) {
+    return tx.sandboxCreditEntry.findMany({
+        where: { accountId, teamId, bucket: { in: buckets }, kind: { not: measuredSpendKind } },
         select: { bucket: true, credits: true, createdAt: true },
     });
+}
+
+/** Billing's settled purchased credit is personal and excludes active holds. */
+export async function readSettledSandboxPurchasedBalanceInTx(tx: Tx, accountId: string, now: Date): Promise<number> {
+    const entries = await readSandboxWalletEntriesInTx(tx, { accountId, teamId: null }, ['purchased']);
+    return prepaidLotBalance(entries.map(entry => ({ amount: entry.credits, createdAt: entry.createdAt })), now).balance;
+}
+
+/** Of one source of hours: what this month includes, less what active leases hold. Bought time is the person's own. `Infinity` where nothing is metered. */
+export async function readSandboxWalletInTx(tx: Tx, owner: SandboxWalletOwner, allowance: ResolvedAllowance, now: Date = new Date()) {
+    const { accountId, teamId } = owner;
+    const entries = await readSandboxWalletEntriesInTx(tx, owner, ['included', 'purchased']);
     const active = await tx.hostedSandboxLease.findMany({
         where: { accountId, teamId, status: { in: [...activeStatuses] } },
         select: activeHoldSelect,

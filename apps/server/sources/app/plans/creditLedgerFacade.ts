@@ -1,8 +1,7 @@
 import type { Tx } from '@/storage/inTx';
 import { readKnownVoicePackOrderIds, readKnownVoicePackOrderIdsByAccount, readVoicePackBalanceInTx, reconcileVoicePackOrdersInTx,
     type PolarVoicePackOrder } from '@/app/voice/voicePackLedger';
-import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
-import { prepaidLotBalance } from './prepaidLotBalance';
+import { readSettledSandboxPurchasedBalanceInTx, recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 
 export type PrepaidCreditMeter = 'voice_seconds' | 'sandbox_credits';
 
@@ -26,10 +25,7 @@ function assertCreditInput(input: PrepaidCreditInput): void {
 export async function readPrepaidBalanceInTx(tx: Tx, input: Pick<PrepaidCreditInput, 'meter' | 'accountId'>,
     now: Date = new Date()): Promise<number> {
     if (input.meter === 'voice_seconds') return (await readVoicePackBalanceInTx(tx, input.accountId, now)).balance;
-    const entries = await tx.sandboxCreditEntry.findMany({
-        where: { accountId: input.accountId, bucket: 'purchased' }, select: { credits: true, createdAt: true },
-    });
-    return prepaidLotBalance(entries.map(entry => ({ amount: entry.credits, createdAt: entry.createdAt })), now).balance;
+    return readSettledSandboxPurchasedBalanceInTx(tx, input.accountId, now);
 }
 
 async function writePaidMovementInTx(tx: Tx, input: PrepaidCreditInput, amount: number): Promise<Readonly<{ created: boolean }>> {
