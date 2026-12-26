@@ -12994,7 +12994,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
             replyPromptBody: "Ajoute une réponse au fil de commentaires durable.",
             states: {
               proposed: "Proposé",
-              open: "Ouvrir",
+              open: "Ouvert",
               delegated: "Délégué",
               pendingReview: "En attente de review",
               resolved: "Résolu",
@@ -18296,7 +18296,7 @@ settingsSession: {
         useRelayNeedsAuthSubtitle: 'Connecte-toi ou crée un compte pour poursuivre la configuration de ce Home.',
         useRelaySignedInSubtitle: 'Le compte actuel est déjà connecté et prêt à utiliser ce Home.',
         useRelayServerMismatchSubtitle: ({ activeRelayUrl, daemonRelayUrl }: { activeRelayUrl: string; daemonRelayUrl: string }) =>
-            `Serveur de l’app : ${activeRelayUrl}. Service en arrière-plan : ${daemonRelayUrl}.`,
+            `Home de l’app : ${activeRelayUrl}. Home du service en arrière-plan : ${daemonRelayUrl}.`,
         useRelayConnectedSubtitle: ({ relayUrl }: { relayUrl: string }) => `Connecté à ${relayUrl}.`,
         useRelayMissingSubtitle: 'Choisis ou ajoute un Home pour continuer.',
         useRelayDetails: 'On confirme quel Home et quel compte cette machine doit utiliser avant de commencer son inscription locale.',

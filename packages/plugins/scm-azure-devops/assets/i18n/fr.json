@@ -303,7 +303,7 @@
   "plugins.azureDevops.ui.replyToThread": "Reply to thread {thread}",
   "plugins.azureDevops.ui.threadReplyRow": "Reply",
   "plugins.azureDevops.account.title": "Compte Azure DevOps",
-  "plugins.azureDevops.account.description": "Déploiement Azure DevOps et jeton d’accès personnel utilisés pour lire les demandes de tirage.",
+  "plugins.azureDevops.account.description": "Déploiement Azure DevOps et jeton d’accès personnel utilisés pour lire les pull requests.",
   "plugins.azureDevops.auth.base.title": "URL Azure DevOps",
   "plugins.azureDevops.auth.base.description": "https://dev.azure.com/votre-organisation pour Azure DevOps Services, ou l’URL de ta collection Azure DevOps Server.",
   "plugins.azureDevops.auth.token.title": "Jeton d’accès personnel",

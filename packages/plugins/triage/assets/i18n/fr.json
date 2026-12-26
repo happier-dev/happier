@@ -669,7 +669,7 @@
   "plugins.triage.internal.setupFailed": "Impossible d’activer les tâches Happier",
   "plugins.triage.internal.retry": "Réessayer",
   "plugins.triage.action.listEntries.title": "Lire la fenêtre actuelle de la liste",
-  "plugins.triage.action.listEntries.description": "Lit une fenêtre ordonnée et limitée de demandes de tirage, de problèmes et de groupes d’erreurs provenant des sources configurées.",
+  "plugins.triage.action.listEntries.description": "Lit une fenêtre ordonnée et limitée de pull requests, de problèmes et de groupes d’erreurs provenant des sources configurées.",
   "plugins.triage.surface.readingList": "Lecture des PR et des problèmes",
   "plugins.triage.surface.listFailed": "La liste ne peut pas être lue",
   "plugins.triage.surface.refresh": "Actualiser",
