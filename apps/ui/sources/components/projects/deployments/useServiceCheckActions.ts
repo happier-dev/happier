@@ -93,7 +93,7 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
           void refreshAccountPlan();
         }
       } else {
-        await writeAccountTriggerEnabled({ automationId, revision }, triggerId, !paused, lifetime);
+        await writeAccountTriggerEnabled({ automationId, revision }, AutomationTriggerIdSchema.parse(triggerId), !paused, lifetime);
       }
     } catch (error) {
       if (lifetime.isCurrent() && !isTeamActionApprovalPendingError(error)) {

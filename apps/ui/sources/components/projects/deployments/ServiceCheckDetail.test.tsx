@@ -432,7 +432,8 @@ it('settles one exact saved HTTP Action and displays the newer result from its r
 });
 
 it('keeps a check after declining deletion and removes it after confirming', async () => {
-  const { ModalProvider } = await import('@/modal');
+  const { Modal, ModalProvider } = await import('@/modal');
+  const confirm = vi.mocked(Modal.confirm);
   const { router } = await import('expo-router');
   const { SERVICES_ROUTE } = await import('./deploymentNavigation');
   const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
@@ -444,20 +445,19 @@ it('keeps a check after declining deletion and removes it after confirming', asy
   const screen = await renderScreen(<ModalProvider><ServiceCheckDetail row={row} nowMs={NOW}
     renderHeader={actions => actions} /></ModalProvider>);
   try {
-    const chooseDelete = async (decision: 'approve' | 'reject') => {
+    const chooseDelete = async (approved: boolean) => {
+      confirm.mockResolvedValue(approved);
       await screen.pressByTestIdAsync('services.check.menu');
       await vi.waitFor(() => expect(screen.findByTestId('services.check.menu.delete')).not.toBeNull());
       await screen.pressByTestIdAsync('services.check.menu.delete');
-      const decisionId = `actions.confirmation-review.decision-${decision}`;
-      await vi.waitFor(() => expect(screen.findByTestId(decisionId)).not.toBeNull());
-      expect(removed).not.toHaveBeenCalled();
-      await screen.pressByTestIdAsync(decisionId);
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+      confirm.mockClear();
     };
     await vi.waitFor(() => expect(screen.findByTestId('services.check.settings.address')).not.toBeNull());
-    await chooseDelete('reject');
+    await chooseDelete(false);
     expect(removed).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
-    await chooseDelete('approve');
+    await chooseDelete(true);
     await vi.waitFor(() => expect(replace).toHaveBeenCalledWith(SERVICES_ROUTE));
     expect(removed).toHaveBeenCalledOnce();
     expect(storage.getState().automations[row.automationId]).toBeUndefined();
