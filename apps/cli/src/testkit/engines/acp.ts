@@ -75,6 +75,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let live: { socket: Socket; sessionId: string; promptId: Message['id']; turnId: number } | null = null;
     const answers = new Map<Message['id'], { socket: Socket; resolve(result: Message['result']): void; reject(error: Error): void }>();
     let recordedApproval: Promise<Message['result']> | undefined;
+    let recordedStop: (() => void) | undefined;
     const write = (socket: Socket, message: object) => { socket.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
     const readLive = () => { if (!live) throw new Error('The vendor has no running turn'); return live; };
     const home = join(cwd, 'home');
@@ -263,6 +264,12 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               content: { type: 'text', text: 'Working on it.' } });
           } else if (method === 'session/cancel' && live?.socket === socket) {
             stops += 1;
+            if (recordedStop) {
+              const replayStop = recordedStop;
+              recordedStop = undefined;
+              replayStop();
+              continue;
+            }
             endTurn({ result: { stopReason: 'cancelled' } });
           }
           else if (id !== undefined) write(socket, { id, result: {} });
@@ -368,26 +375,31 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             await new Promise(resolve => setTimeout(resolve, 200));
             endTurn({ error: { code: -32000, message: `Authentication required: ${message}` } });
           },
-          async replay(frames) {
+          async replay(frames, onStop) {
             if (recordedApproval) {
               const { outcome } = await recordedApproval;
               if (outcome?.optionId !== 'once') throw new Error('The recorded command was not approved once');
               recordedApproval = undefined;
             }
             const { socket, sessionId, promptId } = readLive();
-            for (const frame of fillRecording<Message>(frames, {
+            const recorded = fillRecording<Message>(frames, {
               conversation: sessionId, workspace: cwd, turn: String(promptId),
               ...(promptId === undefined ? {} : { prompt: promptId }),
-            })) {
-              if (frame.method && frame.id !== undefined) {
-                recordedApproval = new Promise((resolve, reject) => answers.set(frame.id, { socket, resolve, reject }));
-                void recordedApproval.catch(() => undefined);
-              } else if (!frame.method && frame.result && (frame.id === undefined || frame.id === promptId)) {
-                endTurn({ result: frame.result });
-                continue;
+            });
+            const emit = () => {
+              for (const frame of recorded) {
+                if (frame.method && frame.id !== undefined) {
+                  recordedApproval = new Promise((resolve, reject) => answers.set(frame.id, { socket, resolve, reject }));
+                  void recordedApproval.catch(() => undefined);
+                } else if (!frame.method && frame.result && (frame.id === undefined || frame.id === promptId)) {
+                  endTurn({ result: frame.result });
+                  continue;
+                }
+                write(socket, frame);
               }
-              write(socket, frame);
-            }
+            };
+            if (onStop) recordedStop = emit;
+            else emit();
           },
           async hitUsageLimit() { endTurn({ error: { code: -32000, message: 'You have reached your usage limit.', data: { statusCode: 429 } } }); },
         } }));

@@ -540,7 +540,9 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
             await vendor.replay!(step.frames, step.onStop);
             if (step.onStop) {
               await waitFor(() => expect(conversation.working).toBe(true));
+              const beforeStop = vendor.stops;
               await conversation.stop();
+              await waitFor(() => expect(vendor.stops).toBe(beforeStop + 1));
             }
             if (step.status) expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: step.status });
             if (step.shown) {
