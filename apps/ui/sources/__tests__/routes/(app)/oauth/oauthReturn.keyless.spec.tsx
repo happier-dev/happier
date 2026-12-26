@@ -342,11 +342,18 @@ describe('oauth/[provider] return (keyless)', () => {
             expect(requests.mock.calls.some(([input]) => new URL(String(input)).pathname === '/v1/account/encryption/migrate')).toBe(true);
             await expect(TokenStorage.getCredentials()).resolves.toEqual(fixture.currentCredentials);
             expect(settleMigration).toBeDefined();
+            const migrationStartedAt = Date.now();
             await act(async () => { settleMigration?.(Response.json(AccountEncryptionMigrateSuccessResponseSchema.parse({
                 success: true, mode: 'e2ee', accountVersion: 9, settingsVersion: 4,
             }))); });
             await flushOAuthEffects(12);
-            await expect(TokenStorage.getCredentials()).resolves.toEqual(fixture.proposedCredentials);
+            const credentials = await TokenStorage.getCredentials();
+            const encryptionOffAtMs = credentials && 'encryptionOffAtMs' in credentials
+                ? credentials.encryptionOffAtMs
+                : undefined;
+            expect(encryptionOffAtMs).toBeGreaterThanOrEqual(migrationStartedAt);
+            expect(encryptionOffAtMs).toBeLessThanOrEqual(Date.now());
+            expect(credentials).toEqual({ ...fixture.proposedCredentials, encryptionOffAtMs });
             await expect(TokenStorage.getPendingExternalAuth()).resolves.toBeNull();
             expect(replaceSpy).toHaveBeenCalledWith('/settings/account');
         });

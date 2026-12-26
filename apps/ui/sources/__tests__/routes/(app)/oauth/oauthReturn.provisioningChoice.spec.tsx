@@ -246,6 +246,7 @@ describe('oauth/[provider] return (provisioning choice)', () => {
       expect(getRandomBytesSpy).not.toHaveBeenCalled();
       expect(await TokenStorage.getCredentials()).toBeNull();
 
+      const provisioningStartedAt = Date.now();
       await pressTestInstanceAsync(
         screen.findByTestId('oauth-provisioning-choice-e2ee'),
         'oauth-provisioning-choice-e2ee',
@@ -254,8 +255,14 @@ describe('oauth/[provider] return (provisioning choice)', () => {
       await vi.waitFor(async () => {
         expect(fetchMock.mock.calls.some(([calledUrl]) => String(calledUrl).includes('/v1/auth/external/github/finalize'))).toBe(true);
         expect(getRandomBytesSpy).toHaveBeenCalled();
-        expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_5'),
-          secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url') });
+        const credentials = await TokenStorage.getCredentials();
+        const encryptionOffAtMs = credentials && 'encryptionOffAtMs' in credentials
+          ? credentials.encryptionOffAtMs
+          : undefined;
+        expect(encryptionOffAtMs).toBeGreaterThanOrEqual(provisioningStartedAt);
+        expect(encryptionOffAtMs).toBeLessThanOrEqual(Date.now());
+        expect(credentials).toEqual({ token: createAccountTokenForTests('tok_5'),
+          secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url'), encryptionOffAtMs });
         expect(replaceSpy).toHaveBeenCalledWith('/');
       });
     } finally {
