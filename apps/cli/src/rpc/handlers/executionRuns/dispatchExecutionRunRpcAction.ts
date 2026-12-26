@@ -14,6 +14,7 @@ import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews
 import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -45,6 +46,7 @@ import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { ScmDiffSummaryErrorCodeSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { ActionExecutorDeps, ActionExecutorContext, ActionExecuteResult, RuntimeActionIdV1, SessionInputCausalPermissionAuthorityV1, RequiredSessionTeamCredentialV1 } from '@happier-dev/protocol';
 import { isRuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -529,7 +531,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     return readRunInvocation(context)?.projectLaunchContext ?? params.context.projectLaunchContext;
   }
 
-  /** Decided once for Get, Wait and List: a protected Session shows a requester only their own Runs. */
+  /** A protected Session scopes Run access to the admitted requester. */
   function readProtectedObservationAccountId(
     sessionId: string | null,
     caller: RpcActionExecutorContext | undefined,
@@ -1324,7 +1326,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunGetRequestSchema.parse(request);
-      const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
+      const run = await (isBoundAgentRunCaller(sessionId, actionOptions?.runtimeAccountContext)
+        ? readObservedRun(parsed.runId, sessionId, actionOptions)
+        : params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true }));
       if (!run) return executionRunNotFound();
       if (run.intent === 'side_question' || request.sideQuestion === true) {
         const caller: RpcActionExecutorContext | undefined = actionOptions?.runtimeAccountContext;
@@ -1635,13 +1639,14 @@ async function prepareRoleStartContext(
   return { ok: true, context: { ...context, agentStartContext: resolved } };
 }
 
-/**
- * Decided once at Run admission: a detached Run started by an admitted Workflow
- * keeps that Workflow's accepted origin Session, whose SCM evidence it reads.
- */
 function isProtectedRunObservation(context: ExecutionRunRpcActionContext, actionId: string): boolean {
   return context.sessionId !== null && hasProtectedObservationScope(context)
     && isExecutionRunObservationActionIdV1(actionId);
+}
+
+function isBoundAgentRunCaller(sessionId: string | null, caller: RpcActionExecutorContext | undefined): boolean {
+  return sessionId !== null && caller?.surface === 'agent'
+    && caller.actionCaller?.kind === 'session' && caller.actionCaller.sessionId === sessionId;
 }
 
 /**
@@ -1653,6 +1658,10 @@ function hasProtectedObservationScope(context: Pick<ExecutionRunRpcActionContext
   return context.readProtectedRunSettings !== undefined || context.guestSession === true;
 }
 
+/**
+ * Decided once at Run admission: a detached Run started by an admitted Workflow
+ * keeps that Workflow's accepted origin Session, whose SCM evidence it reads.
+ */
 function readAdmittedWorkflowOriginSessionId(sessionId: string | null,
   actionOptions: Readonly<{ workflowRunId?: string; runtimeAccountContext?: ActionExecutorContext
     & Pick<RpcActionExecutorContext, 'executionRunWorkflowOriginSessionId'> }> | undefined): string | undefined {
@@ -1689,7 +1698,25 @@ export function createExecutionRunRpcActionExecutor(
       const startsRun = actionId === EXECUTION_RUN_START_ACTION_ID_V1
         || (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !retainedRunId);
       const { readProtectedRunSettings } = params.context;
+      const sessionId = params.context.sessionId;
       const observesProtectedRun = isProtectedRunObservation(params.context, actionId);
+      const boundAgentCaller = isBoundAgentRunCaller(sessionId, callerContext);
+      const stopsProtectedRun = boundAgentCaller && !observesProtectedRun && hasProtectedObservationScope(params.context)
+        && findActionSpec(actionId)?.bindings?.rpcMethod === SESSION_RPC_METHODS.EXECUTION_RUN_STOP;
+      if (boundAgentCaller && (observesProtectedRun || stopsProtectedRun)) {
+        const cause = callerContext?.actionRequestAttributionV1;
+        const requester = cause?.requester;
+        // The turn names Home's identity; the verified Session stamp is stored under the local profile.
+        const homeIdentity = params.context.readHomeServerIdentityId?.();
+        const stamp = requester && homeIdentity && requester.serverId === homeIdentity
+          && cause?.persona.serverId === homeIdentity && cause.persona.sessionId === sessionId
+          ? await params.context.readRequesterWorkAttributionV1?.() : undefined;
+        if (stamp && stamp.accountId === requester?.accountId) {
+          callerContext = { ...callerContext, requesterWorkAttributionV1: stamp };
+        } else if (stopsProtectedRun) {
+          return executionRunNotFound();
+        }
+      }
       let protectedSettings: RunInvocation['protectedSettings'];
       let heldReviewRunKey: RunInvocation['heldReviewRunKey'];
       let heldStartEnvironment: RunInvocation['heldStartEnvironment'];
@@ -1783,20 +1810,6 @@ export function createExecutionRunRpcActionExecutor(
       let context: RpcActionExecutorContext & RunInvocationContext = observesProtectedRun
         ? callerContext ?? {}
         : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment });
-      if (observesProtectedRun && context.surface === 'agent' && context.actionCaller?.kind === 'session'
-        && context.actionCaller.sessionId === params.context.sessionId) {
-        const cause = context.actionRequestAttributionV1;
-        const requester = cause?.requester;
-        // The turn names Home's identity; the verified Session stamp is stored under the local profile.
-        const homeIdentity = params.context.readHomeServerIdentityId?.();
-        if (requester && homeIdentity && requester.serverId === homeIdentity
-          && cause?.persona.serverId === homeIdentity && cause.persona.sessionId === params.context.sessionId) {
-          const stamp = await params.context.readRequesterWorkAttributionV1?.();
-          if (stamp?.accountId === requester.accountId) {
-            context = { ...context, requesterWorkAttributionV1: stamp };
-          }
-        }
-      }
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
       if (await deps.isActionEnabled?.(actionId, context ?? {}) === false) return await executor.execute(actionId, input, context);

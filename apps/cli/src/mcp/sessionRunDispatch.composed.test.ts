@@ -287,7 +287,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     // relay for this guest, as it does when the daemon owns the connection.
     h.f.channel.server.on('connection', peer => peer.on(SOCKET_RPC_EVENTS.CALL,
       (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
-        expect(packet.method).toMatch(/:execution\.run\.(wait|get|list)$/);
+        expect(packet.method).toMatch(/:execution\.run\.(wait|get|list|stop)$/);
         acknowledge({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Forbidden' });
       }));
   }
@@ -568,15 +568,24 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       expect(await runTool(EXECUTION_RUN_LIST_ACTION_ID_V1, {})).toMatchObject({
         ok: true, result: { runs: [expect.objectContaining({ runId })] },
       });
+      expect(await runTool(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({
+        ok: true, result: { status: 'succeeded', outcome: 'already_finished' },
+      });
       turnRequester = 'custodian';
       expect(await runTool(EXECUTION_RUN_WAIT_ACTION_ID_V1, { runId })).toMatchObject({
         ok: false, errorCode: 'execution_run_not_found',
       });
       expect(await runTool(EXECUTION_RUN_GET_ACTION_ID_V1, { runId })).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
       expect(await runTool(EXECUTION_RUN_LIST_ACTION_ID_V1, {})).toMatchObject({ ok: true, result: { runs: [] } });
+      expect(await runTool(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({
+        ok: false, errorCode: 'execution_run_not_found',
+      });
       turnRequester = guest.accountId;
       turnHome = 'srv_other-home';
       expect(await runTool(EXECUTION_RUN_GET_ACTION_ID_V1, { runId })).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+      expect(await runTool(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({
+        ok: false, errorCode: 'execution_run_not_found',
+      });
       return;
     }
     const refuse = async (input: Record<string, unknown>, errorCode: string) => {

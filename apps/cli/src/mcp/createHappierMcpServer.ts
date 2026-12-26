@@ -529,10 +529,10 @@ function createHappierMcpToolRuntime(
       normalizeExecutionRunRpcPayload(await (options?.localActionContext
         ? sessionScopedRpc('execution.run.get', request, options)
         : client.executionRuns?.get?.(request) ?? sessionScopedRpc('execution.run.get', request, options))),
-    stop: async (request: unknown) =>
-      normalizeExecutionRunRpcPayload(
-        await (client.executionRuns?.stop?.(request) ?? sessionScopedRpc('execution.run.stop', request)),
-      ),
+    stop: async (request: unknown, options?: Parameters<HappyMcpSessionClient['rpcHandlerManager']['invokeLocal']>[2]) =>
+      normalizeExecutionRunRpcPayload(await (options?.localActionContext
+        ? sessionScopedRpc(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, request, options)
+        : client.executionRuns?.stop?.(request) ?? sessionScopedRpc(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, request))),
     action: async (request: unknown, localActionContext?: RpcLocalActionContext) =>
       normalizeExecutionRunRpcPayload(
         await (localActionContext
@@ -605,8 +605,8 @@ function createHappierMcpToolRuntime(
     } : undefined;
   };
 
-  /** The bound Session's host observes Runs for the requester of this admitted turn. */
-  const readRunObservationOptions = (options?: Parameters<NonNullable<ActionExecutorDeps['executionRunWait']>>[2]) => {
+  /** The bound Session's host handles Run requests for the requester of this admitted turn. */
+  const readBoundRunOptions = (options?: Parameters<NonNullable<ActionExecutorDeps['executionRunWait']>>[2]) => {
     const caller = options?.actionCaller;
     const actionRequestAttributionV1 = options?.runtimeAccountContext?.actionRequestAttributionV1;
     const localActionContext = toolSurface === 'agent' && actionRequestAttributionV1?.requester
@@ -779,10 +779,11 @@ function createHappierMcpToolRuntime(
       // the Session runner has no daemon-local capability catalog to probe.
       executionRunCheckProtocolV2: async (sessionId) => await runForBoundSession(sessionId, async () => ({ ok: true as const })),
       executionRunList: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
-        await executionRuns.list(request, readRunObservationOptions(options))),
+        await executionRuns.list(request, readBoundRunOptions(options))),
       executionRunGet: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
-        await executionRuns.get(request, readRunObservationOptions(options))),
-      executionRunStop: async (sessionId, request) => await runForBoundSession(sessionId, async () => await executionRuns.stop(request)),
+        await executionRuns.get(request, readBoundRunOptions(options))),
+      executionRunStop: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
+        await executionRuns.stop(request, readBoundRunOptions(options))),
       executionRunAction: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
         await executionRuns.action(request, readRunTurnContext(options))),
       detachedExecutionRunSend: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
@@ -790,7 +791,7 @@ function createHappierMcpToolRuntime(
       executionRunStreamStart: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
         await executionRuns.streamStart(request, readRunTurnContext(options))),
       executionRunWait: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
-        await executionRuns.wait(request, readRunObservationOptions(options))),
+        await executionRuns.wait(request, readBoundRunOptions(options))),
 
       ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
       ...(client.readAdmittedSkill ? { skillsRead: client.readAdmittedSkill } : {}),
