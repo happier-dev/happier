@@ -2,11 +2,11 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { act, createElement } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readVoiceHostText } from '@/voice/session/types';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -18,9 +18,11 @@ import { ComputerRecordingCapturePreparedV1Schema } from '@happier-dev/protocol/
 import { DaemonComputerActionExecuteRequestV1Schema } from '@happier-dev/protocol/computer/v1';
 import { PreparedTransferRpcRequestV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { decodeVoiceAssistantActions } from '@happier-dev/protocol/voice/actions';
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
+import type { RpcHandler } from '../../../../cli/src/api/rpc/types';
 
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -143,8 +145,12 @@ async function startCall({ recordingAsks = false, answerIsLost = false, targetSl
     // The network hop only: the source Machine's real recorder answers, and the caller reads its real prepared transfer.
     const carrier = vi.spyOn(rpc, 'machineRpcWithServerScope').mockImplementation(async request => {
         if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
-            started.push(TARGET);
-            return { type: 'success', sessionId: TARGET };
+            expect(request.machineId).toBe(TARGET_MACHINE);
+            const { sessionId } = request.payload as { sessionId: string };
+            started.push(sessionId);
+            const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+            for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${sessionId}${query}`, { body: { session } });
+            return { type: 'success', sessionId };
         }
         if (request.method !== RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE) {
             return await transfers.requestPreparedTransfer(PreparedTransferRpcRequestV1Schema.parse(request.payload), { homeId, grantId: transferId, accountId });
@@ -414,6 +420,80 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
+    it('sends the reviewed recording to the stopped Session on its own Machine after an interrupted upload is retried', async () => {
+        await held.end();
+        held = await startCall({ targetSleeps: true });
+        const { registerSessionHandlers } = await import('../../../../cli/src/rpc/handlers/registerSessionHandlers');
+        const { sessionAttachmentsUploadFile } = await vi.importActual<typeof import('@/sync/domains/transfers/ops/uploadSessionAttachment')>(
+            '@/sync/domains/transfers/ops/uploadSessionAttachment',
+        );
+        const directory = await mkdtemp(join(tmpdir(), 'happier-voice-held-receiver-'));
+        const handlers = new Map<string, RpcHandler>();
+        const receiver = registerSessionHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, directory, {
+            sessionId: TARGET,
+            readSessionAttachmentNativeRuntime: () => ({ requester: {
+                sessionId: TARGET, homeServerIdentityId: 'srv_voice_held',
+                identity: { kind: 'isolated', separationRequired: true, requester: {
+                    serverId: held.serverId, accountId: held.scope.accountId, machineId: TARGET_MACHINE, installationId: 'target-installation',
+                } },
+            } }),
+        });
+        onTestFinished(async () => {
+            try { await receiver.dispose(); }
+            finally { await rm(directory, { recursive: true, force: true }); }
+        });
+        const recordingId = await held.record();
+        const card = await asks({ kind: 'recording', recordingId });
+        expect(await held.record()).not.toBe(recordingId);
+        let interrupted = false;
+        const finalized: unknown[] = [];
+        const transfers: Array<Awaited<ReturnType<typeof sessionAttachmentsUploadFile>>> = [];
+        upload.mockImplementation(async (request: Parameters<typeof sessionAttachmentsUploadFile>[0]) => {
+            if (!held.started.includes(TARGET)) throw new Error('The receiving Session has not started');
+            const result = await sessionAttachmentsUploadFile({ ...request, transferContext: {
+                kind: 'sessionBound', sessionId: request.sessionId,
+                async call<T>(method: string, payload: unknown): Promise<T> {
+                    const handler = handlers.get(method);
+                    if (!handler) throw new Error(`Missing Session RPC handler ${method}`);
+                    const response = await handler(payload);
+                    if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK && !interrupted) {
+                        expect(response).toMatchObject({ success: true });
+                        interrupted = true;
+                        throw new Error('connection_lost');
+                    }
+                    if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) finalized.push(response);
+                    return response as T;
+                },
+            } });
+            transfers.push(result);
+            return result;
+        });
+
+        await card.approve();
+        await held.ending();
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(transfers).toEqual([expect.objectContaining({ success: false, error: 'connection_lost' })]);
+        expect(interrupted).toBe(true);
+        expect(finalized).toEqual([]);
+        expect(held.received).toEqual([]);
+
+        await held.personSpeaks();
+        const retry = await asks({ kind: 'recording', recordingId });
+        await retry.approve();
+        await vi.waitFor(() => expect(held.told).toHaveLength(2));
+        expect(held.told[1]?.text).toContain('It is the Save button.');
+        expect(upload.mock.calls.map(([request]) => ({ target: request.sessionTarget, bytes: request.file.bytes })))
+            .toEqual(Array.from({ length: 2 }, () => ({ target: { ...held.scope, sessionId: TARGET }, bytes: held.clip })));
+        expect(held.received).toHaveLength(1);
+        expect(held.received[0]).toMatchObject({ sessionId: TARGET, structuredInput: { v: 1, sessionAttachments: [expect.anything()] } });
+        const handle = SessionAttachmentHandleV1Schema.parse(held.received[0]?.structuredInput.sessionAttachments[0]);
+        expect(finalized).toEqual([expect.objectContaining({ success: true, attachmentHandle: handle })]);
+        const issued = receiver.resolveSessionAttachment(handle);
+        expect(issued).not.toBeNull();
+        expect(await readFile(issued!.filePath)).toEqual(Buffer.from(held.clip));
+        expect(held.started).toEqual([TARGET]);
+    });
+
     it('starts a sleeping Session before it hands over the recording', async () => {
         await held.end();
         held = await startCall({ targetSleeps: true });
@@ -510,7 +590,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
-    it.each([{ newer: false }, { newer: true }])('names the recording in the approval and sends that one, a newer one finished meanwhile: $newer', async ({ newer }) => {
+    it('names the recording and destination in the approval even when ordinary Voice sends are allowed', async () => {
         // Messages by voice are allowed here. A misheard name must still not carry the screen to someone else's Session.
         await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
         const recordingId = await held.record();
@@ -521,7 +601,6 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(upload).not.toHaveBeenCalled();
         // The model has the words from its tool result; the host doesn't say them a second time.
         expect(held.spoken).toEqual([]);
-        if (newer) expect(await held.record()).not.toBe(recordingId);
         await approve();
         const { text } = await held.ending();
         expect(text).toContain('It is the Save button.');
