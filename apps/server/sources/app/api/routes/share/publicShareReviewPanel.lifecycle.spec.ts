@@ -394,7 +394,7 @@ it.each(["plain", "e2ee"] as const)("opens a signed custom reaction as details o
   if (encrypted) {
     vi.stubGlobal("crypto", webcrypto);
     vi.stubGlobal("Uint8Array", new TextEncoder().encode("").constructor);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
   }
   const { showModal, close } = HTMLDialogElement.prototype;
   HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };

@@ -437,7 +437,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         });
         return [0, 1].map(index => ({
             subject: { ...subject, linkedSessionId: source.sessionId }, externalKey: `${prefix}-${index}`,
-            observedAt, agentId: "claude", modelId: "test-model", source: "claude-native", scope: "turn_delta",
+            observedAt, agentId: "claude", modelId: "test-model", source: "claude-native", scope: "turn_delta" as const,
             isCumulative: false,
             tokens: { input: 10, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 20 },
             cost: { reportedUsd: 3, estimatedUsd: null, currency: "USD" },
