@@ -788,6 +788,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     onDecide: (decision: 'accept' | 'decline') => void;
     onClose: () => void;
     onRequestTweak?: () => void;
+    nextProposal?: { label: string; open: () => void };
     /** Takes the person's words back to the agent that drew this; its next proposal comes back here. */
     onAskForAnotherChange?: (text: string) => Promise<DesignCommentSubmissionResult | undefined>;
     /** Unlocks the part that refused the change. */
@@ -931,6 +932,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                 {phone || !after ? null : choices}
                 {phone ? null : <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.closeReview', 'Close review')} onClick={props.onClose}><DesignIcon name="x" /></button>}
             </header>
+            {props.nextProposal ? <button type="button" className="dce-btn secondary" onClick={props.nextProposal.open}>{props.nextProposal.label}</button> : null}
             {phone && after ? choices : null}
             <div ref={bodyRef} className="dce-propbody">
                 {!stale && !after ? (

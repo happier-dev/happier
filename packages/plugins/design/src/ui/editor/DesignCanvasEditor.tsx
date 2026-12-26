@@ -1824,6 +1824,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       key={reviewing.id}
       work={work}
       proposal={reviewing}
+      nextProposal={nextProposal && nextProposal.id !== reviewing.id && proposalNote
+        ? { label: proposalNote, open: () => setReviewId(nextProposal.id) }
+        : undefined}
       resolveAsset={props.resolveAsset}
       fonts={props.fonts}
       placement={chrome === 'touch' ? 'phone' : 'page'}

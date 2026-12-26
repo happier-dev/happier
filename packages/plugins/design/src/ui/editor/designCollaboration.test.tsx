@@ -288,6 +288,41 @@ describe('Design collaboration', () => {
         await editor.unmount();
     });
 
+    it('lets a person review a second arrival without changing what the first Accept would do', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const baseRevision = { headerVersion: 1, bodyVersion: 14 };
+        const first: DesignProposalReviewItem = {
+            id: 'p1', ref: proposalRef, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
+            baseRevision, currentRevision: baseRevision,
+            operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#FFFFFF' } }],
+            changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Start a trial' }],
+        };
+        const second: DesignProposalReviewItem = {
+            ...first, id: 'p2', ref: { ...proposalRef, messageId: 'p2' }, proposer: "Jules's agent",
+            operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }],
+            changes: [{ nodeId: cta, label: 'Start a Team', detail: 'See pricing' }],
+        };
+        const onDecideProposal = vi.fn();
+        const onAskForAnotherChange = vi.fn(async () => ({ accepted: true }));
+        const editor = await mount({ work, proposals: [first], canEdit: true, onAskForAnotherChange, onDecideProposal });
+        onTestFinished(editor.unmount);
+        await act(async () => editor.button('proposed a change')!.click());
+        await act(async () => editor.button('Ask for another change')!.click());
+        await writeNote(editor.container.querySelector('.dce-propview')!, 'Try a pricing link instead.');
+        await act(async () => editor.button('Send')!.click());
+        expect(onAskForAnotherChange).toHaveBeenCalledWith(first, 'Try a pricing link instead.');
+
+        await editor.update({ proposals: [second, first] });
+        expect(editor.container.querySelector('.dce-propchanges')?.textContent).toContain('Start a trial');
+        const openSecond = editor.button("Jules's agent proposed a change");
+        expect(openSecond).toBeDefined();
+        await act(async () => openSecond!.click());
+        expect(editor.container.querySelector('.dce-propchanges')?.textContent).toContain('See pricing');
+        await act(async () => editor.button('Accept')!.click());
+        expect(onDecideProposal.mock.calls).toEqual([[second, 'accept']]);
+    });
+
     it('reviews a proposal side by side; only an editor can decide, and a stale proposal cannot be accepted', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
