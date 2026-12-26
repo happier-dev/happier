@@ -545,9 +545,17 @@ describe('runNativeRemoteSshBootstrapTask', () => {
                 readInstallationTextResult(command) ?? { status: 0, stdout: '', stderr: '' }),
         };
 
+        // Release discovery is external to this SSH and relay-install journey.
+        const resolveInstallPlan = vi.fn(async () => ({
+            binaryPath: '/home/dev/.local/bin/happier',
+            command: 'install-verified-release-fixture',
+            source: 'https://downloads.example.test/happier.tar.gz',
+            versionId: '1.2.3',
+        }));
         await expect(runNativeRemoteSshBootstrapTask({
             taskId: 'task-a',
             nativeModule,
+            resolveInstallPlan,
             spec: createRemoteBootstrapSpec({
                 params: {
                     ...createRemoteBootstrapSpec().params as Record<string, unknown>,
@@ -565,6 +573,9 @@ describe('runNativeRemoteSshBootstrapTask', () => {
                 mode: 'user',
             },
         });
+        expect(resolveInstallPlan).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            channel: 'stable', os: 'linux', arch: 'x64',
+        }));
         expect(commands.some((command) => command.includes('relay host install'))).toBe(true);
     });
 

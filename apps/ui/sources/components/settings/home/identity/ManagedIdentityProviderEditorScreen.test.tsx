@@ -366,6 +366,7 @@ describe('ManagedOidcProviderEditorContent', () => {
                 allow: { usersAllowlist: [], emailDomains: [], groupsAny: ['server-rule'], groupsAll: [] },
             },
         };
+        harness.answer(serverId, '/v1/identity/providers/list', { body: { items: [serverUpdated], unreadableCount: 0 } });
         networkResponse
             .mockResolvedValueOnce({ body: serverUpdated })
             .mockResolvedValueOnce({ dispatchThenFail: true })
@@ -414,6 +415,7 @@ describe('ManagedOidcProviderEditorContent', () => {
                 onSaved={() => ({ kind: 'completed' })}
             />
         );
+        harness.answer(serverId, '/v1/identity/providers/list', { body: { items: [provider(5)], unreadableCount: 0 } });
         networkResponse
             .mockResolvedValueOnce({ body: provider(5) })
             .mockResolvedValueOnce({
@@ -427,6 +429,8 @@ describe('ManagedOidcProviderEditorContent', () => {
 
         await screen.pressByTestIdAsync('identity-provider-save');
 
+        expect(networkResponse).toHaveBeenNthCalledWith(2, '/v1/identity/providers/secret/replace',
+            expect.objectContaining({ expectedRevision: 5 }));
         expect(onRefreshRequested).toHaveBeenCalledOnce();
         expect(screen.findByTestId('identity-provider-save')?.props.disabled).toBe(true);
         expect(screen.findByTestId('identity-provider-refresh-conflict')).not.toBeNull();
