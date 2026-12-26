@@ -327,6 +327,8 @@ describe('formatTriggerSetSentence', () => {
         expect(formatTriggerSummary({ kind: 'sessionLifecycle', events: ['parentTurnCompleted'],
             policy: { kind: 'currentTurn', sourceTurnId: 'turn-1' } })).toBe('workflows.triggers.kind.turnEnds · automations.pluralEditor.lifecyclePolicy.currentTurn');
         expect(formatTriggerSummary({ kind: 'sessionLifecycle', events: ['parentTurnCompleted'],
+            policy: { kind: 'currentTurn', sourceTurnId: 'turn-2' } }, { form: 'clause' })).toContain('automations.pluralEditor.lifecyclePolicy.currentTurn');
+        expect(formatTriggerSummary({ kind: 'sessionLifecycle', events: ['parentTurnCompleted'],
             policy: { kind: 'everyMatch' } })).toBe('workflows.triggers.kind.turnEnds');
     });
 

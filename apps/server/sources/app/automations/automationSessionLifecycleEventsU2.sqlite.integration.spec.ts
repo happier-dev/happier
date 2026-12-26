@@ -538,6 +538,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         try {
             await expect(expireSessionPublisherCandidates({
                 candidates: sessionIds.map(sessionId => ({ sessionId, observedFence })),
+                poolTransport: { readMachinePresence: async () => ({ state: "known", machineIds: new Set<string>() }) },
             })).resolves.toMatchObject([{ status: "expired" }, { status: "expired" }]);
         } finally {
             stop();

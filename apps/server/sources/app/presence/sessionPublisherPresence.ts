@@ -385,9 +385,14 @@ export async function retryHomePublisherRetirements(): Promise<void> {
 
 /** Computers for Workflows on a Machine Pool that a stalled Session starts, chosen before the expiry transaction. */
 async function prepareStalledSessionPoolSelections(sessionIds: readonly string[],
-    transport: SessionLifecyclePoolTransport | undefined): Promise<ReadonlyMap<string, SessionLifecyclePoolSelections>> {
+    transport: SessionLifecyclePoolTransport | undefined): Promise<Readonly<{
+        demand: boolean | undefined;
+        selections: ReadonlyMap<string, SessionLifecyclePoolSelections>;
+    }>> {
     const selections = new Map<string, SessionLifecyclePoolSelections>();
-    if (!transport || !await inReadSnapshot(tx => hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle'))) return selections;
+    if (!transport) return { demand: undefined, selections };
+    const demand = await inReadSnapshot(tx => hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle'));
+    if (!demand) return { demand, selections };
     for (const ids of portableQueryChunks({ values: [...new Set(sessionIds)], bindingsPerValue: 1, fixedBindings: 0 })) {
         const rows = await db.session.findMany({ where: { id: { in: [...ids] }, latestTurnId: { not: null } },
             select: { id: true, latestTurnStatus: true } });
@@ -396,7 +401,7 @@ async function prepareStalledSessionPoolSelections(sessionIds: readonly string[]
             selections.set(row.id, await prepareSessionLifecyclePoolSelections({ sessionId: row.id, event: 'sessionIdle', transport }));
         }
     }
-    return selections;
+    return { demand, selections };
 }
 
 /**
@@ -408,7 +413,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
     poolTransport?: SessionLifecyclePoolTransport;
 }>): Promise<readonly ExpireSessionPublisherResult[]> {
     if (params.candidates.length === 0) return [];
-    const stalledPoolSelections = await prepareStalledSessionPoolSelections(params.candidates.map(candidate => candidate.sessionId), params.poolTransport);
+    const stalled = await prepareStalledSessionPoolSelections(params.candidates.map(candidate => candidate.sessionId), params.poolTransport);
     return await inTx(async (tx) => {
         const sessionIds = [...new Set(params.candidates.map(candidate => candidate.sessionId))];
         await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], {
@@ -453,7 +458,8 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
             sessionIds: expiredIds, sessions: expiredSessions,
         });
         let sessionsFollowingEnabled: boolean | undefined;
-        let sessionIdleDemand: boolean | undefined;
+        // The preflight samples demand for this batch. The locked writer still decides which triggers admit each expiry.
+        let sessionIdleDemand = stalled.demand;
         const results: PresenceInTxResult<ExpireSessionPublisherResult>[] = [];
         for (const [index, candidate] of params.candidates.entries()) {
             const session = selected.get(index);
@@ -476,7 +482,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                     const occurredAt = Date.now();
                     await admitSessionLifecycleAutomationRunsTx({
                         tx, accountId: session.accountId, sourceSession: session, recipientAccountIds,
-                        presetPoolSelections: stalledPoolSelections.get(session.id),
+                        presetPoolSelections: stalled.selections.get(session.id),
                         occurrence: {
                             v: 1, kind: 'sessionLifecycle', event: 'sessionIdle', sourceSessionId: session.id,
                             sourceTurnId: stalledOccurrence.turnId, signalId: String(stalledOccurrence.publisherFence),

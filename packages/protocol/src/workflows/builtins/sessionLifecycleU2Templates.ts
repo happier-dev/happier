@@ -67,8 +67,8 @@ const notifyWhenSessionIdle: WorkflowDefinitionV1 = {
       name: 'Notify when session is idle',
       actionId: 'notifications.notify_me',
       input: {
-        title: literal('Session is idle'),
-        message: literal('A session has been idle past your threshold and may need a follow-up or archive.'),
+        title: literal('Session stopped responding'),
+        message: literal('A session stopped responding and may need a follow-up or archive.'),
       },
     },
   ],

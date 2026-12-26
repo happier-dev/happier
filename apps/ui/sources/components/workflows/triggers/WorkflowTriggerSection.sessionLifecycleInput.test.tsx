@@ -72,6 +72,25 @@ it.each([
   }
 });
 
+it('names the specific turn in the details chip', async () => {
+  const screen = await renderScreen(
+    <WorkflowTriggerSection testIDPrefix="session-input" set={null} presentation="sentence" status="ready"
+      draft={{ adds: [{ clientId: 'exact-turn', trigger: {
+        kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'],
+        subject: { kind: 'session', serverId: 'srv_00000000000000000000000000000000', sessionId: 'session' },
+        policy: { kind: 'currentTurn', sourceTurnId: 'turn' },
+      } }], updates: {}, removes: [] }}
+      onChangeDraft={vi.fn()} onRetry={vi.fn()} whereTarget={null} whereSummary={null} inputs={[]} />,
+  );
+  try {
+    const chip = screen.findHostByTestId('session-input-sentence-trigger:new:exact-turn-detail');
+    expect(chip!.findAll(node =>
+      node.children.includes(t('workflows.triggers.card.howOftenKind.thisTurn').toLocaleLowerCase()))).not.toHaveLength(0);
+  } finally {
+    await screen.unmount();
+  }
+});
+
 it('asks for the source Session only when a trigger in the set does not bring it', async () => {
   function Editor() {
     const [draft, setDraft] = React.useState<React.ComponentProps<typeof WorkflowTriggerSection>['draft']>({ adds: [], updates: {}, removes: [] });

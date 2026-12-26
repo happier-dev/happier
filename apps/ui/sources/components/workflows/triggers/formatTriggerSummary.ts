@@ -497,7 +497,7 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
                 const levelField = kind === 'contextNearLimit' || kind === 'costThresholdReached' ? SESSION_LEVEL_FIELDS[kind] : null;
                 const level = levelField ? readSessionNumericThresholdFilter(trigger.filter, levelField) : null;
                 // A trigger for one chosen turn never starts again; without this the row reads like "every turn".
-                const onlyTurn = policy?.kind === 'currentTurn' && context?.form === undefined
+                const onlyTurn = policy?.kind === 'currentTurn'
                     ? t('automations.pluralEditor.lifecyclePolicy.currentTurn') : null;
                 const detail = levelField && level !== null ? formatSessionLevel(levelField, level) : attentionLabel ?? onlyTurn;
                 return detail ? `${base} · ${detail}` : base;
