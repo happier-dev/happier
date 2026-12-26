@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -10,11 +10,14 @@ import { SessionHandoffWorkspaceEndpointsHandbackV1Schema } from '@happier-dev/p
 import { materializeWorkspaceSyncEndpointsV1 } from '@happier-dev/protocol/workspaces/workspaceRefMaterializationV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createSocketRpcContinuation, socketRpcCodec } from '@happier-dev/sync-client';
+import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { computeWorkspaceSyncPolicyDigest } from '@/workspaces/sync/workspaceSyncTypes';
-import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncRootIdentity';
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
+import { createWorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
+import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
 import { createTrackedSessionHandoffCoordinator } from './createTrackedSessionHandoffCoordinator';
 
 type MachineCallInput = Parameters<NonNullable<Parameters<typeof createTrackedSessionHandoffCoordinator>[0]['callMachine']>>[0];
@@ -26,13 +29,16 @@ const keepSynced = { kind: 'create_relationship' as const, mode: 'keep_synced' a
 const copyOnce = { kind: 'copy_once' as const, contentPolicy: keepSynced.contentPolicy };
 
 /**
- * One issuing App, one Home relay and one source daemon. The Home relay and the
- * receiving Machine are the system boundaries: the daemon's real RPC ingress,
- * handoff registrar, tracked coordinator and socket continuation stay real.
+ * The App Action executor, source daemon RPC ingress and coordinator, and
+ * receiving Machine's replacement authority stay real. The relay is in-process
+ * and the transfer adapter marks where source admission ends.
  * The App half commits through the same shared paired materializer its Account
  * row owner uses (that owner is proven in projectAccountRowsSync.test.ts).
  */
-async function runJourney(scenario: 'keep_synced' | 'app_leaves' | 'copy_once', confirmReplacement = false) {
+async function runJourney(
+  scenario: 'keep_synced' | 'app_leaves' | 'copy_once',
+  replacement?: { mode: 'plain' | 'e2ee'; yes: boolean; changeActionId?: true },
+) {
   return await withTempDir('handoff-endpoints-', async activeServerDir => {
     const order: string[] = [];
     const accountRows: WorkspaceRefV1[] = [];
@@ -42,14 +48,28 @@ async function runJourney(scenario: 'keep_synced' | 'app_leaves' | 'copy_once', 
     const appListeners = new Map<string, Set<Listener>>();
     const daemonRequestId = `rpc_${randomUUID()}`;
     const appRequestId = `rpc_${randomUUID()}`;
-    const targetPath = confirmReplacement ? join(activeServerDir, 'existing') : '/members/requester/workspace';
-    const replacement = confirmReplacement ? await (async () => {
+    const targetPath = replacement ? join(activeServerDir, 'existing') : '/members/requester/workspace';
+    const encryptionMode = replacement?.mode ?? 'plain';
+    const encryptionKey = new Uint8Array(32).fill(37);
+    const encryptionVariant = 'dataKey' as const;
+    const content = encryptionMode === 'e2ee' ? { mode: 'e2ee' as const, cipher: {
+      encryptRaw: async (value: unknown, version?: 1) => encodeBase64(encrypt(encryptionKey, encryptionVariant, value, version)),
+      decryptRaw: async (value: string) => decrypt(encryptionKey, encryptionVariant, decodeBase64(value)),
+    } } : { mode: 'plain' as const };
+    if (replacement) {
       await mkdir(targetPath);
       await writeFile(join(targetPath, 'destination-only.txt'), 'keep this file');
-      return { v: 1 as const, consequences: ['replace_nonempty_workspace_target'] as const,
-        serverId: 'home-1', machineId: 'target', canonicalRoot: targetPath,
-        rootFingerprint: await computeWorkspaceSyncRootFingerprint(targetPath), operationId: daemonRequestId };
-    })() : undefined;
+    }
+    const target = createWorkspaceSyncTargetAuthority({
+      localServerId: 'home-1', localMachineId: 'target',
+      getProjectSnapshot: () => createPlainProjectAccountRowsSnapshotFixture({
+        workspaceRefs: [], relationships: [], organizations: [], rows: [],
+        graphRevision: 1, loadedAtMs: 1, scopeKey: 'account-1',
+      }),
+      callMachineRpc: async () => { throw new Error('Unexpected outbound target RPC'); },
+      bootstrap: { materializationDirectory: join(activeServerDir, 'staging'),
+        rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(activeServerDir, 'locks') }) },
+    });
     const listen = (map: Map<string, Set<Listener>>) => ({
       on(event: string, listener: Listener) { const set = map.get(event) ?? new Set(); set.add(listener); map.set(event, set); },
       off(event: string, listener: Listener) { map.get(event)?.delete(listener); },
@@ -119,7 +139,7 @@ async function runJourney(scenario: 'keep_synced' | 'app_leaves' | 'copy_once', 
       resolveSource: async () => ({ ok: true, sourceMachineId: 'source', sourceRootPath: '/source/workspace', sessionStorageMode: 'persisted' }),
       workspaceSyncAdapter: { prepareBetween: vi.fn(), prepare, finalize: vi.fn(), commit: vi.fn(), abort: vi.fn(async () => undefined) },
     });
-    const daemon = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode: 'plain',
+    const daemon = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode, encryptionKey, encryptionVariant,
       authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
     registerMachineSessionHandoffRpcHandlers({
       rpcHandlerManager: daemon, localMachineId: 'source', runtimeConfig: { activeServerDir },
@@ -138,24 +158,32 @@ async function runJourney(scenario: 'keep_synced' | 'app_leaves' | 'copy_once', 
       sessionId, targetMachineId: 'target', targetPath,
       workspaceAction: scenario === 'copy_once' ? copyOnce : keepSynced,
     };
-    const relayStart = async (input: unknown) => {
-      const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, input, { method, callId: 'start-call' });
+    const relayStart = vi.fn(async (input: unknown) => {
+      const callId = randomUUID().replaceAll('-', '');
+      const params = await socketRpcCodec.encodeParams(content, input, { method, callId });
+      // Home substitutes a relay-local request ID. The original Action ID
+      // remains in the payload, which Home cannot read for an encrypted Account.
       const raw = await daemon.handleRequest({ method, params, requestId: daemonRequestId, callerAuthority: 'present_user',
-        continuation: true, continuationReturn: { socketId: 'app-socket', requestId: appRequestId } } as never);
-      return await socketRpcCodec.decodeResult({ mode: 'plain' }, raw, 'start-call');
-    };
-    const confirm = vi.fn<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>(async () => true);
+        ...(replacement ? {} : { continuation: true, continuationReturn: { socketId: 'app-socket', requestId: appRequestId } }) });
+      return await socketRpcCodec.decodeResult(content, { ok: true, result: raw }, callId);
+    });
+    const confirm = vi.fn<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>(async () => replacement?.yes === true);
     try {
       const result = replacement ? await createActionExecutor({
-        sessionHandoffTargetReplacementApprovalPreflight: async () => ({ type: 'approval_required', approval: replacement }),
+        sessionHandoffTargetReplacementApprovalPreflight: async ({ targetMachineId, targetPath, operationId, serverId, signal }) =>
+          target.preflightHandoffTargetReplacementHere({
+            v: 1, machineId: targetMachineId, targetPath: targetPath!, operationId, serverId: serverId!,
+          }, signal),
         presentUserActionConfirmation: confirm,
-        sessionHandoffStart: async ({ serverId, actionRequestId: _actionRequestId, signal: _signal, ...input }) =>
-          await relayStart({ ...input, accountServerId: serverId }),
+        sessionHandoffStart: async ({ serverId, signal: _signal, ...input }) =>
+          await relayStart({ ...input, accountServerId: serverId,
+            ...(replacement.changeActionId ? { actionRequestId: `rpc_${randomUUID()}` } : {}) }),
       }).execute('session.handoff', actionInput, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-        serverId: 'home-1', actionRequestId: daemonRequestId,
+        serverId: 'home-1', actionRequestId: appRequestId,
       }) : await relayStart({ ...actionInput, accountServerId: 'home-1' }).catch((error: unknown) => error);
-      return { result, order, accountRows, captures, prepare, sourceStop, replacement, actionInput, confirm };
+      const destinationFile = replacement ? await readFile(join(targetPath, 'destination-only.txt'), 'utf8') : null;
+      return { result, order, accountRows, captures, prepare, sourceStop, actionInput, confirm, appRequestId, relayStart, destinationFile };
     } finally {
       app.dispose();
     }
@@ -190,13 +218,33 @@ describe('App-issued kept-synced Handoff endpoints', () => {
     expect(run.order).toEqual(['target_capture', 'sync_prepare']);
   });
 
-  it('carries a person’s confirmation for a non-empty copy destination into Workspace Sync', async () => {
-    const run = await runJourney('copy_once', true);
+  it.each(['plain', 'e2ee'] as const)('starts a confirmed copy to a populated folder through a relayed %s request', async mode => {
+    const run = await runJourney('copy_once', { mode, yes: true });
+    expect(run.confirm.mock.calls, JSON.stringify(run.result)).toMatchObject([[{ preview: { handoffTargetReplacementApproval: {
+      operationId: run.appRequestId, machineId: 'target', consequences: ['replace_nonempty_workspace_target'],
+    } } }]]);
     expect(run.result).toMatchObject({ ok: false, errorCode: 'workspace_preparation_reached' });
-    expect(run.confirm.mock.calls).toMatchObject([[{ preview: { handoffTargetReplacementApproval: run.replacement } }]]);
     expect(run.prepare.mock.calls[0]?.[0]).toMatchObject({
-      targetReplacementApproval: run.replacement,
+      operationId: run.appRequestId,
+      targetReplacementApproval: { operationId: run.appRequestId },
       targetReplacementApprovalActionInput: run.actionInput,
     });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('does not contact the source when the person declines a %s copy', async mode => {
+    const run = await runJourney('copy_once', { mode, yes: false });
+    expect(run.confirm).toHaveBeenCalledTimes(1);
+    expect(run.relayStart).not.toHaveBeenCalled();
+    expect(run.order).toEqual([]);
+    expect(run.sourceStop).not.toHaveBeenCalled();
+    expect(run.destinationFile).toBe('keep this file');
+  });
+
+  it('refuses a confirmed copy whose Action ID no longer names that confirmation', async () => {
+    const run = await runJourney('copy_once', { mode: 'plain', yes: true, changeActionId: true });
+    expect(run.confirm).toHaveBeenCalledTimes(1);
+    expect(run.result).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+    expect(run.order).toEqual([]);
+    expect(run.destinationFile).toBe('keep this file');
   });
 });

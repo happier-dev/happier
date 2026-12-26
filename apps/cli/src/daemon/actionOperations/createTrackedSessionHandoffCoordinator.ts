@@ -249,8 +249,8 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     const sessionId = readNonEmptyString(rawInput.sessionId);
     const targetMachineId = readNonEmptyString(rawInput.targetMachineId);
     const targetPath = readNonEmptyString(rawInput.targetPath);
-    const operationId = readNonEmptyString(hostInput.operationId);
-    if (!operationId || !sessionId || !targetMachineId) {
+    const hostOperationId = readNonEmptyString(hostInput.operationId);
+    if (!hostOperationId || !sessionId || !targetMachineId) {
       return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
     }
     if (rawInput.stateTransfer !== undefined && rawInput.stateTransfer !== 'transfer' && rawInput.stateTransfer !== 'existing') {
@@ -296,7 +296,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       targetMachineId,
       sessionStorageMode: source.sessionStorageMode,
       preferredTransportStrategies: ['direct_peer', 'server_routed_stream'] as const,
-      ...(managedTarget ? { operationId, targetDirectory: { kind: 'managed' as const } } : {}),
+      ...(managedTarget ? { operationId: hostOperationId, targetDirectory: { kind: 'managed' as const } } : {}),
       ...(targetPath ? { targetPath } : {}),
       ...(stateTransfer ? { stateTransfer } : {}),
     };
@@ -335,6 +335,11 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       || (targetReplacementApproval && !targetReplacementApprovalReceiptId && !installedPersonCopy)) {
       return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
     }
+    // The target reviewed the App's Action ID. Home gives each forwarded RPC
+    // its own request ID, which still owns the transport lifetime.
+    const operationId = installedPersonCopy && targetReplacementApproval && !targetReplacementApprovalReceiptId
+      ? readNonEmptyString(rawInput.actionRequestId) ?? hostOperationId
+      : hostOperationId;
     const daemonMaterializesEndpoints = !managedTarget
       && (workspaceAction?.kind === 'create_relationship' || workspaceAction?.kind === 'copy_once');
     const daemonResolvesWorkspaceMembership = workspaceAction?.kind === 'relationship' || workspaceAction?.kind === 'linked_workspace';
