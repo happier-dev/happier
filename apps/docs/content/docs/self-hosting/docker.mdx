@@ -52,6 +52,9 @@ answer that is just being written.
 After the update, open the app once if your Account is encrypted. Scheduled work
 from 0.2 waits until then, and then goes on by itself.
 
+A computer last updated in April 2026 (0.2.0 to 0.2.2) has to sign in once more:
+run `happier auth login` there. It keeps its sessions and schedules.
+
 - **SQLite and PostgreSQL:** an interrupted upgrade goes on at the next start.
   A large SQLite Home can take about two minutes to upgrade. Let it finish before stopping the server.
 - **MySQL:** a migration step interrupted partway through requires a backup:
