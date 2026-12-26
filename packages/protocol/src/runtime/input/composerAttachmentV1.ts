@@ -221,7 +221,7 @@ export function buildComposerExpressionAttachmentV1(
   instanceId: ComposerAttachmentInstanceIdV1,
   typeLabel: string,
   expressionItemType?: RegistryExpressionItemTypeV1,
-): PortableComposerAttachmentV1 {
+): z.infer<typeof PortableComposerAttachmentV1Schema> {
   const codePoints = Array.from(expression.label);
   const label = codePoints.length <= MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1
     ? expression.label
