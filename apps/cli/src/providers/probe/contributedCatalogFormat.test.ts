@@ -135,7 +135,7 @@ describe('externally contributed Provider catalog format', () => {
     } finally { await plugin.dispose(); }
   });
 
-  it.each(['empty', 'populated', 'denied'] as const)('refreshes OpenRouter models and the %s saved preset listing with the connection key', async mode => {
+  it.each(['empty', 'populated', 'denied', 'unavailable', 'missing-count'] as const)('refreshes OpenRouter models and the %s saved preset listing with the connection key', async mode => {
     await withTempDir('openrouter-preset-catalog-', async happyHomeDir => {
       const provider = ProviderContributionV1Schema.parse(openrouterManifest.contributes.providers?.[0]);
       const identity = { pluginId: openrouterManifest.id, localId: provider.id };
@@ -179,6 +179,8 @@ describe('externally contributed Provider catalog format', () => {
           return response({ error: { code: 403, message: 'A management key is required to list presets' } }, 403);
         }
         if (mode === 'empty') return response({ data: [], total_count: 0 });
+        if (mode === 'unavailable') return response({ error: { code: 503 } }, 503);
+        if (mode === 'missing-count') return response({ data: [] });
         const presetFields = {
           creator_user_id: 'user_preset_catalog_fixture',
           workspace_id: '650e8400-e29b-41d4-a716-446655440000',

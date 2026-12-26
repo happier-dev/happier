@@ -31,6 +31,7 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
     async function read<T>(request: AccountProviderHttpRequestV1, run: (ports: Readonly<{
         parsers: Parsers;
         readJson: ReadJson;
+        signal: AbortSignal;
         verifyProjection(value: unknown): void;
         credentialRevision?: string;
     }>) => Promise<T>): Promise<T> {
@@ -134,7 +135,7 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
                     return { input, compatibilityDiagnostic: metadata.compatibilityDiagnostic };
                 } catch { return fail('provider_probe_response_invalid'); }
             };
-            return await run({ parsers, readJson, credentialRevision, verifyProjection(value) {
+            return await run({ parsers, readJson, signal, credentialRevision, verifyProjection(value) {
                 const projected = JSON.stringify(value);
                 if (network.redactDiagnosticText(projected) !== projected
                     || containsProviderRegisteredSensitiveValue(projected, Object.values(request.publicHeaders).filter(Boolean))) {
@@ -173,7 +174,7 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
         },
         async probe(request: AccountProviderProbeReadV1) {
             try {
-                return await read(request, async ({ parsers, readJson, verifyProjection }) => {
+                return await read(request, async ({ parsers, readJson, signal, verifyProjection }) => {
                     const readCatalog = async (probe: AccountProviderProbeReadV1['primary']) => {
                         if (!resolveProviderCatalogFormatParser(probe.parser, parsers?.catalogParsers)) {
                             throw createProviderErrorV1('provider_contribution_unavailable', { connectionId: request.connectionId });
@@ -192,11 +193,13 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
                     };
                     let catalog = await readCatalog(request.primary);
                     for (const supplement of request.supplements) {
-                        try { catalog = mergeSupplementalProviderCatalog(catalog, await readCatalog(supplement)); }
-                        catch (error) {
-                            const failure = typedOrInvalid(error, request);
-                            if (failure.code !== 'provider_endpoint_unauthorized' && failure.code !== 'provider_endpoint_auth_required') throw failure;
-                        }
+                        const supplementalCatalog = await readCatalog(supplement).catch((error: unknown) => {
+                            throwIfAborted(signal);
+                            account.assertCurrent();
+                            if (isAbortError(error)) throw error;
+                            return null;
+                        });
+                        if (supplementalCatalog) catalog = mergeSupplementalProviderCatalog(catalog, supplementalCatalog);
                     }
                     return { status: 'success' as const, models: catalog.models };
                 });

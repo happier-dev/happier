@@ -680,13 +680,15 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
         let catalog = primary.catalog;
         let compatibilityDiagnostic = primary.compatibilityDiagnostic;
         for (const supplement of supplements) {
-          try {
-            const result = await getCatalogPages({ ...input, ...supplement, followRedirects: false }, credentialScope);
-            compatibilityDiagnostic ||= result.compatibilityDiagnostic;
-            catalog = mergeSupplementalProviderCatalog(catalog, result.catalog);
-          } catch (error) {
-            if (!(error instanceof ProviderProbeClientError) || (error.httpStatus !== 401 && error.httpStatus !== 403)) throw error;
-          }
+          const result = await getCatalogPages({ ...input, ...supplement, followRedirects: false }, credentialScope)
+            .catch((error: unknown) => {
+              throwIfCancelled(input.signal);
+              if (!(error instanceof ProviderProbeClientError)) throw error;
+              return null;
+            });
+          if (!result) continue;
+          compatibilityDiagnostic ||= result.compatibilityDiagnostic;
+          catalog = mergeSupplementalProviderCatalog(catalog, result.catalog);
         }
         return { ...primary, compatibilityDiagnostic, catalog };
       });

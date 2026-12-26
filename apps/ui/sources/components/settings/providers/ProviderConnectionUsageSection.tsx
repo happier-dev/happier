@@ -204,6 +204,7 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
                                 remainingPct={meter.remainingPct}
                                 resetsAt={meter.resetAtMs ?? null}
                                 resetText={meter.resetsNever ? t('settingsProvidersCollection.usage.resetNever') : undefined}
+                                layout={meter.resetsNever ? 'stacked' : undefined}
                                 tone={meter.tone}
                                 estimated={meter.estimated}
                             />

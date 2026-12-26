@@ -7376,6 +7376,8 @@ describe('createOpenCodeServerRuntime', () => {
       const issue = SessionRuntimeIssueV1Schema.parse(statusIssues[0]);
       if (label === 'endpoint refusal') {
         expect(issue.failureCause).toEqual({ phase: 'turn', code: 'provider_endpoint_unreachable', failureReason: 'unclassified_provider_error' });
+      } else if (source === 'usage_limit') {
+        expect(issue.failureCause).toEqual({ phase: 'turn', failureReason: 'usage_limit' });
       } else {
         expect(issue.failureCause).toBeUndefined();
       }

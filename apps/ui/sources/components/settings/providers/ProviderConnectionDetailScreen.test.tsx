@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { HappierLink } from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { NavigationContext, useNavigation } from 'expo-router/build/react-navigation/native/index';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -4455,8 +4456,11 @@ describe('ProviderConnectionDetailScreen', () => {
             expect(screen.findByTestId('provider-connection-usage:meter:key-spend-daily:bar')).toBeNull();
             expect(screen.findByTestId('provider-connection-usage:meter:key-allowance')?.props.accessibilityLabel).toBe('Allowance, common.unavailable');
             expect(screen.findByTestId('provider-connection-usage:meter:key-allowance:bar')).toBeNull();
-            expect(screen.findByTestId('provider-connection-usage:meter:key-cap')?.props.accessibilityLabel)
-                .toContain('settingsProvidersCollection.usage.resetNever');
+            const keyCap = screen.findByTestId('provider-connection-usage:meter:key-cap');
+            const resetLabel = 'settingsProvidersCollection.usage.resetNever';
+            expect(keyCap?.props.accessibilityLabel).toContain(resetLabel);
+            const resetText = keyCap?.findAll(node => typeof node.type === 'string' && node.props.children === resetLabel)[0];
+            expect(StyleSheet.flatten(resetText?.props.style)?.width).toBe('auto');
             await screen.pressByTestIdAsync('provider-connection-usage:key-cap:action');
             expect(openUrl).toHaveBeenCalledWith(keyUrl);
             expect(screen.findByTestId('provider-connection-usage:account')).toBeNull();
