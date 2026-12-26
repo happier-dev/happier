@@ -88,14 +88,18 @@ async function renderSheet(
       />
     );
   }
+  // The Home link's pairing panel reads the signed-in person.
+  const { AuthProvider } = await import('@/auth/context/AuthContext');
   const screen = await renderScreen(
-    <ModalChromeHost
-      onChrome={(chrome) => {
-        if (chrome?.kind === 'card') chromes.push(chrome);
-      }}
-    >
-      {(setChrome) => <Sheet setChrome={setChrome} />}
-    </ModalChromeHost>,
+    <AuthProvider initialCredentials={null}>
+      <ModalChromeHost
+        onChrome={(chrome) => {
+          if (chrome?.kind === 'card') chromes.push(chrome);
+        }}
+      >
+        {(setChrome) => <Sheet setChrome={setChrome} />}
+      </ModalChromeHost>
+    </AuthProvider>,
   );
   await flushHookEffects({ cycles: 5 });
   return { screen, chrome: () => chromes.at(-1)! };
@@ -228,6 +232,19 @@ describe('Connect a machine, as a flow sheet', () => {
     await screen.unmount();
   });
 
+  it('switches between the command and the Home link when the Home has a command', async () => {
+    const { screen } = await renderSheet();
+    await screen.pressByTestIdAsync('machine-add-sheet.choice:anotherComputer');
+    await flushHookEffects({ cycles: 5 });
+    await screen.pressByTestIdAsync('machine-add-sheet.primary');
+    await waitForHomeGovernance(() => expect(screen.findAllByTestId('machine-add-sheet.command').length).toBeGreaterThan(0));
+    await screen.pressByTestIdAsync('machine-add-sheet.useLink');
+    expect(screen.findAllByTestId('machine-add-sheet.command')).toHaveLength(0);
+    await screen.pressByTestIdAsync('machine-add-sheet.useCommand');
+    expect(screen.findAllByTestId('machine-add-sheet.command').length).toBeGreaterThan(0);
+    await screen.unmount();
+  });
+
   it('says why a Home gives no command, without a terminal lead, and offers the Home link it names', async () => {
     // A source Home that installs from its own archive but shares none with other machines.
     const { screen, chrome } = await renderSheet({
@@ -244,7 +261,10 @@ describe('Connect a machine, as a flow sheet', () => {
     expect(screen.findAllByTestId('machine-add-sheet.command')).toHaveLength(0);
     // The remedy the message names is one press away (the pairing panel it opens needs the signed-in shell).
     expect(screen.getTextContent()).toContain(t('addFlows.useHomeLinkInstead'));
-    expect(screen.findAllByTestId('machine-add-sheet.homeUnavailable.useLink').length).toBeGreaterThan(0);
+    await screen.pressByTestIdAsync('machine-add-sheet.homeUnavailable.useLink');
+    expect(screen.findAllByTestId('machine-add-sheet.homeUnavailable')).toHaveLength(0);
+    // There is no command to go back to, so the link step doesn't offer one.
+    expect(screen.findAllByTestId('machine-add-sheet.useCommand')).toHaveLength(0);
     await screen.unmount();
   });
 

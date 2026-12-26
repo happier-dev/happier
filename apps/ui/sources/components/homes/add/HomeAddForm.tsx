@@ -128,7 +128,10 @@ export function HomeAddForm(props: Readonly<{
     const slots = useAddHomeSheetSlots();
     const places = useServerHomePlaces();
     const paneHasPrevious = flow.completion === null && flow.pane.pane === 'home_sign_in';
-    const { back } = flow;
+    // The sign-in pane steps back inside itself first: from a chosen way to the ways, then to the Home's welcome.
+    const [signInBack, setSignInBack] = React.useState<{ onPress: () => void } | null>(null);
+    const onSignInBackChange = React.useCallback((next: (() => void) | null) => setSignInBack(next && { onPress: next }), []);
+    const back = signInBack?.onPress ?? flow.back;
     React.useEffect(() => {
         if (!hostBack || !paneHasPrevious) return;
         onBackChange?.({ onPress: back });
@@ -194,9 +197,9 @@ export function HomeAddForm(props: Readonly<{
             case 'direct':
                 pane = <DirectHomePathPane
                     initialAddress={flow.pane.initialAddress}
-                    onHomeConnected={async (profile) => {
+                    onHomeConnected={async (profile, address) => {
                         props.onHomeConnected?.(profile);
-                        await flow.homeConnected(profile);
+                        await flow.homeConnected(profile, address);
                     }}
                     onAddressChange={props.onAddressChange}
                     onLeave={onClose}
@@ -205,7 +208,8 @@ export function HomeAddForm(props: Readonly<{
                 break;
             case 'home_sign_in':
                 pane = <HomeSignInPane profile={flow.pane.profile} onBack={flow.back} onDone={(signedInWith) => { void signedIn(signedInWith); }}
-                    backControl={hostBack || sheetFlow ? 'host' : 'pane'} onPrimaryChange={sheetFlow ? slots.setPrimary : undefined} />;
+                    backControl={hostBack || sheetFlow ? 'host' : 'pane'} onHostBackChange={hostBack ? onSignInBackChange : undefined}
+                    onPrimaryChange={sheetFlow ? slots.setPrimary : undefined} />;
                 break;
             case 'use_service_as_home':
                 pane = <UseServiceAsHomeBody service={service} shouldFocusNewHome={flow.shouldFocusNewHome} onDone={onClose} />;

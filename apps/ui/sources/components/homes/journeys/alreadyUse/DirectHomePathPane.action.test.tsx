@@ -156,7 +156,7 @@ it('connects at the entered address with its certificate and sends nothing to th
     await screen.pressByTestIdAsync('already-use-happier.home-connect');
     await vi.waitFor(() => expect(onHomeConnected).toHaveBeenCalledWith(expect.objectContaining({
         addressSelection: expect.objectContaining({ enteredUrl: entered, useCanonical: false }),
-    })));
+    }), entered));
     expect(contacted).not.toContain(advertised);
 });
 

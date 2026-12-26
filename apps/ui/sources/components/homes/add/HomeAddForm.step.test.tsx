@@ -9,6 +9,7 @@ import { renderScreen } from '@/dev/testkit';
 import { AuthProvider } from '@/auth/context/AuthContext';
 import { buildHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { encodeBase64 } from '@/encryption/base64';
+import { t } from '@/text';
 
 const { network, routerPush } = vi.hoisted(() => ({ network: { fetch: vi.fn() }, routerPush: vi.fn() }));
 installTokenStorageWebPlatformMocks();
@@ -118,7 +119,7 @@ describe('Add Home as a step of a host page (the Welcome wizard)', () => {
         layout="step"
         testID="welcome-connect-home"
         initialPath="direct"
-        initialAddress="https://accounts.example.test"
+        initialAddress="https://accounts.example.test/"
         onClose={() => {}}
         onBackChange={(next) => {
           backChanges.push(next);
@@ -168,15 +169,28 @@ describe('Add Home as a step of a host page (the Welcome wizard)', () => {
     await screen.pressByTestIdAsync('welcome-home-key');
     await vi.waitFor(() => expect(screen.findByTestId('restore-manual-secret-input')).not.toBeNull());
     expect(screen.findByTestId('welcome-decision-panel')).toBeNull();
-    const back = backChanges.at(-1);
-    expect(typeof back?.onPress).toBe('function');
-
-    await act(async () => {
-      back!.onPress!();
-    });
+    // The key page says which Home and which key it asks for.
+    expect(screen.getTextContent()).toContain(t('setupOnboarding.authSecretKeyTitle'));
+    expect(screen.findByTestId('home-sign-in-key-home')).not.toBeNull();
+    const pressBack = async () => {
+      const back = backChanges.at(-1);
+      expect(typeof back?.onPress).toBe('function');
+      await act(async () => {
+        back!.onPress!();
+      });
+    };
+    // Back leads through the ways of signing in and this Home's welcome before it returns to the address.
+    await pressBack();
+    expect(screen.findByTestId('restore-manual-secret-input')).toBeNull();
+    expect(screen.findByTestId('welcome-home-key')).not.toBeNull();
+    await pressBack();
+    expect(screen.findByTestId('welcome-home-key')).toBeNull();
+    expect(screen.findByTestId('welcome-scan-existing-home')).not.toBeNull();
+    await pressBack();
     expect(
       screen.findByTestId('already-use-happier.pane.direct'),
     ).not.toBeNull();
+    expect(screen.findByTestId('already-use-happier.home-address')?.props.value).toBe('https://accounts.example.test/');
     expect(backChanges.at(-1) ?? null).toBeNull();
     await screen.unmount();
   });

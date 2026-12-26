@@ -5,7 +5,8 @@ export type AddHomePath = 'service' | 'other_service' | 'direct' | 'use_service_
 export type AddHomePane =
     | Readonly<{ pane: 'service' | 'use_service_as_home' | 'server_home' }>
     | Readonly<{ pane: 'other_service' | 'direct'; initialAddress?: string }>
-    | Readonly<{ pane: 'home_sign_in'; profile: ServerProfile; initialAddress?: string }>;
+    /** `address`: what the person connected with, which Back puts into the field again. */
+    | Readonly<{ pane: 'home_sign_in'; profile: ServerProfile; address: string }>;
 export type AddHomePathAvailability =
     | Readonly<{ id: 'service'; state: 'ready' | 'checking' }>
     | Readonly<{ id: 'service'; state: 'unavailable'; reason: 'unreachable' | 'unsupported' }>
@@ -53,16 +54,16 @@ export function resolveAddHomePaths(input: AddHomeAvailabilityInput | WelcomeHom
 export type AddHomeTransition =
     | Readonly<{ kind: 'choose_path'; path: AddHomePath }>
     | Readonly<{ kind: 'connect_as_home'; address: string }>
-    | Readonly<{ kind: 'home_connected'; profile: ServerProfile }>
+    | Readonly<{ kind: 'home_connected'; profile: ServerProfile; address: string }>
     | Readonly<{ kind: 'back' }>;
 
 export function transitionAddHomePane(state: AddHomePane, transition: AddHomeTransition): AddHomePane {
     switch (transition.kind) {
         case 'choose_path': return { pane: transition.path };
         case 'connect_as_home': return { pane: 'direct', initialAddress: transition.address };
-        case 'home_connected': return { pane: 'home_sign_in', profile: transition.profile };
+        case 'home_connected': return { pane: 'home_sign_in', profile: transition.profile, address: transition.address };
         case 'back': return state.pane === 'home_sign_in'
-            ? { pane: 'direct', initialAddress: state.profile.serverUrl }
+            ? { pane: 'direct', initialAddress: state.address }
             : { pane: 'direct' };
     }
 }

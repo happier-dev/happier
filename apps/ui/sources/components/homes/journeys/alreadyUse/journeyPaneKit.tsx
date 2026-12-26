@@ -23,12 +23,13 @@ export const JourneyPanePresentationContext = React.createContext<'pane' | 'step
 /** A pane's one primary, handed to a host that draws it in its own footer (the Add a Home sheet). */
 export type JourneyPanePrimary = HostedStepPrimary;
 
-export function PaneHeader(props: Readonly<{ title: string; lead: string; testID?: string }>) {
+export function PaneHeader(props: Readonly<{ title: string; lead: string; context?: React.ReactNode; testID?: string }>) {
     const presentation = React.useContext(JourneyPanePresentationContext);
     if (presentation === 'sheet') return null;
-    if (presentation === 'step') return <UnauthenticatedStepHeading title={props.title} subtitle={props.lead} testID={props.testID} />;
+    if (presentation === 'step') return <UnauthenticatedStepHeading title={props.title} subtitle={props.lead} context={props.context} testID={props.testID} />;
     return (
         <View style={styles.header} testID={props.testID}>
+            {props.context}
             <Text accessibilityRole="header" style={styles.title}>{props.title}</Text>
             <Text style={styles.lead}>{props.lead}</Text>
         </View>

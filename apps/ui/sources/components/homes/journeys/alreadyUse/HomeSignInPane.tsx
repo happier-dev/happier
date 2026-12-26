@@ -9,6 +9,7 @@ import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSi
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
 import { useHomeAuthenticationCertificate } from '@/components/account/auth/useHomeAuthenticationCertificate';
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
+import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
 import { composeWelcomeEntryModel } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { WelcomeEntryView } from '@/components/onboarding/preAuth/WelcomeEntryView';
 import type { WelcomeActionAdmission } from '@/components/onboarding/preAuth/WelcomeActionList';
@@ -22,7 +23,7 @@ import { useHasCompletedAuthOnce, useLastSignInMethod } from '@/sync/domains/sta
 import { isServerProfilePersonalHomeBootstrapCompleted, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
-import { JourneyPanePresentationContext, type JourneyPanePrimary } from './journeyPaneKit';
+import { JourneyPanePresentationContext, PaneHeader, type JourneyPanePrimary } from './journeyPaneKit';
 
 const NO_RETURNING_GREETING = { title: '', subtitle: '' };
 
@@ -39,6 +40,8 @@ export function HomeSignInPane(props: Readonly<{
     onDone: (signedInWith?: string) => void;
     /** `host`: the hosting page's back control returns to the previous pane, so the pane draws none. */
     backControl?: 'pane' | 'host';
+    /** `host`: Back inside this pane while a chosen way or the list of ways is open; null when Back leaves the pane. */
+    onHostBackChange?: (back: (() => void) | null) => void;
     /** The Add a Home sheet's footer: the chosen way's primary and its quiet line (lab home-signin-1204). */
     onPrimaryChange?: (primary: JourneyPanePrimary | null) => void;
 }>) {
@@ -117,7 +120,15 @@ export function HomeSignInPane(props: Readonly<{
         },
     }), [pendingActionId]);
     const keyAction = catalog.actions.find((candidate) => candidate.execution.kind === 'key_entry');
-    const leave = chosen ? () => setChosen(null) : showWays ? () => setShowWays(false) : props.onBack;
+    const wayOpen = chosen !== null;
+    const innerBack = React.useMemo(() => wayOpen ? () => setChosen(null) : showWays ? () => setShowWays(false) : null, [showWays, wayOpen]);
+    const leave = innerBack ?? props.onBack;
+    const { onHostBackChange } = props;
+    React.useEffect(() => {
+        if (!innerBack) return;
+        onHostBackChange?.(innerBack);
+        return () => onHostBackChange?.(null);
+    }, [innerBack, onHostBackChange]);
     const catalogActionAt = (index: number) => {
         const action = model.actions[index]?.action;
         if (action?.kind !== 'authenticate') return undefined;
@@ -212,6 +223,10 @@ export function HomeSignInPane(props: Readonly<{
             ) : null}
             {/* Credential writes refresh the catalog. Keep the admitted flow mounted so that refresh
                 cannot cancel its completion and run the same one-tap action again on arrival. */}
+            {chosen?.execution.kind === 'key_entry' ? (
+                <PaneHeader title={t('setupOnboarding.authSecretKeyTitle')} lead={t('setupOnboarding.authSecretKeySubtitle')}
+                    context={<HomeContextLine testID="home-sign-in-key-home" label={label} />} />
+            ) : null}
             {chosen ? (
                 <HomeAuthenticationFlow
                     target={target}

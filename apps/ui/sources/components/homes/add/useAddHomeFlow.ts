@@ -84,7 +84,7 @@ export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
         setCompletion(result);
         return result;
     }, [usableHomesAtEntry]);
-    const homeConnected = React.useCallback(async (profile: ServerProfile) => {
+    const homeConnected = React.useCallback(async (profile: ServerProfile, address: string) => {
         setCompletion(null);
         const credentials = await TokenStorage.getCredentialsForServerUrl(
             profile.canonicalServerUrl ?? profile.serverUrl,
@@ -94,7 +94,7 @@ export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
             await onConnected(profile);
             return;
         }
-        setPane((current) => transitionAddHomePane(current, { kind: 'home_connected', profile }));
+        setPane((current) => transitionAddHomePane(current, { kind: 'home_connected', profile, address }));
     }, [onConnected]);
     const openConnectedHome = React.useCallback(async (profile: ServerProfile) => await selectClientHome({
         serverId: profile.id,

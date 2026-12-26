@@ -27,13 +27,14 @@ describe('Add Home flow model', () => {
         expect(transitionAddHomePane({ pane: 'other_service' }, { kind: 'connect_as_home', address })).toEqual({ pane: 'direct', initialAddress: address });
     });
 
-    it('prefills the address this device kept when going back from Home sign-in', () => {
+    it('prefills the address the person connected with when going back from Home sign-in', () => {
         const profile = {
             id: 'home', name: 'Home', serverUrl: 'https://kept.example.test',
             canonicalServerUrl: 'https://canonical.example.test', createdAt: 1, updatedAt: 1, lastUsedAt: 1,
         };
-        const signIn = transitionAddHomePane({ pane: 'direct' }, { kind: 'home_connected', profile });
-        expect(transitionAddHomePane(signIn, { kind: 'back' })).toEqual({ pane: 'direct', initialAddress: profile.serverUrl });
+        const address = 'https://typed.example.test:19520';
+        const signIn = transitionAddHomePane({ pane: 'direct' }, { kind: 'home_connected', profile, address });
+        expect(transitionAddHomePane(signIn, { kind: 'back' })).toEqual({ pane: 'direct', initialAddress: address });
     });
 
     it('projects the same Home paths into the signed-out place chooser', () => {

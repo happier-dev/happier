@@ -616,14 +616,16 @@ function MachineAddCommandBody(
           testIDPrefix={`${testID}.pairing`}
           targetProfileId={flow.serverId}
         />
-        <View style={styles.hint}>
-          <TextLinkButton
-            testID={`${testID}.useCommand`}
-            size="meta"
-            label={t('addFlows.useCommandInstead')}
-            onPress={() => setUseLink(false)}
-          />
-        </View>
+        {flow.commands && !flow.remoteHomeUnavailable ? (
+          <View style={styles.hint}>
+            <TextLinkButton
+              testID={`${testID}.useCommand`}
+              size="meta"
+              label={t('addFlows.useCommandInstead')}
+              onPress={() => setUseLink(false)}
+            />
+          </View>
+        ) : null}
       </>
     );
   }

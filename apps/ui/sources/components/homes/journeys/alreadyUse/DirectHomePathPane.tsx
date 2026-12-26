@@ -73,7 +73,8 @@ type AddressState =
 export function DirectHomePathPane(props: Readonly<{
     /** An address handed over from path (b), when it turned out not to be a sign-in service. */
     initialAddress?: string;
-    onHomeConnected: (profile: ServerProfile) => void | Promise<void>;
+    /** The Home that answered, with the address the person connected with. */
+    onHomeConnected: (profile: ServerProfile, address: string) => void | Promise<void>;
     /** A flow that continues on its own screen (the camera, a Home link): the panel closes. */
     onLeave: () => void;
     /** The address as it is typed (Settings' draft row is titled by it). */
@@ -137,7 +138,7 @@ export function DirectHomePathPane(props: Readonly<{
             });
             if (controller.signal.aborted) return;
             if (result.kind === 'connected') {
-                await onHomeConnected(result.profile);
+                await onHomeConnected(result.profile, requestedAddress);
                 if (!controller.signal.aborted) setAddressState({ kind: 'idle' });
                 return;
             }

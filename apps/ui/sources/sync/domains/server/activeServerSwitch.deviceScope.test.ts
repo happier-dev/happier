@@ -162,7 +162,7 @@ describe('activeServerSwitch device scope', () => {
             expect(reconnected.kind).toBe('connected');
             if (reconnected.kind !== 'connected') throw new Error('Expected the known Home to reconnect');
             expect(reconnected.profile.id).toBe(knownId);
-            await act(async () => { await hook.getCurrent().homeConnected(reconnected.profile); });
+            await act(async () => { await hook.getCurrent().homeConnected(reconnected.profile, reconnected.profile.serverUrl); });
             expect(hook.getCurrent().completion?.kind).toBe('focused');
             expect(profiles.getActiveServerId()).toBe('srv_known_home');
             expect(appliedServerId()).toBe('srv_known_home');

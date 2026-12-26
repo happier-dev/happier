@@ -183,7 +183,7 @@ describe('Direct Home address outcome', () => {
         );
 
         await screen.pressByTestIdAsync('already-use-happier.home-connect');
-        await vi.waitFor(() => expect(onHomeConnected).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: 'https://accounts.example.test' })));
+        await vi.waitFor(() => expect(onHomeConnected).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: 'https://accounts.example.test' }), expect.any(String)));
         await screen.unmount();
     });
 });
