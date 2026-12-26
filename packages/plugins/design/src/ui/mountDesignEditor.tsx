@@ -439,7 +439,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const discussions = new Map<string, Discussion>();
   let selectedThread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | undefined;
   let initialProposal: DiscussionOpenedMessageV1['messageRef'] | undefined;
-  const cursors: Record<'active' | 'archived', string | null> = { active: null, archived: null };
+  /** `undefined` until the first resolved page was read; `null` once there is no further page. */
+  const cursors: Record<'active' | 'archived', string | null | undefined> = { active: null, archived: undefined };
   const discussionErrors: Partial<Record<'active' | 'archived', string>> = {};
   /** Some comments in this list can't be read here yet. */
   const lockedDiscussions = { active: false, archived: false };
@@ -496,6 +497,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...(cursors[discussionState] && !loadingPage ? { loadMore: loadMoreDiscussions } : {}),
       ...linkReviewDemand,
       counted: !cursors.active && (!linkReviewDemand.openLinkReview || linkReviewRead),
+      resolvedCounted: cursors.archived === null && (!linkReviewDemand.openLinkReview || linkReviewRead),
       ...(previousLinkReviews ? { previousLinkReviews } : {}),
     };
   }

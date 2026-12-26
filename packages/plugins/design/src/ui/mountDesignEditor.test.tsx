@@ -371,8 +371,9 @@ describe('hosted Design editor mounted observation', () => {
                         messageRef: createDiscussionMessageRefV1({ serverId: originalReference.discussion.serverId, discussionId: activeMessage.discussionId },
                             { ...activeMessage, content: { t: 'plain', v: activeMessage.content } }),
                     } };
-                return { ...emptyDiscussions, nextCursor: archived ? 'archived-next' : 'active-next', discussions: archived ? (archivedAt === null ? [] : [row]) : [active, ...(archivedAt === null ? [row] : [])] };
+                return { ...emptyDiscussions, nextCursor: archived ? null : 'active-next', discussions: archived ? (archivedAt === null ? [] : [row]) : [active, ...(archivedAt === null ? [row] : [])] };
             }
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [] };
             if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage, proposal],
                 hasMoreOlder: false, messageSeq: 2, incomplete: false };
             if (id === 'discussion.restore') {
@@ -399,6 +400,9 @@ describe('hosted Design editor mounted observation', () => {
             ['discussion.list', { state: 'active', anchorCanvasArtifactId: 'work' }, expect.anything()],
         ]);
         await click('Resolved');
+        const states = () => [...host.querySelectorAll('[aria-label="Discussion state"] button')].map(button => button.textContent);
+        // More open comments wait and the resolved ones failed to load, so neither names a number.
+        expect(states()).toEqual(['Open', 'Resolved']);
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Resolved comments unavailable.');
         expect(host.querySelector('.dce-cms')?.textContent).not.toContain('No resolved discussions.');
         expect(host.querySelectorAll('.dce-pin')).toHaveLength(1);
@@ -407,6 +411,7 @@ describe('hosted Design editor mounted observation', () => {
             ['discussion.list', { state: 'archived', anchorCanvasArtifactId: 'work' }, expect.anything()],
         );
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Keep this decision available.');
+        expect(states()).toEqual(['Open', 'Resolved 1']);
         if (!canRestore) {
             expect(host.querySelector('[aria-label="Reopen discussion"]')).toBeNull();
             return;
@@ -1925,7 +1930,7 @@ describe('hosted Design editor mounted observation', () => {
         expect([...host.querySelectorAll('.dce-cms .dce-cm b')].map(name => name.textContent)).toEqual(['Another guest', 'Jules Roche']);
         expect(host.querySelector('.dce-railhead [role=tab][aria-selected=true]')?.textContent).toBe('Comments 2');
         const chosenState = () => [...host.querySelectorAll('.dce-cms [aria-label="Discussion state"] button.on')].map(button => button.textContent);
-        expect(chosenState()).toEqual(['Open']);
+        expect(chosenState()).toEqual(['Open 2']);
         const pin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')].find(button => button.getAttribute('aria-label')?.includes('Jules Roche'));
         expect(pin).toBeDefined();
         await act(async () => pin!.click());
@@ -2195,7 +2200,7 @@ describe('hosted Design editor mounted observation', () => {
         vi.stubGlobal('CSS', { supports: () => true });
         const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('AppleWebKit/617.1');
         const faces = Object.assign(new Set<{ family: string; status: string }>(), { status: 'loaded' });
-        Object.defineProperty(document, 'fonts', { configurable: true, value: faces });
+        Object.defineProperty(document, 'fonts', { configurable: true, value: Object.assign(faces, { addEventListener() {}, removeEventListener() {} }) });
         vi.stubGlobal('FontFace', class {
             readonly status = 'loaded';
             constructor(readonly family: string) {}
@@ -2329,7 +2334,7 @@ describe('hosted Design editor mounted observation', () => {
         vi.stubGlobal('CSS', { supports: (name: string) => name === 'color' });
         const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('AppleWebKit/617.1');
         const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
-        Object.defineProperty(document, 'fonts', { configurable: true, value: Object.assign(new Set(), { status: 'loaded' }) });
+        Object.defineProperty(document, 'fonts', { configurable: true, value: Object.assign(new Set(), { status: 'loaded', addEventListener() {}, removeEventListener() {} }) });
         const host = document.createElement('div');
         document.body.append(host);
         let detach: (() => void) | undefined;

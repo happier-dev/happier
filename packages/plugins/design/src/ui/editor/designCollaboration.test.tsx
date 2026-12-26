@@ -387,7 +387,7 @@ describe('Design collaboration', () => {
             async load() { return this; }
         }
         const faces = new Set<BrowserFontFace>();
-        Object.defineProperty(document, 'fonts', { configurable: true, value: faces });
+        Object.defineProperty(document, 'fonts', { configurable: true, value: Object.assign(faces, { addEventListener() {}, removeEventListener() {} }) });
         vi.stubGlobal('FontFace', BrowserFontFace);
         onTestFinished(() => {
             vi.unstubAllGlobals();

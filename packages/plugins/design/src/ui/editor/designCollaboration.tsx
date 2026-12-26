@@ -202,6 +202,8 @@ export const DesignDiscussionDemand = createContext<Readonly<{
     loadMore?: () => void;
     /** Every open comment has been read, guests' included, so their number can be named. */
     counted?: boolean;
+    /** The same for the resolved ones. */
+    resolvedCounted?: boolean;
     /** Read the guest comments on the Work's preview link; called when the comment list is shown. */
     openLinkReview?: () => void;
     /** Read-only review history from rotated/revoked preview links (`public-review-discussions`). */
@@ -246,6 +248,11 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
                 onClick={() => void demand.reopenThread?.(thread.id)}>{say('plugins.design.ui.reopen', 'Reopen')}</button> : null}
         </Fragment>
     );
+    const count = (ofResolved: boolean) => {
+        if (!(ofResolved ? demand?.resolvedCounted : demand?.counted)) return null;
+        const total = props.threads.filter(thread => thread.resolved === ofResolved).length;
+        return total ? <em> {total}</em> : null;
+    };
     const previousReviews = demand?.previousLinkReviews;
     const hasPreviousReviews = Boolean(previousReviews && (previousReviews.entries.length > 0 || previousReviews.hasMore || previousReviews.loading || previousReviews.error));
     if (!demand?.selectState && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews) return <div className="dce-empty">{say('plugins.design.ui.noCommentsYetPressC', 'No comments yet. Press C and click a layer to leave one.')}</div>;
@@ -253,8 +260,8 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
     return (
         <div className="dce-cms" role="list">
             {demand?.selectState ? <div className="dce-seg" role="group" aria-label={say('plugins.design.ui.discussionState', 'Discussion state')}>
-                <button type="button" className={resolved ? '' : 'on'} aria-pressed={!resolved} onClick={() => demand.selectState?.('active')}>{say('plugins.design.ui.openDiscussions', 'Open')}</button>
-                <button type="button" className={resolved ? 'on' : ''} aria-pressed={resolved} onClick={() => demand.selectState?.('archived')}>{say('plugins.design.ui.resolved', 'Resolved')}</button>
+                <button type="button" className={resolved ? '' : 'on'} aria-pressed={!resolved} onClick={() => demand.selectState?.('active')}>{say('plugins.design.ui.openDiscussions', 'Open')}{count(false)}</button>
+                <button type="button" className={resolved ? 'on' : ''} aria-pressed={resolved} onClick={() => demand.selectState?.('archived')}>{say('plugins.design.ui.resolved', 'Resolved')}{count(true)}</button>
             </div> : null}
             {demand?.loading ? <div role="status" className="dce-empty">{say('plugins.design.ui.loadingDiscussions', 'Loading discussions…')}</div> : demand?.error ? <div role="alert" className="dce-empty">{demand.error}<button type="button" className="dce-btn ghost" aria-label={say('plugins.design.ui.retryDiscussions', 'Retry discussions')} onClick={demand.retry}>{say('plugins.design.ui.retry', 'Retry')}</button></div> : null}
             {!demand?.loading && !demand?.error && !demand?.locked && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews
