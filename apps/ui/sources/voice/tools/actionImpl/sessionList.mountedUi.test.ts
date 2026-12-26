@@ -14,6 +14,7 @@ vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 await loadSyncSingletonForTests();
 const { listSessionsForVoiceTool } = await import('./sessionList');
+const { sync } = await import('@/sync/sync');
 const { storage } = await import('@/sync/domains/state/storageStore');
 
 describe('mounted Session lists and Voice disclosure', () => {
@@ -37,6 +38,7 @@ describe('mounted Session lists and Voice disclosure', () => {
         try {
             // A Voice list reads the Homes that are connected.
             await waitForTestEvent(storage.subscribe, () => storage.getState().socketStatus, status => status === 'connected');
+            await sync.resumeSync('manual');
             storage.setState(state => ({ settings: { ...state.settings, voice: { ...state.settings.voice,
                 privacy: { ...state.settings.voice.privacy, shareSessionSummary: false, shareFilePaths: false, shareRecentMessages: true },
             } } }));

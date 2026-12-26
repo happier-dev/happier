@@ -200,8 +200,7 @@ function targetedStaleMessagesResponse(): Response {
                     updatedAt: 10_001,
                 },
                 {
-                    // This row is in the fetched stale region, but was not named by a
-                    // message-updated event. A region fetch alone must not authorize it.
+                    // This held revision has no exact update hint authorizing replacement.
                     id: 'mm13',
                     seq: 13,
                     localId: null,
@@ -347,9 +346,12 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         consoleErrorSpy.mockRestore();
     });
 
-    it('replaces only exact hidden updates through its targeted stale-region refetch', async () => {
+    it('replaces only hinted rows when a targeted refetch repeats held revisions', async () => {
         const { sync } = await seedLoadedHistorySession();
         const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
+        syncForTest.sessionReceivedMessages.set(SESSION_ID, new Map([
+            ['mm10', 10_001], ['mm13', 13_001], ['mm15', 15_001],
+        ]));
 
         requestMock.mockImplementation((path: string) => Promise.resolve(
             String(path).includes('afterSeq=9')
