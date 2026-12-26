@@ -419,11 +419,14 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
         };
         const secret = Buffer.alloc(32, 7).toString('base64url');
         const refused = { token: token('alice', 'refused'), refreshCredential: 'hpr1.refused.secret', secret };
-        await expect(pair('https://repaired-home.test', 1, refused)).resolves.toEqual(refused);
+        const first = await pair('https://repaired-home.test', 1, refused);
+        const encryptionOffAtMs = first && 'encryptionOffAtMs' in first ? first.encryptionOffAtMs : undefined;
+        expect(encryptionOffAtMs).toBeGreaterThan(0);
+        expect(first).toEqual({ ...refused, encryptionOffAtMs });
 
         // The new sign-in carries no key: the one on this device may be the only copy.
         const again = { token: token('alice', 'again'), refreshCredential: 'hpr1.again.secret' };
-        await expect(pair(canonicalServerUrl, 2, again)).resolves.toEqual({ ...again, secret });
+        await expect(pair(canonicalServerUrl, 2, again)).resolves.toEqual({ ...again, secret, encryptionOffAtMs });
     });
 
     it('reads a pre-adoption loopback credential through the adopted stable identity', async () => {

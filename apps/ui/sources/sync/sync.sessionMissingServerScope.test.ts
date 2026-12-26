@@ -1416,6 +1416,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
     it('loads direct session transcripts from provider-backed paging without requiring session encryption', async () => {
         const sessionId = 'direct_session_id';
         resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(async ({ expectedVersion, metadata }: any) => ({
             result: 'success',
@@ -1473,6 +1474,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('rebuilds an external transcript whose cached state is loaded but empty', async () => {
         const sessionId = 'direct_loaded_empty';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         storage.getState().applyMessagesLoaded(sessionId);
         let cachedRecordEnumerations = 0;
@@ -1530,6 +1532,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
     it('loads direct session transcripts even when the active server snapshot does not yet know the linked session', async () => {
         const sessionId = 'direct_session_id_without_active_snapshot';
         resolvePreferredServerIdForSessionIdMock.mockReturnValue(undefined);
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(async ({ expectedVersion, metadata }: any) => ({
             result: 'success',
@@ -5725,6 +5728,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('drops stale direct transcript fetch results after the server scope resets mid-request', async () => {
         const sessionId = 'direct_session_scope_reset';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
 
         let resolvePage: ((value: {
@@ -5795,6 +5799,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('pages older direct transcript messages using provider cursors', async () => {
         const sessionId = 'direct_session_paging';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         machineExternalSessionTranscriptPageMock
             .mockResolvedValueOnce({
@@ -5854,6 +5859,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('refuses a truncated older page instead of splicing replacement rows into the accepted transcript', async () => {
         const sessionId = 'direct_session_older_truncated';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         const readTexts = () => {
             const sessionMessages = storage.getState().sessionMessages[sessionId];
@@ -5948,6 +5954,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('replaces the live transcript without reusing the losing link generation cursor after relink', async () => {
         const sessionId = 'direct_session_relink_authority';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         machineExternalSessionTranscriptPageMock
             .mockResolvedValueOnce({
@@ -6077,6 +6084,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('preserves the last accepted row when a canonical live source relink cannot load', async () => {
         const sessionId = 'direct_session_relink_failure';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         const initial = createExternalSession(sessionId);
         const initialMetadata = initial.metadata as NonNullable<Session['metadata']>;
         initial.metadata = {
@@ -6148,6 +6156,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('atomically commits all staged replacement pages before a relink during progress publication', async () => {
         const sessionId = 'direct_session_relink_between_staged_pages';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         machineExternalSessionTranscriptPageMock
             .mockResolvedValueOnce({
@@ -6270,6 +6279,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('catches up a missed direct transcript invalidation from the accepted UI tail on socket reconnect', async () => {
         const sessionId = 'direct_session_missed_invalidation_reconnect';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         machineExternalSessionTranscriptPageMock.mockResolvedValueOnce({
             ok: true,
@@ -6399,6 +6409,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('refreshes loaded direct session transcripts through the shared messages invalidation path', async () => {
         const sessionId = 'direct_session_refresh';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(async ({ expectedVersion, metadata }: any) => ({
             result: 'success',
@@ -6938,6 +6949,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 ? sourceServer.id
                 : undefined,
         );
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         const hydratedSession = createExternalSession(sessionId);
         const initialCursor = 'happier_external_cursor_v1:Y3Vyc29yLTE';
         const invalidation = createTranscriptInvalidation(sessionId, initialCursor);
@@ -7026,6 +7038,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('applies authoritative secure-refresh items and advances the tail cursor for fallback paging', async () => {
         const sessionId = 'direct_session_push_delta';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         const session = {
             ...createExternalSession(sessionId),
             serverId: getActiveServerSnapshot().serverId,
@@ -7152,6 +7165,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('meets a deterministic 120ms secure-refresh baseline with one bounded read and a stable accepted anchor', async () => {
         const sessionId = 'direct_session_secure_refresh_latency_baseline';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         machineExternalSessionTranscriptPageMock.mockResolvedValueOnce({
             ok: true,
@@ -7233,6 +7247,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         { scenario: 'six discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 6 },
     ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded, staleWake, burst }) => {
         const sessionId = `direct_session_refresh_replaced_source_${scenario.replaceAll(' ', '_')}`;
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([{
             ...createExternalSession(sessionId),
             serverId: getActiveServerSnapshot().serverId,
@@ -7470,6 +7485,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         installPlainRetirementEncryption(sync);
         installUnlistedSessionState(sync);
 
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         const session = createExternalSession(sessionId);
         let detail = { ...session, seq: 0, metadataVersion: 1 };
         let observationCursor = 10;
@@ -7541,6 +7557,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expectedIssue,
     ) => {
         const sessionId = `direct_session_refresh_${outcome}`;
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([{
             ...createExternalSession(sessionId),
             serverId: getActiveServerSnapshot().serverId,
@@ -7587,6 +7604,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('applies zero secure-refresh items when a layout-v1 owner link changes in flight', async () => {
         const sessionId = 'direct_session_refresh_relinked_inflight';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         const initial = createExternalSession(sessionId);
         const initialMetadata = initial.metadata as NonNullable<Session['metadata']>;
         initial.metadataLayoutVersion = 1;
@@ -7710,6 +7728,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('does not synthesize ready notifications from markerless authoritative secure-refresh Agent text', async () => {
         const sessionId = 'direct_session_notify_delta';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([{
             ...createExternalSession(sessionId),
             serverId: getActiveServerSnapshot().serverId,
@@ -7780,6 +7799,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('opens a linked Devin Cloud history and pages forward without replacing already visible messages', async () => {
         const sessionId = 'forward_only_cloud_history';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         const session = createExternalSession(sessionId);
         storage.getState().applySessions([{
             ...session,
@@ -7840,6 +7860,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     it('shares mounted gap recovery with the deferred viewport drain', async () => {
         const sessionId = 'direct_session_truncated_delta';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([createExternalSession(sessionId)]);
         let resolveRefetchPage!: (value: {
             ok: true;
