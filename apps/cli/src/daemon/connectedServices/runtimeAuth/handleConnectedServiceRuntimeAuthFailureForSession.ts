@@ -1109,10 +1109,11 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       ? { kind: 'profile', serviceId: directProfileBinding.serviceId, profileId: directProfileBinding.profileId }
       : resolvedRecoverySelection;
   const groupSelection = selection?.kind === 'group' ? selection : null;
+  // Only a Session without a pool comes here; pools continue below.
   const handleOrdinaryRecovery = () => handleConnectedServiceRuntimeAuthFailure({
     scope: { kind: 'session', sessionId: input.sessionId },
     sessionId: input.sessionId,
-    selection,
+    selection: selection?.kind === 'profile' ? selection : null,
     classification,
     switchesThisTurn: input.switchesThisTurn,
     switchCoordinator: input.switchCoordinator,
