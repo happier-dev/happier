@@ -11,6 +11,7 @@ import { homeSignInMethodTitle } from '@/components/account/auth/homeAuthenticat
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { Icon } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -107,6 +108,16 @@ function documentFromDraft(draft: SignInPolicyDraft): HomeAuthenticationPolicyV1
         ...(draft.storagePolicy ? { storagePolicy: draft.storagePolicy } : {}),
         signInService: draft.signInServiceDisabled ? { mode: 'disabled' } : null,
     };
+}
+
+function methodIcon(id: string) {
+    switch (id) {
+        case 'key_challenge': return <Icon name="key" />;
+        case 'email_password': return <Icon name="envelope" />;
+        case 'github': return homeSignInPlatformMark('github');
+        case 'mtls': return homeSignInPlatformMark('certificate');
+        default: return undefined;
+    }
 }
 
 /** What an unavailable method needs first, on the row that leads to its setup. */
@@ -498,7 +509,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                         <Item
                             testID={`home-policy-auth-method:${method.id}`}
                             title={title}
-                            icon={method.id === 'github' ? homeSignInPlatformMark('github') : method.id === 'mtls' ? homeSignInPlatformMark('certificate') : undefined}
+                            icon={methodIcon(method.id)}
                             subtitle={subtitle}
                             subtitleAccessory={method.fixedBy
                                 ? <HomeDeploymentFixedNote keys={[method.fixedBy]} testID={`home-policy-auth-method:${method.id}`} />
@@ -547,6 +558,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                     carries (the deployment's); the Home's own are listed on that page. */}
                 <Item
                     testID="home-policy-auth-company-sign-in"
+                    icon={<Icon name="users" />}
                     title={t('homeGovernance.signInProviders.companySignIn')}
                     subtitle={companyProviderNames || t('homeGovernance.signInProviders.companySignInDescription')}
                     subtitleLines={0}
