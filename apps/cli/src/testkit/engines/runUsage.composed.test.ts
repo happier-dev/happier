@@ -19,7 +19,7 @@ vi.mock('node:os', async importOriginal => {
 type WithEngine = (run: (engine: SimulatedEngine) => Promise<void>) => Promise<void>;
 const engines: readonly (readonly [string, WithEngine])[] = [
   ['Claude', withClaudeEngine],
-  ['Codex', withCodexEngine],
+  ['Codex', run => withCodexEngine(run, start => expect(start.experimentalRawEvents).toBe(true))],
   ['Pi', withPiEngine],
 ];
 const USE = { input: 8, output: 4 };

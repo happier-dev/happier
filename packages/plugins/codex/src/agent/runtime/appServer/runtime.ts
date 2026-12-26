@@ -2506,8 +2506,10 @@ export function createCodexAppServerRuntime(
           ...(nativeThreadId === ephemeralThreadId ? {} : { replayObservationId: observationId }), historyComplete: false },
       }, notificationParams, true);
     });
-    if (params.happierSessionId !== undefined) nextClient.registerNotificationHandler('thread/tokenUsage/updated', (notificationParams) => {
-      if (readThreadId(notificationParams) !== threadId) return;
+    nextClient.registerNotificationHandler('thread/tokenUsage/updated', (notificationParams) => {
+      // Session displays the cumulative snapshot. Workflow Run totals consume
+      // exact rawResponse/completed usage, and native accounting reads the rollout.
+      if (params.happierSessionId === undefined || readThreadId(notificationParams) !== threadId) return;
       handleTokenUsageNotification({
         notificationParams,
         sessionId: runtimeTargetId,
