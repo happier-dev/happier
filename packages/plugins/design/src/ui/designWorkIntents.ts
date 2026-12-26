@@ -19,6 +19,8 @@ import type { DesignSocialDraft } from './designStudioRoutes.js';
 import { say } from './designText.js';
 import type { DesignMarkupStroke } from './editor/designEditorParts.js';
 
+export const DESIGN_WORK_CONTEXT_KIND = 'design-work';
+
 /**
  * Add Dark mode: one `dark` mode whose tokens start from the light (or first) mode's values, so every colour token has
  * a Dark value to edit. `null` when the Work already has a Dark mode.
@@ -167,7 +169,7 @@ export function designUiContext(input: Readonly<{
     : say('plugins.design.ui.checkout', 'checkout {manifestHash}', { manifestHash: input.revision.manifestHash });
   return {
     navigation: { area: 'design', screen: 'work', presentation: 'screen' as const, ...(revision ? { title: `${name} · ${revision}` } : {}) },
-    entity: { kind: 'design-work', label: name, reference: input.reference },
+    entity: { kind: DESIGN_WORK_CONTEXT_KIND, label: name, reference: input.reference },
     detail: input.detail,
     commands: [],
   };

@@ -10,7 +10,7 @@ import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { DesignLintResultV1Schema, decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
@@ -111,7 +111,7 @@ import { errorMessage, failureText, refusalText, presentDesignActionFailure, pre
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import {
-  designFormatRows, designMarkupHandoff, designPanelFrames, designSelectionAttachment, designUiContext, designPanelStartInput,
+  DESIGN_WORK_CONTEXT_KIND, designFormatRows, designMarkupHandoff, designPanelFrames, designSelectionAttachment, designUiContext, designPanelStartInput,
   designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignPanelProject, type DesignViewportsChange,
 } from './designWorkIntents.js';
 import { designPanelNewSessionPrompt } from '../artifacts/designExplore.js';
@@ -1172,7 +1172,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       await presentActionFailure(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'));
     }
   }
-  const refinementRecord = { kind: 'design-work', id: recordId };
+  const refinementRecord = {
+    kind: buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_WORK_CONTEXT_KIND }),
+    id: recordId,
+  };
 
   async function existingRefinementSession() {
     const result = SideChatListResultSchema.parse(await input.executeAction(SIDE_CHAT_ACTION_IDS.list, {

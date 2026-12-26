@@ -785,7 +785,7 @@ describe('mounted Design panel result', () => {
         type RootReceipt = Extract<ReturnType<typeof DesignProposalDiscussionReceiptSchema.parse>, { firstMessage: unknown }>;
         let createdProposal: RootReceipt | undefined;
         let listedProposal: RootReceipt | undefined;
-        const record = { kind: 'design-work', id: variant.artifactId };
+        const record = { kind: 'happier.design/design-work', id: variant.artifactId };
         const prior = { serverId: session.serverId, sessionId: originSessionId, createdAt: 1 };
         const newest = { serverId: session.serverId, sessionId: 'newest-refinement', createdAt: 2 };
         const text = 'Make the headline explain why.';
@@ -908,7 +908,7 @@ describe('mounted Design panel result', () => {
         expect(initialReadCounts()).toEqual([1, 1]);
         if (decision === 'decline') expect(refusedList).toBe(true);
         expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({ kind: 'seed',
-            record: { kind: 'design-work', id: variant.artifactId }, seed: expect.objectContaining({
+            record, seed: expect.objectContaining({
             currentUiContext: expect.objectContaining({ detail: expect.objectContaining({
                 target: expect.objectContaining({ baseRevision: latest, frameId }),
             }) }),

@@ -145,7 +145,10 @@ describe('hosted Design editor mounted observation', () => {
         expect(fixture.sends).toHaveLength(1);
         expect(fixture.sends[0]).toMatchObject({ session: targetSession, input: { text } });
         expect(openSideChat).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ kind: 'existing', ...targetSession }),
+            {
+                kind: 'existing', ...targetSession,
+                record: { kind: 'happier.design/design-work', id: ref.artifactId },
+            },
             expect.objectContaining({ signal: expect.any(AbortSignal) }),
         );
         expect(fixture.revisions.get(ref.artifactId)).toEqual(revision);

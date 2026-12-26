@@ -327,7 +327,10 @@ for the current input and outcome contracts.
 
 Host API 1.5.0 can advertise `openSideChat`. Use the exact Home and Session IDs
 to resume a saved chat, or provide a seed to open an editable draft. Both calls
-can pin the chat to the same record.
+can pin the chat to the same record. If you pass a record, use the kind published
+by the mounted surface prefixed with its plugin ID and a slash. For example, a
+surface in `example.notes` that publishes `work` uses `example.notes/work`
+when opening or listing chats.
 
 ```ts
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -339,7 +342,7 @@ async function openWorkChat(
 ) {
   if (!host.version().methods.includes('openSideChat')) return false;
 
-  const record = { kind: 'design-work', id: workId } as const;
+  const record = { kind: 'example.notes/work', id: workId } as const;
   await host.openSideChat(existing
     ? { kind: 'existing', ...existing, record }
     : { kind: 'seed', seed: { prompt: 'Help me refine this Work.' }, record });

@@ -51,7 +51,7 @@ import {
     arePluginMachineExecutionOriginsEqual,
     type PluginMachineExecutionOriginV1,
 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type {
     PluginResourceContextV1} from '@happier-dev/protocol/plugins/contributions/v2';
 import type {
@@ -883,7 +883,8 @@ function normalizeCurrentUiContextPublication(input: Readonly<{
         ok: true as const,
         enrichment: Object.freeze({
             ...(enrichment.recordRef ? { recordRef: {
-                kind: `${input.pluginId}/${enrichment.recordRef.kind}`, id: enrichment.recordRef.id,
+                kind: buildQualifiedPluginContributionKey({ pluginId: input.pluginId, localId: enrichment.recordRef.kind }),
+                id: enrichment.recordRef.id,
             } } : {}),
             ...(enrichment.entity === undefined ? {} : { entity: enrichment.entity }),
             ...(enrichment.detail === undefined ? {} : { detail: enrichment.detail }),

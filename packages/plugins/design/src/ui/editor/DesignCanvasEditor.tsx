@@ -29,7 +29,7 @@ import {
   type ReactNode,
 } from 'react';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
-import type { DesignMarkupImage } from '../designWorkIntents.js';
+import { DESIGN_WORK_CONTEXT_KIND, type DesignMarkupImage } from '../designWorkIntents.js';
 import type { DesignHandoff, DesignMarkupApprovalObservation } from '../designMessages.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -818,8 +818,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       } } },
     });
     return {
-      recordRef: { kind: 'design-work', id: contextRecordId },
-      entity: { kind: 'design-work', label: props.title.trim() || say('plugin.design.name', 'Design'), reference: contextWorkRef },
+      recordRef: { kind: DESIGN_WORK_CONTEXT_KIND, id: contextRecordId },
+      entity: { kind: DESIGN_WORK_CONTEXT_KIND, label: props.title.trim() || say('plugin.design.name', 'Design'), reference: contextWorkRef },
       detail: contextDetail,
       ...(commands.length ? { commands } : {}),
       ...(agentEdit ? { agentEdit } : {}),
