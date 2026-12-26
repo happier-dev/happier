@@ -284,6 +284,7 @@ export function createFolderArrivalEventSourceAdapter(
     function scheduleSettleCheck(sourceInstanceId: string, state: LiveWatchState, filename: string): void {
         const existingTimer = state.settleTimers.get(filename);
         if (existingTimer) clearTimeout(existingTimer);
+        state.settledQueue.delete(filename);
 
         const fullPath = join(state.directoryPath, filename);
         const timer = setTimeout(() => {

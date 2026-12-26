@@ -291,6 +291,44 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
+    it('waits for a second write before emitting a queued arrival', async () => {
+        const directoryPath = await makeTempWatchDir();
+        const path = join(directoryPath, 'invoice.pdf');
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(directoryPath, 50);
+        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        const watchAtBoundary = ((_path: string, callback: (event: string, filename: string | null) => void) => {
+            watcher.on('change', callback);
+            return watcher;
+        }) as unknown as typeof watch;
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchAtBoundary);
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const sub = adapter.subscribeWake!(wake);
+        try {
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+
+            await writeFile(path, 'old');
+            watcher.emit('change', 'rename', 'invoice.pdf');
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+            await writeFile(path, 'rewritten');
+            watcher.emit('change', 'change', 'invoice.pdf');
+            expect((await adapter.observe(args)).observations).toEqual([]);
+
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2));
+            const arrival = await adapter.observe(args);
+            expect(arrival.observations).toMatchObject([{
+                sourceInstanceId: definition.sourceInstanceId,
+                payload: { relativePath: 'invoice.pdf', sizeBytes: Buffer.byteLength('rewritten') },
+            }]);
+            await adapter.save({ ...args, checkpoint: arrival.checkpoint! });
+            expect((await adapter.observe(args)).observations).toEqual([]);
+        } finally {
+            sub.dispose();
+        }
+    });
+
     it('surfaces visible observation_gap on daemon reconnect after offline period and re-baselines cleanly', async () => {
         const dir = await makeTempWatchDir();
         const { context } = createMemoryStorageContext();
