@@ -1,3 +1,4 @@
+import { serializeNativeForkSourceV1 } from '@/session/shared/spawnSessionContract';
 import type { Metadata } from '@/api/types';
 import { once } from 'node:events';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -81,7 +82,10 @@ const attach = () => handleAttachCommand([OTHER_SESSION_ID]).then(() => 'attache
 const COMMANDS = [
   ['a new Agent', () => start('--yolo')],
   ['an earlier conversation', () => start('--resume', 'native-conversation')],
-  ['a copy of a conversation', () => start('--resume', 'native-conversation', '--fork-session')],
+  ['a copy of a conversation', () => start('--native-fork-source-v1', serializeNativeForkSourceV1({
+    sessionId: SESSION_ID, providerSessionId: 'native-conversation', cwd: directory,
+    target: { turnId: 'source-turn', providerCheckpoint: { providerCursor: 'source-checkpoint' } },
+  }))],
   ['an existing Session', () => start('--existing-session', OTHER_SESSION_ID)],
   ['a start that calls itself the daemon\'s', () => start('--started-by', 'daemon')],
   ['a new Agent in a tmux window', () => startHappyHeadlessInTmux(['claude'], { output: 'silent' }).then(() => 'started', (error: Error) => error.message)],

@@ -114,9 +114,10 @@ describe('mcp serve saved same-Home local route', () => {
             const before = JSON.parse(persistedBefore);
             expect(after.activeServerId).toBe(before.activeServerId);
             expect(after.servers).toEqual(before.servers);
-            expect(requests).toHaveLength(3);
+            expect(requests).toHaveLength(4);
             expect(requests[0]).toEqual({ path: '/v1/features', authenticated: false });
             expect(requests.slice(1)).toEqual(expect.arrayContaining([
+              { path: '/v1/features', authenticated: false },
               { path: '/v2/account/settings', authenticated: true },
               { path: '/v1/features/authenticated', authenticated: true },
             ]));

@@ -4851,8 +4851,8 @@ describe('installed Account Review custody for another Account Run on this Machi
     }
     expect(request).toMatchObject({ runId: expect.any(String) });
     const [run] = manager.listPublic();
-    if (stop) await manager.dispose();
-    else await manager.waitForTerminal(run!.runId);
+    if (stop) await manager.stop(run!.runId);
+    await manager.waitForTerminal(run!.runId);
     expect(manager.get(run!.runId), JSON.stringify(manager.get(run!.runId)?.error)).toMatchObject({
       status: outcome === 'completed' ? 'succeeded' : 'cancelled',
     });

@@ -11,6 +11,7 @@ import {
   readNonAuthoritativeLinkedExternalSessionV1FromMetadata,
   resolveExternalSessionOperationTimelineV1,
 } from '@happier-dev/protocol';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import type {
   ExternalSessionOperationReference,
 } from '@happier-dev/plugin-sdk/sessions/external';
@@ -78,6 +79,7 @@ import { createExternalSessionTakeoverAdmissionActionExecutor } from './takeover
 import { createDefaultExternalSessionTakeoverStartActionExecutor } from './takeoverStartAction';
 import { readExternalSessionOperationRecord, resolveExternalSessionOperationAccountScope, writeExternalSessionOperationRecord } from './operationRecordStore';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 
 const fetchSessionByIdMock = vi.fn();
@@ -86,7 +88,6 @@ const lookupSessionsByTagsMock = vi.fn();
 const getOrCreateSessionByTagMock = vi.fn();
 const readCredentialsMock = vi.fn();
 const fetchAccountProfileMock = vi.fn();
-const fetchAccountEncryptionCurrentnessMock = vi.fn();
 const listSessionMarkersMock = vi.fn<() => Promise<DaemonSessionMarker[]>>(async () => []);
 
 vi.mock('@/persistence', async importOriginal => ({
@@ -103,16 +104,6 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
   fetchSessionsPage: (...args: unknown[]) => fetchSessionsPageMock(...args),
   lookupSessionsByTags: (...args: unknown[]) => lookupSessionsByTagsMock(...args),
   getOrCreateSessionByTag: (...args: unknown[]) => getOrCreateSessionByTagMock(...args),
-}));
-
-vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => ({
-  ...await importOriginal<
-    typeof import('@/api/client/accountEncryptionCurrentness')
-  >(),
-  fetchAccountEncryptionCurrentness: (...args: unknown[]) =>
-    fetchAccountEncryptionCurrentnessMock(...args),
-  fetchAccountEncryptionCurrentnessFromServer: (...args: unknown[]) =>
-    fetchAccountEncryptionCurrentnessMock(...args),
 }));
 
 vi.mock('@/daemon/sessionRegistry', async (importOriginal) => ({
@@ -517,6 +508,13 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
   beforeEach(() => {
     readCredentialsMock.mockResolvedValue(null);
     installAxiosRequestMethodAdapter();
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      }
+      throw new Error(`Unexpected fixture HTTP request: ${path}`);
+    });
     // The authenticated Home publishes explicit default-on Account intent reads;
     // admission, installed source custody and activation remain real.
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -585,13 +583,9 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       });
       readCredentialsMock.mockResolvedValue({
         token: 'token',
-        encryption: { type: 'legacy', secret: new Uint8Array([1]) },
+        encryption: null,
       });
       fetchAccountProfileMock.mockResolvedValue({ connectedServicesV2: [] });
-      fetchAccountEncryptionCurrentnessMock.mockResolvedValue({
-        mode: 'plain', version: 1, signingKeyFingerprint: null,
-        contentKeyFingerprint: null, updatedAt: 1,
-      });
       fetchSessionsPageMock.mockResolvedValue({
         sessions: [], hasNext: false, nextCursor: null,
       });
@@ -861,14 +855,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       };
       readCredentialsMock.mockResolvedValue({
         token: 'token',
-        encryption: { type: 'legacy', secret: new Uint8Array([1]) },
-      });
-      fetchAccountEncryptionCurrentnessMock.mockResolvedValue({
-        mode: 'plain',
-        version: 1,
-        signingKeyFingerprint: null,
-        contentKeyFingerprint: null,
-        updatedAt: 1,
+        encryption: null,
       });
       fetchSessionByIdMock.mockImplementation(async () => currentRawSession);
       fetchAccountProfileMock.mockResolvedValue({ connectedServicesV2: [] });
@@ -913,7 +900,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       expect(listSessionMarkersMock).toHaveBeenCalled();
       readCredentialsMock.mockReset().mockResolvedValue({
         token: 'token',
-        encryption: { type: 'legacy', secret: new Uint8Array([1]) },
+        encryption: null,
       });
       listSessionMarkersMock.mockClear();
 
@@ -956,7 +943,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       )).resolves.toMatchObject({ request: { sessionId: externalLinkedRecord.request.sessionId } });
       await expect(readExternalSessionOperationRecord(happyHomeDir, started.progress.operationId)).resolves.toBeNull();
       readCredentialsMock.mockReset().mockResolvedValue({
-        token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) },
+        token: 'token', encryption: null,
       });
       fetchSessionByIdMock.mockImplementation(async () => currentRawSession);
 
@@ -1098,9 +1085,6 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       // The registry belongs to the daemon Home. Resume independently carries its admitted requester.
       readCredentialsMock.mockReset().mockResolvedValue({ token: 'token', encryption: null });
       fetchAccountProfileMock.mockReset().mockResolvedValue({ connectedServicesV2: [] });
-      fetchAccountEncryptionCurrentnessMock.mockReset().mockResolvedValue({
-        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-      });
       await materializeAuxiliaryOnlyPlugin(pluginRoot, '1.0.0', PLUGIN_ID, true, true, true);
       await seedCurrentLocalPathPluginFixture({ happyHomeDir, pluginRoot, pluginId: PLUGIN_ID, manifestVersion: '1.0.0' });
       unownedRegistry = await resolveExecutablePluginRuntimeRegistry({
@@ -1367,11 +1351,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
         bindings: { operationClaimId: 'retry-claim', targetRuntimeAttemptId: 'retry-attempt' },
       };
       readCredentialsMock.mockResolvedValue({
-        token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) },
-      });
-      fetchAccountEncryptionCurrentnessMock.mockResolvedValue({
-        mode: 'plain', version: 1, signingKeyFingerprint: null,
-        contentKeyFingerprint: null, updatedAt: 1,
+        token: 'token', encryption: null,
       });
       const rawSession = {
         id: record.request.sessionId,
@@ -1569,7 +1549,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       // this registry is admitted, before any consumer activates the Agent.
       readCredentialsMock.mockResolvedValue({
         token: 'token',
-        encryption: { type: 'legacy', secret: new Uint8Array([1]) },
+        encryption: null,
       });
       await materializeAuxiliaryOnlyPlugin(pluginRoot);
       await seedCurrentLocalPathPluginFixture({
@@ -1597,10 +1577,6 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       const runtimeRegistry = unownedRegistry;
       unownedRegistry = null;
 
-      fetchAccountEncryptionCurrentnessMock.mockResolvedValue({
-        mode: 'plain', version: 1, signingKeyFingerprint: null,
-        contentKeyFingerprint: null, updatedAt: 1,
-      });
       fetchSessionByIdMock.mockResolvedValue(null);
       fetchSessionsPageMock.mockResolvedValue({
         sessions: [],
