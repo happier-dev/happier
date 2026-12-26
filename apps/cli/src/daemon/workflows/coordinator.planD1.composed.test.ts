@@ -1848,6 +1848,45 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(executedSteps).toEqual(['downstream']);
   });
 
+  it('D1: rechecks an equal claim snapshot after a newer handoff', async () => {
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const definition = {
+      version: 1,
+      inputs: [{ name: 'snapshot', valueType: 'string', required: true }],
+      defaults: { agentTarget },
+      observationFingerprint: { kind: 'input', name: 'snapshot' },
+      blocks: [{
+        kind: 'step', id: 'repair',
+        document: { text: 'Repair the failing check', references: [], attachments: [] },
+        input: [], result: { kind: 'text' }, execution: { conversation: { kind: 'fresh' } },
+      }],
+    } satisfies WorkflowDefinitionV1;
+    const handoffs: string[] = [];
+    let lastAccepted = 'B';
+    const run = (runId: string) => createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({
+        ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async ({ beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        handoffs.push(runId);
+        return { kind: 'completed', result: 'repaired' };
+      },
+    }).run({
+      runId, definition, inputs: { snapshot: 'A' }, workflowRevision: revision,
+      previousObservationFingerprint: { fingerprint: 'A', workflowRevision: revision },
+      reserveObservation: async fingerprint => fingerprint !== lastAccepted,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    await expect(run('returning-a')).resolves.toMatchObject({ state: 'succeeded', observationFingerprint: 'A' });
+    lastAccepted = 'A';
+    await expect(run('repeated-a')).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    expect(handoffs).toEqual(['returning-a']);
+  });
+
   it.each([true, false])('uses a root-only Event fingerprint for the selected Event (%s)', async (matching) => {
     const event = { pluginId: 'example.events', localId: 'review-requested' };
     const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };

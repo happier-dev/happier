@@ -1303,12 +1303,10 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           );
           if (typeof rawFingerprint !== 'string' || rawFingerprint.length === 0) return false;
           resolvedObservationFingerprint = rawFingerprint;
-          const sameRevision = sameStrictJsonValue(previousObservationFingerprint?.workflowRevision, workflowRevision);
-          if (
-            !bypassObservationDedupe
-            && ((sameRevision && previousObservationFingerprint?.fingerprint === rawFingerprint)
-              || (reserveObservation !== undefined && !await reserveObservation(rawFingerprint)))
-          ) {
+          if (!bypassObservationDedupe && (reserveObservation
+            ? !await reserveObservation(rawFingerprint)
+            : previousObservationFingerprint?.fingerprint === rawFingerprint
+              && sameStrictJsonValue(previousObservationFingerprint.workflowRevision, workflowRevision))) {
             observationSkippedUnchanged = true;
             return true;
           }
