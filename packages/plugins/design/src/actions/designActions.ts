@@ -457,6 +457,8 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
     });
 }
 
+const repoApprovalPath = { key: 'plugins.design.ui.pathRelativeToTheCheckout', fallback: 'Path relative to the checkout' } as const;
+
 const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 export const designAccountActionSurfaces = ['ui', 'cli', 'mcp', 'agent', 'plugin'] as const;
 
@@ -475,11 +477,19 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         personOnly?: boolean;
         surfaces?: DesignAccountAction['surfaces'];
         confirmation?: DesignAccountAction['confirmation'];
+        checkoutDestination?: 'ref' | 'target';
         /** The facts the usual question shows; the rest of the input stays in its details. */
         confirmationFields?: NonNullable<DesignAccountAction['confirmation']>['inputFields'];
         confirmVerb?: DesignAccountAction['confirmVerb'];
     } = {}): DesignAccountAction {
     const surfaces: DesignAccountAction['surfaces'] = options.surfaces ?? [...designAccountActionSurfaces];
+    const confirmationTitle = typeof title === 'string' ? `${title}?` : { key: `${title.key}.confirm`, fallback: `${title.fallback}?` };
+    const confirmLabel = { key: 'bundledPlugins.shared.save', fallback: 'Save' };
+    const checkoutConfirmation = options.checkoutDestination && {
+        title: confirmationTitle,
+        confirmLabel,
+        inputFields: [{ path: `${options.checkoutDestination}.path`, title: repoApprovalPath }],
+    };
     return {
         title,
         ...(options.description ? { description: options.description } : {}),
@@ -489,12 +499,14 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         ...(!write ? { returnsContent: options.returnsContent ?? 'none' } : {}),
         ...(surfaces.includes('cli') ? { cli: { path: ['design', ...localId.split('/')] } } : {}),
         surfaces,
-        ...(write ? { confirmation: options.confirmation ?? {
-            title: typeof title === 'string' ? `${title}?` : { key: `${title.key}.confirm`, fallback: `${title.fallback}?` },
-            body: { key: 'plugins.design.text.saveTheseChangesToYourHome', fallback: 'Save these changes to your Home.' },
-            confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' },
-            ...(options.confirmationFields ? { inputFields: options.confirmationFields } : {}),
-        } } : {}),
+        ...(write ? { confirmation: options.confirmation ?? (options.checkoutDestination === 'target' && checkoutConfirmation
+            ? checkoutConfirmation : {
+                title: confirmationTitle,
+                body: { key: 'plugins.design.text.saveTheseChangesToYourHome', fallback: 'Save these changes to your Home.' },
+                confirmLabel,
+                ...(options.confirmationFields ? { inputFields: options.confirmationFields } : {}),
+                ...(checkoutConfirmation ? { variant: { ...checkoutConfirmation, when: { op: 'eq', path: 'ref.kind', value: 'repo' } } } : {}),
+            }) } : {}),
         ...(options.confirmVerb ? { confirmVerb: options.confirmVerb } : {}),
         ...(options.personOnly ? { personOnly: true as const } : {}),
         ...(write && !options.personOnly
@@ -631,7 +643,7 @@ export const designActions = {
             ref: target, source: ref, ...(title === undefined ? {} : { title }),
         }));
         return { ref: target, ...result };
-    }),
+    }, { checkoutDestination: 'target' }),
     [ids.copyToAccount]: action(ids.copyToAccount, { key: 'plugins.design.actions.work.copy-to-account', fallback: 'Save Design copy to Happier Home' }, z.union([
         z.strictObject({ ref: designRepoWorkRef, title: z.string().min(1).optional() }),
         z.strictObject({
@@ -741,7 +753,7 @@ export const designActions = {
         }
         return save(context, placed, { ...rest, ...(breakpoints ? { breakpoints } : {}),
             ...(input.parameters === undefined ? {} : { parameters: input.parameters }) }, input.title);
-    }, { invokingUi: true }),
+    }, { invokingUi: true, checkoutDestination: 'ref' }),
     [ids.templateApply]: action(ids.templateApply, { key: 'plugins.design.actions.template.apply', fallback: 'Apply Design template' }, DesignParameterBatchInputSchema.extend({
         ref, revision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(), title: z.string().min(1),
         confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
@@ -806,7 +818,7 @@ export const designActions = {
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const frames = Object.fromEntries(Object.entries(basis.work.frames).filter(([id]) => input.nodes[id]?.kind === 'frame'));
         return save(context, basis, { ...basis.work, roots: input.roots, nodes: input.nodes, frames });
-    }, { invokingUi: true }),
+    }, { invokingUi: true, checkoutDestination: 'ref' }),
     [ids.frame]: action(ids.frame, { key: 'plugins.design.actions.frame.put', fallback: 'Put Design frame' }, z.union([
         putDesignFrameInput,
         // Insert another Work as a template: its frames are copied with the media, tokens and fields they use.
@@ -822,16 +834,16 @@ export const designActions = {
             ...source, work: designWorkWithEffectiveTokens(source.work, linkedTokenModes(source)),
         }, { frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis) }));
         return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds };
-    }, { invokingUi: true, settings: true }),
+    }, { invokingUi: true, settings: true, checkoutDestination: 'ref' }),
     [ids.layout]: action(ids.layout, { key: 'plugins.design.actions.layout.update', fallback: 'Update frame layout' }, z.strictObject({
         ...frameMutation, styles: z.record(z.string(), z.union([z.string(), z.null()])),
-    }), true, (input, context) => mutateFrame(context, input, [{ op: 'set_frame_styles', styles: input.styles }]), { invokingUi: true }),
+    }), true, (input, context) => mutateFrame(context, input, [{ op: 'set_frame_styles', styles: input.styles }]), { invokingUi: true, checkoutDestination: 'ref' }),
     [ids.viewports]: action(ids.viewports, { key: 'plugins.design.actions.viewports.update', fallback: 'Update Design viewports' }, z.strictObject({
         ...mutation, viewports: z.array(DesignViewportV1Schema),
     }), true, async (input, context) => {
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         return save(context, basis, setDesignWorkViewports(basis.work, input.viewports, nextWorkRevision(basis)));
-    }, { invokingUi: true }),
+    }, { invokingUi: true, checkoutDestination: 'ref' }),
     [ids.modes]: action(ids.modes, { key: 'plugins.design.actions.modes.update', fallback: 'Update Design modes' }, z.strictObject({
         ...mutation, themeModes: DesignTokenModesV1Schema,
     }), true, async (input, context) => {
@@ -842,7 +854,7 @@ export const designActions = {
             return { work: { ...advanceDesignFrameRevisions(work, nextWorkRevision(basis),
                 frame => frame.modeId !== undefined && changed.has(frame.modeId)), themeModes: input.themeModes } };
         }).work);
-    }, { invokingUi: true }),
+    }, { invokingUi: true, checkoutDestination: 'ref' }),
     [ids.layers]: action(ids.layers, { key: 'plugins.design.actions.layers.read', fallback: 'Read frame layers' }, z.strictObject(frameAddress), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
         return { ...readSourceBasis(basis), frame: readDesignFrame(basis.work, input.frameId) };
@@ -893,7 +905,7 @@ export const designActions = {
         return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
             'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),
             mutationId: input.mutationId, verdict: 'committed' };
-    }, { invokingUi: true,
+    }, { invokingUi: true, checkoutDestination: 'ref',
         description: 'Add to or change what a frame shows. Read the Design work first for its revision and frame ids. '
             + 'To add elements: { ref, expectedRevision, mutationId, edits: [{ frameId, operations: [{ op: "insert_html", parentId: null, html: "<h1 style=\\"font-size: 48px\\">Title</h1>" }] }] }. '
             + 'A null parentId is the top level of the frame, and mutationId is any new id. '
@@ -937,7 +949,7 @@ export const designActions = {
         }
         const basis = decodeDesignWorkContent(artifact, bytes, { prepareSnapshotRewrite: true });
         return save(context, basis, setDesignWorkModeTokens(basis.work, input.modeId, input.tokens, artifact.revision.bodyVersion + 1));
-    }, { invokingUi: true }),
+    }, { invokingUi: true, checkoutDestination: 'ref' }),
     [ids.code]: action(ids.code, { key: 'plugins.design.actions.code.read', fallback: 'Read Design code' }, z.union([
         z.strictObject({ ref, format: z.literal('design-md') }),
         z.strictObject({ ...designCodeFrameAddress, format: z.enum(['react-inline', 'react-tailwind']) }),
@@ -1020,6 +1032,12 @@ export const designActions = {
             body: { key: 'plugins.design.text.restoreTheSelectedSnapshotAsTheCurrent', fallback: 'Restore the selected snapshot as the current version.' },
             inputFields: [{ path: 'ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'bodyVersion', title: { key: 'plugins.design.text.revision', fallback: 'Version' } }],
             confirmLabel: { key: 'plugins.design.text.restore', fallback: 'Restore' },
+            variant: {
+                when: { op: 'eq', path: 'ref.kind', value: 'repo' },
+                title: { key: 'plugins.design.text.restoreDesignVersionQuestion', fallback: 'Restore Design version?' },
+                confirmLabel: { key: 'plugins.design.text.restore', fallback: 'Restore' },
+                inputFields: [{ path: 'ref.path', title: repoApprovalPath }],
+            },
         },
     }),
 };

@@ -1,10 +1,11 @@
 import { projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows,
     resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { getActionSpec, type ActionId } from '@happier-dev/protocol/actions';
-import type { PluginActionConfirmationV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { PluginActionConfirmationV2Schema, type PluginActionConfirmationV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { expect, it } from 'vitest';
 
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { designActions } from './designActions.js';
 import { designMixActions } from './designMixActions.js';
 import { designPanelStartAction } from './designPanelActions.js';
 import { designProposalActions } from './designProposalActions.js';
@@ -90,6 +91,35 @@ it('asks before Keep improving as an improvement of one design, with its rounds,
     expect(named('improve.rounds')?.value).toBe('3');
     expect(named('engines')?.entries?.map(entry => entry.value)).toEqual(['flash']);
     expect(named('judgeEngine')?.reference).toMatchObject({ id: 'pro' });
+});
+
+it('names the destination for remote Design writes to a checkout or Home', () => {
+    const home = { kind: 'artifact', serverId: 'home', artifactId: 'work' };
+    const checkout = { kind: 'repo', machineId: 'desk', workspaceId: 'web', path: '.happier/designs/pricing/work.json' };
+    const remote = (id: keyof typeof designActions, input: Record<string, unknown>) => {
+        const action = designActions[id];
+        const projection = projectTargetActionApprovalInput(input, [])!;
+        const asked = resolveTargetActionConfirmationPresentation(PluginActionConfirmationV2Schema.parse(action.confirmation), projection)!;
+        const body = typeof asked.body === 'string' ? asked.body : asked.body?.fallback;
+        const rows = projectTargetActionApprovalOperandRows(projection, asked.inputFields ?? []);
+        return { body, rows };
+    };
+
+    for (const [id, input] of [
+        [DESIGN_ACTION_IDS.copyToRepo, { ref: home, target: checkout }],
+        [DESIGN_ACTION_IDS.edit, { ref: checkout }],
+    ] as const) {
+        expect(remote(id, input)).toMatchObject({
+            body: undefined,
+            rows: expect.arrayContaining([expect.objectContaining({ value: checkout.path })]),
+        });
+    }
+    for (const [id, input] of [
+        [DESIGN_ACTION_IDS.copyToAccount, { ref: checkout }],
+        [DESIGN_ACTION_IDS.edit, { ref: home }],
+    ] as const) {
+        expect(remote(id, input).body).toMatch(/your Home/u);
+    }
 });
 
 it('names the saved design an approval acts on, never a name the caller sends', () => {
