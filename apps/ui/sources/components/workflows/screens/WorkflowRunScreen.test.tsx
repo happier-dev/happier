@@ -3999,19 +3999,20 @@ describe('WorkflowRunScreen', () => {
         // The computer is what knows whether the step still runs, so it can't be asked while it sleeps.
         nativeRecoveryFailure = 'target_unavailable';
         const source = { sourceServerId: servedHomeId, sourceAccountId: 'account-a' };
-        const machine = { ...getStorage().getState().machines[run.machineId!]!, presenceProtocolVersion: 1 as const,
+        const recorded = getStorage().getState().machines[run.machineId!]!;
+        const machine = { ...recorded, presenceProtocolVersion: 1 as const, metadata: { ...recorded.metadata!, displayName: undefined, host: 'e2b.local' },
             managedMachineRef: { homeId: asleep.homeId, managedId: asleep.id } };
         const screen = await renderRunScreen({ run, invocations: [root, step], failedInvocation: step,
             failedInvocationDetails: [{ index: step, parentRevision: run.revision, progress }] });
         await vi.waitFor(() => expect(readContentProps()).toBeTruthy());
-        await act(async () => {
-            getStorage().getState().applyMachines([{ ...machine, active: false, activeAt: machine.activeAt + 4000,
-                managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep' as const } }], false, source);
-            recordMachineRequestFailed({ serverId: servedHomeId, accountId: 'account-a', machineId: run.machineId! });
-        });
+        await act(async () => recordMachineRequestFailed({ serverId: servedHomeId, accountId: 'account-a', machineId: run.machineId! }));
         await vi.waitFor(async () => {
-            await act(async () => {});
+            // The page's own Machine list read can still answer after this record and replace it.
+            await act(async () => getStorage().getState().applyMachines([{ ...machine, active: false, activeAt: machine.activeAt + 4000,
+                managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep' as const } }], false, source));
             expect(readContentProps()?.waitingMachine?.action?.label).toBe(t('workflows.recovery.retry'));
+            // The person's name for the computer, never the host its provider gave it.
+            expect(readContentProps()?.machineName).toBe('B cloud');
         });
         // One way on: the page's Retry, and no line that says the choices come later.
         expect(readContentProps()?.failurePresentation?.recovery.canRetry).toBe(false);

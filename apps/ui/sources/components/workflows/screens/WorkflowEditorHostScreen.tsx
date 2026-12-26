@@ -152,6 +152,7 @@ import { createExecutionRunStartContentChip } from '@/components/sessions/runs/l
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
 import { formatWorkflowProblemMessage, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { useWorkflowRunsStartingComputer } from '@/components/workflows/presentation/useWorkflowRunsStartingComputer';
 import { exportWorkflowDocumentViaAction, importWorkflowDocumentViaAction, type WorkflowImportResult } from '@/sync/domains/workflows/workflowInterchange';
 import {
     pickWorkflowDocumentText,
@@ -1363,6 +1364,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             setInputSheetOpen(true);
             return;
         }
+        // Why an earlier start ended after its review had closed doesn't hold up this one.
+        runNow.clearRefusal();
         // The composer starts by itself when a press on Run now leaves nothing to fill in or choose.
         if (!authoredProjectTargetRef.current && projectTarget !== null && reviewInputSeed.directory !== undefined) {
             setProjectTarget(withWorkflowRunDirectory(projectTarget, reviewInputSeed.directory));
@@ -1557,6 +1560,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps, waitForStart: runWaitsForStart,
         anchorRef: reviewIsTestRun ? testRunAnchorRef : runNowAnchorRef,
         ...(reviewIsTestRun ? {} : { placementRef: runNowPlacementRef }) });
+    // The Home starts this Run itself and the page's own line says so, with Stop: the review would only lie over that.
+    const startStandsOnPage = useWorkflowRunsStartingComputer(
+        saved && runNow.pendingComputer ? activeAccountScope?.serverId : null, saved?.definitionId,
+    ).some(run => run.runId === pendingRunId && run.state === 'queued');
+    React.useEffect(() => {
+        if (startStandsOnPage) setInputSheetOpen(false);
+    }, [startStandsOnPage]);
     const documentPresentation = React.useMemo(() => ({ editable: canEditDefinition }), [canEditDefinition]);
 
     const handleSave = React.useCallback(async (caller?: WorkflowActionCallerContext, asCopy = false, operation?: WorkflowActionOperation): Promise<WorkflowDraftMutationResultV1 | ActionApprovalRequestCreatedResult> => {

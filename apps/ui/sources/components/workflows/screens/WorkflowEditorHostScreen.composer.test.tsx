@@ -1943,8 +1943,11 @@ describe('editor workflow composer', () => {
         home.answer(appliedHome.serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
         // The Home first makes the computer for this press, then it is there.
         let current = machine;
+        let runId = '';
         const read = () => ({ machine: current, presetContent: { content: preset.content, recipientEnvelope: null } });
         home.answer(appliedHome.serverId, '/v1/machines/managed/controller/admit', { select: (input) => {
+            runId = (input as { originalActionEnvelope: { input: { agentStart: { workflowRun: { runId: string } } } } })
+                .originalActionEnvelope.input.agentStart.workflowRun.runId;
             const { enrolledMachineId: _enrolled, observation: _observation, ...unmade } = machine;
             current = ManagedMachineV1Schema.parse({ ...unmade,
                 creationRequestId: (input as { requestId: string }).requestId, allocation: 'may-exist', desired: 'start',
@@ -1981,6 +1984,13 @@ describe('editor workflow composer', () => {
         await push();
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-starting')?.props.children)
             .toBe('managedMachines.creation.starting'));
+        expect(runStart).not.toHaveBeenCalled();
+        // As soon as the page itself says it, with Stop, the panel no longer lies over that.
+        current = ManagedMachineV1Schema.parse({ ...current, intentRevision: 3,
+            homeCreation: { pending: true, run: { runId, workflow: definitionId, title: 'Cloud draft' } } });
+        await push();
+        await vi.waitFor(() => expect(screen.findByTestId(`workflow-starting-computer:${runId}:stop`)).toBeTruthy());
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-modal')).toBeNull());
         expect(runStart).not.toHaveBeenCalled();
         current = machine;
         await push();
