@@ -58,3 +58,43 @@ it('keeps the saved backup policy revision in technical details while naming the
     ]));
     expect(rows.find(row => row.path === 'environmentId')).not.toHaveProperty('technical', true);
 });
+
+it('keeps disk identity under technical details while naming the storage path', () => {
+    const { rows } = describeApprovalRequestFields({
+        actionId: 'machines.storage.trash.move',
+        actionArgs: {
+            machineId: 'dev-machine',
+            items: [{
+                ref: {
+                    itemId: 'build-cache', path: '/work/app/.cache',
+                    identity: { dev: '81', ino: '4957', kind: 'directory' },
+                    collectedAt: 0, collectedBy: { kind: 'person', accountId: 'account' },
+                },
+                expect: 'observed-cache', claimedVerdict: 'safe',
+            }],
+        },
+    });
+    const items = rows.find(row => row.path === 'items');
+    expect(items?.kind === 'value' ? items.entries : undefined).toEqual(expect.arrayContaining([
+        expect.objectContaining({ value: '81', technical: true }),
+        expect.objectContaining({ value: '4957', technical: true }),
+        expect.objectContaining({ value: '/work/app/.cache' }),
+    ]));
+    expect(items?.kind === 'value' && items.entries?.find(entry => entry.value === '/work/app/.cache'))
+        .not.toHaveProperty('technical', true);
+});
+
+it('keeps the task concurrency token in technical details while naming the task', () => {
+    const { rows } = describeApprovalRequestFields({
+        actionId: 'tasks.internal.edit',
+        actionArgs: {
+            ownerAccountId: 'account', taskId: 'release-checklist', expectedVersion: 3,
+            fields: { title: 'Update the release checklist' },
+        },
+    });
+    expect(rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: 'taskId' }),
+        expect.objectContaining({ path: 'expectedVersion', technical: true }),
+    ]));
+    expect(rows.find(row => row.path === 'taskId')).not.toHaveProperty('technical', true);
+});

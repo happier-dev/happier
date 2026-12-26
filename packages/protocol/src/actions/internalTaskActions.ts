@@ -160,6 +160,7 @@ function createInternalTaskActionSpecs() {
     bindings: { mcpToolName: 'tasks_internal_create' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'create'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.edit', title: 'Edit Happier task', description: 'Apply supported fields to the addressed task, preserving concurrent fields and Session links.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskEditInputSchema, outputSchema: InternalTaskMutationOutputSchema,
+    approvalPresentation: { technicalInputPaths: ['expectedVersion'] },
     inputHints: { description: 'Change the task details while keeping its existing Session links.', fields: [
       { path: 'scope', title: 'Task Home and Account', widget: 'json' },
       { path: 'taskId', title: 'Task', widget: 'text', required: true },
@@ -169,6 +170,7 @@ function createInternalTaskActionSpecs() {
     bindings: { mcpToolName: 'tasks_internal_edit' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'edit'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.transition', title: 'Change Happier task state', description: 'Apply the task state through its canonical completion and personal ordering owner.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskTransitionInputSchema, outputSchema: InternalTaskMutationOutputSchema,
+    approvalPresentation: { technicalInputPaths: ['expectedVersion'] },
     inputHints: { description: 'Change the task’s completion state and update its place in your personal task order.', fields: [
       { path: 'scope', title: 'Task Home and Account', widget: 'json' },
       { path: 'taskId', title: 'Task', widget: 'text', required: true },
