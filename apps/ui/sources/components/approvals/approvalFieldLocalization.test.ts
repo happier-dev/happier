@@ -8,8 +8,8 @@ import { describeApprovalRequestFields } from './approvalFieldValues';
 import fixtures from './approvalFieldLocalization.fixtures.json';
 
 const sameInGerman = new Set([
-    'Agent', 'App', 'Branch', 'Commit', 'Home', 'ID', 'Name', 'Phase', 'Plugin', 'Port', 'Prompt',
-    'Provider', 'Repository', 'Revision', 'Session', 'Status', 'Team', 'Terminal', 'Token', 'URL', 'Version', 'Website',
+    'Agent', 'App', 'Board', 'Branch', 'Commit', 'Controller', 'Home', 'ID', 'Name', 'Phase', 'Plugin', 'Port', 'Prompt',
+    'Provider', 'Repository', 'Revision', 'Session', 'Skills', 'Status', 'Team', 'Terminal', 'Token', 'URL', 'Version', 'Website',
 ]);
 
 // The optional third entry records the exact English fallbacks left by the catalog audit.

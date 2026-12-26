@@ -327,7 +327,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "As": "projects.scripts.adhocAs",
   "Before": "hunkReview.imageBefore",
   "Blocks": "markdown.slash.groups.blocks",
-  "Board": "sessionsList.sectionIcons.board",
+  "Board": "artifacts.browser.kindOne.board",
   "Bytes": "homeSettings.units.bytes",
   "Capability": "pluginPermissions.fields.capability",
   "Changes": "machinePresets.setup.review.changesTitle",

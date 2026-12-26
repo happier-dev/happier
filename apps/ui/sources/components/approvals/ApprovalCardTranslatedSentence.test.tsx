@@ -32,7 +32,7 @@ it('uses the localized widget size in the retained approval sentence', async () 
     });
     const preview = { summary: 'Add “Reiseplan” (small) to Session board.' };
     expect(readApprovalPreviewSummary(preview, { actionId, actionArgs, status: 'open' }))
-        .toBe(`„Reiseplan“ (${t('widgetAdd.sizes.small')}) auf Session-Board hinzufügen.`);
+        .toBe(`„Reiseplan“ (${t('widgetAdd.sizes.small')}) hinzufügen: Session-Board.`);
 });
 
 it('explains document creation in German on an approval card', async () => {
