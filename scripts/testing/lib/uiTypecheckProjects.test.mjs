@@ -729,7 +729,7 @@ test('native UI configuration resolver compiles outside the derived CLI runtime 
   const { deriveCliTypecheckProjects } = await import('../../../apps/cli/scripts/deriveTypecheckProjects.mjs');
   const inventory = await deriveCliTypecheckProjects(packageDir);
   const resolverPath = resolve('scripts/testing/vitestWorkspacePackageResolution.ts');
-  const sourceProjects = inventory.filter(({ project }) => project !== 'test');
+  const sourceProjects = inventory.filter(({ project }) => !/^test(?:-|$)/u.test(project));
   const owners = sourceProjects.filter(({ configPath }) =>
     JSON.parse(readFileSync(configPath, 'utf8')).files.includes(resolverPath));
   assert.equal(readProject('tsconfig.json', packageDir).fileNames.includes(resolve('apps/ui/vitest.config.ts')), false,
@@ -748,9 +748,15 @@ test('native UI configuration resolver compiles outside the derived CLI runtime 
       && statement.moduleSpecifier.text === '../../scripts/testing/vitestWorkspacePackageResolution');
     assert.ok(resolverImport, 'fixture must retain the real UI configuration import');
     write('apps/ui/vitest.config.ts', resolverImport.getText(uiConfig)
-      + "\nexport const workspacePackages: readonly WorkspacePackageSpec[] = readBundledPluginWorkspacePackageSpecs('.');\n"
-      + 'export const workspacePlugin = createWorkspacePackageSourcesPlugin(workspacePackages);\n');
-    for (const file of ['scripts/testing/vitestWorkspacePackageResolution.ts', 'apps/cli/scripts/build-owned/bundledPluginMembership.ts']) {
+      + "\nconst workspacePackages = readHostWorkspacePackageSpecs('.', 'apps/ui');\n"
+      + 'export const workspacePlugin = createWorkspacePackageSourcesPlugin(workspacePackages);\n'
+      + "export const aliases = createWorkspaceHostSourceAlias('.', 'apps/ui/sources');\n");
+    for (const file of [
+      'scripts/testing/vitestWorkspacePackageResolution.ts', 'apps/cli/scripts/build-owned/bundledPluginMembership.ts',
+      'scripts/plugins/publishable.mjs', 'scripts/plugins/publishable.d.mts',
+      'packages/cli-common/packageExportMatch.cjs',
+      'packages/cli-common/packageExportMatch.d.cts',
+    ]) {
       write(file, readFileSync(resolve(file), 'utf8'));
     }
     const closureFiles = ['../ui/vitest.config.ts', '../../scripts/testing/vitestWorkspacePackageResolution.ts',
