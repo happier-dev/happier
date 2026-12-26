@@ -103,8 +103,8 @@ import { DesignFillRow } from './designFillEditor.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
 import { DesignCheckoutFile, DesignCheckoutIdentity, DesignCheckoutStatus, designCheckoutLine, type DesignCheckoutChrome } from './DesignCheckoutChrome.js';
-import { DESIGN_FORMATS_POPOVER_WIDTH, DESIGN_WORK_CONTROLS_CSS, DesignFrameBar, DesignImproveSheet, DesignViewportsPage, designSocialViewports, useDesignPanelEngines, type DesignImproveSetup, type DesignWorkPanel } from './DesignWorkControls.js';
-import { DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js';
+import { DESIGN_FORMATS_POPOVER_WIDTH, DESIGN_WORK_CONTROLS_CSS, DesignFrameBar, DesignImproveSheet, DesignPanelStartSheet, DesignViewportsPage, designSocialViewports, useDesignPanelEngines, type DesignImproveSetup, type DesignWorkPanel } from './DesignWorkControls.js';
+import { DesignWorkSheet, DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js';
 import { DesignFontControlsProvider, DesignFontFamilyField } from './DesignFontPicker.js';
 import { useDesignRowWindow } from './designRowWindow.js';
 import { createDesignFillDraft, DesignFill, type DesignFillControls } from './DesignFill.js';
@@ -1872,7 +1872,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         <DesignTouchTopBar title={props.title} onBack={props.onBack} backLabel={props.backLabel} onShare={shareNow && (() => shareNow())}
           onMore={mainPageOpen || quickBar || sheet || threadOpen ? undefined : openMore}
           onHistory={mainPageOpen && props.history ? () => setSheet('history') : undefined}
-          {...(!mainPageOpen && props.place ? { titleControl: <DesignWorkTitle title={props.title} place={props.place} onViewports={() => setSheet('viewports')} /> } : {})}
+          {...(!mainPageOpen && props.place ? { titleControl: <DesignWorkTitle title={props.title} place={props.place} sheet={{ open: sheet === 'work', onOpen: () => setSheet('work') }} /> } : {})}
           {...(!mainPageOpen && surfaceSwitch ? { center: surfaceSwitch } : {})}
           {...(!mainPageOpen && props.checkout ? { subtitle: designCheckoutLine(props.checkout) } : {})} />
         {!mainPageOpen && props.checkout ? <div className="dce-checkout-strip">
@@ -1978,6 +1978,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {sheet === 'export' ? <DesignSheet label={say('plugins.design.ui.export', 'Export')} detent="large" onClose={() => setSheet(null)}>
           {exportBody(() => setSheet(null))}
         </DesignSheet> : null}
+        {sheet === 'work' && props.place ? <DesignWorkSheet title={props.title} place={props.place} onClose={() => setSheet(null)}
+          onViewports={() => setSheet('viewports')} onPanel={() => setSheet('panel')} /> : null}
+        {sheet === 'panel' && props.place?.panel ? <DesignPanelStartSheet panel={props.place.panel} onClose={() => setSheet(null)} /> : null}
         {sheet === 'viewports' && props.place?.formats ? <DesignSheet label={say('plugins.design.ui.viewports', 'Viewports')} detent="medium" onClose={() => setSheet(null)}>
           <DesignViewportsPage viewports={props.place.formats} />
         </DesignSheet> : null}

@@ -504,11 +504,15 @@ describe('DesignCanvasEditor', () => {
     const title = editor.container.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="Pricing hero: rename or link to a Project"]');
     expect(title).not.toBeNull();
     await act(async () => title!.click());
-    const input = document.querySelector<HTMLInputElement>('[role="dialog"][aria-label="Name and Project"] input[name="title"]');
+    // The bottom sheet the editor's other phone panels use, and no keyboard over it until the name is pressed.
+    const sheet = editor.container.querySelector<HTMLElement>('.dce-sheet[role="dialog"][aria-label="Name and Project"]');
+    const input = sheet?.querySelector<HTMLInputElement>('input[name="title"]');
     expect(input).not.toBeNull();
+    expect(document.activeElement).not.toBe(input);
     input!.value = 'Pricing hero v2';
     await act(async () => input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
     expect(onRename).toHaveBeenCalledWith('Pricing hero v2');
+    expect(editor.container.querySelector('.dce-sheet')).toBeNull();
     await editor.unmount();
   });
 

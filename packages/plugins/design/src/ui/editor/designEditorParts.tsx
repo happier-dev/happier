@@ -305,7 +305,7 @@ export function DesignTouchQuickBar(props: {
   );
 }
 
-export type DesignTouchSheet = 'layers' | 'comments' | 'inspector' | 'more' | 'history' | 'share' | 'export' | 'viewports' | null;
+export type DesignTouchSheet = 'layers' | 'comments' | 'inspector' | 'more' | 'history' | 'share' | 'export' | 'viewports' | 'work' | 'panel' | null;
 const PILL: ReadonlyArray<readonly [string, DesignIconName, string]> = [
   ['select', 'select', say('plugins.design.ui.select', 'Select')],
   ['insert', 'plus', say('plugins.design.ui.insert', 'Insert')],
@@ -1295,8 +1295,6 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-touch .dce-canvas{position:absolute;inset:0}
 .dce-ttop{position:absolute;left:12px;right:calc(12px + var(--dce-ttop-end,0px));top:12px;display:flex;align-items:center;gap:8px;z-index:25;pointer-events:none}
 .dce-ttop > *{pointer-events:auto;position:relative}
-/* A dialog opened from the title stands over the buttons beside it. */
-.dce-ttop > :has(.dce-libmodal){z-index:60}
 .dce-tcirc{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;color:var(--dce-text);flex:none}
 .dce-ttop > .dce-tcenter{position:absolute;left:50%;top:0;transform:translateX(-50%);height:44px;padding:0 4px;border-radius:22px;display:flex;align-items:center}
 .dce-tcenter .dce-seg{background:none;padding:0}

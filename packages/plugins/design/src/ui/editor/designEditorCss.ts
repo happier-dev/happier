@@ -319,6 +319,16 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-workprojects{display:flex;flex-direction:column;gap:1px;max-height:264px;overflow:auto}
 .dce-worknote{display:flex;align-items:center;gap:8px;min-height:30px;padding:0 10px;font-size:var(--dce-meta-size);color:var(--dce-text2)}
 .dce-worknote .dce-btn{height:24px;padding:0 8px;margin-left:auto}
+/* the same menu as the phone's bottom sheet: one scroll, full-width rows a finger can press */
+.dce-worksheet{display:flex;flex-direction:column;gap:2px;margin:0 -8px;overflow:auto;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+.dce-worksheet>*{flex:none}
+.dce-worksheet .h{padding:8px 12px 4px;font-size:var(--dce-meta-size);color:var(--dce-text3);font-weight:var(--dce-medium)}
+.dce-worksheet .dce-workname{padding-bottom:12px}
+.dce-worksheet .dce-workname .dce-f{height:44px;margin:0 8px;font-size:16px}
+.dce-worksheet .dce-workprojects{max-height:none;overflow:visible}
+.dce-worksheet .dce-mi2{height:auto;min-height:44px;padding:0 12px;gap:12px}
+.dce-worksheet .dce-worknote{min-height:44px;padding:0 12px}
+.dce-worksheet .dce-worknote .dce-btn{height:44px}
 .dce-thread.dce-history-popover{right:16px;top:16px;max-width:calc(100% - 32px);max-height:calc(100% - 32px);overflow:auto}
 .dce-history-popover>.dce-ib{position:absolute;z-index:1;top:6px;right:6px}
 .dce-history{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:12px;min-height:0;overflow:auto}
