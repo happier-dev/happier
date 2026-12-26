@@ -3,6 +3,7 @@ import { createContextFixture, managedServiceHandle, unsetAccountSettings } from
 import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plugin-sdk/sessions/external';
 import type { ManagedServiceHandle, ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { fillRecording } from './recordings/fill';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 type Row = Record<string, unknown>;
@@ -60,6 +61,8 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
   let filesRefusedBy: 'server' | 'model' | null = null;
   let refusedFiles = 0;
   let heldEvents: (() => void)[] | null = null;
+  let recordedApproval: Promise<string> | undefined;
+  let recordedStop: (() => void) | undefined;
   const nextId = (kind: string) => `${kind}_${String(++ids).padStart(6, '0')}`;
   const readTurn = () => { if (!turn) throw new Error('OpenCode has no running turn'); return turn; };
 
@@ -163,6 +166,12 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     stops += 1;
     const stopped = turn;
     if (!stopped) return answer(true);
+    if (recordedStop) {
+      const emit = recordedStop;
+      recordedStop = undefined;
+      emit();
+      return answer(true);
+    }
     turn = null;
     status = { type: 'idle' };
     const report = () => {
@@ -247,6 +256,55 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       say,
+      async replay(frames, onStop) {
+        if (recordedApproval) {
+          const reply = await recordedApproval;
+          recordedApproval = undefined;
+          if (reply !== 'once') throw new Error(`OpenCode replied to the recorded permission with ${reply}`);
+        }
+        const running = readTurn();
+        const recorded = fillRecording<{ type: string; properties: Row }>(frames, {
+          conversation: running.sessionID, workspace: cwd, user: running.user.info.id, assistant: running.assistant.info.id,
+        });
+        const emit = () => {
+          for (const { type, properties } of recorded) {
+            if (type === 'permission.asked') {
+              recordedApproval = new Promise(resolve => answers.set(properties.id as string, resolve));
+            } else if (type === 'message.updated') {
+              const info = properties.info as Message['info'];
+              const sessionID = info.sessionID as string;
+              const messages = conversations.get(sessionID) ?? [];
+              conversations.set(sessionID, messages);
+              let message = messages.find(item => item.info.id === info.id);
+              if (message) message.info = info;
+              else {
+                message = { info, parts: [] };
+                messages.push(message);
+              }
+              if (sessionID === running.sessionID && info.role === 'assistant') running.assistant = message;
+            } else if (type === 'message.part.updated') {
+              const part = properties.part as Row;
+              const message = conversations.get(part.sessionID as string)?.find(item => item.info.id === part.messageID);
+              if (message) {
+                const index = message.parts.findIndex(item => item.id === part.id);
+                if (index < 0) message.parts.push(part);
+                else message.parts[index] = part;
+              }
+            } else if (properties.sessionID === running.sessionID) {
+              if (type === 'session.error') running.assistant.info.error = properties.error;
+              if (type === 'session.status') status = properties.status as Row;
+              if (type === 'session.idle') {
+                status = { type: 'idle' };
+                turn = null;
+                for (const settle of running.waiting) settle(running.assistant);
+              }
+            }
+            running.server.emit(type, properties);
+          }
+        };
+        if (onStop) recordedStop = emit;
+        else emit();
+      },
       async readHistory({ pathAndQuery }) {
         const path = new URL(pathAndQuery, 'http://127.0.0.1:4096').pathname;
         if (path === '/api/info') return answer(null, 404);
