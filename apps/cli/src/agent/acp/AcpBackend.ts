@@ -426,6 +426,7 @@ export interface AcpBackendOptions {
   /** Whether the ACP agent should advertise its parameterized model picker. */
   parameterizedModelPicker?: boolean;
   nativeChildCapabilities?: Readonly<Record<string, true>>;
+  hasDistinctChildSessions?: true;
 
   /** Declarative ACP config-option id used instead of legacy session/set_model. */
   modelConfigOptionId?: string;
@@ -1416,21 +1417,24 @@ export class AcpBackend implements CatalogAcpBackend {
         const turnGeneration = this.turnGeneration;
         const acpSessionId = this.acpSessionId;
         const scope = this.transport.getPermissionRequestScope?.() ?? 'turn';
-        const admitted = sessionId === this.acpSessionId && !this.disposed
+        const child = acpSessionId !== null && sessionId !== acpSessionId && this.options.hasDistinctChildSessions
+          ? this.toolCalls.readRunningNativeChild(sessionId) : null;
+        const admitted = (sessionId === acpSessionId || child !== null) && !this.disposed
           && (scope === 'turn'
             ? this.waitingForResponse && !this.isCurrentTurnGenerationClosed()
             : this.options.permissionHandler !== undefined);
         const ownsTurn = () => turnGeneration === this.turnGeneration
           && this.waitingForResponse && !this.isCurrentTurnGenerationClosed();
         const outlivedItsTurn = () => acpSessionId === this.acpSessionId && this.permissionsRetainedPastTurn.has(toolCallId);
-        const isCurrent = () => admitted && sessionId === this.acpSessionId && !this.disposed
+        const isCurrent = () => admitted && acpSessionId === this.acpSessionId && !this.disposed
+          && (!child || this.toolCalls.readRunningNativeChild(sessionId)?.turnId === child.turnId)
           && (scope === 'session' || ownsTurn() || outlivedItsTurn());
         return {
           scope,
           isCurrent,
           ...(admitted && this.requiresExplicitApprovalForUnattributedWork() ? { requireExplicitApproval: true as const } : {}),
           cancel: async (failure) => {
-            if (scope !== 'turn' || !isCurrent() || !ownsTurn()) return;
+            if (child || scope !== 'turn' || !isCurrent() || !ownsTurn()) return;
             // Check ownership before atomically failing and cancelling this exact prompt.
             if (failure) this.failPendingResponseWait(failure);
             await this.cancel(sessionId);
@@ -2255,6 +2259,22 @@ export class AcpBackend implements CatalogAcpBackend {
     return this.toolCalls.readRunningNativeChild(toolCallId) !== null;
   }
 
+  observeNativeChild(evidence: Readonly<{ parentSessionId: string; childSessionId: string } &
+    ({ status: 'running'; label: string } | { status: 'completed' | 'failed' | 'cancelled' })>): void {
+    if (this.disposed || evidence.parentSessionId !== this.acpSessionId
+      || evidence.childSessionId === evidence.parentSessionId) return;
+    const toolCallId = evidence.childSessionId;
+    const child = this.toolCalls.readRunningNativeChild(toolCallId);
+    if (evidence.status === 'running') {
+      if (child || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()) return;
+      this.toolCalls.handleRawUpdate({ sessionUpdate: 'tool_call', toolCallId, status: 'in_progress',
+        title: evidence.label, kind: 'SubAgent', rawInput: { description: evidence.label },
+        toolMetadata: { nativeSubagent: { kind: 'launch' } } });
+    } else if (child) {
+      this.toolCalls.handleRawUpdate({ sessionUpdate: 'tool_call_update', toolCallId, status: evidence.status }, child.turnId);
+    }
+  }
+
   private readNativeChildUpdateContext(
     record: Record<string, unknown> | null,
     type: string | undefined,
@@ -2282,6 +2302,7 @@ export class AcpBackend implements CatalogAcpBackend {
       if (update && await this.providerTurns.claimLiveUpdate(update)) return;
     }
     if (this.providerTurns?.isActive() && source !== 'provider' && isPromptTurnSessionUpdate(params.update)) return;
+    const foreign = this.acpSessionId !== null && params.sessionId !== this.acpSessionId;
     const raw = asRecord(params) ?? {};
     let nativeChildUpdates: Map<unknown, AcpNativeChildUpdateContext> | undefined;
     const filteredNotification = (() => {
@@ -2290,7 +2311,9 @@ export class AcpBackend implements CatalogAcpBackend {
       const dropClosedTurnUpdates = !this.waitingForResponse && currentTurnClosed;
       const needsTurnUpdateFiltering = dropClosedTurnUpdates || this.prePromptResponseUpdateGuard !== 'none'
         || this.dropPromptTurnUpdatesUntilPromptResponse;
-      if (!needsTurnUpdateFiltering && !this.options.nativeChildCapabilities) return params;
+      if (!foreign && !needsTurnUpdateFiltering && !this.options.nativeChildCapabilities) return params;
+      const distinctChild = foreign && this.options.hasDistinctChildSessions
+        ? this.toolCalls.readRunningNativeChild(params.sessionId) : null;
       const sourceUpdates = raw.update !== undefined
         ? (Array.isArray(raw.update) ? raw.update : [raw.update])
         : (Array.isArray(raw.updates) ? raw.updates : []);
@@ -2300,6 +2323,19 @@ export class AcpBackend implements CatalogAcpBackend {
       for (const update of sourceUpdates) {
         const record = asRecord(update);
         const sessionUpdateType = typeof record?.sessionUpdate === 'string' ? record.sessionUpdate : undefined;
+        if (foreign) {
+          if (distinctChild && (sessionUpdateType === 'agent_message_chunk' || sessionUpdateType === 'agent_thought_chunk'
+            || sessionUpdateType === 'tool_call' || sessionUpdateType === 'tool_call_update')) {
+            (nativeChildUpdates ??= new Map()).set(update, {
+              launchToolCallId: params.sessionId, turnId: distinctChild.turnId, distinctSession: true,
+              retained: currentTurnClosed || distinctChild.fromPriorTurn,
+            });
+            processable.push(update);
+          } else if (!distinctChild && !isPromptTurnSessionUpdate(update)) {
+            processable.push(update);
+          }
+          continue;
+        }
         const nativeChild = this.options.nativeChildCapabilities
           ? this.readNativeChildUpdateContext(record, sessionUpdateType, currentTurnClosed) : null;
         if (nativeChild) (nativeChildUpdates ??= new Map()).set(update, nativeChild);
@@ -2363,7 +2399,7 @@ export class AcpBackend implements CatalogAcpBackend {
         }
       }
 
-      if (!needsTurnUpdateFiltering) return params;
+      if (!foreign && !needsTurnUpdateFiltering) return params;
       if (processable.length === 0) {
         logger.debug('[AcpBackend] Dropping prompt-turn session/update before current prompt response');
         return null;
@@ -2380,7 +2416,7 @@ export class AcpBackend implements CatalogAcpBackend {
     })();
     if (!filteredNotification) return;
     // The provider moved on after the answer or rejection that held steering.
-    this.inFlightSteerHeldTurnGeneration = null;
+    if (!foreign) this.inFlightSteerHeldTurnGeneration = null;
 
     const replay = getHolderReplayRange(params);
     const emit = (message: AgentMessage) => {
@@ -2835,7 +2871,7 @@ export class AcpBackend implements CatalogAcpBackend {
         : outcome.kind === 'aborted' ? { kind: 'cancelled' as const } : { kind: 'failed' as const };
       retainToolCallIds = this.providerTurns.onForegroundTurnFinished(foregroundOutcome);
     }
-    if (outcome.kind === 'completed' && this.options.nativeChildCapabilities) {
+    if (outcome.kind === 'completed' && (this.options.nativeChildCapabilities || this.options.hasDistinctChildSessions)) {
       const liveChildIds = this.toolCalls.listRunningNativeChildIds();
       if (liveChildIds.length > 0) {
         retainToolCallIds = [...(retainToolCallIds ?? []), ...liveChildIds];

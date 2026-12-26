@@ -288,6 +288,14 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   }
 
   const publishMessage = (msg: Parameters<AgentMessageHandler>[0], inputTurn: ExecutionRunBackendController['currentInputTurn']): void => {
+    if (msg.type === 'native-subagent-chunk') {
+      const sidechainId = msg.launchToolCallId;
+      publishTranscriptFact(args.parentProvider, msg.channel === 'assistant'
+        ? { type: 'message', message: msg.text, sidechainId }
+        : { type: 'thinking', text: msg.text, sidechainId });
+      return;
+    }
+
     if (msg.type === 'event' && msg.name === 'runtime.descriptor') {
       // The provider-owned descriptor stays opaque to the generic run bridge.
       forwarder.forward(msg);

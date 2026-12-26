@@ -1648,7 +1648,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 return;
             }
             case 'message-delta':
-                if (event.sidechainId !== undefined) return;
+                if (event.sidechainId !== undefined) {
+                    if (event.turnId !== undefined) emit({ type: 'native-subagent-chunk',
+                        launchToolCallId: event.sidechainId, channel: event.channel, text: event.text });
+                    return;
+                }
                 emitRunEvent({ kind: 'output-delta', channel: event.channel, text: event.text,
                     ...(event.messageId ? { messageId: event.messageId } : {}),
                     ...(event.phase ? { phase: event.phase } : {}) });

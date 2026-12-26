@@ -4,21 +4,18 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isKiroAcpCredentialCurrent, KIRO_CREDENTIAL_FIELDS, readKiroAcpCredential } from '../../connectedAccounts/nativeCredentials.js';
 import { KIRO_ACCOUNT_PURPOSE } from '../../connectedAccounts/runtime.js';
 import { KIRO_ACP_COMMAND } from '../acp/preflight.js';
-import { KIRO_ACP_RUNTIME_DEFINITION } from '../acp/runtimeDefinition.js';
+import { createKiroAcpRuntimeDefinition } from '../acp/runtimeDefinition.js';
 
 export { kiroExternalSessionsContribution } from '../externalSessions/contribution.js';
 
-const options = {
-  transport: {
-    kind: 'stdio',
-    executable: { kind: 'systemTool', id: KIRO_ACP_COMMAND.toolId },
-    args: KIRO_ACP_COMMAND.args,
-  },
-  definition: KIRO_ACP_RUNTIME_DEFINITION,
-} satisfies AgentAcpRuntimeOptions;
+const transport = {
+  kind: 'stdio',
+  executable: { kind: 'systemTool', id: KIRO_ACP_COMMAND.toolId },
+  args: KIRO_ACP_COMMAND.args,
+} satisfies AgentAcpRuntimeOptions['transport'];
 
 const selectedTransport = {
-  ...options.transport,
+  ...transport,
   args: [...KIRO_ACP_COMMAND.args, '--agent-engine=v3', '--auth-method=client'],
 } satisfies AgentAcpRuntimeOptions['transport'];
 
@@ -27,6 +24,7 @@ function requireKiroAccountReimport(): never {
 }
 
 async function resolveRuntimeOptions(context: AgentRuntimeContext): Promise<AgentAcpRuntimeOptions> {
+  const options = { transport, definition: createKiroAcpRuntimeDefinition() };
   const accounts = context.services.connectedAccounts;
   const binding = await accounts.getBinding(KIRO_ACCOUNT_PURPOSE, { signal: context.signal });
   if (!binding) return options;

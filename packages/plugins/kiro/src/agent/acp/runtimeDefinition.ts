@@ -11,6 +11,13 @@ const KIRO_STEER_METHOD = '_session/steer';
 // paid extra usage, is used up; a throttled request and a busy model have types of their own.
 const KIRO_USED_UP_ERRORS: ReadonlySet<unknown> = new Set(['UsageLimitReachedError', 'OverageLimitReachedError']);
 
+function readKiroSubtask(update: unknown) {
+  if (!isRecord(update) || !isRecord(update._meta) || !isRecord(update._meta.kiro)) return null;
+  const kiro = update._meta.kiro;
+  const id = readString(kiro.agentSubtaskId);
+  return id === null ? null : { id, isLaunch: kiro.kind === 'agent-subtask' };
+}
+
 export const KIRO_ACP_RUNTIME_DEFINITION = Object.freeze({
   managedHookFiles: kiroManagedHookFiles,
   modelConfigOptionId: 'model',
@@ -87,3 +94,31 @@ export const KIRO_ACP_RUNTIME_DEFINITION = Object.freeze({
   },
   mcp: { policy: 'pass_through' },
 } satisfies NonNullable<AgentAcpRuntimeOptions['definition']>);
+
+export function createKiroAcpRuntimeDefinition(): NonNullable<AgentAcpRuntimeOptions['definition']> {
+  const launchBySubtask = new Map<string, string>();
+  return {
+    ...KIRO_ACP_RUNTIME_DEFINITION,
+    sessionUpdates: {
+      ...KIRO_ACP_RUNTIME_DEFINITION.sessionUpdates,
+      requireRegisteredMessageLaunch: true,
+      readMessageLaunchToolCallId(update) {
+        const subtask = readKiroSubtask(update);
+        return subtask ? launchBySubtask.get(subtask.id) ?? subtask.id : null;
+      },
+      project(update) {
+        const subtask = readKiroSubtask(update);
+        if (!subtask || !isRecord(update)) return null;
+        const toolCallId = readString(update.toolCallId);
+        if (toolCallId === null) return null;
+        if (subtask.isLaunch) {
+          launchBySubtask.set(subtask.id, toolCallId);
+          return { toolMetadata: { nativeSubagent: { kind: 'launch' } } };
+        }
+        const launchToolCallId = launchBySubtask.get(subtask.id);
+        return launchToolCallId === undefined ? null
+          : { toolMetadata: { nativeSubagent: { kind: 'childTool', launchToolCallId } } };
+      },
+    },
+  };
+}

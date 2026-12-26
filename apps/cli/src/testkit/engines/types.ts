@@ -33,6 +33,11 @@ export type VendorTool = Readonly<{ name: string; input: Readonly<Record<string,
  * records what arrived; it never sees Happier's types, so a wrong translation in the plugin shows.
  */
 export interface SimulatedVendor {
+  /** Replay the Agent's ACP frames, substituting the current conversation for the recorded parent ID. */
+  readonly acp?: Readonly<{
+    notify(method: string, update: object, childSessionId?: string): void;
+    requestPermission(params: Readonly<{ sessionId: string; toolCall: object; options: readonly object[] }>): Promise<VendorAnswer>;
+  }>;
   readHistory?: AgentExternalSessionsManagedEndpointRead;
   readonly prompts: readonly VendorPrompt[];
   readonly steers: readonly string[];

@@ -333,6 +333,19 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         readLiveRelayClients: () => sockets.size,
         model: 'chosen-model', effort: 'low', effortOption, vendor: {
           prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
+          acp: {
+            notify(method, update, childSessionId) {
+              const { socket, sessionId } = readLive();
+              write(socket, { method, params: { sessionId: childSessionId ?? sessionId, update } });
+            },
+            requestPermission(params) {
+              const { socket } = readLive();
+              const id = `permission-${++calls}`;
+              const answered = new Promise<Message['result']>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
+              write(socket, { id, method: 'session/request_permission', params });
+              return answered.then(({ outcome }) => outcome?.optionId === 'once' ? 'allowed' : 'refused');
+            },
+          },
           async say(text) {
             if (wire.journal === 'kimi') {
               const { sessionId, turnId } = readLive();

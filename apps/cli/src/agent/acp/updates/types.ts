@@ -13,6 +13,7 @@ export type AcpNativeChildUpdateContext = Readonly<{
   launchToolCallId: string | null;
   turnId: string | null;
   retained: boolean;
+  distinctSession?: true;
 }>;
 
 /**

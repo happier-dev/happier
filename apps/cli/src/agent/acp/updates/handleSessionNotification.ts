@@ -122,7 +122,10 @@ export async function handleAcpSessionNotification(params: Readonly<{
 
   if (params.waitingForResponse) {
     const children = params.nativeChildUpdates;
-    const currentUpdates = children ? updateCandidates.filter(update => !children.get(update)?.retained) : updateCandidates;
+    const currentUpdates = children ? updateCandidates.filter(update => {
+      const child = children.get(update);
+      return !child?.retained && !child?.distinctSession;
+    }) : updateCandidates;
     if (currentUpdates.length > 0) params.onResponseTrafficObserved(currentUpdates.some(isPromptTurnSessionUpdate));
   }
 

@@ -100,6 +100,21 @@ function createRunningRun(): ExecutionRunState {
 }
 
 describe('createExecutionRunControllerMessageHandler', () => {
+  it('publishes a child answer on its own sidechain in the attached Session transcript', async () => {
+    const ctrl = createController();
+    const stored: ACPMessageData[] = [];
+    const handler = createExecutionRunControllerMessageHandler({
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', computeSidechainStreamText: () => null,
+      sendAcp: async (_provider, body) => { stored.push(body); },
+      parentProvider: 'codex', runs: new Map([['run_1', createRunningRun()]]),
+      backendSupportsResume: true, writeActivityMarker: async () => {}, getNowMs: () => 123,
+    });
+    handler({ type: 'native-subagent-chunk', launchToolCallId: 'child_1', channel: 'assistant', text: 'Child answer' });
+    await ctrl.pendingHostBarrier;
+    expect(stored).toEqual([{ type: 'message', sidechainId: 'child_1', message: 'Child answer' }]);
+    expect(ctrl.buffer).toBe('');
+  });
+
   it.each(['native', 'acp'] as const)('publishes child tools with the opened %s source instead of the parent routing identity', async (protocol) => {
     const source = { protocol, agent: { pluginId: 'acme.child', localId: 'reviewer' } };
     const ctrl = createController({ backend: { toolNormalizationSource: source } });

@@ -29,6 +29,7 @@ import { GROK_PROMPT_USAGE } from './usage.js';
 import {
   createGrokSessionNotificationObserver,
   GROK_SESSION_NOTIFICATION_METHODS,
+  projectGrokChildLifecycle,
 } from './sessionNotifications.js';
 
 export function buildGrokAcpRuntimeDefinition(
@@ -72,7 +73,11 @@ export function buildGrokAcpRuntimeDefinition(
     generatedMedia: {
       projectTerminalOutput: projectGrokGeneratedMedia,
     },
-    sessionUpdates: { project: () => null, projectTerminalEvidence: projectGrokPromptError },
+    sessionUpdates: {
+      project: () => null,
+      projectTerminalEvidence: projectGrokPromptError,
+      childLifecycle: { methods: GROK_SESSION_NOTIFICATION_METHODS, project: projectGrokChildLifecycle },
+    },
     usage: GROK_PROMPT_USAGE,
     history: GROK_ACP_HISTORY,
     ...(providerBinding ? {

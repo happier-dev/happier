@@ -454,6 +454,14 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     projectStopReason?(stopReason: string): 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | null;
     /** Extract an ACP message chunk's vendor-native launch ID, if any. */
     readMessageLaunchToolCallId?(update: unknown): string | null;
+    /** Decode native notifications that open or settle a distinct ACP child conversation. */
+    childLifecycle?: Readonly<{
+      methods: readonly string[];
+      project(notification: JsonValue): Readonly<{
+        parentSessionId: string;
+        childSessionId: string;
+      } & ({ status: 'running'; label: string } | { status: 'completed' | 'failed' | 'cancelled' })> | null;
+    }>;
     /** Require a registered launch when the chunk's vendor ID can differ from its launch tool-call ID. */
     requireRegisteredMessageLaunch?: true;
     /** Decode a completed native launch's child text and, if exposed, the session ID for detached replay. */

@@ -232,6 +232,20 @@ function mapSubagentTerminalStatus(value: unknown): 'completed' | 'failed' | 'ab
   return 'completed';
 }
 
+export function projectGrokChildLifecycle(value: unknown) {
+  const notification = unwrapSessionNotification(value);
+  const update = asRecord(notification?.update);
+  const parentSessionId = string(notification?.sessionId);
+  const childSessionId = string(update?.child_session_id);
+  if (!update || !parentSessionId || !childSessionId || parentSessionId === childSessionId) return null;
+  if (update.sessionUpdate === 'subagent_spawned' && update.parent_session_id === parentSessionId) {
+    return { parentSessionId, childSessionId, status: 'running' as const, label: string(update.description) ?? childSessionId };
+  }
+  if (update.sessionUpdate !== 'subagent_finished') return null;
+  const status = mapSubagentTerminalStatus(update.status);
+  return { parentSessionId, childSessionId, status: status === 'aborted' ? 'cancelled' as const : status };
+}
+
 function mapGoalStatus(value: unknown): 'active' | 'paused' | 'blocked' | 'complete' | 'cancelled' | 'unknown' {
   if (value === 'active') return 'active';
   if (value === 'complete') return 'complete';

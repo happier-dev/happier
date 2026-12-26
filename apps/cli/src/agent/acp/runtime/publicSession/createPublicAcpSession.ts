@@ -549,6 +549,7 @@ function validateProjectedModelState(value: AgentAcpModelState): SessionModelSta
 function createExtensionRegistrations(
   options: AgentAcpRuntimeOptions,
   dispatchNotification: (notification: () => void | Promise<void>) => void | Promise<void>,
+  observeNativeChild: AcpBackend['observeNativeChild'],
 ): ReadonlyArray<AcpExtensionRegistration> {
   const registrations: AcpExtensionRegistration[] = [];
   for (const [method, handler] of Object.entries(options.extensions?.requests ?? {})) {
@@ -559,12 +560,19 @@ function createExtensionRegistrations(
       handler: async (params, context) => parseExtensionJson(await handler(params, context)),
     }));
   }
-  for (const [method, handler] of Object.entries(options.extensions?.notifications ?? {})) {
+  const notifications = options.extensions?.notifications ?? {};
+  const childLifecycle = options.definition?.sessionUpdates?.childLifecycle;
+  const childMethods = new Set(childLifecycle?.methods);
+  for (const method of new Set([...Object.keys(notifications), ...childMethods])) {
     assertExtensionMethod(method);
     registrations.push(defineAcpExtensionNotification({
       method,
       params: { parse: parseExtensionJson },
-      handler: (params, context) => dispatchNotification(() => handler(params, context)),
+      handler: (params, context) => dispatchNotification(() => {
+        const evidence = childMethods.has(method) ? childLifecycle?.project(params) : null;
+        if (evidence) observeNativeChild(evidence);
+        return notifications[method]?.(params, context);
+      }),
     }));
   }
   return Object.freeze(registrations);
@@ -877,7 +885,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     extensionNotificationGateState = 'discarded';
     pendingExtensionNotifications.length = 0;
   };
-  const extensions = createExtensionRegistrations(options, dispatchExtensionNotification);
+  const extensions = createExtensionRegistrations(options, dispatchExtensionNotification, evidence => backend.observeNativeChild(evidence));
   const transportHandler = options.definition
     ? createAcpTransportHandlerFromDefinition({
         backendId: dependencies.agentId,
@@ -940,7 +948,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       ? createAcpToolIdentity({ sessionId: request.sessionId, turnId, sidechainId: null, toolCallId }).callLocalId
       : null;
   const resolveLaunchSidechainId = (turnId: string, launchToolCallId: string): string =>
-    subagentLaunches.get(launchToolCallId)?.sidechainId ?? parentLaunchSidechainId(turnId, launchToolCallId) ?? launchToolCallId;
+    subagentLaunches.get(launchToolCallId)?.sidechainId ?? parentLaunchSidechainId(turnId, launchToolCallId)
+    ?? (executionRunRequest ? createAcpToolIdentity({
+      sessionId: executionRunRequest.runId, turnId, sidechainId: null, toolCallId: launchToolCallId,
+    }).callLocalId : launchToolCallId);
   const resolveSubagentSidechainId = (
     turnId: string, toolCallId: string, toolName: string, input: JsonValue | undefined, launchToolCallId?: string,
   ): string | null => {
@@ -1350,7 +1361,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     message: Extract<ProjectedBackendMessage, { type: 'native-subagent-chunk' }>, fallbackTurnId?: string,
   ): void => {
     const launch = subagentLaunches.get(message.launchToolCallId);
-    const turnId = nativeChildActivity ? launch?.turnId : fallbackTurnId;
+    const turnId = launch?.turnId ?? (nativeChildActivity ? undefined : fallbackTurnId);
     if (!turnId || (launch && launch.turnId !== turnId)) return;
     if (!launch && options.definition?.sessionUpdates?.requireRegisteredMessageLaunch) return;
     if (launch && message.channel === 'assistant') launch.streamedAssistantText = true;
@@ -1377,7 +1388,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       turn.assistantSegmentText = '';
     }
     if (input.success) {
-      const toolName = message.toolName;
+      const toolName = subagent?.kind === 'launch'
+        && !isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName: message.toolName }))
+        ? 'SubAgent' : message.toolName;
       const origin: EmittedToolCall = { turnId, toolName, sidechainId: subagentSidechainId,
         ...(childContainer ? { childContainer } : {}),
       };
@@ -1392,7 +1405,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         return;
       }
       const isSubagentLaunch = !childContainer && isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }));
-      const sidechainId = isSubagentLaunch ? parentLaunchSidechainId(turnId, message.callId) : null;
+      const sidechainId = subagent?.kind === 'launch' ? resolveLaunchSidechainId(turnId, message.callId)
+        : isSubagentLaunch ? parentLaunchSidechainId(turnId, message.callId) : null;
       let stopToolId: string | undefined;
       if (isSubagentLaunch && (attributeSubagentToolCall || subagent?.kind === 'launch')) {
         const canStop = subagent?.kind === 'launch' && !message.lateUpdate
@@ -1892,7 +1906,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (turn && liveRetrySource && message.sessionUpdateProjection?.retry) backend.submitPromptRetryEvidence();
     const launchId = message.type === 'native-subagent-chunk' ? message.launchToolCallId
       : message.type === 'tool-call' && message.nativeSubagent?.kind === 'childTool' ? message.nativeSubagent.launchToolCallId : null;
-    const childTurnId = nativeChildActivity && launchId ? subagentLaunches.get(launchId)?.turnId : undefined;
+    const childTurnId = launchId ? subagentLaunches.get(launchId)?.turnId : undefined;
     if (message.type === 'native-subagent-chunk' && childTurnId && childTurnId !== turn?.turnId) {
       backendMessageProjectionTail = backendMessageProjectionTail.then(() => {
         publishNativeChildChunk(message);
@@ -2080,6 +2094,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       : {}),
     ...(typeof parameterizedModelPicker === 'boolean' ? { parameterizedModelPicker } : {}),
     ...(nativeChildActivity ? { nativeChildCapabilities: nativeChildActivity.clientCapabilities } : {}),
+    ...(options.definition?.sessionUpdates?.childLifecycle ? { hasDistinctChildSessions: true as const } : {}),
     ...(options.definition?.modelConfigOptionId
       ? { modelConfigOptionId: options.definition.modelConfigOptionId }
       : {}),
@@ -2250,7 +2265,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       : {}),
     ...(nativeChildActivity
       ? { readNativeChildLaunchToolCallId: nativeChildActivity.readContext }
-      : !executionRunRequest && options.definition?.sessionUpdates?.readMessageLaunchToolCallId
+      : options.definition?.sessionUpdates?.readMessageLaunchToolCallId
       ? { readMessageLaunchToolCallId: options.definition.sessionUpdates.readMessageLaunchToolCallId }
       : {}),
     ...(awaitableAdapter.resolveToolName ? { resolveToolNameAwaitable: awaitableAdapter.resolveToolName } : {}),
@@ -2271,8 +2286,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
                 )
               : admitted;
             const projection = projectAcpSessionUpdate(options.definition?.sessionUpdates, contentSanitized);
-            const sanitized = projection?.toolMetadata
-              ? { ...contentSanitized, toolMetadata: projection.toolMetadata }
+            const childLaunch = context.nativeChild?.distinctSession ? context.nativeChild.launchToolCallId : null;
+            const toolMetadata = childLaunch
+              ? { ...projection?.toolMetadata, nativeSubagent: { kind: 'childTool' as const, launchToolCallId: childLaunch } }
+              : projection?.toolMetadata;
+            const sanitized = toolMetadata
+              ? { ...contentSanitized, toolMetadata }
               : contentSanitized;
             if (!awaitableAdapter.resolveToolName) return sanitized;
             const toolCallId = typeof sanitized.toolCallId === 'string'
