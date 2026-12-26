@@ -125,6 +125,7 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     body: unknown;
     canonicalRequest: ReviewCommentPrepareMutationRequestV1 | null;
     reads: ReviewCommentPrincipalReads;
+    reviewAccess: Promise<ReviewAccessCapability | undefined>;
 }>): Promise<Readonly<{
     actor: ReviewCommentActorRefV1;
     currentIntent?: ReviewCommentPrincipalHeaderV1["currentIntent"];
@@ -195,12 +196,13 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     const reviewDecision = mutation !== undefined && REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1.has(mutation.actionId)
         && "reviewId" in mutation.input && Boolean(mutation.input.reviewId);
     // The bearer owns the Workflow and its Review access. Its active assignment
-    // supplies the signing installation for native findings and Review decisions.
+    // supplies the signing installation for native findings and scoped Review effects.
     const assignedInstallationId = workflow?.assignments[0]?.admittedMachineInstallationId;
-    const usesAssignedInstallation = (currentIntent?.kind === "review_findings_materialization" || reviewDecision)
-        && workflow?.state === "running" && workflow.workflowCustodyState === "pending"
+    const usesAssignedInstallation = workflow?.state === "running" && workflow.workflowCustodyState === "pending"
         && workflow.claimedByMachineId === proof.machineId
-        && assignedInstallationId === proof.installationId;
+        && assignedInstallationId === proof.installationId
+        && (currentIntent?.kind === "review_findings_materialization" || reviewDecision
+            || (proof.method === "GET" && params.headerPrincipal.workflowScope !== undefined && Boolean(await params.reviewAccess)));
     // A reviewer's answer comes from the computer its finding names, which can belong to another Account.
     const answersAsReviewer = answersInReview && actor.kind === "executionRun";
     let machine = await params.reads.machine(params.accountId, proof.machineId, usesAssignedInstallation || answersAsReviewer);
@@ -286,15 +288,16 @@ async function resolveDefaultPrincipal(
         value: readReviewCommentPreparationReceipt(request.userId, commitInput.receipt) } : undefined;
     const canonicalRequest = preparationReceipt?.value.request ?? parsedBody?.prepareInput ?? (request.path === "/v1/reviews/comments/mutations/prepare"
         ? parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, request.body, "review_comment_invalid_request") : null);
-    // These reads share request identity, but none consumes another read's result.
-    // All admission checks settle before any operation can use the principal.
+    const pendingReviewAccess = Promise.resolve(preparationReceipt?.value.reviewAccess
+        ?? resolveRequestReviewAccess(request, canonicalRequest?.mutation.input, reads));
+    // Start the independent reads together. Proof verification may consume Review admission for a shared host.
     const [account, verifiedHeaderPrincipal, reviewAccess] = await Promise.all([
         reads.account(request.userId),
         headerPrincipal ? verifyReviewCommentPrincipalHeader({
             accountId: request.userId, headerPrincipal, method: request.method,
-            path: request.path, body: request.body, canonicalRequest, reads,
+            path: request.path, body: request.body, canonicalRequest, reads, reviewAccess: pendingReviewAccess,
         }) : null,
-        preparationReceipt?.value.reviewAccess ?? resolveRequestReviewAccess(request, canonicalRequest?.mutation.input, reads),
+        pendingReviewAccess,
         assertWorkflowReviewInvocation(headerPrincipal, reads),
     ]);
     const currentness = account

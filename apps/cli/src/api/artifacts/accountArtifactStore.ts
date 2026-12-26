@@ -8,7 +8,8 @@ import { readCliAccountPredecessorHistory } from '@/api/client/accountKvJsonTran
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { ReviewArtifactTransportV1, ReviewMetadataWriteV1, ReviewWorkflowLinkV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import axios from '@/api/client/credentialAxios';
-import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import type { ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isReviewArtifactHeaderV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { prepareCrewArtifactUpdateV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { sameArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -692,7 +693,7 @@ type DeploymentReceiptCustody = Readonly<{ accountId: string; encryption: NonNul
 
 export function createAccountArtifactStore(params: Readonly<{
   /** One admitted Review's or carried Ask's data key, already wrapped by its requester. Never an Account key. */
-  reviewKey?: Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string;
+  reviewKey?: Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string; artifactId?: string;
     /** A carried Ask opens only at the revision and ciphertext its requester's App showed, then at this store's own writes. */
     expected?: Readonly<{ artifactId: string; headerVersion: number; bodyVersion: number; bodySha256: string }> }>;
   /** A guest's Run on this computer keeps its questions with the key their device gave it for them, base64. */
@@ -1112,7 +1113,8 @@ export function createAccountArtifactStore(params: Readonly<{
     const startedAt = performance.now();
     try {
       if (params.reviewKey) {
-        if (stored.encryptionMode !== 'e2ee' || stored.dataEncryptionKey !== params.reviewKey.dataEncryptionKey)
+        if (stored.encryptionMode !== 'e2ee' || stored.dataEncryptionKey !== params.reviewKey.dataEncryptionKey
+          || (params.reviewKey.artifactId !== undefined && stored.id !== params.reviewKey.artifactId))
           throw new ArtifactEncryptionMaterialUnavailableError();
         const expected = carriedAskExpectation;
         // Hash the stored ciphertext before opening it: Home could serve an older body under the shown revision.
@@ -2062,7 +2064,9 @@ export function createAccountArtifactStore(params: Readonly<{
     const mode = await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });
     let createOwnerSealRecipient: ReturnType<typeof readOwnerSealRecipient> | undefined;
     const readCreateOwnerSealRecipient = () => createOwnerSealRecipient ??= readOwnerSealRecipient(input.signal, input.authorizationHeaders);
-    if (params.reviewKey && (mode !== 'e2ee' || input.header.kind !== REVIEW_ARTIFACT_KIND_V1))
+    if (params.reviewKey && (mode !== 'e2ee' || input.header.kind !== REVIEW_ARTIFACT_KIND_V1
+      || (params.reviewKey.artifactId !== undefined && (input.artifactId !== params.reviewKey.artifactId
+        || !isReviewArtifactHeaderV1(input.header, params.reviewKey.artifactId)))))
       throw new ArtifactEncryptionMaterialUnavailableError();
     const questions = isApprovalArtifactKindV1(input.header.kind) ? params.workflowQuestions : undefined;
     // The Home names the Account mode. The guest's device already chose encryption when it sent this key.
@@ -3138,6 +3142,10 @@ export function createAccountArtifactStore(params: Readonly<{
 }
 
 export type AccountArtifactStore = ReturnType<typeof createAccountArtifactStore>;
+
+export function projectRequesterReviewArtifactKey(key: ReviewRunKeyV1 | undefined) {
+  return key && { artifactId: key.discussionId, dataKey: decodeBase64(key.reviewDataKey), dataEncryptionKey: key.dataEncryptionKey };
+}
 
 export function createCredentialedAccountArtifactStore(credentials: StoredCredentials,
   options: Readonly<{

@@ -844,6 +844,8 @@ describe('shared Account workflow run owner', () => {
       }),
     });
     const executor = createActionExecutor({
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-a' } }),
       reviewRecords: () => ({ ...records, start: async input => {
         const started = await records.start(input);
         binding = started.reviewRound;
@@ -864,10 +866,10 @@ describe('shared Account workflow run owner', () => {
         throw new Error('Composed Review must launch through its admitted Workflow');
       },
     });
-    const selection = { reviewers: [{ kind: 'engine' as const, engineId: 'agent:happier.agent.codex/codex' },
+    const selection = { sessionId: 'origin-1', reviewers: [{ kind: 'engine' as const, engineId: 'agent:happier.agent.codex/codex' },
       { kind: 'engine' as const, engineId: 'agent:happier.agent.codex/codex' }], instructions: 'Review independently.', scope, cwd: '/repo',
       ...(pullRequestSource ? { source: pullRequestSource } : {}) };
-    const result = await executor.execute('review.start', selection, { surface: 'ui', defaultSessionId: 'origin-1', defaultSessionMachineId: 'machine-a',
+    const result = await executor.execute('review.start', selection, { surface: 'ui', defaultSessionMachineId: 'machine-a',
       externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } });
     expect(result, JSON.stringify(result)).toMatchObject(outcome === 'accepted' ? { ok: true }
       : { ok: false, errorCode: outcome === 'refused' ? 'target_unavailable' : 'workflow_outcome_unresolved' });
@@ -890,7 +892,7 @@ describe('shared Account workflow run owner', () => {
       const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: admitted.run.id },
         envelope: parseWorkflowStoredContentEnvelopeV1(admitted.acceptedEnvelope) });
-      expect(opened).toMatchObject({ kind: 'available', content: { metadata: { title } } });
+      expect(opened).toMatchObject({ kind: 'available', content: { metadata: { title }, origin: { originSessionId: 'origin-1' } } });
       storageOperations.length = 0;
       expect(await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} }))
         .toMatchObject({ metadataByRunId: { [admitted.run.id]: { kind: 'available', value: { title } } } });

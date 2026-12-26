@@ -332,6 +332,10 @@ export const SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1 = [
 export const SESSION_INPUT_HANDOFF_ACTION_ID_V1 = 'session.input.handoff' as const;
 export const SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1 = 'session.access.context.set' as const;
 export const SESSION_PUBLIC_LINK_CREATE_ACTION_ID_V1 = 'session.public_link.create' as const;
+export function isWorkflowReviewSessionScopeAction(actionId: ActionId): boolean {
+  return actionId === 'review.start' || actionId === 'review.apply' || actionId.startsWith('reviews.comments.');
+}
+
 /** Apply delivers the selected findings through the ordinary Session message owner. */
 export function isReviewApplySessionMessageEffectV1(rootActionId: string, effectActionId: string): boolean {
   return rootActionId === 'review.apply' && effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1;

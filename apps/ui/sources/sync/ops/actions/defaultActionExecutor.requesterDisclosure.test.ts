@@ -174,6 +174,84 @@ describe('requester credential disclosure at the human Action front door', () =>
     });
     afterEach(() => { vi.useRealTimers(); standardCleanup(); });
 
+    it.each(['their own Preset', 'several reviewers'] as const)('sends the Workflow start disclosure when an encrypted guest starts a Review with %s', async (reviewers) => {
+        await loadSyncSingletonForTests();
+        const homeId = 'srv_guest_review_start';
+        const secret = new Uint8Array(32).fill(7);
+        const credentials = { token: createAccountTokenForTests('bob', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Review Home', serverUrl: 'https://guest-review.test',
+            serverIdentityId: homeId, accountId: 'bob', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+        const features = createRootLayoutFeaturesResponse({ features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+        Reflect.set(features.features, 'workflows', { enabled: true });
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret, homeId, accountId: 'bob',
+        }) });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
+            installationId: 'alice-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            access: { custodian, role: 'use', resourceMode: 'e2ee', accessState: 'ready' } as const };
+        answerMachineAccessClass(serverId, machine, () => 'full', () => true);
+        harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { body: {
+            machineId: machine.id, custodian, access: { ...machine.access, effectiveAccessClass: 'full', sessionStart: 'scoped' },
+            canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        const mintPath = '/v1/actions/workflow.run.start/execution-authorization';
+        harness.answer(serverId, mintPath, { select: body => {
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { status: 409, body: { error: 'invalid_request',
+                code: mint.workflowRequesterConfirmation ? 'target_unavailable' : 'workflow_requester_confirmation_required' } };
+        } });
+        const ask = vi.fn(async () => false);
+        const execute = createFrontDoorActionExecute(createDefaultActionExecutor({ presentUserActionConfirmation: ask }));
+        const engine = { kind: 'engine', engineId: 'claude', connectedServices: null } as const;
+        const sessionId = 'guest-review-session';
+        const metadata = { host: 'host', homeDir: '/home', machineId: machine.id, path: '/project' };
+        const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { SecretBoxEncryption } = await import('@/sync/encryption/encryptor');
+        const row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+        if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected owner metadata');
+        const [sharedMetadata] = await new SecretBoxEncryption(secret).encrypt([JSON.parse(row.metadata)]);
+        const session = { ...row, encryptionMode: 'e2ee', metadata: encodeBase64(sharedMetadata!), dataEncryptionKey: null,
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                ownerMetadata: row.ownerMetadata.v, randomBytes: getRandomBytes }) };
+        harness.answer(serverId, 'POST /v2/sessions/read-batch', { select: body => ({ body: { results: [{ sessionId,
+            detail: { status: 200, body: { session } },
+            ...((body as { includeTurns?: boolean }).includeTurns !== false
+                ? { turns: { status: 200, body: { v: 1, sessionId, updatedAt: 1, turns: [] } } } : {}),
+        }] } }) });
+        harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
+        const result = await execute.confirmed('review.start', {
+            sessionId, cwd: '/project', instructions: 'Review this repository', scope: 'repository',
+            reviewers: reviewers === 'their own Preset' ? [{
+                kind: 'agent', choice: { kind: 'preset', presetId: 'guest-preset', presetName: 'My guest reviewer' },
+                placement: { executionTarget: { serverId: homeId, machineId: machine.id },
+                    directory: { kind: 'path', path: '/project' }, terminal: { mode: 'plain' } },
+            }] : [engine, engine],
+        }, { surface: 'ui', authority: 'present_user', serverId, serverIdentityId: homeId, actionRequestId: 'press-review-start',
+            defaultSessionId: sessionId, defaultSessionMachineId: machine.id,
+            externalActionTarget: { kind: 'machine', machineId: machine.id, project: { machineId: machine.id, directory: '/project' } } });
+
+        expect(ask).not.toHaveBeenCalled();
+        expect(requesterConsent).not.toHaveBeenCalled();
+        expect(choiceAnswer.asked).toEqual([]);
+        const mints = harness.requestsFor(mintPath);
+        expect(mints, JSON.stringify(result) + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toHaveLength(1);
+        const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(mints[0]!.input);
+        expect(mint.workflowRequesterConfirmation).toEqual({
+            runId: expect.any(String),
+            inputDigest: expect.any(String),
+            requesterDisclosure: { custodianAccountId: 'alice', effectiveAccessClass: 'full' },
+        });
+    });
+
     it.each(['accept', 'missing-key', 'lost-home', 'retire', 'substituted-origin'] as const)('uses fresh Bob private custody for an original native Ask decision (%s)', async scenario => {
         const homeId = 'srv_native_decision_requester';
         const serverUrl = 'https://native-decision-requester.test';

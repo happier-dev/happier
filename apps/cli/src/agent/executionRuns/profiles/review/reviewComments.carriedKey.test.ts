@@ -2,6 +2,8 @@ import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
+import { bindHeldWorkflowRun } from '@/persistence';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -43,12 +45,22 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
   it.each([
     ['saved without an author note', {}],
     ['the guest’s App saved with a private author note', { provenance: 'note-sealed-for-guest', provenanceDataEncryptionKey: 'note-key-wrapped-for-guest' }],
-  ] as const)('writes the next round to a Discussion %s, and sends no note of its own', async (_name, authorNote) => {
+    ['the guest’s Workflow received for its Review', {}, 'workflow'],
+  ] as const)('writes the next round to a Discussion %s, and sends no note of its own', async (_name, authorNote, custody) => {
     const home = serveHome();
     const reviewDataKey = new Uint8Array(randomBytes(32));
-    const { reviewRecords } = bindRequesterReviewRunPorts({ held: { credentials: { token: guestToken, encryption: null },
-      serverHttpBaseUrl: 'http://home.test', machineId: 'machine-1',
-      reviewRunKey: { discussionId: reviewId, reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey } } })!;
+    const credentials = { token: guestToken, encryption: null };
+    const serverHttpBaseUrl = 'http://home.test';
+    const machineId = 'machine-1';
+    const reviewRunKey = { discussionId: reviewId, reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey };
+    const { reviewRecords } = bindRequesterReviewRunPorts(custody === 'workflow' ? { bootstrap: {
+      credentials: bindHeldWorkflowRun(credentials, { runId: 'workflow-1', birth: {
+        runDataKey: encodeBase64(randomBytes(32)), dataEncryptionKey: 'workflow-key-wrapped-for-guest',
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+        reviewKey: reviewRunKey,
+      } }),
+      serverHttpBaseUrl, attribution: { serverId: 'home', accountId: 'guest', machineId, installationId: 'installation-1' },
+    } } : { held: { credentials, serverHttpBaseUrl, machineId, reviewRunKey } })!;
     const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, reviewDataKey), 'base64');
     // The guest's own device saved the Discussion with its first round.
     home.rows.set(reviewId, { id: reviewId, access: 'owner', ownerAccountId: 'guest', publicAudience: 'none', encryptionMode: 'e2ee', dataEncryptionKey,
@@ -64,5 +76,11 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
     expect(home.mutations).toHaveLength(1);
     expect(home.mutations[0]?.provenance).toBeUndefined();
     expect(home.mutations[0]?.provenanceDataEncryptionKey).toBeUndefined();
+    if (custody === 'workflow') {
+      const wrongId = 'different-discussion';
+      home.rows.set(wrongId, { ...home.rows.get(reviewId), id: wrongId,
+        header: seal({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: wrongId, title: 'Different Review' }) });
+      await expect(reviewRecords.read(wrongId)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+    }
   });
 });

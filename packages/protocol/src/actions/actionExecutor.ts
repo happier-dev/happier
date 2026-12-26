@@ -129,7 +129,7 @@ import { prepareApprovalReplayAuthorization, resolveRetainedLogsReplayContext } 
 import { isRefusedApprovalDecision, observeApprovalReplayOutcome, settleApprovalDecisionFailure } from './executor/approvalDecisionFailure.js';
 import { createConfidentialApprovalContinuation } from './executor/confidentialContinuation.js';
 import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
-import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from './actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isWorkflowReviewSessionScopeAction } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readCapturedSessionModel, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval, selectsNewSessionProject } from './executor/sessionSpawn.js';
@@ -438,7 +438,7 @@ import {
   resolveOtherPersonSessionScopeFailure,
 } from './executor/sessionListAccess.js';
 import { ReviewGetResponseV1Schema } from '../reviews/reviewListV1.js';
-import { isWorkflowReviewSessionScopeAction, resolveActionWorkflowSessionScopeV1 } from './executor/workflowSessionScope.js';
+import { resolveActionWorkflowSessionScopeV1 } from './executor/workflowSessionScope.js';
 import { parseSessionFollowActionResponse } from '../sessions/follow/actionTransport.js';
 import { parseSessionReadStateActionResponse } from '../sessions/readState/actionTransport.js';
 import {

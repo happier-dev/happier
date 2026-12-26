@@ -132,7 +132,7 @@ import {
 } from '@/sync/ops/sessionUsageLimitRecovery';
 import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { observeSentApprovalDecision } from './observeSentApprovalDecision';
-import { buildActionExecuteResultFromRecordedApprovalExecution, completeActionResult, createActionExecutor, prepareVoiceNamedModelSpawn, readConfirmedRequesterDisclosureV1, readHostReviewedParentV1, readRestrictedSpawnBeforeActionSelectionV1, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildActionExecuteResultFromRecordedApprovalExecution, completeActionResult, createActionExecutor, prepareVoiceNamedModelSpawn, readConfirmedRequesterDisclosureV1, readHostReviewedChildOperationV1, readHostReviewedParentV1, readRestrictedSpawnBeforeActionSelectionV1, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
 import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { withoutHostReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -2277,6 +2277,42 @@ function deferActionPort<T>(create: () => T): () => T {
       router.push(buildBotTemplateEditorRoute(input));
     }), promptLibraryStore?.organization, () => deps, { onPublicLinkIssued },
   )) : undefined;
+  const prepareWorkflowRequesterDisclosures = async (actionId: ActionId, context: ActionExecutorContext,
+    machineIds: readonly string[]) => {
+    const machineAccessAction = readMachineAccessAction();
+    if (!accountContext || !machineAccessAction) return [];
+    accountContext.assertCurrent();
+    const disclosures = [];
+    let admittedMode: Awaited<ReturnType<typeof accountContext.resolveAccountMode>> | undefined;
+    for (const machineId of new Set(machineIds)) {
+      const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
+        machineId, publishedAccess: undefined, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
+          input: { serverId: accountContext.serverId, machineId, includeAccessClass: true }, context,
+          ...(context.signal ? { signal: context.signal } : {}) }) });
+      accountContext.assertCurrent();
+      if (disposition.kind === 'refused') {
+        if (actionId !== 'workflow.run.start' && 'accessRefusal' in disposition
+          && disposition.accessRefusal?.code === 'access_denied') {
+          const refusal = disposition.accessRefusal;
+          return normalizeWorkflowActionThrownError(createActionExecuteFailureError({ ok: false,
+            errorCode: refusal.code, error: refusal.code, effectAttempted: false }), undefined, true, actionId);
+        }
+        return projectRequesterSessionSpawnRefusal(disposition);
+      }
+      // The class the person reviews is the one their confirmation carries to the Home.
+      if (disposition.kind === 'requester') {
+        await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountContext.accountId,
+          accountEncryptionMode: async () => admittedMode ??= await accountContext.resolveAccountMode(context.signal),
+          scopedStart: actionId === 'workflow.run.start',
+          machine: { access: disposition.machineAccess, accessClass: disposition.machineAccess.effectiveAccessClass } });
+        // A Workflow acts there as this person, so their sign-in goes along where a Session start carries none.
+        disclosures.push({ ...disposition.disclosure, fullSignIn: true,
+          ...(disposition.accessClass ? { effectiveAccessClass: disposition.accessClass.effective } : {}) });
+      }
+    }
+    return disclosures;
+  };
+
   const deps: ActionExecutorDeps = {
     browserProfileLoginsImport: ({ input, context }) => importBrowserProfileLoginsInContext(accountContext ?? null, input,
       call => actionMachineRpc({ serverId: accountContext?.serverId, accountId: accountContext?.accountId,
@@ -2380,35 +2416,8 @@ function deferActionPort<T>(create: () => T): () => T {
               }
             }
           } else return defaultPreview;
-          accountContext.assertCurrent();
-          const disclosures = [];
-          let admittedMode: Awaited<ReturnType<typeof accountContext.resolveAccountMode>> | undefined;
-          for (const machineId of new Set(machineIds)) {
-            const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
-              machineId, publishedAccess: undefined, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
-                input: { serverId: accountContext.serverId, machineId, includeAccessClass: true }, context,
-                ...(context.signal ? { signal: context.signal } : {}) }) });
-            accountContext.assertCurrent();
-            if (disposition.kind === 'refused') {
-              if (actionId !== 'workflow.run.start' && 'accessRefusal' in disposition
-                && disposition.accessRefusal?.code === 'access_denied') {
-                const refusal = disposition.accessRefusal;
-                return normalizeWorkflowActionThrownError(createActionExecuteFailureError({ ok: false,
-                  errorCode: refusal.code, error: refusal.code, effectAttempted: false }), undefined, true, actionId);
-              }
-              return projectRequesterSessionSpawnRefusal(disposition);
-            }
-            // The class the person reviews is the one their confirmation carries to the Home.
-            if (disposition.kind === 'requester') {
-              await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountContext.accountId,
-                accountEncryptionMode: async () => admittedMode ??= await accountContext.resolveAccountMode(context.signal),
-                scopedStart: actionId === 'workflow.run.start',
-                machine: { access: disposition.machineAccess, accessClass: disposition.machineAccess.effectiveAccessClass } });
-              // A Workflow acts there as this person, so their sign-in goes along where a Session start carries none.
-              disclosures.push({ ...disposition.disclosure, fullSignIn: true,
-                ...(disposition.accessClass ? { effectiveAccessClass: disposition.accessClass.effective } : {}) });
-            }
-          }
+          const disclosures = await prepareWorkflowRequesterDisclosures(actionId, context, machineIds);
+          if ('ok' in disclosures) return disclosures;
           const disclosure = disclosures[0];
           if (!disclosure) return defaultPreview;
           const requesterDisclosureSummary = disclosures.map(({ custodian, machineId }) => formatRequesterDisclosureCopy({
@@ -3061,7 +3070,25 @@ function deferActionPort<T>(create: () => T): () => T {
       // The computer an approved start reaches can still find something the question couldn't list. The person sees it
       // before their request settles, as after their own press.
       return Object.assign(async (args: Parameters<typeof workflowAction>[0]) => {
-        if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) await requireAskingSessionComputer(args);
+        if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+          await requireAskingSessionComputer(args);
+          const { context } = args;
+          if (!opts?.workflowAction && readOwnedWorkflowAction && context.surface === 'ui'
+            && context.presentUserApproval?.actionId === REVIEW_START_ACTION_ID_V1
+            && !context.actionRequestAttributionV1 && isPresentUserHostInvocation(context)
+            && readHostReviewedChildOperationV1(context, args.actionId, args.input)?.parent.actionId === REVIEW_START_ACTION_ID_V1) {
+            // Start already answered for this Review. Bind its exact Workflow child through the usual start port.
+            const startContext = await resolveWorkflowStartTarget(args.actionId, args.input, context);
+            if ('ok' in startContext) return normalizeWorkflowActionThrownError(createActionExecuteFailureError(startContext), undefined, true);
+            const machineIds = startContext.externalActionTarget?.kind === 'machine' ? [startContext.externalActionTarget.machineId] : [];
+            const disclosures = await prepareWorkflowRequesterDisclosures(args.actionId, startContext, machineIds);
+            if ('ok' in disclosures) return normalizeWorkflowActionThrownError(createActionExecuteFailureError(disclosures), undefined, true);
+            const requesterDisclosure = readConfirmedRequesterDisclosureV1({ requesterCredentialDisclosure: disclosures[0] });
+            if (requesterDisclosure) return readOwnedWorkflowAction()({ ...args,
+              context: startContext,
+            }, { requesterDisclosure });
+          }
+        }
         const result = await workflowAction(args);
         const refused = args.context.approvedActionReplay && args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
           ? readActionFailureEnvelope(result) : null;

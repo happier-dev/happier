@@ -752,18 +752,21 @@ export function createCliActionInventoryDeps(params: Readonly<{
       return { sessionId, ...inventory, ...(executionRunProfiles ? { executionRunProfiles } : {}) };
     },
     agentsBackendsList: async (args) => {
-      const captured = await readAcpCatalogSnapshot();
+      const credentials = params.credentials;
+      const heldCatalog = credentials?.heldWorkflowRun
+        ? (await import('../workflowMaterializationHost')).readAdmittedWorkflowAcpCatalog(credentials) : undefined;
+      const captured = heldCatalog ? undefined : await readAcpCatalogSnapshot();
       const agentCatalogSnapshot = params.getSessionRoleContext?.().readAgentCatalogSnapshot?.()
         ?? await (await import('@/agent/catalog/snapshot')).readAdmittedAgentCatalogSnapshotForRequest();
       const items = await (await import('./buildAgentBackendInventoryItemsLazy')).buildAgentBackendInventoryItemsLazy({
         limit: args.limit,
         includeDisabled: (args as { includeDisabled?: boolean }).includeDisabled === true,
         sessionCreateOnly: args.sessionCreateOnly,
-        accountSettings: captured.account.settings,
-        acpCatalogSnapshot: captured.catalog,
+        accountSettings: captured?.account.settings,
+        acpCatalogSnapshot: heldCatalog ?? captured?.catalog,
         agentCatalogSnapshot,
       });
-      await captured.assertCurrent();
+      await captured?.assertCurrent();
       return { items };
     },
     agentsConnectedDefaultRoutesRead: async ({ agentIds, signal }, context) => {

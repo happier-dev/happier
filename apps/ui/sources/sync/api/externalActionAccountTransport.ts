@@ -61,6 +61,7 @@ import { readWorkflowFullReplayRequestV1, WorkflowDefinitionListRequestV1Schema,
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import type { RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
+import { readWorkflowRunLaunchProfileIdsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -88,13 +89,13 @@ import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, prepareRestrictedWorkflowLaunchProfileV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
 import { getAgentCore } from '@happier-dev/agents';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { readMcpServerCatalogInContext } from '@/sync/api/account/apiMcpServerCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
-import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
+import { ProfileRowOperationError, readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import type { CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
@@ -1329,26 +1330,28 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (!verified) return failure('admission_unavailable');
             restrictedInstallationPublicKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
             installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
+            const openReviewKey = async (id: string) => {
+                const discussion = await account.openArtifactForCarriedAsk(id, params.signal);
+                // The exact Review's own-purpose key is the only one this start may lend.
+                if (!discussion || !isReviewArtifactHeaderV1(discussion.artifact.rawHeader, id)) return null;
+                const key = ReviewRunKeyV1Schema.safeParse({ discussionId: id, reviewDataKey: encodeBase64(discussion.dataKey),
+                    dataEncryptionKey: discussion.dataEncryptionKey });
+                if (!key.success || !await (await account.resolveAccountEncryption(params.signal)).encryption?.decryptEncryptionKey(
+                    key.data.dataEncryptionKey, { dataKeyPurpose: 'review', workClass: 'interactive' })) return null;
+                account.assertCurrent();
+                return key.data;
+            };
             if (encryptedForeignRun) {
                 try {
                     if (reviewRun && reviewDiscussionId) {
-                        const discussion = await account.openArtifactForCarriedAsk(reviewDiscussionId, params.signal);
-                        // A sealed item can lack its own id, so the Home could serve another one here. Only this Review's key may go.
-                        if (!discussion || !isReviewArtifactHeaderV1(discussion.artifact.rawHeader, reviewDiscussionId)) return failure('review_record_unavailable');
-                        // Only the copy this Account sealed for itself goes along.
-                        const key = ReviewRunKeyV1Schema.safeParse({ discussionId: reviewDiscussionId, reviewDataKey: encodeBase64(discussion.dataKey),
-                            dataEncryptionKey: discussion.dataEncryptionKey });
-                        if (!key.success) return failure('review_record_unavailable');
-                        reviewRunKey = key.data;
+                        const key = await openReviewKey(reviewDiscussionId);
+                        if (!key) return failure('review_record_unavailable');
+                        reviewRunKey = key;
                     }
                     // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
                     const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     runSignIns = await readBackgroundRunSignInsInContext(account, params.input,
                         { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
-                    account.assertCurrent();
-                    // The copy that goes along must be made for Reviews.
-                    if (reviewRunKey?.dataEncryptionKey && !await (await account.resolveAccountEncryption(params.signal)).encryption?.decryptEncryptionKey(
-                        reviewRunKey.dataEncryptionKey, { dataKeyPurpose: 'review', workClass: 'interactive' })) return failure('review_record_unavailable');
                     account.assertCurrent();
                 } catch (error) {
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
@@ -1364,6 +1367,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 else {
                     // The other computer opens neither this person's Settings nor their saved Workflows, so this start brings both.
                     if (!confirmedRun?.success) return failure('invalid_parameters');
+                    const reviewKey = reviewDiscussionId ? await openReviewKey(reviewDiscussionId) : undefined;
+                    if (reviewDiscussionId && !reviewKey) return { ...failure('review_record_unavailable'), effectAttempted: false };
                     const replay = readWorkflowFullReplayRequestV1(confirmedRun.data.source);
                     if (replay && replay.runId !== confirmedRun.data.runId) {
                         const { createWorkflowRunAccountStorage } = await import('./automations/apiWorkflowRunStorage');
@@ -1384,9 +1389,27 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     requesterSettings ??= settingsParse((await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw);
                     workflowRunSources = await readWorkflowRunSavedSourcesV1(confirmedRun.data.source,
                         artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }), account.accountId);
+                    const sources = { request: confirmedRun.data, savedSources: workflowRunSources };
+                    const launchProfiles: RestrictedStartLaunchProfileV1[] = [];
+                    for (const profileId of readWorkflowRunLaunchProfileIdsV1(sources)) {
+                        let reason: string | undefined;
+                        const prepared = await prepareRestrictedWorkflowLaunchProfileV1(profileId, async id => {
+                            try {
+                                return await readSelectedProfileCatalogProfileInContext(account, id, {
+                                    signal: params.signal, onUnavailable: value => { reason = value; },
+                                });
+                            } catch (error) {
+                                if (!(error instanceof ProfileRowOperationError)) throw error;
+                                reason = error.code;
+                                return null;
+                            }
+                        });
+                        if (!prepared.ok) return reason ? { ...prepared, details: { profileId, reason } } : prepared;
+                        launchProfiles.push(prepared.launchProfile);
+                    }
                     // A step starts when this device is no longer there, so its Roles and connected accounts go with the start.
                     const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                    const choices = { request: confirmedRun.data, savedSources: workflowRunSources };
+                    const choices = { ...sources, launchProfiles };
                     const roles = await readUiRequesterRoles(account, params.signal, readWorkflowRunSignInNeedsV1(choices).roleIds);
                     const signIns = await readWorkflowRunSignInsInContext(account, { ...choices, roles },
                         { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
@@ -1402,6 +1425,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         signal: params.signal, assertCurrent: account.assertCurrent }));
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,
                         launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings), roles, ...(signIns ? { signIns } : {}),
+                        ...(launchProfiles.length ? { launchProfiles } : {}),
+                        ...(reviewKey ? { reviewKey } : {}),
                         ...(sessionStartRules.length > 0 ? { sessionStartRules } : {}),
                         ...(namedSessions.length > 0 ? { namedSessions: namedSessions.map(named => ({ sessionId: named.sessionId,
                             dataKey: encodeBase64(named.dataKey) })) } : {}),

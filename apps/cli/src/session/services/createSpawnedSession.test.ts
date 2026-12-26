@@ -22,8 +22,10 @@ import { buildPluginWorkflowMaterializationProjectionV2 } from '@/plugins/projec
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 
-import type { StoredCredentials } from '@/persistence';
-import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
+import { writeSessionMarker, removeSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createEncryptedSessionContentFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -99,6 +101,7 @@ import {
   type SessionInitialAccessDraftV1,
   admitAgentStartV1,
   DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+  DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
   openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
@@ -265,6 +268,40 @@ describe('createSpawnedSession settlement', () => {
 
     expect(callMachineRpc).not.toHaveBeenCalled();
     expect(spawnDaemonSession).not.toHaveBeenCalled();
+  });
+
+  it('starts a held guest Workflow Session with its named lead memory choice and no Account key', async () => {
+    const sessionId = 'guest-lead';
+    const accountId = 'guest-context-owner';
+    const guest = bindHeldWorkflowRun({ token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null }, {
+      runId: 'guest-workflow', birth: {
+        runDataKey: Buffer.alloc(32, 3).toString('base64'), dataEncryptionKey: 'fixture',
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 2, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+        namedSessions: [{ sessionId, dataKey: Buffer.alloc(32, 44).toString('base64') }],
+      },
+    });
+    const metadata = { path: '/repo', host: 'fixture', machineId: 'machine-1', flavor: 'codex', work: { memoryEnabled: false } };
+    fetchSessionById.mockResolvedValue(createCurrentSessionProjectionRecordFixture({ id: sessionId, workDepth: 0,
+      ...createEncryptedSessionContentFixture({ sessionId, metadata,
+        contentRoot: new Uint8Array(32).fill(8), machineKey: new Uint8Array(32).fill(7), keyMadeByAccount: true }),
+      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+    }));
+    const trackingKey = legacyPidSessionTrackingKey(process.pid);
+    await writeSessionMarker({ trackingKey, pid: process.pid, happySessionId: sessionId, metadata,
+      scopedSessionRequester: { homeServerIdentityId: 'server-1', attribution: {
+        serverId: 'server-1', accountId, machineId: 'machine-1', installationId: 'installation-1' } } });
+    onTestFinished(() => removeSessionMarker(trackingKey));
+    const spawn = vi.fn(async (_options: unknown) => ({
+      type: 'success' as const, sessionId: 'guest-worker', sessionCreationOutcome: creationOutcome,
+    }));
+    await expect(createSpawnedSession({ credentials: guest, accountEncryptionCurrentness: null,
+      directory: '/worker', machineId: 'machine-1', serverId: configuration.activeServerId,
+      accountSettings: {}, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      originKind: 'run_step', originRunId: 'guest-workflow', originSessionId: sessionId,
+      directTransport: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'unsupported' }) },
+    })).resolves.toMatchObject({ sessionId: 'guest-worker' });
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ memoryEnabled: false });
   });
 
   it.each(['session', 'run_step', 'workflow_producer', 'role_snapshot', 'explicit_off', 'parent_off', 'recipient', 'target_home', 'creation_recipe', 'creation_recipe_off'] as const)('inherits the lead Context memory at %s birth without copying instructions or Bot identity', async (path) => {

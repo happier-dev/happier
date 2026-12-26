@@ -37,7 +37,8 @@ export function registerExecutionRunActionRpcHandlers(rpc: RpcHandlerRegistrar, 
         ...(defaultSessionId ? { defaultSessionId } : {}),
         ...(params.machineId ? { defaultSessionMachineId: params.machineId } : {}),
         ...(params.serverId ? { serverId: params.serverId } : {}),
-        ...(params.runtimeAccountId ? { runtimeAccountId: params.runtimeAccountId } : {}),
+        ...(context?.runtimeAccountId == null && params.runtimeAccountId
+          ? { runtimeAccountId: params.runtimeAccountId } : {}),
         sessionListAccess: defaultSessionId && params.runtimeAccountId ? 'current_session' : 'unavailable',
       });
       return !result.ok && result.errorCode === 'invalid_parameters'

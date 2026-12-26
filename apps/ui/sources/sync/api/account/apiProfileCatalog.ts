@@ -365,19 +365,24 @@ export async function readAddressedActiveProfileInContext(context: ProfileAccoun
 }
 
 export async function readSelectedProfileCatalogProfileInContext(context: ProfileAccountContext, profileId: string,
-    options: Readonly<{ signal?: AbortSignal; assertCurrent?: () => void }> = {}): Promise<AiLaunchProfile | null> {
+    options: Readonly<{ signal?: AbortSignal; assertCurrent?: () => void; onUnavailable?: (reason: string) => void }> = {}): Promise<AiLaunchProfile | null> {
     const assertCurrent = options.assertCurrent ?? (() => { throwIfAborted(options.signal); context.assertCurrent(); });
     const addressed = await readAddressedActiveProfileInContext(context, profileId, options.signal);
     assertCurrent();
     if (addressed) {
-        return addressed.status === 'present' && readAiLaunchProfileEnabledV1(addressed.profile, {}) ? addressed.profile : null;
+        if (addressed.status === 'present' && readAiLaunchProfileEnabledV1(addressed.profile, {})) return addressed.profile;
+        options.onUnavailable?.(addressed.status === 'present' ? 'disabled' : addressed.reason);
+        return null;
     }
     const profile = await readProfileCatalogProjectionInContext(context, options.signal);
     assertCurrent();
     let rawSettings = await context.readRawSettings();
     assertCurrent();
     let admitted = readUiVisibleProfileCatalogSnapshot(profile, rawSettings, { lastUsedProfile: null });
-    if (!admitted.available || admitted.unreadableCount > 0) return null;
+    if (!admitted.available || admitted.unreadableCount > 0) {
+        options.onUnavailable?.(profile.catalog.status === 'unavailable' ? profile.catalog.reason : 'profile_catalog_unavailable');
+        return null;
+    }
     let selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
     if (!selected && !admitted.profiles.some(candidate => candidate.id === profileId)) {
         const lastUsedProfile = await readAuthoringMemoryLastUsedProfileInContext(context, options.signal);
@@ -386,6 +391,7 @@ export async function readSelectedProfileCatalogProfileInContext(context: Profil
         admitted = readUiVisibleProfileCatalogSnapshot(profile, rawSettings, { lastUsedProfile });
         selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
     }
+    if (!selected) options.onUnavailable?.(admitted.profiles.some(candidate => candidate.id === profileId) ? 'disabled' : 'profile-not-found');
     return selected;
 }
 export function mutateProfileRowInContext(context: ProfileAccountContext, mutation: ProfileRowMutationV1, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {

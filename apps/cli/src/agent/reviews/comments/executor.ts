@@ -27,7 +27,7 @@ import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
-import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
 import type { RequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
 
@@ -370,9 +370,10 @@ export function createCliReviewCommentActionExecutorFromCredentials(
             throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
         }
     };
+    const reviewKey = params.reviewKey ?? projectRequesterReviewArtifactKey(params.credentials.heldWorkflowRun?.birth.reviewKey);
     const readResource = async (reviewId: string, options?: ReviewCommentActionExecutionOptions): Promise<ReviewCommentResourceCryptoV1> => {
         const held = await createCredentialedAccountArtifactStore(params.credentials,
-            params.reviewKey ? { reviewKey: params.reviewKey } : {}).readForUpdate(reviewId,
+            reviewKey ? { reviewKey } : {}).readForUpdate(reviewId,
             { prepareRecipients: false, includeSharedAudience: false,
                 ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}),
                 ...(options?.signal ? { signal: options.signal } : {}) });

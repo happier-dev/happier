@@ -8,9 +8,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ConnectedAccountCatalogRowReadResponseV1Schema, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import {
   createActionExecutor,
+  DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+  DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
   FeaturesResponseSchema,
   materializeWorkflowAcceptedSnapshotV1,
   NO_TEAM_CAPABILITIES_V1,
@@ -35,7 +38,7 @@ import * as cliActionDeps from '@/session/actions/createCliActionDeps';
 import * as accountSettingsBootstrap from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import * as serverFeaturesClient from '@/features/serverFeaturesClient';
 import * as invocationRecoveryObserver from './invocationRecoveryObserver';
-import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -51,8 +54,10 @@ import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetad
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { writeSessionMarker, removeSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { WorkflowSessionCompositionError } from './workflowConversation';
-import { createWorkflowRunSessionStartupScope, deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
+import { createWorkflowRunSessionStartupScope, deriveWorkflowSessionCreationTag, resolveScopedWorkflowOriginSessionRoles } from './workflowSessionStartup';
 import {
   createAdmittedFreshWorkflowSessionConversation,
   runAdmittedObservedWorkflowSessionStartup,
@@ -709,6 +714,80 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     expect(new Set(boundary.spawnedRequests.map(r => r.spawnNonce)).size).toBe(3);
     expect(new Set(boundary.spawnedRequests.map(r => r.sessionCreationTag)).size).toBe(3);
     expect(harnessSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads held guest Session Roles and the approved source profile without the guest Account key', async () => {
+    const instructions = [{ kind: 'inline', id: 'guest-review', scope: 'session', text: 'Check the guest contract' }] as const;
+    const sessionId = 'lead-session-guest';
+    const metadata = { path: process.cwd(), host: 'fixture', machineId: 'machine-1', flavor: 'claude', approvalProfileId: 'builtin:read-only' };
+    const credentials = persistence.bindHeldWorkflowRun({ token: makeToken('encrypted-guest'), encryption: null }, {
+      runId: 'held-workflow',
+      birth: {
+        runDataKey: Buffer.alloc(32, 3).toString('base64'),
+        namedSessions: [{ sessionId, dataKey: Buffer.alloc(32, 44).toString('base64') }],
+        dataEncryptionKey: 'unused-by-role-resolution',
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+          workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+        roles: projectRequesterRolesV1({
+          overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: [...instructions] } } },
+          inventory: { status: 'ready', entries: [], diagnostics: [] },
+        }),
+      },
+    });
+    installHomeAndMachineBoundaries(credentials);
+    const http = vi.mocked(axios.get);
+    const read = http.getMockImplementation()!;
+    http.mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 403, data: { error: 'private_role_catalog_unavailable' } };
+      if (path === '/v2/account/settings') {
+        return { status: 200, data: { version: 9, content: {
+          t: 'encrypted',
+          c: sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            kind: 'account_settings',
+            material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+            payload: { sessionDefaultWorkingDirectory: '/guest/private' },
+            randomBytes: length => new Uint8Array(length).fill(5),
+          }),
+        } } };
+      }
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+      }
+      if (path === `/v2/sessions/${sessionId}`) {
+        const content = createEncryptedSessionContentFixture({ sessionId, metadata,
+          machineKey: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(8), keyMadeByAccount: true });
+        return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, workDepth: 0, ...content }) } };
+      }
+      return await read(url, config);
+    });
+
+    const trackingKey = legacyPidSessionTrackingKey(process.pid);
+    await writeSessionMarker({ trackingKey, pid: process.pid, happySessionId: sessionId, metadata,
+      scopedSessionRequester: { homeServerIdentityId: 'server-1',
+        attribution: { serverId: 'server-1', accountId: 'encrypted-guest', machineId: 'machine-1', installationId: 'installation-1' } } });
+    try {
+      const snapshot = await runWithServerHttpBaseUrl('https://workflow-home.example', () => resolveScopedWorkflowOriginSessionRoles({
+        credentials, originSessionId: sessionId, serverId: 'server-1',
+        resolvedAgentBackendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        permissionMode: 'read-only',
+      }));
+      expect(snapshot.sessionRoles.reviewer).toMatchObject({ instructions });
+      const deps = cliActionDeps.createCliActionDeps({ credentials, token: credentials.token, sessionId,
+        serverId: 'server-1', serverHttpBaseUrl: 'https://workflow-home.example', mode: 'plain', ctx: null });
+      await expect(runWithServerHttpBaseUrl('https://workflow-home.example', () => deps.readActionApprovalProfileId!({
+        surface: 'ui', authority: 'account_automation', defaultSessionId: sessionId,
+        actionCaller: { kind: 'workflowRun', runId: 'held-workflow',
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } },
+      }))).resolves.toEqual({ approvalProfileId: 'builtin:read-only', approvalProfileTeamOrGroupDerived: false });
+      const reads = http.mock.calls.map(([url]) => new URL(String(url)).pathname);
+      expect(reads).not.toContain(PROMPT_LIBRARY_ROWS_ROUTE_V1);
+      expect(reads).not.toContain('/v2/account/settings');
+    } finally {
+      await removeSessionMarker(trackingKey);
+    }
   });
 
   it('reuses Account settings bootstrap, createCliActionDeps, lead session read, and teams.get across fresh Session steps in one Run claim and isolates distinct requesters/claims (WR P1-1)', async () => {

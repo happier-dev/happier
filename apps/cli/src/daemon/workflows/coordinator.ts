@@ -37,7 +37,7 @@ import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscuss
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
-import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -3430,8 +3430,10 @@ async function executeActionBlock(
       ...(machineSetupAppBlockIds ? { machineSetupAppBlockIds } : {}),
       ...(admittedStartDepth === undefined ? {} : { agentStartWorkDepth: admittedStartDepth,
         ...(selected.role ? { agentStartWorkspaceWrites: selected.role.workspaceWrites } : {}) }) };
-    // Session-scoped Actions open this exact accepted invocation during prepare.
-    if (frozen.sessionAuthorityBindings?.length) await ensurePersisted();
+    // Review preparation proves the exact invocation even for a named Review without Session bindings.
+    if (frozen.sessionAuthorityBindings?.length || (builtinActionId.success && isWorkflowReviewSessionScopeAction(builtinActionId.data))) {
+      await ensurePersisted();
+    }
     let stepAdmissionWitness: WorkflowStepAdmissionWitness | undefined = context.hasApprovedOperation === false
       ? { kind: 'absent_approved_operation', runId: context.runId }
       : !persisted

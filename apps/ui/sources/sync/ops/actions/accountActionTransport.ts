@@ -1,6 +1,9 @@
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionTargetUnavailable, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type ActionExecutorContext, type ActionId } from '@happier-dev/protocol/actions';
+import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
@@ -25,7 +28,7 @@ export type AccountActionTransport = (input: Readonly<{
     workflowRequesterDisclosure?: NonNullable<NonNullable<ActionExecutorContext['presentUserConfirmation']>['requesterDisclosure']>;
     /** The Workflow files the person agreed to for this start, by path. */
     agreedWorkflowFiles?: Readonly<Record<string, string>>;
-    /** The Review a new round continues; its request names only the Run. */
+    /** The existing Review this admitted start or new round uses. */
     reviewDiscussionId?: string;
     onTransportIssued?: () => void;
 }>) => Promise<unknown>;
@@ -53,7 +56,16 @@ export function createUiAccountActionTransport(params: Readonly<{
     return async (args) => {
         const reviewRun = projectReviewNewRoundRunInvocationV1(args.actionId, args.input, args.context);
         if (reviewRun) args = { ...args, ...reviewRun };
-        const { input, reviewDiscussionId } = takeNamedReviewV1(args.actionId, args.input);
+        const { input, reviewDiscussionId: existingReview } = takeNamedReviewV1(args.actionId, args.input);
+        let reviewDiscussionId = existingReview;
+        if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && args.context.presentUserConfirmation?.requesterDisclosure
+            && readHostReviewedChildOperationV1(args.context, args.actionId, input)?.parent.actionId === REVIEW_START_ACTION_ID_V1) {
+            // Only the original Review's own composed program can lend its Discussion key.
+            const start = WorkflowRunStartRequestV1Schema.safeParse(input);
+            const round = ReviewRoundBindingV1Schema.safeParse(start.success ? start.data.inputs?.reviewRound : undefined);
+            if (!round.success) return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable', effectAttempted: false };
+            reviewDiscussionId = round.data.reviewId;
+        }
         args = { ...args, input };
         try {
             params.account.assertCurrent();

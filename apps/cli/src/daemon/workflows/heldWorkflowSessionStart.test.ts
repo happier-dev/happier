@@ -72,6 +72,7 @@ import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { RestrictedStartLaunchProfileV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { projectArmedWorkflowLaunchFactsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
@@ -218,11 +219,11 @@ async function createFixture(homeNames: keyof typeof secrets,
   }) });
   const prepare = async (credentials: StoredCredentials = held, creationKey = `workflow:${runId}:step`,
     connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: (name: string) => boolean = () => true, agentTarget?: AgentExecutionTargetV1,
-    botStart?: { memoryEnabled?: boolean }, modelSelection?: SessionModelSelection) => {
+    botStart?: { memoryEnabled?: boolean }, profileId?: string, modelSelection?: SessionModelSelection) => {
     const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
       executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
       agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}),
-      ...(botStart ? { identity: { bot: { kind: 'bot' } }, ...botStart } : {}), ...(modelSelection ? { modelSelection } : {}) }));
+      ...(botStart ? { identity: { bot: { kind: 'bot' } }, ...botStart } : {}), ...(profileId ? { profileId } : {}), ...(modelSelection ? { modelSelection } : {}) }));
     return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext() },
       serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
       installation, isCurrent: async () => true, isAcceptedStep });
@@ -1050,6 +1051,20 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
+  it('hands only the selected guest Preset to the scoped Session runner', async () => {
+    await withGuestRun('guest', async f => {
+      const profile = (id: string) => RestrictedStartLaunchProfileV1Schema.parse({
+        id, name: id, environmentVariables: [{ name: 'WORK_MODE', value: id }], createdAt: 1, updatedAt: 1, version: '1.0.0', isBuiltIn: false,
+      });
+      const selected = profile('guest-preset');
+      const credentials = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: {
+        ...f.held.heldWorkflowRun!.birth, launchProfiles: [profile('other-step'), selected],
+      } });
+      const prepared = await f.prepare(credentials, undefined, undefined, undefined, undefined, undefined, selected.id);
+      expect(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues?.launchProfile).toEqual(selected);
+    });
+  });
+
   /** The guest's own Providers as their Run brings them: one they may use here, one without its key, one that isn't on for this computer. */
   const ids = ['work', 'other', 'elsewhere'];
   const grant = { v: 1 as const, connectionSecurityFingerprint: 'connection', confirmedAt: 1 };
@@ -1070,7 +1085,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
     await withGuestRun('guest', async f => {
       const lending = (signIns: RunSignIns) => bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth, signIns } });
       const lent = lending({ defaultsByAgentTargetKey: {}, accounts: [], providers, providerKeys });
-      const prepare = (credentials: StoredCredentials, id: string) => f.prepare(credentials, `workflow:${runId}:${id}`, undefined, undefined, undefined, undefined, model(id));
+      const prepare = (credentials: StoredCredentials, id: string) => f.prepare(credentials, `workflow:${runId}:${id}`, undefined, undefined, undefined, undefined, undefined, model(id));
 
       const prepared = await prepare(lent, 'work');
       expect(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues).toMatchObject({ provider: { machineId, catalog: { connections: [{ id: 'work' }] } } });
@@ -1106,7 +1121,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
         capabilities: { supportsLoadSession: false }, env: {}, createdAt: 1, updatedAt: 1 });
       const signIns: RunSignIns = { defaultsByAgentTargetKey: {}, accounts: [], providers, providerKeys, ownAgents: [{ definition, secretEnvironment: { MINE_KEY: 'fixture-mine-key' } }] };
       const lending = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth, signIns } });
-      const started = await f.launch(await f.prepare(lending, undefined, undefined, undefined, agentTarget, undefined, model('work', agentTarget)));
+      const started = await f.launch(await f.prepare(lending, undefined, undefined, undefined, agentTarget, undefined, undefined, model('work', agentTarget)));
       if (!started.ok) throw new Error(JSON.stringify(started.result));
       expect(started.session.restrictedEnvironment).toEqual({ MINE_KEY: 'fixture-mine-key', HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-work-key' });
     });

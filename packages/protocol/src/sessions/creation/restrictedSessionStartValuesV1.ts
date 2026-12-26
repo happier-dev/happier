@@ -63,18 +63,52 @@ function isLiteralSecret(variable: ProfileEnvironmentVariable): boolean {
 const PROFILE_SOURCE_FIELDS = ['artifactId', 'secretBindings', 'shared', 'viewOnly', 'revision', 'enabled',
   'promptStack', 'skillSeeds', 'profileRecordRevision'] as const satisfies readonly (keyof AiLaunchProfile)[];
 
+export const RestrictedStartLaunchProfileV1Schema = lazyZodSchema(() => AiLaunchProfileV1Schema.check(
+  z.refine(profile => PROFILE_SOURCE_FIELDS.every(field => profile[field] === undefined), 'Start values carry only the profile body'),
+  z.refine(profile => !listProfileEnvironmentVariables(profile).some(isLiteralSecret), 'Start values carry no secret value')));
+export type RestrictedStartLaunchProfileV1 = z.infer<typeof RestrictedStartLaunchProfileV1Schema>;
+
+export async function prepareRestrictedStartLaunchProfileV1(profileId: string,
+  read: (id: string) => Promise<AiLaunchProfile | null>) {
+  const selected = await read(profileId);
+  if (!selected || selected.id !== profileId) {
+    return refuse('profile_launch_unavailable', `Preset '${profileId}' is unavailable.`, { profileId });
+  }
+  const libraryParts = [...(selected.promptStack?.length ? ['instructions'] : []), ...(selected.skillSeeds?.length ? ['skills'] : [])];
+  if (libraryParts.length > 0) {
+    return refuse('profile_launch_unavailable',
+      `Preset '${selected.name}' adds ${libraryParts.join(' and ')} from your library, which that Machine can't read.`, { profileId });
+  }
+  const literals = listProfileEnvironmentVariables(selected).filter(isLiteralSecret);
+  const body = Object.fromEntries(Object.entries(selected).filter(([field]) =>
+    !PROFILE_SOURCE_FIELDS.some(source => source === field))) as AiLaunchProfile;
+  const launchProfile = literals.length === 0 ? body : isLaunchProfileV2(body)
+    ? { ...body, extraEnvironmentVariables: body.extraEnvironmentVariables.filter(variable => !isLiteralSecret(variable)) }
+    : { ...body, environmentVariables: body.environmentVariables.filter(variable => !isLiteralSecret(variable)) };
+  return { ok: true as const, launchProfile, literals, secretBindings: selected.secretBindings };
+}
+
+export async function prepareRestrictedWorkflowLaunchProfileV1(profileId: string,
+  read: (id: string) => Promise<AiLaunchProfile | null>) {
+  const prepared = await prepareRestrictedStartLaunchProfileV1(profileId, read);
+  if (!prepared.ok) return prepared;
+  if (prepared.literals.length > 0 || Object.keys(prepared.secretBindings ?? {}).length > 0) {
+    return refuse('profile_launch_unavailable', `Preset '${profileId}' selects environment secrets that this Workflow cannot send.`,
+      { profileId });
+  }
+  return { ok: true as const, launchProfile: prepared.launchProfile };
+}
+
 /**
  * What a Session on another person's Machine can't read from its requester's Account: the selected custom
- * Agent's catalog entry, the selected launch profile, the selected Provider connection, the picked model of their own
- * AI account with the kind of that account, and the person's Roles. None carries a secret value; the connection names its
- * keys by reference, and selected secrets reach the Session as its own grants.
+ * Agent's catalog entry, the selected launch profile, the selected Provider connection, the person's Roles, and the
+ * picked model of their own AI account with the kind of that account. None carries a secret value; the connection
+ * names its keys by reference, and selected secrets reach the Session as its own grants.
  * The Machine keeps these values to run the Session again.
  */
 export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
   agent: z.optional(RestrictedStartAgentV1Schema),
-  launchProfile: z.optional(AiLaunchProfileV1Schema.check(
-    z.refine(profile => PROFILE_SOURCE_FIELDS.every(field => profile[field] === undefined), 'Start values carry only the profile body'),
-    z.refine(profile => !listProfileEnvironmentVariables(profile).some(isLiteralSecret), 'Start values carry no secret value'))),
+  launchProfile: z.optional(RestrictedStartLaunchProfileV1Schema),
   provider: z.optional(SelectedProviderConnectionV1Schema.check(
     z.refine(selected => selected.credentials === undefined, 'Start values carry no secret value'))),
   /** The tool servers this start would use. */
@@ -346,18 +380,14 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   let launchProfile: AiLaunchProfile | undefined;
   const profileId = readLaunchValuesPresetIdV1({ admittedPreset: input.admittedPreset, profileId: spawnInput.profileId });
   if (profileId) {
-    const refuseProfile = (error: string) => refuse('profile_launch_unavailable', error, { profileId });
-    const selected = await input.readLaunchProfile(profileId);
-    if (!selected || selected.id !== profileId) return refuseProfile(`Preset '${profileId}' is unavailable.`);
-    const libraryParts = [...(selected.promptStack?.length ? ['instructions'] : []), ...(selected.skillSeeds?.length ? ['skills'] : [])];
-    if (libraryParts.length > 0) {
-      return refuseProfile(`Preset '${selected.name}' adds ${libraryParts.join(' and ')} from your library, which that Machine can't read.`);
-    }
-    profileSecrets = listProfileEnvironmentVariables(selected).filter(isLiteralSecret);
-    for (const requirement of selected.envVarRequirements ?? []) {
+    const prepared = await prepareRestrictedStartLaunchProfileV1(profileId, input.readLaunchProfile);
+    if (!prepared.ok) return prepared;
+    launchProfile = prepared.launchProfile;
+    profileSecrets = prepared.literals;
+    for (const requirement of launchProfile.envVarRequirements ?? []) {
       const { name } = requirement;
       if ((requirement.kind ?? 'secret') !== 'secret' || readSelectedRef(name) !== undefined) continue;
-      const ref = selected.secretBindings?.[name];
+      const ref = prepared.secretBindings?.[name];
       if (ref) {
         refusal = selectDefault(name, ref);
       } else if (requirement.required && !spawnInput.environmentVariables?.[name]) {
@@ -365,11 +395,6 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
       }
       if (refusal) break;
     }
-    launchProfile = Object.fromEntries(Object.entries(selected).filter(([field]) =>
-      !PROFILE_SOURCE_FIELDS.some(source => source === field))) as AiLaunchProfile;
-    if (profileSecrets.length > 0) launchProfile = isLaunchProfileV2(launchProfile)
-      ? { ...launchProfile, extraEnvironmentVariables: launchProfile.extraEnvironmentVariables.filter(variable => !isLiteralSecret(variable)) }
-      : { ...launchProfile, environmentVariables: launchProfile.environmentVariables.filter(variable => !isLiteralSecret(variable)) };
   }
 
   let agent: AcpCatalogDefinitionV1 | undefined;

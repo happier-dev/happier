@@ -5,7 +5,7 @@ import { readWorkflowActionInvocationV1, type WorkflowSessionScopeV1 } from '../
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
-import type { ActionId } from '../actionIds.js';
+import { isWorkflowReviewSessionScopeAction, type ActionId } from '../actionIds.js';
 import type { WorkflowMaterializedLeafV1 } from '../../workflows/workflowDefinitionV1.js';
 import { readWorkflowCurrentInvocationAncestryV1 } from '../../workflows/workflowInvocationMembersV1.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
@@ -134,10 +134,6 @@ export async function readActionWorkflowInvocationContextV1(
     if (error === invalidScope || error instanceof z.core.$ZodError) return null;
     throw error;
   }
-}
-
-export function isWorkflowReviewSessionScopeAction(actionId: ActionId): boolean {
-  return actionId === 'review.start' || actionId === 'review.apply' || actionId.startsWith('reviews.comments.');
 }
 
 export async function resolveActionWorkflowSessionScopeV1(

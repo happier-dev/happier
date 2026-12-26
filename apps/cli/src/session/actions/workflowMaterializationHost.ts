@@ -1,7 +1,9 @@
 import { readRequesterRoleOverridesV1, readRequesterRoleSourcesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { createWorkflowMaterializationHostV1 as createPortableWorkflowMaterializationHostV1, type WorkflowMaterializationHostDepsV1, type WorkflowMaterializationMachineTargetV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { projectWorkflowMaterializationLaunchFacts, type WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import type { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -163,22 +165,38 @@ export function createRunMachineCheck(
   };
 }
 
-/** Host facts only: this computer can't open the requester's Settings or launch profiles, and of their Roles and Sessions only what their start brought. */
+/** The requester's own Agents available to a held Workflow are the definitions admitted at its start. */
+export function readAdmittedWorkflowAcpCatalog(credentials: StoredCredentials): AcpCatalogSnapshotV1 {
+  const ownAgents = credentials.heldWorkflowRun?.birth.signIns?.ownAgents ?? [];
+  return { status: 'ready', revision: 1, record: { v: 1, definitions: ownAgents.map(({ definition }) => definition) } };
+}
+
+/** Host facts and the requester's selected launch data, as admitted in the scoped start. */
+
 function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterializationHostDepsV1,
   'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
   & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>
   & Readonly<{ readRoleSelection?: WorkflowMaterializationHostDepsV1['readRoleSelection'] }>) {
-  // Of the requester's own Agents it knows those the start brought along.
-  const ownAgents = input.credentials.heldWorkflowRun?.birth.signIns?.ownAgents ?? [];
+  const birth = input.credentials.heldWorkflowRun?.birth;
   return createPortableWorkflowMaterializationHostV1({ ...input,
-    acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: ownAgents.map(({ definition }) => definition) } },
+    acpCatalogSnapshot: readAdmittedWorkflowAcpCatalog(input.credentials),
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
     readAuthorizedSession: async (sessionId, signal) => {
       const { isSessionNamedByHeldWorkflowStart } = await import('@/daemon/workflows/heldWorkflowStepSession');
       return isSessionNamedByHeldWorkflowStart(input.credentials, sessionId) ? await readWorkflowSession(input, sessionId, signal) : null;
     },
     readRoleSelection: input.readRoleSelection ?? (async () => { throw workflowMaterializationSourceUnavailable(); }),
-    readLaunchProfile: async () => null,
+    readLaunchProfile: async profileId => readWorkflowRunLaunchProfileV1(birth, profileId),
+    ...(birth ? { readSetupConnectedServiceFacts: async (choices, agentTarget, overrides, target) => {
+      const { resolveSessionCreationAgentTarget } = await import('@/session/creation/resolveSessionCreationAgentTarget');
+      const { readSessionStartConnectedServiceFacts } = await import('@/session/creation/readSessionStartConnectedServiceFacts');
+      const selected = resolveSessionCreationAgentTarget(agentTarget);
+      if (!selected) throw workflowMaterializationSourceUnavailable();
+      const home = input.serverId && input.serverHttpBaseUrl ? { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl } : {};
+      return readSessionStartConnectedServiceFacts({ choices, overrides, agentId: selected.agentId, heldAgentTarget: agentTarget,
+        credentials: input.credentials, context: { surface: 'cli', signal: target.signal }, executionMachineId: target.machineId,
+        serverIdentityId: input.serverIdentityId, ...home });
+    } } : {}),
   });
 }
 

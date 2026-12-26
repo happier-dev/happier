@@ -1533,14 +1533,25 @@ async function createSpawnedSessionInTransportScope(
     const lead = await fetchSessionById({ reason: 'session-control', token: params.credentials.token, sessionId: leadSessionId,
       ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
       ...(params.signal ? { signal: params.signal } : {}) });
-    if (!lead) throw createCodedError('Lead Context is unavailable', 'context_source_unavailable');
+    if (!lead || lead.id !== leadSessionId) throw createCodedError('Lead Context is unavailable', 'context_source_unavailable');
     // Reporting membership does not grant access to another Account's Context.
     const leadAccess = readSessionAccessProjectionRoleV1(lead);
     if (leadAccess === 'unavailable') throw createCodedError('Lead Context ownership is unavailable', 'context_source_unavailable');
     if (leadAccess === 'owner') {
-      const currentness = await readKnownSessionAccountEncryptionCurrentness(params, lead.id);
-      const metadata = currentness ? tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
-        accountEncryptionMode: currentness.mode, rawSession: lead }) : null;
+      const { credentials } = params;
+      const heldSessionReader = credentials.heldWorkflowRun
+        ? await import('@/daemon/workflows/heldWorkflowStepSession')
+        : undefined;
+      let metadata: Record<string, unknown> | null;
+      if (heldSessionReader?.isSessionNamedByHeldWorkflowStart(credentials, lead.id)) {
+        metadata = await heldSessionReader.readSessionOwnerMetadata({
+          credentials, sessionId: lead.id, accountEncryptionMode: 'e2ee', rawSession: lead,
+        });
+      } else {
+        const currentness = await readKnownSessionAccountEncryptionCurrentness(params, lead.id);
+        metadata = currentness ? tryDecryptSessionOwnerMetadataView({ credentials,
+          accountEncryptionMode: currentness.mode, rawSession: lead }) : null;
+      }
       if (!metadata) throw createCodedError('Lead Context is unavailable', 'context_source_unavailable');
       inheritedMemory = await prepareSessionMemoryInheritance({ credentials: params.credentials, metadata, serverId: params.serverId,
         ...(params.signal ? { signal: params.signal } : {}) });

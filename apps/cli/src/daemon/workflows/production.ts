@@ -33,7 +33,7 @@ import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
-import { parseActionExecuteFailure, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, readActionErrorCodeV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ApprovalProfileIdV1Schema,
   resolveWorkflowApprovalProfileSelectionV1,
@@ -121,7 +121,7 @@ import {
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
-import { settleWorkflowReviewRound } from './reviewRoundSettlement';
+import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound } from './reviewRoundSettlement';
 import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, selectManagedWorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
 import { bindAutomationWorkflowInputs, isWorkflowJsonObject, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError } from './input';
 import { resolveDeploymentTriggerOccurrence, admitDeploymentTriggerOccurrence } from './deploymentTrigger';
@@ -4215,19 +4215,20 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       // Home's terminal transition owns the unsettled-custody check: the root
       // closes in it, and independent accepted inputs or review holds keep
       // custody pending for the existing terminal recovery path.
-      const settleCustodyWhenClear = !discussionPublicationPending
-        && projectWorkflowTerminalCustodySettlement(result.state) === 'settled';
-      if (result.state === 'failed' || result.state === 'cancelled'
-        || result.state === 'interrupted' || result.state === 'outcome_uncertain') {
-        // A failed Review write leaves the Workflow's existing custody available for recovery.
-        const reviewFailure = await settleWorkflowReviewRound({ runId: claim.runId, accepted,
-          outcome: result.state === 'cancelled' ? 'cancelled' : 'failed',
+      const reviewOutcome = readWorkflowReviewEndOutcome(result.state);
+      const reviewFailure = reviewOutcome
+        ? await settleWorkflowReviewRound({ runId: claim.runId, accepted, outcome: reviewOutcome,
           readInvocations: () => durableStore.listByLifecycle({ runId: claim.runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }),
           resolveReviewServices: params.execution.detachedRun.actionExecutor.resolveReviewServices,
           requesterWorkAttributionV1: params.requesterWorkAttributionV1,
-        });
-        if (reviewFailure) throw reviewFailure.error;
-      }
+        })
+        : undefined;
+      // Publish the Workflow result even if the Review still needs recovery.
+      if (reviewFailure) logger.warnLocalFile('[WORKFLOW] Review settlement unavailable; Run custody remains pending', {
+        runId: claim.runId, errorCode: readActionErrorCodeV1(reviewFailure.error) ?? 'action_failed',
+      });
+      const settleCustodyWhenClear = !discussionPublicationPending && !reviewFailure
+        && projectWorkflowTerminalCustodySettlement(result.state) === 'settled';
       const transition = {
         operation: 'transition', runId: claim.runId, parentAttempt: claim.attempt,
         accountCurrentness: encryption.witness,

@@ -28,7 +28,7 @@ import { hasRetainedWorkflowActionOperation, LOST_ACTION_OPERATION_CODE } from '
 import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import { WORKFLOW_RECOVERABLE_INVOCATION_LIFECYCLES_V1 as RECOVERABLE_INVOCATION_LIFECYCLES } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { settleWorkflowReviewRound, type WorkflowReviewSettlementFailure } from './reviewRoundSettlement';
+import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound, type WorkflowReviewSettlementFailure } from './reviewRoundSettlement';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowPaidWorkSettlement, readAutomaticPaidWorkOrigin, workflowMayHaveRetainedPaidWork,
   WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
@@ -922,11 +922,13 @@ async function recoverInvocationCustody(params: Readonly<{
       }
     }
   }
-  if (allResolved && !params.signal?.aborted && (cancellationRequested || params.run.state === 'cancelled')) {
+  const reviewOutcome = cancellationRequested ? 'cancelled'
+    : isTerminalAutomationRunStateV3(params.run.state) ? readWorkflowReviewEndOutcome(params.run.state) : undefined;
+  if (allResolved && !params.signal?.aborted && reviewOutcome) {
     const accepted = await readAcceptedSnapshot();
     if (accepted) {
       const origin = readAutomaticPaidWorkOrigin(params.run.origin);
-      if (origin && workflowMayHaveRetainedPaidWork(accepted)) {
+      if (reviewOutcome === 'cancelled' && origin && workflowMayHaveRetainedPaidWork(accepted)) {
         const settle = createWorkflowPaidWorkSettlement({ runId: params.run.id, parentAttempt,
           machineId: params.machineId, storage: params.storage,
           ...(params.paidWorkActionExecutor ? { actionExecutor: params.paidWorkActionExecutor } : {}),
@@ -947,7 +949,7 @@ async function recoverInvocationCustody(params: Readonly<{
           cursor = page.nextCursor;
         } while (cursor && !params.signal?.aborted);
       }
-      const reviewFailure = await settleWorkflowReviewRound({ runId: params.run.id, accepted, outcome: 'cancelled',
+      const reviewFailure = await settleWorkflowReviewRound({ runId: params.run.id, accepted, outcome: reviewOutcome,
         resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
         signal: params.signal,
         readInvocations: async () => {

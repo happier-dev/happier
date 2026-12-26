@@ -595,6 +595,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           // The child Workflow consumes the same resolved Machine/workspace as
           // this Review; retain the original signed target for every effect.
           const workflowContext = { ...ctx,
+            ...(sessionId ? { defaultSessionId: sessionId } : {}),
             ...(workflowScope ? { workflowStartSessionScope: workflowScope } : {}),
             ...(comparisonTarget && comparisonCwd ? { workflowStartProject: comparisonTarget.project ?? {
               machineId: comparisonTarget.machineId, directory: comparisonCwd,

@@ -10,6 +10,7 @@ import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
+import { ArtifactEncryptionMaterialUnavailableError } from '@/api/artifacts/accountArtifactStore';
 import { createSessionRecordFixture } from '@/testkit';
 import { createProductionWorkflowRunCoordinator, type WorkflowProductionExecutionDeps } from './production';
 import { resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
@@ -26,11 +27,13 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('production Review round lifecycle', () => {
   it.each(['cancelled', 'cancelled_by_recovery', 'cancelled_after_review_deleted', 'cancelled_with_review_write_failure', 'cancelled_then_recovered',
-    'cancelled_before_prepare', 'prepare_failed', 'failed', 'interrupted', 'outcome_uncertain',
+    'cancelled_before_prepare', 'prepare_failed', 'failed', 'failed_with_review_write_failure', 'interrupted', 'outcome_uncertain',
     'partial_interrupted', 'partial_uncertain', 'resume_interrupted', 'resume_paused', 'waiting_for_review', 'session_review'] as const)(
     'settles only terminal Review execution after %s, using the actual prepared round', async state => {
       const records = createInMemoryReviewRecordPortV1();
       const failedReviewWrite = state === 'cancelled_with_review_write_failure';
+      const liveReviewWriteFailed = state === 'failed_with_review_write_failure';
+      const reviewerFailed = state === 'failed' || liveReviewWriteFailed;
       const recoveryReplay = state === 'cancelled_then_recovered';
       const retainedSessionCustody = failedReviewWrite || recoveryReplay;
       const partial = state === 'partial_interrupted' || state === 'partial_uncertain';
@@ -47,7 +50,7 @@ describe('production Review round lifecycle', () => {
         ...(state === 'prepare_failed' ? { workflowRunId: runId } : {}) });
       const prepared = preparedRecord?.reviewRound ?? first;
       const prepareFailed = state === 'prepare_failed';
-      const sessionStep = retainedSessionCustody || state === 'failed' || interrupted || uncertain
+      const sessionStep = retainedSessionCustody || reviewerFailed || interrupted || uncertain
         || state === 'resume_interrupted' || state === 'session_review';
       const resultContract = { kind: 'json' as const, schema: zodSchemaToJsonSchemaObject(ReviewStartTerminalValueV1Schema, { target: 'draft-7' }) };
       const definition: WorkflowDefinitionV1 = { version: 1,
@@ -133,11 +136,11 @@ describe('production Review round lifecycle', () => {
               input: { document: { text: 'Review', references: [], attachments: [] }, input: [
                 { reviewRound: prepared }, { kind: 'review_session.v1', reviewerId: 'reviewer' },
               ] },
-              ...(state === 'failed' ? { reason: { code: 'missing_reference' } }
+              ...(reviewerFailed ? { reason: { code: 'missing_reference' } }
                 : interrupted || uncertain ? { reason: { code: 'agent_isolation_unavailable' } } : {}),
             }) }] });
         const failed = boundary.rowById('reviewer')!;
-        failed.index = { ...failed.index, lifecycle: state === 'failed' || interrupted ? 'failed'
+        failed.index = { ...failed.index, lifecycle: reviewerFailed || interrupted ? 'failed'
           : uncertain ? 'outcome_uncertain' : 'running' };
       }
       if (state === 'cancelled' || state === 'cancelled_by_recovery' || state === 'cancelled_after_review_deleted' || retainedSessionCustody || beforePrepare) {
@@ -157,6 +160,12 @@ describe('production Review round lifecycle', () => {
           throw new Error(`Unexpected Session metadata read: ${path}`);
         });
       }
+      const unavailableReviewRecords = createReviewRecordPortV1({
+        read: async () => { throw new ArtifactEncryptionMaterialUnavailableError(); },
+        create: async () => { throw new Error('Review recovery cannot create a Review'); },
+        update: async () => { throw new Error('An unopened Review cannot be updated'); },
+      });
+      let reviewAvailable = !liveReviewWriteFailed;
       const execution: WorkflowProductionExecutionDeps = { credentials: { token: 'token', encryption: null }, serverId: 'server',
         machineAdmissionTransport: async () => { throw new Error('Retained execution cannot admit new input'); },
         resolveExistingSessionConversation: input => resolveWorkflowSessionConversation({ ...input, credentials: { token: 'token', encryption: null } }),
@@ -167,9 +176,10 @@ describe('production Review round lifecycle', () => {
         }) },
         detachedRun: { actionExecutor: {
           execute: async () => { throw new Error('Retained execution cannot start native work'); },
-          resolveReviewServices: async () => ({ records,
+          resolveReviewServices: async () => ({ records: reviewAvailable ? records : unavailableReviewRecords,
             comments: async () => { throw new Error('Empty findings cannot publish a comment'); } }),
         }, buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) } };
+      const execute = vi.spyOn(boundary, 'execute');
       const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage: boundary,
         workspaceScm: { inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }), verifyRecordedWorkspace: async () => 'available' },
         execution, resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
@@ -232,7 +242,28 @@ describe('production Review round lifecycle', () => {
           accountCurrentness: witness, acceptedEnvelope, ...(resume ? { workflowResumeRequestedRevision: 1 } : {}) });
         expect(coordinated, JSON.stringify(coordinated)).toMatchObject({ state: state === 'session_review' ? 'succeeded'
           : beforePrepare || recoveryReplay ? 'cancelled' : prepareFailed || interrupted || state === 'resume_interrupted' ? 'interrupted'
-          : uncertain ? 'outcome_uncertain' : state === 'resume_paused' ? 'paused' : state });
+          : reviewerFailed ? 'failed' : uncertain ? 'outcome_uncertain' : state === 'resume_paused' ? 'paused' : state });
+        if (liveReviewWriteFailed) {
+          const ended = boundary.run();
+          expect(coordinated).toMatchObject({ reason: 'missing_reference' });
+          expect(ended).toMatchObject({ state: 'failed', workflowCustodyState: 'pending' });
+          expect(execute.mock.calls.map(([operation]) => operation)).toContainEqual(
+            expect.objectContaining({ operation: 'transition', state: 'failed', errorCode: 'missing_reference' }),
+          );
+          expect(await boundary.execute({ operation: 'wait', runId, conditions: ['terminal'] })).toMatchObject({
+            observation: 'terminal', run: ended,
+          });
+          expect((await records.read('review'))?.rounds.at(-1)?.state).toBe('running');
+          await expect(createRecovery()('startup', undefined, runId)).rejects.toMatchObject({
+            code: 'artifact_encryption_material_unavailable',
+          });
+          expect(boundary.run()).toEqual(ended);
+          reviewAvailable = true;
+          await createRecovery()('reconnect', undefined, runId);
+          expect(boundary.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
+          expect((await records.read('review'))?.rounds.at(-1)?.state).toBe('failed');
+          return;
+        }
         if (recoveryReplay) {
           expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'pending' });
           const settledReview = await records.read('review');

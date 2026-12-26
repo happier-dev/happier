@@ -53,7 +53,7 @@ import { SelectedProviderConnectionV1Schema } from '../../providers/connections/
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { AgentPermissionIntentV1Schema, parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
 import { openXWingBoxV1, sealXWingBoxV1, type XWingDraft11Kem, type XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
-import { RestrictedSessionStartValuesV1Schema, type RestrictedSessionStartValuesV1 } from './restrictedSessionStartValuesV1.js';
+import { RestrictedSessionStartValuesV1Schema, RestrictedStartLaunchProfileV1Schema, type RestrictedSessionStartValuesV1 } from './restrictedSessionStartValuesV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { WorkspaceSyncPrepareBetweenRequestV1Schema, SessionHandoffWorkspaceCaptureRequestV3Schema, type WorkspaceSyncPrepareBetweenRequestV1 } from '../control/handoff/workspaceSyncSchemas.js';
 import { doesWorkspaceSyncCopyRetirementRequestMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema, type WorkspaceSyncCommittedCopyTargetV1 } from '../control/handoff/workspaceSyncCommittedCopyV1.js';
@@ -506,6 +506,10 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   /** The guest's start limits, read on their own device; the other computer can't open their Settings. */
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
   signIns: z.optional(WorkflowRunSignInsV1Schema),
+  /** Presets selected by this start's steps, opened on the requester's device. */
+  launchProfiles: z.optional(z.array(RestrictedStartLaunchProfileV1Schema)),
+  /** Only the existing Discussion this composed Review uses. */
+  reviewKey: z.optional(ReviewRunKeyV1Schema),
   /** The Roles its steps name; the other computer can't open this Account. */
   roles: z.optional(RequesterRolesV1Schema),
   /** The guest's own rules before and after a Session starts. Their conditions are sealed for the guest's devices only. */
@@ -517,6 +521,10 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   questionKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
 }));
 export type WorkflowRunBirthV1 = Readonly<z.infer<typeof WorkflowRunBirthV1Schema>>;
+
+export function readWorkflowRunLaunchProfileV1(birth: WorkflowRunBirthV1 | undefined, profileId: string) {
+  return birth?.launchProfiles?.find(profile => profile.id === profileId) ?? null;
+}
 
 const WorkflowReplaySourceKeyV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema,

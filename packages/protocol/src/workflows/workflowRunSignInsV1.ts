@@ -1,3 +1,4 @@
+import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -10,6 +11,8 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { projectSessionStartPresetV1 } from '../sessions/creation/resolveSessionStartV1.js';
+import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -67,6 +70,7 @@ export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1S
 export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   request: Readonly<{ source: unknown; inputs?: unknown }>;
   savedSources: readonly WorkflowRunSavedSourceV1[];
+  launchProfiles?: readonly RestrictedStartLaunchProfileV1[];
   /** The Roles that go along; each may name its own Agent. */
   roles?: RequesterRolesV1;
 }>): Readonly<{ agentTargets: ReadonlyMap<string, AgentExecutionTargetV1>; connectedServices: readonly ConnectedServiceBindingsV2[];
@@ -104,6 +108,20 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   visit(input.request.source);
   visit(input.request.inputs);
   visit(input.roles);
+  for (const profile of input.launchProfiles ?? []) {
+    const preset = projectSessionStartPresetV1(profile);
+    const targetKey = readBackendTargetKeyV2(preset.preferredAgentTargetKey);
+    if (targetKey) addAgent(parseBackendTargetKeyV2(targetKey));
+    visit(preset.startsAs);
+    visit(preset.preferredModelSelection);
+    for (const { purpose, choice } of preset.connectedAccounts ?? []) {
+      if (choice.account !== 'personal') continue;
+      const { target } = choice;
+      const service = target.kind === 'account' ? target.account.service : target.service;
+      const selection = projectAgentConnectedAccountPurposeDefaultsToSessionBindings([{ purpose, service, target }]);
+      if (selection) connectedServices.push(selection);
+    }
+  }
   for (const { body } of input.savedSources) {
     try { visit(JSON.parse(body)); } catch { /* The materializer refuses a saved Workflow it cannot read. */ }
   }

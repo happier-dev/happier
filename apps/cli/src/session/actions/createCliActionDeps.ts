@@ -196,7 +196,7 @@ import { configuration } from '@/configuration';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
-import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore,
+import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey,
   type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { createCliInboxReadAction } from './inboxActions';
 import { createRoleSourceReader, type RoleSourceReader } from '@/session/roles/roleSources';
@@ -1602,7 +1602,19 @@ export function createCliActionDeps(params: CliActionDepsParams,
           && readCliActionBoundSessionId(callerSessionId) !== null);
       if (!applies) return undefined;
       const isDiscussionAnswerHost = context.actionCaller?.kind === 'host' && context.verifiedPersonDiscussionAnswer === true;
-      const caller = await resolveActionCallerSession(context).catch(error => {
+      const credentials = params.credentials;
+      const readCaller = async () => {
+        if (context.actionCaller?.kind === 'workflowRun' && credentials?.heldWorkflowRun
+          && context.actionCaller.runId === credentials.heldWorkflowRun.runId && callerSessionId) {
+          const { isSessionNamedByHeldWorkflowStart } = await import('@/daemon/workflows/heldWorkflowStepSession');
+          if (isSessionNamedByHeldWorkflowStart(credentials, callerSessionId)) {
+            const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/invocationRecoveryObserver');
+            return await resolveWorkflowAuthorizedSession({ credentials, sessionId: callerSessionId, signal: context.signal });
+          }
+        }
+        return await resolveActionCallerSession(context);
+      };
+      const caller = await readCaller().catch(error => {
         if (!isDiscussionAnswerHost) throw error;
         context.signal?.throwIfAborted();
         return null;
@@ -2359,12 +2371,19 @@ export function createCliActionDeps(params: CliActionDepsParams,
     ...(roleArtifactStore ? { reviewRecords: (context: ActionExecutorContext) => {
       const authorization = context.externalActionExecutionAuthorization;
       const binding = authorization?.binding;
-      const reviewKey = readRequesterReviewKey(authorization);
+      const heldReviewKey = homeCredentials && (!binding || (homeAccountId && binding.accountId === homeAccountId))
+        ? projectRequesterReviewArtifactKey(homeCredentials.heldWorkflowRun?.birth.reviewKey) : undefined;
+      const reviewKey = readRequesterReviewKey(authorization) ?? heldReviewKey;
       const store = authorization ? (!reviewKey && readRequesterDeploymentArtifactStore(authorization)) || createAccountArtifactStore({
         ...(reviewKey ? { reviewKey } : {}),
         accountContent: { accountId: authorization.binding.accountId, encryption: null },
         serverIdentityId: authorization.binding.serverIdentityId,
         getAccountEncryptionMode: async () => authorization.binding.accountEncryptionMode ?? 'unknown',
+      }) : homeCredentials && heldReviewKey ? createCredentialedAccountArtifactStore(homeCredentials, {
+        reviewKey: heldReviewKey,
+        ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
+        ...(params.admittedAccountEncryptionMode === undefined ? {}
+          : { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! }),
       }) : roleArtifactStore;
       // Contributed Review records use the native effect so the transport can select requester Account custody.
       const effectActionId = binding?.actionId === ACTION_INVOKE_ACTION_ID_V1 && 'authentication' in binding

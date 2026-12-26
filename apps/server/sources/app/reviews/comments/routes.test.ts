@@ -139,6 +139,25 @@ describe("review comment routes", () => {
         expect(denied).toMatchObject({ error: "review_comment_permission_denied" });
     });
 
+    it("reads a named Review on its active Workflow installation owned by another Account", async () => {
+        const { app } = createDefaultPrincipalHarness();
+        const request = signedWorkflowRead({ actionRequestId: "run-1/logical-1/0", invocationId: "invocation-1", sessions: [] });
+        const installedMachine = await database.machine.findFirst();
+        database.machine.findFirst.mockImplementation(async ({ where }: { where: { accountId?: string; id: string } }) =>
+            where.accountId === undefined && where.id === "machine-1" ? installedMachine : null);
+        const list = getRouteHandler(app, "GET", "/v1/reviews/comments");
+        const scopedRequest = { ...request, query: { reviewId: "review-1" } };
+
+        expect(await list(scopedRequest, createReplyStub())).toMatchObject({ items: [], cursor: null });
+        expect(await list({ ...request, query: {} }, createReplyStub()))
+            .toMatchObject({ error: "review_comment_permission_denied" });
+        database.artifact.findUnique.mockResolvedValueOnce(null);
+        expect(await list(scopedRequest, createReplyStub())).toMatchObject({ error: "review_comment_not_found" });
+        const workflow = await database.automationRun.findFirst();
+        database.automationRun.findFirst.mockResolvedValueOnce({ ...workflow, state: "failed" });
+        expect(await list(scopedRequest, createReplyStub())).toMatchObject({ error: "review_comment_permission_denied" });
+    });
+
     it("reads independent invocation Sessions together and refuses the whole scope if one is unavailable", async () => {
         const { app } = createDefaultPrincipalHarness();
         const request = { ...signedWorkflowRead({ actionRequestId: "run-1/logical-1/0", invocationId: "invocation-1", sessions: [

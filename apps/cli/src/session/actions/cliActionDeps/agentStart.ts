@@ -13,6 +13,7 @@ import { resolveCliActionCallerSession } from '../resolveCliActionCallerSession'
 import type { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { readPreparedAccountRoleOverrides } from '@/session/roles/sessionRoleContext';
+import { readRequesterRoleOverridesV1, readRequesterRoleSourcesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
@@ -90,6 +91,7 @@ export function createCliAgentStartContext(
     const sessionRoleContext = !scopeOnly ? params.getSessionRoleContext?.() : undefined;
     const workflowStepRoleDefaultEngine = !scopeOnly && session.sessionId === params.sessionId
       && !params.getCurrentAppliedChildSelection && !sessionRoleContext ? params.workflowStepRoleDefaultEngine : undefined;
+    const heldWorkflow = workflowStepRoleDefaultEngine ? params.credentials?.heldWorkflowRun : undefined;
     const { executionRunChildSelectionNeedsAppliedParent } = await import('@/agent/runtime/bridges/executionRun/runtime/openInputs');
     const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({
       lifecycle: 'attached', childSelection: options?.executionRunChildSelection,
@@ -131,6 +133,7 @@ export function createCliAgentStartContext(
       const readsRoles = hasRoleBaseline || attachedReviewRoleId !== undefined;
       const [roleSourceResult, settingsResult, agentInventoryResult] = await Promise.allSettled([
         readsRoles ? (async () => {
+          if (heldWorkflow) return readRequesterRoleSourcesV1(heldWorkflow.birth.roles);
           await measureActionStartPhaseV1(context, 'role_overrides', () => prepareAccountRoleOverrides(context.signal));
           // A live Session resolves Roles using its own installed Agent sources.
           if (attachedReviewRoleId) return await measureActionStartPhaseV1(context, 'role_sources',
@@ -183,6 +186,8 @@ export function createCliAgentStartContext(
     }
     context.signal?.throwIfAborted();
     if (requiresBoundStartPolicy && !settings) return refuse('requester_projection_unavailable');
+    const accountRoleOverrides = heldWorkflow ? readRequesterRoleOverridesV1(heldWorkflow.birth.roles)
+      : readsRoles ? await readReadyAccountRoleOverrides(context.signal) : undefined;
     const resolved = resolveCliAgentStartContextV1({
       recordActionStartDiagnostic: context.recordActionStartDiagnostic,
       sessionId: session.sessionId,
@@ -196,7 +201,7 @@ export function createCliAgentStartContext(
       workflowStepRoleDefaultEngine,
       turnDepth,
       callerPermissionMode: context.callerPermissionMode ?? null, settings,
-      accountRoleOverrides: readsRoles ? await readReadyAccountRoleOverrides(context.signal) : undefined,
+      accountRoleOverrides,
       roles: readsRoles ? roles : {},
       rolesLeftOut,
       attachedReviewRoleId,

@@ -190,6 +190,7 @@ type Fixtures = {
   reviewCatalogRefusal?: boolean;
   reviewPartial?: boolean;
   reviewLaunchFailureAgentId?: string;
+  requireReviewWorkflowReadProof?: boolean;
   comments?: () => readonly ReviewCommentV1[];
   panelCommentIds?: readonly string[];
   judgeVerdicts?: JsonValue[];
@@ -444,7 +445,11 @@ function harness(fixtures: Fixtures = {}) {
       return { session: { id: sessionId, title: 'Selected reviewer', createdAt: 1, updatedAt: 1,
         active: true, activeAt: 1, encryption: null, path: workspace.directory, machineId: workspace.machineId } };
     },
-    reviewCommentAction: Object.assign(async ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) => {
+    reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) => {
+      if (fixtures.requireReviewWorkflowReadProof && actionId === 'reviews.comments.list'
+        && !reviewCommentPrincipal?.workflowScope) {
+        return { ok: false, errorCode: 'review_comment_permission_denied', error: 'The shared host requires the exact Workflow invocation' };
+      }
       if (actionId === 'reviews.comments.get') {
         const { commentId } = input as { commentId: string };
         commentReads.push({ actionId, commentId });
@@ -2123,7 +2128,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
       author: { kind: 'workflow', runId: 'builtin-run' }, state: 'open', reviewTriageStatus: 'accept',
       serverRevision: 3, createdAt: 1, updatedAt: 1 });
-    const h = harness({ ...(reviewerRefused ? { reviewerProvisioningRefusal: 'first' } : {}),
+    const h = harness({ requireReviewWorkflowReadProof: true, ...(reviewerRefused ? { reviewerProvisioningRefusal: 'first' } : {}),
       reviewCounts: { total: 1, needsDecision: 0 }, comments: () => [comment],
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
         approvalWaivedSurfaces: { 'review.apply': ['agent'], 'session.message.send': ['agent'] } }) });

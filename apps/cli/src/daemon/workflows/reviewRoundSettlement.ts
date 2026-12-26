@@ -18,6 +18,12 @@ function getPreparedRoundSchema() {
 
 export type WorkflowReviewSettlementFailure = Readonly<{ error: unknown }>;
 
+export function readWorkflowReviewEndOutcome(state: string): 'cancelled' | 'failed' | undefined {
+  if (state === 'cancelled') return 'cancelled';
+  if (state === 'failed' || state === 'interrupted' || state === 'outcome_uncertain') return 'failed';
+  return undefined;
+}
+
 /** Close the admitted Review when execution ends before its authored settle Action. */
 export async function settleWorkflowReviewRound(input: Readonly<{
   runId: string;

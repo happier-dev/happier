@@ -18,7 +18,8 @@ import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorizatio
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { configuration } from '@/configuration';
 import { registerProjectFiniteRpcHandlers } from '@/rpc/handlers/projects/registerProjectFiniteRpcHandlers';
-import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import type { WorkflowAcceptedAuthorizationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -226,12 +227,14 @@ describe('Workflow Run native Machine admission', () => {
           },
         }),
       });
-      registerActionSpecRpcHandlers<'execution.run.start'>({
-        rpcHandlerManager: rpc,
-        targetMachineId: machineId,
-        actionIds: ['execution.run.start'],
-        actionExecutor: {
-          execute: async () => {
+      registerExecutionRunActionRpcHandlers(rpc, {
+        defaultSessionId: null,
+        machineId,
+        runtimeAccountId: custodianAccountId,
+        executor: {
+          execute: async (_actionId, _request, context) => {
+            const refusal = readAccountChangeRefusalV1(context);
+            if (refusal) return refusal;
             runStarts++;
             return {
               ok: false,
@@ -307,7 +310,7 @@ describe('Workflow Run native Machine admission', () => {
           },
           localActionContext(attempt),
         );
-      const runStep = (attempt: number) =>
+      const runStep = (attempt: number, requesterAccountId = accountId) =>
         workflowTransport.transport.invoke(
           getActionSpec('execution.run.start').bindings!.rpcMethod!,
           {
@@ -323,7 +326,15 @@ describe('Workflow Run native Machine admission', () => {
             runClass: 'bounded',
             ioMode: 'request_response',
           },
-          localActionContext(attempt),
+          { localActionContext: {
+            ...localActionContext(attempt).localActionContext,
+            actionRequestAttributionV1: {
+              requestRef: 'review-start',
+              requester: { serverId: homeId, accountId: requesterAccountId },
+              persona: { serverId: homeId, sessionId: 'review-origin' },
+              origin: null,
+            },
+          } },
         );
       const comparisonInput = { cwd: root, source: { kind: 'workingTree' } };
       const headInput = { cwd: root, projection: { kind: 'pullRequestHead' }, source: { kind: 'pullRequest',
@@ -452,6 +463,7 @@ describe('Workflow Run native Machine admission', () => {
           ok: false,
           errorCode: 'native_launch_boundary',
         });
+        expect(await runStep(1, custodianAccountId)).toMatchObject({ ok: false, errorCode: 'permission_denied' });
         expect(runStarts).toBe(1);
         expect(await compare(runId)).toMatchObject({ errorCode: 'machine_manage_required', effectAttempted: false });
         expect(await compare(runId, machineId, headInput)).toMatchObject({ errorCode: 'machine_manage_required', effectAttempted: false });

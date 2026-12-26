@@ -4,11 +4,12 @@ import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretRef
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { createAccountProviderActionExecuteV1, type AccountProviderDeclarationV1 } from '../providers/connections/accountProviderActionV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from '../providers/connections/connectionRowsV1.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { ProviderContributionV1Schema } from '../providers/contributions/v1.js';
 import { parseProviderActionRequestV1 } from '../providers/providerActionsV1.js';
 import { SessionModelSelectionV2Schema } from '../providers/selection/v2.js';
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProviderRefusalV1, readRunProvidersV1, readRunProviderVersionsV1 } from './workflowRunProvidersV1.js';
-import { readArmedWorkflowSignInNeedsV1, selectWorkflowStepProviderV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import { readArmedWorkflowSignInNeedsV1, readWorkflowRunSignInNeedsV1, selectWorkflowStepProviderV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -55,6 +56,20 @@ it('takes along only the connections the steps name, with their model keys by na
   expect(JSON.stringify(providers)).not.toMatch(/billing|My other|other-key|My named|named-key/u);
   expect(readRunProviderRefusalV1(providers, [workflow('all')])).toBeUndefined();
   expect(readRunProviderRefusalV1(providers, [workflow('all')], refs)).toEqual({ code: 'placement_cannot_use_provider', blockId: 'step-all' });
+});
+
+it('lends only the connection chosen by a carried Preset', async () => {
+  const guest = await connections();
+  const preferredModelSelection = model('named');
+  const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'guest-preset', name: 'Guest Preset',
+    createdAt: 1, updatedAt: 1, preferredModelSelection });
+  const source = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget },
+    blocks: [{ kind: 'step', id: 'review', document: { text: 'Review' } }] });
+  const { providerConnectionIds } = readWorkflowRunSignInNeedsV1({ request: { source }, savedSources: [], launchProfiles: [profile] });
+  const providers = readRunProvidersV1(providerConnectionIds, { snapshot: guest.snapshot, definitions,
+    computer: { kind: 'machine', machineId: 'friend' } });
+  expect(providers).toMatchObject([{ connectionId: 'named', content: { catalog: { connections: [{ id: 'named' }] } } }]);
+  expect(listRunProviderKeyRefsV1(providers, { machineId: 'friend', own: false })).toEqual([keyRef('named')]);
 });
 
 it('counts "All machines" only on the person\'s own computer, and a named computer only there', async () => {

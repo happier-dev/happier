@@ -9,6 +9,8 @@ import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/acco
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
+import { bindHeldWorkflowRun } from '@/persistence';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
@@ -231,6 +233,47 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
                 ? [`/v1/artifacts/${source.reviewId}`, `/v1/reviews/comments/${source.id}`]
                 : [`/v1/reviews/comments/${source.id}`, `/v1/artifacts/${source.reviewId}`]);
         } finally { vi.mocked(axios.get).mockReset(); }
+    });
+
+    it('opens findings for Fix using the admitted Workflow Review key and refuses other Discussions', async () => {
+        const accountId = 'guest';
+        const reviewId = 'review-of-this-workflow';
+        const wrongId = 'another-review';
+        const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const key = new Uint8Array(32).fill(19);
+        const dataEncryptionKey = 'wrapped-review-key';
+        const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, key));
+        const source: ReviewCommentV1 = { v: 1, id: 'finding', reviewId, accountId,
+            anchor: { kind: 'file', filePath: 'changed.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Fix this finding',
+            bodyVersion: 1, edits: [], author: { kind: 'user', userId: accountId }, state: 'open', flags: {}, dispositions: {},
+            threadId: 'finding', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
+        const { structural, sensitive } = splitReviewCommentV1(source);
+        const plain = sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, mode: 'plain' });
+        if (plain.t !== 'plain') throw new Error('Expected logical fixture');
+        vi.mocked(axios.get).mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+            if (path === '/v1/reviews/comments') return { status: 200, data: {
+                items: [{ v: 1, structural, sensitiveEnvelope: { t: 'encrypted', c: seal(plain.v) } }], cursor: null,
+            } };
+            const id = path.split('/').at(-1);
+            if (id !== reviewId && id !== wrongId) throw new Error(`Unexpected Home request: ${path}`);
+            return { status: 200, data: { id, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+                encryptionMode: 'e2ee', dataEncryptionKey,
+                header: seal({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: id, title: 'Review' }),
+                body: seal({ body: JSON.stringify({ v: 1, rounds: [] }) }),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+        });
+        const credentials = bindHeldWorkflowRun({ token, encryption: null }, { runId: 'workflow', birth: {
+            runDataKey: encodeBase64(new Uint8Array(32).fill(23)), dataEncryptionKey: 'wrapped-workflow-key',
+            launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+            reviewKey: { discussionId: reviewId, reviewDataKey: encodeBase64(key), dataEncryptionKey },
+        } });
+        const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials });
+        await expect(execute('reviews.comments.list', { reviewId, includeHistory: true })).resolves.toEqual({ items: [source], cursor: null });
+        await expect(execute('reviews.comments.list', { reviewId: wrongId, includeHistory: true }))
+            .rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
     });
 
     it.each(['before', 'after'] as const)('opens a private Review Comment %s recovery rotation', async rotation => {

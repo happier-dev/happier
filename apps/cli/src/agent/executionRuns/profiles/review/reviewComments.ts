@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { prepareReviewRoundV1, projectPreparedReviewComparisonV1, readReviewPullRequestCaptureV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
@@ -26,7 +25,7 @@ import { redactTranscriptSecrets } from '@/api/session/client/transport/transcri
 import { logger } from '@/ui/logger';
 
 import { createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCommentPrincipalSigningContext, type ReviewCommentActionExecutor, type ReviewCommentCreateBatchItem } from '@/agent/reviews/comments/executor';
-import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
@@ -67,7 +66,7 @@ function createRequesterReviewRunPorts(requester: Readonly<{
   reviewRunKey?: ReviewRunKeyV1;
 }>): RequesterReviewRunPorts {
   const { credentials, serverHttpBaseUrl, machineId, reviewRunKey } = requester;
-  const reviewKey = reviewRunKey && { dataKey: decodeBase64(reviewRunKey.reviewDataKey), dataEncryptionKey: reviewRunKey.dataEncryptionKey };
+  const reviewKey = projectRequesterReviewArtifactKey(reviewRunKey ?? credentials.heldWorkflowRun?.birth.reviewKey);
   const comments = createCliReviewCommentActionExecutorFromCredentials({
     credentials,
     ...(reviewKey ? { reviewKey } : {}),

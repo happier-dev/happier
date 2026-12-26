@@ -9,6 +9,8 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -200,9 +202,17 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       isCurrent: input.isCurrent, rootAdmitted: true, ...(signal ? { signal } : {}) });
     const authority = authorization && readRestrictedSessionHttpAuthority(authorization, token);
     if (!authorization || !authority) throw new WorkflowSessionCompositionError('credential_scope_denied');
+    const presetId = readLaunchValuesPresetIdV1({
+      admittedPreset: input.admission.context.admittedPresetSecretBindingsV1, profileId: sessionInput.profileId,
+    });
+    const launchProfile = presetId ? readWorkflowRunLaunchProfileV1(heldWorkflowRun.birth, presetId) : null;
     retainRestrictedSessionBirthCarrier(authorization, { birth,
-      ...(ownAgent || named ? { startValues: { ...(ownAgent ? { agent: ownAgent.definition } : {}), ...(named ? { provider: named.provider } : {}),
-        ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}) } } : {}),
+      ...(ownAgent || launchProfile || named ? { startValues: {
+        ...(ownAgent ? { agent: ownAgent.definition } : {}),
+        ...(launchProfile ? { launchProfile } : {}),
+        ...(named ? { provider: named.provider } : {}),
+        ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}),
+      } } : {}),
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
       // The Session's own process reads its key back from here, as every Session of another person does.
       publishKey: async bornSessionId => {

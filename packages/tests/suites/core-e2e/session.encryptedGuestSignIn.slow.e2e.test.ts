@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -16,7 +16,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { readReviewStartActionResultV1, readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewNativeNewRoundResultV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
@@ -33,6 +33,11 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
+import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
+import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
+import { redactHarnessLogText } from '../../src/testkit/process/harnessLogRedaction';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
 /** The variables of the Project folder below. The Agent notes a digest of each. */
@@ -708,3 +713,137 @@ it("gives a template Bot of an encrypted guest its memory rule, its Skill and it
     expect(await act('workflow.trigger.list', { lifetimeSession: { sessionId: copy.sessionId } })).toMatchObject({ sets: [{ triggers: [{ kind: 'schedule', enabled: false }] }] });
   });
 }, 900_000);
+
+async function printReviewWorkflowDiagnostics({ machine, agent }: Awaited<ReturnType<typeof shareComputer>>) {
+  const events = await readFakeClaudeLogEvents(agent.logPath);
+  console.info('Review fake Agent lifecycle', events.map(event => ({
+    type: event.type, invocationId: event.invocationId,
+    reviewPrompt: event.type === 'sdk_stdin' && JSON.stringify(event).includes('Review the changed line.'),
+  })));
+  const directory = join(machine.homeDir, 'logs');
+  const files = (await readdir(directory)).filter(name => name.endsWith('.log')).sort();
+  for (const [phase, names] of [['daemon', files.filter(name => name.endsWith('-daemon.log'))],
+    ['runner', files.filter(name => !name.endsWith('-daemon.log'))]] as const) {
+    for (const name of names) {
+      const raw = await readFile(join(directory, name), 'utf8');
+      const log = redactHarnessLogText(raw).split('\n').filter(line => /workflow|review|spawn|run.*start|run.*exit|error|fail/i.test(line));
+      console.info('Review ' + phase + ' log ' + name + ' (matching lines)\n' + log.slice(-180).join('\n'));
+    }
+  }
+  console.info('Review daemon process output', await readDaemonDiagnostics(machine.daemon));
+}
+
+it.each(['Preset', 'several reviewers', 'steps', 'Fix in this Session', 'grant removal'] as const)(
+  "starts a composed Review for an encrypted guest: %s", async scenario => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-review-workflow-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+  const shared = await shareComputer('review-json', workspaceDir);
+  const { owner, guest, machine, connectedServices, agent } = shared;
+  onTestFailed(async () => {
+    await printReviewWorkflowDiagnostics(shared).catch(error => console.warn('Review diagnostics unavailable', String(error)));
+  });
+
+  const review = await guest.withPersonActionClient(async execute => {
+    const { act, start } = guestCalls(execute, shared);
+    const engine = { kind: 'engine', engineId: 'claude', connectedServices } as const;
+    const sessionId = await start();
+    console.info('Review origin Session', { scenario, sessionId });
+    const input = { sessionId, reviewers: [engine], instructions: 'Review the changed line.',
+      changeType: 'uncommitted', reviewCommentAuthorIntent: 'open' } as const;
+
+    const startReview = async () => {
+      if (scenario === 'Preset') {
+        const accountId = connectedServices.bindingsByServiceId[buildQualifiedPluginContributionKey(SERVICE)]?.profileId;
+        if (!accountId) throw new Error('The guest reviewer has no personal sign-in');
+        const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'My guest reviewer',
+          preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget), createdAt: Date.now(), updatedAt: Date.now(),
+          connectedAccounts: [{ purpose: { consumer: agentTarget.identity, purpose: 'model_upstream_api_key' },
+            choice: { account: 'personal', target: { kind: 'account', account: { service: SERVICE, accountId } } } }],
+        });
+        expect(await act('launch_profiles.create', { profile, expectedRevision: 'absent' })).toMatchObject({ status: 'updated', id: profile.id });
+        const placement = { executionTarget: machine.target, directory: { kind: 'path', path: workspaceDir }, terminal: { mode: 'plain' } } as const;
+        return { ...input, reviewers: [{ kind: 'agent', choice: { kind: 'preset', presetId: profile.id, presetName: profile.name }, placement }] };
+      }
+      if (scenario === 'steps') return { ...input, steps: [{ kind: 'review', reviewers: [engine], instructions: 'Review the change.' },
+        { kind: 'verify', reviewers: [engine], instructions: 'Verify the findings.' }] };
+      if (scenario === 'Fix in this Session') return { ...input, then: 'fix' };
+      return { ...input, reviewers: [engine, engine] };
+    };
+
+    const request = await startReview();
+    const result = await execute('review.start', request);
+    if (!result.ok) throw new Error(`review.start refused (${scenario}): ${JSON.stringify(result)}`);
+    const started = readReviewWorkflowStartActionResultV1(result);
+    if (!started?.reviewRound) throw new Error(`review.start did not start a Review Workflow (${scenario})`);
+    if (scenario === 'grant removal') return request;
+
+    const { runId } = started.workflow;
+    console.info('Review accepted', { scenario, runId });
+    const readComments = async () => ReviewCommentListResponseV1Schema.parse(
+      await act('reviews.comments.list', { reviewId: started.reviewRound!.reviewId }),
+    ).items;
+    const wait = async () => WorkflowRunWaitResultV1Schema.parse(
+      await act('workflow.run.wait', { runId, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120 }),
+    );
+    const waited = await wait();
+    console.info('Review first wait', { scenario, observation: waited.observation, state: waited.run.state, custody: waited.run.workflowCustodyState });
+    if (scenario === 'several reviewers' || waited.observation !== 'terminal' || waited.run.state !== 'succeeded') {
+      const listed = await execute('workflow.run.invocations.list', { runId, includeContent: true });
+      if (!listed.ok) {
+        console.info('Review invocation list refused', listed.errorCode, listed.details);
+      } else {
+        const { invocations, invocationDetails } = WorkflowInvocationListResultV1Schema.parse(listed.result);
+        console.info('Review invocation lifecycle', invocations);
+        console.info('Review invocation outcomes', invocationDetails?.map(({ progress }) => ({
+          blockId: progress.invocationPath.blockId, reason: progress.reason?.code,
+          failurePhase: progress.reason?.failureCause?.phase,
+          nativeErrorReason: progress.reason?.failureCause && 'nativeErrorReason' in progress.reason.failureCause
+            ? progress.reason.failureCause.nativeErrorReason : undefined,
+          actionId: progress.execution?.kind === 'action' ? progress.execution.actionId : undefined,
+        })));
+      }
+    }
+    expect(waited, `Workflow wait (${scenario}): ${JSON.stringify(waited)}`).toMatchObject({ observation: 'terminal' });
+    const output = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId }));
+    expect(output.run, `Workflow result (${scenario}): ${JSON.stringify(output.run)}`).toMatchObject({
+      id: runId, state: 'succeeded', ownerAccountId: accountIdOf(guest), machineId: machine.target.machineId,
+    });
+    const findings = (await readComments()).filter(comment => comment.findingId);
+    expect(findings.map(comment => comment.body)).toContainEqual(expect.stringContaining('Fake finding summary'));
+    if (scenario === 'several reviewers') {
+      const appearances = findings.flatMap(comment => (comment.appearances ?? []).map(appearance => appearance.runId));
+      expect(new Set(appearances).size).toBe(2);
+    }
+    if (scenario === 'Fix in this Session') {
+      const finding = findings.find(comment => typeof comment.body === 'string' && comment.body.includes('Fake finding summary'));
+      if (!finding) throw new Error('Review did not publish the finding to fix');
+      await act('reviews.comments.transition', buildReviewTriageTransitionRequestV1({
+        comment: finding, decision: 'accept', clientMutationId: randomUUID(),
+      }));
+      const applied = ReviewFindingsApplyResultV1Schema.parse(await act('review.apply', {
+        sessionId, reviewId: started.reviewRound.reviewId, commentIds: [finding.id],
+      }));
+      console.info('Review Fix result', applied.status);
+      expect(applied).toMatchObject({ status: 'accepted' });
+    }
+    if (scenario === 'steps' || scenario === 'Fix in this Session') {
+      const text = scenario === 'steps' ? 'Verify the findings.' : 'Fake finding summary';
+      await waitForFakeClaudeUserText(agent.logPath, prompt => prompt.includes(text), { timeoutMs: 30_000 });
+    }
+    return request;
+  });
+  if (scenario === 'several reviewers') {
+    await printReviewWorkflowDiagnostics(shared).catch(error => console.warn('Review diagnostics unavailable', String(error)));
+  }
+
+  if (scenario === 'grant removal') {
+    await accept(owner, 'machines.access.grant.remove', { ...machine.target, principal: { kind: 'account', accountId: accountIdOf(guest) } });
+    const refused = await guest.executeAsPerson('review.start', review);
+    if (refused.ok) throw new Error('Review started after removal of Full access');
+    console.info(`review.start after grant removal: ${JSON.stringify(refused)}`);
+  }
+}, 480_000);

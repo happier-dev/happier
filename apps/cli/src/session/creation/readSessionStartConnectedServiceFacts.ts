@@ -1,3 +1,6 @@
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
@@ -24,7 +27,7 @@ type AccountRead = Readonly<{
   executionMachineId?: string;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'> & AccountServerActionFixedHome;
-type Input = AccountRead & Readonly<{ choices: SessionSetupConnectedAccountsV1 }>;
+type Input = AccountRead & Readonly<{ choices: SessionSetupConnectedAccountsV1; heldAgentTarget?: AgentExecutionTargetV1 }>;
 
 /** The start as the token's owner, or null when this start's API token doesn't stand for the owner of this computer. */
 export async function readTokenOwnerContext(input: Pick<Input, 'context' | 'executionMachineId' | 'credentials' | 'serverHttpBaseUrl'
@@ -49,7 +52,8 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
   const signal = input.context.signal;
   // A start from a Session carries its person's own Account transport. The accounts are read as
   // that person, never as the Machine's Account; a start that carries nobody's custody reads nothing.
-  const requester = canReadPrivateSessionDefaults(input.credentials, input.context) ? undefined
+  const held = input.credentials.heldWorkflowRun;
+  const requester = held || canReadPrivateSessionDefaults(input.credentials, input.context) ? undefined
     : readRequesterAccountActionTransportContext(input.context.externalActionExecutionAuthorization);
   // A full API token stands for its owner on their own computer, whose sign-in then reads the named accounts.
   const tokenOwner = requester === null ? await readTokenOwnerContext(input) : null;
@@ -66,6 +70,17 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
   const purposes = await (async () => {
     const declared = readAgentPurposeDefaults(agent);
     if (!usesRequesterSessionSetupConnectedAccountsV1(choices, declared, input.overrides)) return declared;
+    if (held) {
+      // The Run already carries the requester's chosen defaults. Its sign-in cannot open private Settings.
+      const defaults = input.heldAgentTarget && held.birth.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(input.heldAgentTarget)];
+      return declared.map(purpose => {
+        const binding = defaults?.bindingsByServiceId[buildQualifiedPluginContributionKey(purpose.service)];
+        if (binding?.source !== 'connected') return purpose;
+        return { ...purpose, target: binding.selection === 'profile'
+          ? { kind: 'account' as const, account: { service: purpose.service, accountId: binding.profileId } }
+          : { kind: 'group' as const, service: purpose.service, groupId: binding.groupId } };
+      });
+    }
     const admittedCatalog = input.purposeCatalog;
     if (admittedCatalog?.status === 'ready' && admittedCatalog.record.key === 'purposes') {
       return readAgentPurposeDefaults({ ...agent, purposeCatalog: admittedCatalog });
