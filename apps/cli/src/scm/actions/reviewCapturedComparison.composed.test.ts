@@ -262,7 +262,8 @@ describe('Review captured comparison transport', () => {
         };
         const timing = { ...deps, startedAt: 3 + index * 2, workflowRunId: `round-workflow-${index}` };
         const workflow = await executor.execute('review.prepare_round', request, { surface: 'ui', authority: 'present_user',
-          actionCaller: { kind: 'workflowRun', runId: timing.workflowRunId }, externalActionTarget: target });
+          actionCaller: { kind: 'workflowRun', runId: timing.workflowRunId, authorization: { principal: { kind: 'host' } } },
+          externalActionTarget: target });
         if (!workflow.ok) throw new Error(JSON.stringify(workflow));
         prepared = ReviewPreparedRoundV1Schema.parse(workflow.result);
         expect(prepared.scmReviewScope?.selectedPaths).toEqual(['first.txt']);
@@ -410,7 +411,8 @@ describe('Review captured comparison transport', () => {
           return result;
         }, execute);
       const pagedRequest = another();
-      const pagedContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'workflowRun', runId: 'paged-round' },
+      const pagedContext = { surface: 'ui', authority: 'present_user',
+        actionCaller: { kind: 'workflowRun', runId: 'paged-round', authorization: { principal: { kind: 'host' } } },
         externalActionTarget: target } as const;
       const later = await withGitOutput('complete', () => executor.execute('review.prepare_round', pagedRequest, pagedContext));
       expect(firstRangePagePaths).toEqual(['first.txt']);
@@ -430,7 +432,7 @@ describe('Review captured comparison transport', () => {
       pageRangeIndex = false;
       const partial = await withGitOutput('partial', () => executor.execute('review.prepare_round',
         { ...another(), reviewRound: admitted.reviewRound },
-        { ...pagedContext, actionCaller: { kind: 'workflowRun', runId: 'damaged-inventory' } }));
+        { ...pagedContext, actionCaller: { ...pagedContext.actionCaller, runId: 'damaged-inventory' } }));
       expect(partial).toMatchObject({ ok: false, errorCode: 'baseline_unavailable' });
       expect((await records.read(reviewId))?.rounds).toHaveLength(6);
     } finally {
@@ -711,7 +713,8 @@ describe('Review captured comparison transport', () => {
       expect(await executor.execute('review.prepare_round', { reviewRound: binding,
         reviewInput: { ...reviewInput, comparisonId: capture?.comparisonId }, comparisonCapture: capture,
         previousRoundContext: { scope: 'new_commits' },
-      }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'workflowRun', runId: 'same-head-round' },
+      }, { surface: 'ui', authority: 'present_user',
+        actionCaller: { kind: 'workflowRun', runId: 'same-head-round', authorization: { principal: { kind: 'host' } } },
         externalActionTarget: { kind: 'machine', machineId: 'capture-machine' } })).toMatchObject({ ok: false, errorCode: 'no_new_commits' });
       expect(http.requests.slice(beforeHeadRead).map(request => new URL(request.url).pathname)).toEqual([
         expect.stringMatching(/\/pulls\/1284$/),

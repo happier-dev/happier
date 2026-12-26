@@ -551,7 +551,8 @@ describe('foreground CLI runner authority scope', () => {
         expect.soft(hasRawStack).toBe(Boolean(diagnosticDebug.session));
         diagnosticLogger!.flushSync();
         const diagnosticLog = readFileSync(diagnosticLogPath, 'utf8');
-        expect.soft(diagnosticLog.includes('session-diagnostic-fixture')).toBe(Boolean(diagnosticDebug.session));
+        expect.soft(diagnosticLog.includes('Starting happy CLI:')).toBe(Boolean(diagnosticDebug.session));
+        expect(diagnosticLog).not.toContain('session-diagnostic-fixture');
         expect(diagnosticLog).not.toContain('foreground-fixture-token');
         vi.mocked(console.error).mockClear();
         const credential = formatAccountApiTokenCredentialV1({

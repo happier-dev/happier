@@ -181,9 +181,10 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
         expect(bootstrap.machineId).toBe(ownMachineId);
         expect(preparedHomeCredentials).toEqual([bootstrap.credentials]);
         expect(approvalStates.get(own)).toBe('executing');
-        // Settling approvals afterwards asks the saved sign-in again before each write.
+        // Encrypted startup reopens the saved sign-in after settling encryption currentness.
+        // Approval recovery is still blocked here, before it can read the sign-in for a write.
         expect(startupFileOpens.mock.calls.filter(([path]) => path === configuration.privateKeyFile),
-          'Home preparation and daemon identity share one read of the stored credential').toHaveLength(1);
+          'Startup reads the initial sign-in and reopens it after encrypted currentness').toHaveLength(mode === 'e2ee' ? 2 : 1);
         releaseRecovery();
         await bootstrap.approvalRecovery;
       } finally {
