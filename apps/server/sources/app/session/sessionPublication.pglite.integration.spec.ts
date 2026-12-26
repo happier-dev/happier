@@ -43,6 +43,7 @@ describe("Session and Account publication on PGlite", () => {
         }
         applyEnvValues({
             HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_DB_PROVIDER: "pglite",
             HAPPY_DB_PROVIDER: "pglite",
             HAPPIER_SERVER_LIGHT_DB_DIR: databaseDir,
