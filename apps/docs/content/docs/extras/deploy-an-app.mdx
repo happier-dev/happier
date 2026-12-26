@@ -861,6 +861,10 @@ database, or volume uses the destination recorded with the backup. If a restore
 request supplies a different destination, **Check backup** refuses before
 taking a safety backup. Reopen Restore and select the intended backup.
 
+If **Check backup** says your PostgreSQL database isn’t running, choose
+**Restore in a copy** when offered. Check the restore point selected in the
+copy before creating it. The original database and its storage stay in place.
+
 ### Restore PostgreSQL when duplicating an Environment
 
 In 0.3 development builds, use **Duplicate** within the same Project and select

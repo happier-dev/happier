@@ -628,6 +628,9 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         if (input.environment && rows.length === 0) return unknownObservation;
         if (rows.every(row => ['created', 'exited', 'dead'].includes(row.state))) return stoppedObservation;
         const selected = rows.filter(row => row.service === target);
+        if (input.environment && rows.length === ids?.length && selected.some(row => row.state === 'restarting')) {
+            return { ...unknownObservation, readiness: 'not_ready' };
+        }
         if (!selected.length || selected.some(row => row.state !== 'running')
             || rows.some(row => !['running', 'exited', 'dead'].includes(row.state))) return unknownObservation;
         return { phase: 'running', readiness: selected.every(row => row.health === 'healthy') ? 'ready'
@@ -674,8 +677,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         environmentOverrides?: Readonly<Record<string, string>>, sensitiveValues: readonly string[] = []): Promise<HostAuthorizedPluginExecLaunch> => {
             signal?.throwIfAborted();
             const rows = await read(signal);
-            if (!input.environment || !rows?.length || rows.length !== ids?.length
-                || rows.some(row => row.state !== 'running') || !input.retainLaunch) {
+            if (!input.environment || !rows?.length || rows.length !== ids?.length || !input.retainLaunch) {
                 throw new PluginError({ code: 'deployment_generation_required', message: 'The admitted service generation is unavailable' });
             }
             const retained = input.retainLaunch();
@@ -690,6 +692,9 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
                 if (!retained.cwd || !engineId || (await readNativeComposeEngine({ io: input.io, command: retained.command,
                     prefix, cwd: retained.cwd, env, signal })).id !== engineId) {
                     throw new PluginError({ code: 'deployment_generation_required', message: 'The admitted service engine is unavailable' });
+                }
+                if (rows.some(row => row.state !== 'running')) {
+                    throw new PluginError({ code: 'service_not_running', message: 'The admitted service is not running' });
                 }
                 signal?.throwIfAborted();
                 return { ...retained, args,

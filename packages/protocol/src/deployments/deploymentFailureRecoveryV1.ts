@@ -54,7 +54,7 @@ export function describeDeploymentImageResolutionFailureV1(failure: z.infer<type
 export type DeploymentFailureRecoveryDestinationV1 =
     | 'source' | 'project' | 'domains' | 'variables' | 'permissions' | 'settings' | 'history' | 'logs'
     | 'machines' | 'machineAdminAccess' | 'buildMachineSetup' | 'connectedAccounts' | 'registryCredentials' | 'store' | 'review' | 'deploy' | 'reinstall'
-    | 'databaseRecovery' | 'previewParent' | 'backupSetup';
+    | 'databaseRecovery' | 'previewParent' | 'backupSetup' | 'restoreInCopy';
 export type DeploymentFailureRecoveryNextActionV1 = Readonly<{
     kind: 'navigate'; destination: DeploymentFailureRecoveryDestinationV1; label: string; machineId?: string;
     openProject?: OpenProjectInputV1;
@@ -113,6 +113,7 @@ const recoveries = {
     deployment_build_runtime_incompatible: recovery('The build uses a runtime version outside the application’s declared requirements. Check the package manifest and the Dockerfile base image.', 'source', 'Review build runtime'),
     deployment_build_dependencies_incompatible: recovery('The build could not resolve dependencies for its current runtime. Check package requirements, the lockfile and the runtime in the Dockerfile before deploying again.', 'source', 'Review build dependencies'),
     restore_snapshot_not_confirmed: recovery('The Machine snapshot was not confirmed. Data has not been replaced. Stop here, or reopen Restore and review continuing without a confirmed snapshot. An agent can review the original restore input with snapshot disabled.', 'settings', 'Review restore'),
+    restore_destination_not_running: recovery("The database isn't running, so Happier can't save its current data first.", 'logs', 'Open service logs'),
     stateful_service_multi_machine: recovery('A service keeps data on its server, so this Environment needs one server. To run the app on several servers, move its database to a separate Environment or review creating or linking a managed database. Managed setup does not import existing data.', 'databaseRecovery', 'Review database options'),
     deployment_start_first_unavailable: recovery('“Start new first” runs the new release beside the current one, so every service needs a health check and must not keep data on the server, publish a fixed host port, or set a container name or fixed address. Switch the rollout to “Restart in place” in Environment Settings, or change the service.', 'settings', 'Review rollout'),
     build_platform_unsupported: recovery('The build Machine could not execute a platform required by this build. Open its Setup and check Build emulation, or choose a capable build Machine in Environment Settings. Emulated builds are slower.', 'buildMachineSetup', 'Open build Machine Setup'),
@@ -383,7 +384,7 @@ function sourceFileRecovery(details: Record<string, unknown>, phase: unknown) {
 }
 
 /** What the press asked for, supplied by the caller that made the request; never inferred from the refusal. */
-export type DeploymentRefusalRequestV1 = Readonly<{ pullRequestHead?: boolean }>;
+export type DeploymentRefusalRequestV1 = Readonly<{ pullRequestHead?: boolean; restoreInCopy?: boolean }>;
 export const DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1 = 'deployment.source.acquire.pull_request_head';
 // An exact pull-request head the Source can't supply is that head's problem, not the Source's setup.
 const pullRequestHeadRecovery = recovery('This pull request head could not be fetched for deploy. The pull request may be merged, closed or from a fork. Read its latest head again, or deploy its branch.', 'source', 'Open Source details');
@@ -496,6 +497,7 @@ export const deploymentDomainIdInUseV1 = {
 
 /** The sentences a refusal's details select, beside the ones its code selects. */
 const cases = {
+    restore_in_copy: recovery("The database isn't running, so Happier can't save its current data first. Restoring in a copy leaves this database untouched.", 'restoreInCopy', 'Restore in a copy'),
     transaction_rolled_back: transactionRollbackRecovery,
     native_service_ambiguous: nativeConflictRecovery,
     pull_request_head_unavailable: pullRequestHeadRecovery,
@@ -582,6 +584,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     const code = codes.map(candidate => candidate === 'ENOSPC' ? 'deployment_disk_full' : candidate)
         .find((candidate): candidate is keyof typeof recoveries =>
         typeof candidate === 'string' && Object.hasOwn(recoveries, candidate));
+    if (code === 'restore_destination_not_running' && request?.restoreInCopy) return cases.restore_in_copy;
     if (code === 'stateful_service_multi_machine') {
         const selected = recoveries.stateful_service_multi_machine;
         const statefulService = DeploymentFailureRecoveryV1Schema.shape.statefulService.safeParse(
@@ -760,7 +763,8 @@ export function readDeploymentFailureRecoveryV1(errorCode: string, details?: unk
                 : authored === 'wait_for_maintenance_window' ? recoveries.outside_window.remedy
                 // The press's own request mode outranks the generic Source sentence a refusal may have stored.
                 : supersededRemedies.has(authored) || authored === fallback.remedy
-                    || selected === pullRequestHeadRecovery || selected === previewParentRecovery ? selected.remedy : authored,
+                    || selected === pullRequestHeadRecovery || selected === previewParentRecovery || selected === cases.restore_in_copy
+                    ? selected.remedy : authored,
         nextAction: selected.nextAction, ...(selected.remedyIsCause ? { remedyIsCause: true } : {}) };
 }
 

@@ -84,10 +84,11 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
                 : undefined;
             const facts = handle.readNativeRuntimeFacts?.();
             const freshness = unavailableReason || facts?.freshness !== 'current' ? 'unavailable' : 'current';
-            const status = unavailableReason || freshness !== 'current' || snapshot.nativePhase === 'unknown' ? 'unknown'
-                : snapshot.state === 'unhealthy' || snapshot.state === 'stopped' || snapshot.nativePhase === 'stopped'
-                    || snapshot.readiness === 'not_ready' ? 'down'
-                    : snapshot.state === 'healthy' ? 'up' : 'unknown';
+            const status = freshness !== 'current' ? 'unknown'
+                : snapshot.readiness === 'not_ready' ? 'down'
+                    : snapshot.nativePhase === 'unknown' ? 'unknown'
+                        : snapshot.state === 'unhealthy' || snapshot.state === 'stopped' || snapshot.nativePhase === 'stopped' ? 'down'
+                            : snapshot.state === 'healthy' ? 'up' : 'unknown';
             const reason = unavailableReason ?? (freshness !== 'current' ? 'coverage_unavailable'
                 : snapshot.nativePhase === 'stopped' ? 'stopped'
                     : snapshot.readiness === 'not_ready' ? 'not_ready'

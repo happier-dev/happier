@@ -517,6 +517,7 @@ export function DeploymentDatabasePage(
       ...(uploadTarget ? { uploadTarget } : {}),
       restore: restoreAction,
       onApproval: props.review.request,
+      onRestoreInCopy: service => service === backupServiceId ? openRestoreDrill : null,
       ...(props.review.openRecovery ? { onOpenRecovery: props.review.openRecovery } : {}),
     });
   } : null;

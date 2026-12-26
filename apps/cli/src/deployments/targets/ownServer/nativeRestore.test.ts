@@ -84,6 +84,34 @@ describe('native restore adapter', () => {
         }, { nativeExecutableIo: true, writerService: true });
     }, 60_000);
 
+    it('explains why restore cannot protect a PostgreSQL service that keeps restarting', async () => {
+        await withFiniteComposeFixture(async ({ project, root, source, io }) => {
+            const render = await project.render();
+            await machineNativeEffectAdmission.run({ operation: { operationId: 'crash-loop-seed', kind: 'deploy' },
+                keys: render.keys, settleNative: project.settleNative }, context => project.activate({ render, context }));
+            await source.commit();
+
+            const dockerStatePath = join(root, 'tools', 'docker-state.json');
+            const dockerState = JSON.parse(await readFile(dockerStatePath, 'utf8'));
+            const worker = dockerState.containers.find((row: { Config: { Labels: Record<string, string> } }) =>
+                row.Config.Labels['com.docker.compose.service'] === 'worker');
+            worker.State.Status = 'restarting';
+            worker.State.Health = { Status: 'unhealthy' };
+            await writeFile(dockerStatePath, JSON.stringify(dockerState));
+
+            const incumbent = await project.observeActivated({ render, purpose: 'retire' });
+            expect(incumbent.kind).toBe('active');
+            if (incumbent.kind !== 'active') throw new Error('Expected the retained Compose generation');
+
+            const observation = machineNativeEffectAdmission.run({ operation: { operationId: 'crash-loop-restore', kind: 'restore' },
+                keys: render.keys, settleNative: project.settleNative }, context => adapter.observeOwnServerNativeRestoreDestination({
+                    project, render, activation: incumbent.activation, context, io, readDatabaseUsername: async () => undefined,
+                }, { operationId: 'crash-loop-restore', environmentId: source.environmentId, revision: 1,
+                    target: { service: 'worker', adapter: 'postgres-v1', database } }));
+            await expect(observation).rejects.toMatchObject({ code: 'restore_destination_not_running' });
+        }, { nativeExecutableIo: true });
+    }, 60_000);
+
     it('sees the empty database a new PostgreSQL service creates as nothing to protect', async () => {
         await withFiniteComposeFixture(async ({ project, root, source, io }) => {
             const render = await project.render();

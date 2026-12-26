@@ -221,9 +221,10 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                 if (dependencyFailure) return dependencyFailure;
                 const snapshot = handle.snapshot();
                 const native = { phase: snapshot.nativePhase ?? 'unknown', readiness: snapshot.readiness ?? 'not_reported' };
-                const health = !current || native.phase === 'unknown' ? 'unknown'
+                const health = !current ? 'unknown'
                     : native.phase === 'stopped' || native.readiness === 'not_ready' ? 'unhealthy'
-                        : native.readiness === 'ready' ? 'healthy' : 'running_unverified';
+                        : native.phase === 'unknown' ? 'unknown'
+                            : native.readiness === 'ready' ? 'healthy' : 'running_unverified';
                 return DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, ...target,
                     freshness: current ? 'current' : 'unavailable', observedAtMs: current ? observedAtMs : null,
                     native: current ? native : null, health,

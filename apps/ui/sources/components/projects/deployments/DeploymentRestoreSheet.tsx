@@ -76,8 +76,10 @@ export type DeploymentRestoreSheetInput = Readonly<{
   ) => Promise<DeploymentBackupRestoreResultV1>;
   /** A held approval continues on the page's one approval handle. */
   onApproval: (artifactId: string) => void;
-  /** The recoveries this sheet can lead to: pulling the engine's image, and the place that holds the backups. */
+  /** Existing destinations for registry and backup settings. */
   onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup') => void;
+  onRestoreInCopy?: (service: string) => (() => void) | null;
+  onOpenServiceLogs?: (service: string) => void;
   /**
    * The restore points to choose from, read when the sheet opens. Without it the sheet restores `backup`.
    * A point the restore Action can't admit yet is listed but not selectable.
@@ -446,13 +448,23 @@ function DeploymentRestoreSheet(
 
   const openableRecovery = (failure: ActionExecuteFailure | null | undefined) => {
     if (!failure) return null;
-    const recovery = readDeploymentRefusalRecovery(failure.errorCode, failure.details, undefined, undefined,
+    const databaseDown = failure.errorCode === 'restore_destination_not_running';
+    const service = databaseDown ? target?.backup?.service : undefined;
+    const restoreInCopy = service ? props.onRestoreInCopy?.(service) : null;
+    const recovery = readDeploymentRefusalRecovery(failure.errorCode, failure.details, { restoreInCopy: Boolean(restoreInCopy) }, undefined,
       { failureCause: failure.failureCause, machine: props.machine });
-    const destination = recovery?.nextAction.destination;
-    if (!recovery || (destination !== 'registryCredentials' && destination !== 'backupSetup')) return null;
-    const { onOpenRecovery } = props;
-    return { remedy: recovery.remedy, action: onOpenRecovery
-      ? { label: recovery.nextAction.label, onPress: () => { onClose(); onOpenRecovery(destination); } } : undefined };
+    if (!recovery) return null;
+    const { destination, label } = recovery.nextAction;
+    const { onOpenRecovery, onOpenServiceLogs } = props;
+    const open = destination === 'restoreInCopy' ? restoreInCopy
+      : (destination === 'registryCredentials' || destination === 'backupSetup') && onOpenRecovery
+        ? () => onOpenRecovery(destination)
+        : destination === 'logs' && service && onOpenServiceLogs
+          ? () => onOpenServiceLogs(service) : null;
+    if (destination !== 'registryCredentials' && destination !== 'backupSetup'
+      && !databaseDown) return null;
+    return { remedy: recovery.remedy, action: open
+      ? { label, onPress: () => { onClose(); open(); } } : undefined };
   };
   const refusalRecovery = openableRecovery(refusal?.failure);
   if (step.kind === 'choose') {

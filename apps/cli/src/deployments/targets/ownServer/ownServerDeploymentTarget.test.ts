@@ -3833,6 +3833,9 @@ describe('own-server target at the Action host boundary', () => {
                             promotionSource.content.backup = advancedSourceBackup;
                         }
                         const afterCarriedValid = await readFile(boundary.eventsFile, 'utf8');
+                        const sourceServices = () => mounted.registry.projectManagedServices.listProjectServices()
+                            .filter(handle => handle.kind === 'environment' && handle.environmentId === promotionSource.environment.id);
+                        expect(sourceServices()).toHaveLength(0);
                         const preparation = await executor.execute('deployments.backups.restore', restoreInput,
                             { ...actionContext, actionRequestId: 'public-copy-prepare' });
                         expect(preparation, JSON.stringify(preparation)).toMatchObject({ ok: true, result: { kind: 'prepared' } });
@@ -3867,6 +3870,7 @@ describe('own-server target at the Action host boundary', () => {
                         expect(JSON.parse(await readFile(boundary.stateFile, 'utf8')).names).toContain(destinationDatabase);
                         expect(environment.targetLinks[0].targetLink.activeDeploymentId).toBe(pointer);
                         expect(promotionSource.targetLinks[0].targetLink.activeDeploymentId).toBe('source-current-release');
+                        expect(sourceServices()).toHaveLength(0);
                         expect((await docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(beforeDeploys);
                     }
                     if (scenario === 'public_restore_drill') {
@@ -5783,6 +5787,23 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 await waitForNativeRead(async () => expect(await deps.deploymentAction('deployments.health.read', input, {}))
                     .toMatchObject({ ok: true, health: 'unhealthy', freshness: 'current',
                         native: { phase: 'running', readiness: 'not_ready' } }));
+                const dockerStatePath = join(root, 'docker', 'docker-state.json');
+                const dockerState = JSON.parse(await readFile(dockerStatePath, 'utf8')) as {
+                    containers: { State: { Status: string }; Config: { Labels: Record<string, string> } }[];
+                };
+                const app = dockerState.containers.find(row => row.Config.Labels['com.docker.compose.service'] === 'app');
+                if (!app) throw new Error('Expected the deployed container');
+                app.State.Status = 'restarting';
+                await writeFile(dockerStatePath, JSON.stringify(dockerState));
+                await service.inspectCurrentOccurrence({ refresh: true });
+                expect(mounted.registry.projectManagedServices.machineServiceRows.read(service)).toMatchObject({
+                    health: { status: 'down', reason: 'not_ready', freshness: 'current', observedAtMs: expect.any(Number) },
+                });
+                await expect(deps.deploymentAction('deployments.health.read', input, {})).resolves.toMatchObject({
+                    ok: true, health: 'unhealthy', native: { phase: 'unknown', readiness: 'not_ready' },
+                });
+                app.State.Status = 'running';
+                await writeFile(dockerStatePath, JSON.stringify(dockerState));
                 await docker.changeNativeHealth('app', 'not_reported');
                 await waitForNativeRead(async () => expect(await deps.deploymentAction('deployments.health.read', input, {})).toMatchObject({
                     ok: true, health: 'running_unverified', native: { phase: 'running', readiness: 'not_reported' },

@@ -951,6 +951,11 @@ describe('Compose exact native resource lifetime', () => {
         // The engine restarted it by itself: a crash loop may never get past its first check.
         dbRestarts = 3;
         expect(await dbLifecycle.inspect()).toMatchObject({ phase: 'running', readiness: 'not_ready' });
+        dbState = 'restarting';
+        expect(await dbLifecycle.inspect()).toMatchObject({ phase: 'unknown', readiness: 'not_ready' });
+        // A new daemon learns the same outage from the engine's first read.
+        expect(await capture('db').inspect()).toMatchObject({ phase: 'unknown', readiness: 'not_ready' });
+        dbState = 'running';
         dbRestarts = 0;
         dbHealth = 'unhealthy';
         expect(await webLifecycle.logs?.({ kind: 'read', maxBytes: 8192 })).toMatchObject({ kind: 'page', page: { text: 'web diagnostic' } });

@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createHash } from 'node:crypto';
 import type { DeploymentExecEnvPortV1 } from '@happier-dev/plugin-sdk/exec';
 import type { DeploymentImageV1, DeploymentReceiptDetailV1, DeploymentRestoreUploadFormatV1, DeploymentRestoreUploadSourceV1 } from '@happier-dev/deployments/contracts/v1';
@@ -214,8 +214,14 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
             }
             const target = capture.target;
             const query = async (connection: string, sql: string): Promise<string> => {
-                const answer = await executeAdmittedServiceCommand(await services.admit(target.service,
-                    ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${connection}`, '-At', '-c', sql]));
+                const command = await services.admit(target.service,
+                    ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${connection}`, '-At', '-c', sql]);
+                const answer = await executeAdmittedServiceCommand(command).catch(error => {
+                    if (isPluginError(error) && error.code === 'service_not_running') {
+                        throw new PluginError({ code: 'restore_destination_not_running', message: 'The destination database is not running' });
+                    }
+                    throw error;
+                });
                 if (answer.kind !== 'completed' || answer.exitCode !== 0 || answer.stdoutTruncated) {
                     throw new PluginError({ code: 'outcome_unknown', message: 'The destination database observation did not settle' });
                 }

@@ -172,7 +172,7 @@ import { managedDataTargets } from './managedData';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import type { DeploymentRestoreChoice, DeploymentRestoreSheetInput } from './DeploymentRestoreSheet';
 import { deploymentDataTargetOperands, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
-import { deploymentBackupCaptureChoices, deploymentLastBackupChoice, type DeploymentRestoreOpen, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
+import { deploymentBackupCaptureChoices, deploymentCopyLatestBackupServices, deploymentLastBackupChoice, type DeploymentRestoreOpen, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import {
@@ -1233,6 +1233,11 @@ export const DeploymentEnvironmentDetail = React.memo(
         ...(uploadTarget ? { uploadTarget } : {}),
         restore: (input, operation) => restoreAction(input, operation),
         onApproval: review.request,
+        onRestoreInCopy: service => {
+          const copy = props.onCopyLatestBackup;
+          return copy && deploymentCopyLatestBackupServices(detail).includes(service) ? () => copy(detail) : null;
+        },
+        onOpenServiceLogs: logsOffered ? openLogs : undefined,
         onOpenRecovery: (destination) => openTab('settings', destination === 'backupSetup' ? 'backups' : 'registry'),
       });
     } : null;

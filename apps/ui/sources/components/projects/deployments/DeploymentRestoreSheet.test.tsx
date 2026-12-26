@@ -96,7 +96,7 @@ type Answer = (
 
 /** Database → Restore of an Environment whose serving deploy kept a pre-migration backup. */
 async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'postgres',
-  openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void) {
+  openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void, copyLatestBackup?: () => void) {
   const homeId = `srv_${'a'.repeat(32)}`;
   const serverId = await homes.addHome({
     name: 'Restore',
@@ -181,7 +181,8 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'pos
       template: { templateRef: { sourceId: 'apps', itemId: engine, version: engine === 'mysql' ? '8.4' : '17',
         ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } },
         definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` },
-        services: [engine], data: [{ engine, service: engine, ...(engine === 'mysql' ? { port: 3306 } : {}) }] } },
+        services: [engine], data: [{ engine, service: engine, ...(engine === 'mysql' ? { port: 3306 }
+          : { logicalBackup: { adapter: 'postgres-v1' as const, database: 'POSTGRES_DB' } }) }] } },
   };
   homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { body: {
     ok: true, environment: withBackup.environment, targetLinks: withBackup.targetLinks.map(row => row.targetLink),
@@ -242,6 +243,7 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'pos
       onBack={() => {}}
       onNavigate={() => {}}
       restore={restore}
+      onCopyLatestBackup={copyLatestBackup}
     />
     </ModalProvider>,
   );
@@ -970,6 +972,25 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       await view.screen.pressByTestIdAsync('project-deployments.restore.refused-action');
       expect(nextAction.destination).toBe('backupSetup');
       expect(recovery).toHaveBeenCalledWith('backupSetup');
+    } finally { view.dispose(); }
+  });
+
+  it('explains why the database cannot be backed up first and opens the existing copy flow', async () => {
+    const copyLatestBackup = vi.fn();
+    const view = await renderRestore(() => ({ ok: false, errorCode: 'restore_destination_not_running' }),
+      'postgres', undefined, copyLatestBackup);
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      const choice = `project-deployments.restore.choice.${snapshotId}`;
+      await view.until(choice);
+      await view.screen.pressByTestIdAsync(choice);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.refused');
+      expect(view.screen.getTextContent()).toContain("The database isn't running, so Happier can't save its current data first.");
+      await view.screen.pressByTestIdAsync('project-deployments.restore.refused-action');
+      expect(copyLatestBackup).toHaveBeenCalledOnce();
     } finally { view.dispose(); }
   });
 
