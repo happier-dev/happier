@@ -2475,7 +2475,7 @@ async function invokeReviewedWalkAction(fixtureRun: Awaited<ReturnType<typeof fi
 }
 
 async function walkDeploymentWorkflow(fixtureRun: Awaited<ReturnType<typeof fixture>>,
-    request: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>, decision: 'approve' | 'reject' = 'approve') {
+    request: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>) {
     const { server, host, receiverLifetime } = fixtureRun;
     const { runId } = request;
     const started = await invokeReviewedWalkAction(fixtureRun, 'workflow.run.start', request);
@@ -2504,12 +2504,12 @@ async function walkDeploymentWorkflow(fixtureRun: Awaited<ReturnType<typeof fixt
             if (askOperands.has(operands)) throw new Error(`Second Approval Request for ${approval.actionId}`);
             askOperands.add(operands);
             const result = await fixtureRun.invokeDeploymentWalkAction(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
-                { artifactId, decision }, (approval.v === 2 ? approval.executionOriginV1.machineId : undefined) ?? host.id);
+                { artifactId, decision: 'approve' }, (approval.v === 2 ? approval.executionOriginV1.machineId : undefined) ?? host.id);
             expect(result, result.ok ? undefined : result.errorCode).toMatchObject({ ok: true });
             const settled = await fixtureRun.approvalsGet({ artifactId });
             if (!settled) throw new Error(`No durable approval settlement for ${approval.actionId}`);
-            expect(settled).toMatchObject({ decision: { kind: decision } });
-            expect(decision === 'approve' ? ['executed', 'failed', 'outcome_unknown'] : ['rejected']).toContain(settled.status);
+            expect(settled).toMatchObject({ decision: { kind: 'approve' } });
+            expect(['executed', 'failed', 'outcome_unknown']).toContain(settled.status);
             expect(result).toMatchObject({ ok: true, result: { status: settled.status } });
             settlements.push({ action: approval.actionId, status: settled.status,
                 refusal: settled.execution?.errorCode,
@@ -2595,7 +2595,7 @@ async function seedWorkflowDeploymentEnvironment(fixtureRun: Awaited<ReturnType<
     return { environmentId: environment.environmentId, targetLinkId: link.targetLinkId, read, readLink };
 }
 
-async function walkReplacementLinkMove(mode: 'plain' | 'e2ee', approvalDecision: 'approve' | 'reject') {
+async function prepareReplacementLinkMove(mode: 'plain' | 'e2ee') {
     vi.stubEnv('GIT_ALLOW_PROTOCOL', 'file');
     const fixtureRun = await fixture('exact', undefined, true, false, undefined, undefined, mode, undefined, 'move');
     const { server, host: source, first: destination, nativeApp } = fixtureRun;
@@ -2636,10 +2636,12 @@ async function walkReplacementLinkMove(mode: 'plain' | 'e2ee', approvalDecision:
         serverId: server.homeId, environmentId: environment.environmentId, targetLinkId: environment.targetLinkId,
         sourceIntent, requestKey: randomUUID(),
     }, source.id);
-    expect(existing).toMatchObject({ ok: true, state: 'succeeded' });
+    const sourceDeployment = DeploymentActionOutputSchemasV1['deployments.deploy'].parse(existing);
+    expect(sourceDeployment).toMatchObject({ ok: true, state: 'succeeded' });
+    if (!sourceDeployment.ok) throw new Error(sourceDeployment.error);
     const current = await environment.read();
     const currentSourceLink = await environment.readLink();
-    const walk = await walkDeploymentWorkflow(fixtureRun, WorkflowRunStartRequestV1Schema.parse({
+    const request = WorkflowRunStartRequestV1Schema.parse({
         runId: randomUUID(), source: { kind: 'inline', definition: createDeploymentMoveWorkflowV1() },
         executionTarget: { kind: 'detached_run' },
         inputs: { noLocalData: true, move: {
@@ -2648,13 +2650,19 @@ async function walkReplacementLinkMove(mode: 'plain' | 'e2ee', approvalDecision:
             sourceMachineId: source.id,
             destinationMachineId: destination.id, destinationInstallationId: destination.installationId,
             machines: [{ machineId: destination.id, installationId: destination.installationId }],
-            sourceIntent,
+            sourceDeploymentId: sourceDeployment.deploymentId, sourceIntent,
             primaryService: 'app', bindings: [],
             linkRequestKey: randomUUID(), deployRequestKey: randomUUID(),
             teardownRequestKey: randomUUID(), unlinkRequestKey: randomUUID(),
         } },
-    }), approvalDecision);
-    return { ...walk, links: (await environment.read()).targetLinks, sourceLinkId: currentSourceLink.id, destination };
+    });
+    return { fixtureRun, request, environment, sourceLinkId: currentSourceLink.id, destination };
+}
+
+async function walkReplacementLinkMove(mode: 'plain' | 'e2ee') {
+    const { fixtureRun, request, environment, sourceLinkId, destination } = await prepareReplacementLinkMove(mode);
+    const walk = await walkDeploymentWorkflow(fixtureRun, request);
+    return { ...walk, links: (await environment.read()).targetLinks, sourceLinkId, destination };
 }
 
 async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMachine' | 'otherMachine' = 'sameMachine') {
@@ -2777,16 +2785,18 @@ async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMach
 }
 
 describe('built-in deployment Workflow step walks', () => {
-    it('preserves the source and returns the typed refusal when the Link approval is rejected', async () => {
-        const { outcome, leaves, asks, settlements, links, sourceLinkId } = await walkReplacementLinkMove('e2ee', 'reject');
-        expect(outcome).toMatchObject({ state: 'interrupted', reason: 'approval_rejected' });
-        expect(asks).toEqual(['deployments.targets.link']);
-        expect(settlements).toMatchObject([{ action: 'deployments.targets.link', status: 'rejected' }]);
-        expect(leaves).toMatchObject([
-            { step: 'domains', action: 'deployments.domains.list', state: 'completed' },
-            { step: 'link', action: 'deployments.targets.link', state: 'failed', refusal: 'approval_rejected' },
-        ]);
-        expect(links.map(link => link.id)).toEqual([sourceLinkId]);
+    it('preserves the serving source when the Move approval is rejected', async () => {
+        const { fixtureRun, request, environment, sourceLinkId } = await prepareReplacementLinkMove('plain');
+        const held = await fixtureRun.invokeDeploymentWalkAction('workflow.run.start', request,
+            fixtureRun.host.id, undefined, 'account_automation');
+        expect(held).toMatchObject({ ok: true, result: { actionId: 'workflow.run.start', kind: 'approval_request_created' } });
+        if (!held.ok || !held.result || typeof held.result !== 'object' || !('artifactId' in held.result)
+            || typeof held.result.artifactId !== 'string') throw new Error('Move approval artifact required');
+        const { artifactId } = held.result;
+        expect(await fixtureRun.invokeDeploymentWalkAction(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+            { artifactId, decision: 'reject' })).toMatchObject({ ok: true, result: { status: 'rejected' } });
+        expect(await fixtureRun.approvalsGet({ artifactId })).toMatchObject({ status: 'rejected', actionId: 'workflow.run.start' });
+        expect((await environment.read()).targetLinks.map(link => link.id)).toEqual([sourceLinkId]);
     });
 
     const replacementPrefix = [
@@ -2795,24 +2805,19 @@ describe('built-in deployment Workflow step walks', () => {
         { step: 'bindings', action: 'deployments.bindings.set', state: 'completed' },
         { step: 'deploy', action: 'deployments.deploy', state: 'completed' },
     ];
-    it.each(['plain', 'e2ee'] as const)('replays Link, bindings and deploy on the replacement Machine (%s)', async mode => {
-        const { leaves, asks, settlements, links, sourceLinkId, destination } = await walkReplacementLinkMove(mode, 'approve');
+    it.each(['plain', 'e2ee'] as const)('uses the Move approval for Link, bindings and deploy on the replacement Machine (%s)', async mode => {
+        const { leaves, asks, settlements, links, sourceLinkId, destination } = await walkReplacementLinkMove(mode);
         expect(leaves.slice(0, replacementPrefix.length), JSON.stringify({ leaves, settlements })).toMatchObject(replacementPrefix);
         expect(leaves.filter(leaf => replacementPrefix.some(expected => expected.step === leaf.step))).toHaveLength(replacementPrefix.length);
-        expect(asks.filter(action => replacementPrefix.some(expected => expected.action === action)))
-            .toEqual(['deployments.targets.link', 'deployments.bindings.set', 'deployments.deploy']);
-        expect(settlements.slice(0, 3)).toMatchObject([
-            { action: 'deployments.targets.link', status: 'executed' },
-            { action: 'deployments.bindings.set', status: 'executed' },
-            { action: 'deployments.deploy', status: 'executed' },
-        ]);
+        expect(asks).toEqual([]);
+        expect(settlements).toEqual([]);
         expect(links.filter(link => link.id !== sourceLinkId)).toMatchObject([
             { machines: [destination.id], members: [{ machineId: destination.id, installationId: destination.installationId }] },
         ]);
     });
 
     it.skip.each(['plain', 'e2ee'] as const)('pending: read replacement services and health, then retire and unlink the source (%s)', async mode => {
-        const { outcome, leaves, asks, settlements } = await walkReplacementLinkMove(mode, 'approve');
+        const { outcome, leaves, asks, settlements } = await walkReplacementLinkMove(mode);
         expect(outcome.state, JSON.stringify({ leaves, asks, settlements })).toBe('succeeded');
         expect(leaves).toMatchObject([
             ...replacementPrefix,
