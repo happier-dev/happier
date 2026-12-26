@@ -5,6 +5,7 @@ import { dirname, posix, resolve } from 'node:path';
 import { RequestError, type InitializeRequest, type ReadTextFileRequest, type WriteTextFileRequest } from '@agentclientprotocol/sdk/unstable';
 
 import { authorizeFilesystemPath, resolveFilesystemTargetPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
+import { FilesystemAccessPolicyConfigurationError, resolveFilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
@@ -68,6 +69,15 @@ export function buildInitializeRequest(params: {
  */
 const ACP_FS_WRITE_DENIED_ERROR_CODE = 403;
 
+function machineAllowsOsUserReads(): boolean {
+  try {
+    return resolveFilesystemAccessPolicy({ env: sessionProcessEnvironment() }).kind === 'osUser';
+  } catch (error) {
+    if (error instanceof FilesystemAccessPolicyConfigurationError) return false;
+    throw error;
+  }
+}
+
 function toAcpFsError(error: unknown, path: string): unknown {
   if (error instanceof RequestError) return error;
   const errno = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -84,10 +94,15 @@ function toAcpFsError(error: unknown, path: string): unknown {
 export function createAcpClientFsMethods(params: {
   cwd: string;
   permissionHandler?: AcpPermissionHandler;
-  beforeRequest?: (sessionId: string) => Promise<void | Readonly<{ assertCurrent(): void; requireExplicitApproval?: true }>>;
+  beforeRequest?: (sessionId: string, considerOsUserRead?: boolean) => Promise<void | Readonly<{
+    assertCurrent(): void;
+    requireExplicitApproval?: true;
+    assertOsUserRead?(): void;
+  }>>;
 }): Required<Pick<AcpClientConnectionHandlers, 'readTextFile' | 'writeTextFile'>> {
   const source = currentWorkspaceSource();
   const target = source.kind === 'target';
+  const considerOsUserRead = !target && params.beforeRequest !== undefined && machineAllowsOsUserReads();
   const parentDirectory = target ? posix.dirname : dirname;
   const rootResolved = target ? source.rootPath ?? params.cwd : resolve(params.cwd);
   const rootRealPromise = target ? Promise.resolve(rootResolved) : source.realpath(rootResolved).catch(() => rootResolved);
@@ -99,24 +114,26 @@ export function createAcpClientFsMethods(params: {
     return false;
   };
 
-  const assertWithinCwd = async (
+  const resolveRequestPath = async (
     targetPath: string,
-    opts: { kind: 'read' | 'write' },
-  ): Promise<string> => {
+    opts: { kind: 'read'; allowOutsideProject?: boolean } | { kind: 'write' },
+  ): Promise<{ path: string; outsideProject?: true }> => {
     if (target) {
       const resolved = resolveFilesystemTargetPath({ targetPath, defaultDirectory: rootResolved, platform: 'linux' });
       if (!resolved.valid) throw RequestError.invalidParams({ path: targetPath }, resolved.error);
-      return resolved.resolvedPath;
+      return { path: resolved.resolvedPath };
     }
     const authorization = authorizeFilesystemPath({
       targetPath,
       defaultDirectory: rootResolved,
       accessPolicy: { kind: 'restrictedRoots', roots: [rootResolved] },
     });
-    if (!authorization.valid) {
-      throw new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
-    }
-    const targetResolved = authorization.resolvedPath;
+    const traversalDenied = () => new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
+    const allowOutsideProject = opts.kind === 'read' && opts.allowOutsideProject;
+    const resolved = authorization.valid || !allowOutsideProject ? authorization
+      : resolveFilesystemTargetPath({ targetPath, defaultDirectory: rootResolved });
+    if (!resolved.valid) throw traversalDenied();
+    const targetResolved = resolved.resolvedPath;
 
     const rootReal = await rootRealPromise;
     // `realpath()` can normalize the same directory into different spellings on some platforms
@@ -148,9 +165,11 @@ export function createAcpClientFsMethods(params: {
       const targetOrAncestorReal = targetReal
         ?? await resolveExistingAncestorRealPath(dirname(targetResolved));
       if (!isWithinAnyRoot(roots, targetOrAncestorReal)) {
-        throw new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
+        if (allowOutsideProject) return { path: targetResolved, outsideProject: true };
+        throw traversalDenied();
       }
-      return targetResolved;
+      if (!authorization.valid) throw traversalDenied();
+      return { path: targetResolved };
     }
 
     const targetReal = await source.realpath(targetResolved).catch((error) => {
@@ -166,17 +185,24 @@ export function createAcpClientFsMethods(params: {
     if (!isWithinAnyRoot(roots, existingAncestorReal)) {
       throw new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
     }
-    return targetResolved;
+    return { path: targetResolved };
   };
 
   const readTextFile = bindToHostedSessionScope(async (req: ReadTextFileRequest) => {
-    const owner = await params.beforeRequest?.(req.sessionId);
-    const targetPath = await assertWithinCwd(req.path, { kind: 'read' });
-    owner?.assertCurrent();
+    const owner = await params.beforeRequest?.(req.sessionId, considerOsUserRead);
+    const { path: targetPath, outsideProject } = await resolveRequestPath(req.path, {
+      kind: 'read',
+      allowOutsideProject: owner?.assertOsUserRead !== undefined,
+    });
+    const assertReadAuthority = () => {
+      owner?.assertCurrent();
+      if (outsideProject) owner?.assertOsUserRead?.();
+    };
+    assertReadAuthority();
     const bytes = await source.readFile(targetPath).catch((error: unknown) => {
       throw target ? toAcpFsError(error, targetPath) : error;
     });
-    owner?.assertCurrent();
+    assertReadAuthority();
     const full = bytes.toString('utf8');
     const line = typeof req.line === 'number' ? req.line : null;
     const limit = typeof req.limit === 'number' ? req.limit : null;
@@ -196,7 +222,7 @@ export function createAcpClientFsMethods(params: {
 
   const writeTextFile = bindToHostedSessionScope(async (req: WriteTextFileRequest) => {
     const owner = await params.beforeRequest?.(req.sessionId);
-    const targetPath = await assertWithinCwd(req.path, { kind: 'write' });
+    const { path: targetPath } = await resolveRequestPath(req.path, { kind: 'write' });
     owner?.assertCurrent();
     const reqRecord = asRecord(req) ?? {};
     const meta = asRecord(reqRecord._meta) ?? {};
@@ -252,7 +278,7 @@ export function createAcpClientFsMethods(params: {
       permissionContext,
     );
     if (finalDecision && !isApproved(finalDecision.decision)) throw denied();
-    if (!target) await assertWithinCwd(targetPath, { kind: 'write' });
+    if (!target) await resolveRequestPath(targetPath, { kind: 'write' });
     owner?.assertCurrent();
     const bytes = Buffer.from(req.content, 'utf8');
     if (expectation !== undefined) {

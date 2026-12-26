@@ -918,6 +918,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let disposed = false;
   let runtimeEnded = false;
   let activeTurn: ActiveTurn | null = null;
+  const followsSessionPolicy = () => activeTurn !== null && readTurnPermissionContext(activeTurn).followsSessionPolicy === true;
   type SteerReceipt = Readonly<{
     publication: Promise<void>;
     finish: () => void;
@@ -1807,7 +1808,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     },
     resolveTurnId: () => activeTurn?.turnId ?? null,
     resolveCausalPermissionAuthority: () => (activeTurn && readTurnPermissionContext(activeTurn).causalPermissionAuthority) ?? null,
-    resolveFollowsSessionPolicy: () => activeTurn !== null && readTurnPermissionContext(activeTurn).followsSessionPolicy === true,
+    resolveFollowsSessionPolicy: followsSessionPolicy,
     preservesProviderApproval: () => {
       if (!permissionSessionModeIds) return false;
       const buildMode = resolveDelegatedBuildMode(currentConfiguration?.permissionIntent.value ?? null);
@@ -2008,6 +2009,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const childObservationCodec = executionRunRequest ? undefined : options.definition?.sessionUpdates?.projectToolChildObservations;
   const backendOptions: CreateAcpBackendOptions = {
     executionRun: executionRunRequest !== null,
+    ...(launch.kind === 'stdio' && !launch.stdinPreamble && dependencies.nativeLaunch?.separateNativeIdentity !== true
+      && options.definition?.permissions?.scope !== 'session' ? { canReadAsSessionOsUser: followsSessionPolicy } : {}),
     ...(options.definition?.history?.projectAssistantMessageProviderCheckpoint ? { observeAssistantHistory: true } : {}),
     ...(childObservationCodec ? {
       projectToolChildObservations: (update, tool) => projectAcpToolChildObservations(childObservationCodec, update, tool),
