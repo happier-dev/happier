@@ -1900,6 +1900,7 @@
   "plugins.design.ui.shared": "Condivisa",
   "plugins.design.ui.unknown": "Sconosciuto",
   "plugins.design.ui.folder": "Cartella",
+  "plugins.design.ui.chooseAFolder": "Scegli una cartella",
   "plugins.design.ui.chosen": "Scelta",
   "plugins.design.ui.exploreIsNoLongerIn": "Esplora non è più in questo messaggio.",
   "plugins.design.ui.thatChangeWasntSavedTry": "La modifica non è stata salvata. Riprova.",

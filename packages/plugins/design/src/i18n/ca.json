@@ -1900,6 +1900,7 @@
   "plugins.design.ui.shared": "Compartida",
   "plugins.design.ui.unknown": "Desconegut",
   "plugins.design.ui.folder": "Carpeta",
+  "plugins.design.ui.chooseAFolder": "Tria una carpeta",
   "plugins.design.ui.chosen": "Triat",
   "plugins.design.ui.exploreIsNoLongerIn": "«Explora» ja no és en aquest missatge.",
   "plugins.design.ui.thatChangeWasntSavedTry": "Aquest canvi no s’ha desat. Torna-ho a provar.",

@@ -1900,6 +1900,7 @@
   "plugins.design.ui.shared": "Compartida",
   "plugins.design.ui.unknown": "Desconocido",
   "plugins.design.ui.folder": "Carpeta",
+  "plugins.design.ui.chooseAFolder": "Elige una carpeta",
   "plugins.design.ui.chosen": "Elegida",
   "plugins.design.ui.exploreIsNoLongerIn": "Explorar ya no está en este mensaje.",
   "plugins.design.ui.thatChangeWasntSavedTry": "Ese cambio no se guardó. Inténtalo de nuevo.",

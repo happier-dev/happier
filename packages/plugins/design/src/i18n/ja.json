@@ -1900,6 +1900,7 @@
   "plugins.design.ui.shared": "共有中",
   "plugins.design.ui.unknown": "不明",
   "plugins.design.ui.folder": "フォルダー",
+  "plugins.design.ui.chooseAFolder": "フォルダーを選択",
   "plugins.design.ui.chosen": "選択済み",
   "plugins.design.ui.exploreIsNoLongerIn": "「探索」はこのメッセージにもうありません。",
   "plugins.design.ui.thatChangeWasntSavedTry": "その変更は保存されませんでした。もう一度お試しください。",

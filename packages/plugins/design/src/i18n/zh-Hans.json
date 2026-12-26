@@ -1900,6 +1900,7 @@
   "plugins.design.ui.shared": "已共享",
   "plugins.design.ui.unknown": "未知",
   "plugins.design.ui.folder": "文件夹",
+  "plugins.design.ui.chooseAFolder": "选择文件夹",
   "plugins.design.ui.chosen": "已选定",
   "plugins.design.ui.exploreIsNoLongerIn": "“探索”已不在此消息中。",
   "plugins.design.ui.thatChangeWasntSavedTry": "该更改未保存。请重试。",

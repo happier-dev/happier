@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, FlowSheet, Item, ModalCardFooterActions, Select, Stack, Text } from '@happier-dev/plugin-ui';
+import { Button, FlowSheet, Icon, Item, LoadingState, ModalCardFooterActions, Select, Stack, Text } from '@happier-dev/plugin-ui';
 
-import { chooseDesignArtifactFolder, designArtifactFolderName, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
+import { createDesignFolder, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { chooseDesignArtifactOwner, type DesignTeamOwner } from '../designArtifactWrites.js';
 
 import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
+import { useDesignNewFolder } from './DesignCreateFolderSheet.js';
+import { designFolderTree, readDesignFolderList, type DesignFolderRead } from './designHomeFolders.js';
 import { errorText, type DesignCreateWorkOptions, type DesignFramePresetId } from './designNativeActions.js';
 import { designPresetName } from '../designWorkIntents.js';
 import { say } from '../designText.js';
+
+/** The folder choice's row for a design that is filed nowhere; folder ids are the host's. */
+const UNFILED = 'none';
 
 const formats = () => [
   { value: 'default', label: say('plugins.design.ui.responsiveScreen', 'Responsive screen'), description: say('plugins.design.ui.oneFrameShownAtDesktop', 'One frame, shown at desktop and phone width') },
@@ -28,44 +33,124 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, initialPres
   onCreate(options: DesignCreateWorkOptions): void;
 }>) {
   const [presetId, setPresetId] = useState<DesignFramePresetId | undefined>(initialPresetId);
-  const [folder, setFolder] = useState<Readonly<{ id: string; name?: string }> | null>(openFolder ?? null);
+  const [folder, setFolder] = useState<Readonly<{ id: string; name: string }> | null>(openFolder ?? null);
+  // The folder is chosen in this same sheet (DESIGN.md, Flow surfaces: one frame with steps), and may be made there.
+  const [step, setStep] = useState<'design' | 'folder' | 'new-folder'>('design');
+  const [folderList, setFolderList] = useState<DesignFolderRead>();
+  const [draftFolderId, setDraftFolderId] = useState(UNFILED);
   const [errorTextValue, setErrorText] = useState<string>();
   const [owner, setOwner] = useState<DesignTeamOwner>();
   const [ownerLabel, setOwnerLabel] = useState<string>();
   const choosing = useRef<AbortController | null>(null);
   useEffect(() => () => choosing.current?.abort(), []);
 
-  const choose = async (target: 'owner' | 'folder') => {
+  const readFolders = async (signal?: AbortSignal) =>
+    setFolderList(readDesignFolderList(await hostApi.executeAction('artifact.folders.list', {}, { signal })));
+  const openFolders = async () => {
+    if (choosing.current) return;
+    const request = new AbortController();
+    choosing.current = request;
+    setErrorText(undefined);
+    setFolderList(undefined);
+    setDraftFolderId(folder?.id ?? UNFILED);
+    setStep('folder');
+    try {
+      await readFolders(request.signal);
+    } catch (error) {
+      const message = await errorText(hostApi, error, say('plugins.design.ui.yourFoldersCouldNotBe', 'Your folders could not be read.'), request.signal);
+      if (!request.signal.aborted) setErrorText(message);
+    } finally {
+      if (choosing.current === request) choosing.current = null;
+    }
+  };
+  const showDesign = () => {
+    choosing.current?.abort();
+    choosing.current = null;
+    setErrorText(undefined);
+    setStep('design');
+  };
+  const newFolder = useDesignNewFolder(async (name) => {
+    if (!folderList) return;
+    const id = await createDesignFolder(hostApi, { name, parentId: null }, folderList.revision, () => readFolders());
+    setFolder({ id, name });
+    showDesign();
+  }, 'design.create.folder.new.name');
+
+  const chooseOwner = async () => {
     if (choosing.current) return;
     const request = new AbortController();
     choosing.current = request;
     setErrorText(undefined);
     try {
-      if (target === 'owner') {
-        const selected = await chooseDesignArtifactOwner(hostApi, 'create', request.signal, owner);
-        if (selected && !request.signal.aborted) {
-          setOwner(selected.owner ?? undefined);
-          setOwnerLabel(selected.label);
-        }
-      } else {
-        const selected = await chooseDesignArtifactFolder(hostApi, request.signal, folder?.id ?? null);
-        if (request.signal.aborted || selected === undefined) return;
-        setFolder(selected === null ? null : { id: selected });
-        const name = selected === null ? undefined : await designArtifactFolderName(hostApi, selected, request.signal);
-        if (selected !== null && name && !request.signal.aborted) setFolder({ id: selected, name });
+      const selected = await chooseDesignArtifactOwner(hostApi, 'create', request.signal, owner);
+      if (selected && !request.signal.aborted) {
+        setOwner(selected.owner ?? undefined);
+        setOwnerLabel(selected.label);
       }
     } catch (error) {
-      const message = await errorText(hostApi, error, target === 'owner' ? say('plugins.design.ui.theOwnerPickerCouldNot', 'The owner picker could not open.') : say('plugins.design.ui.theFolderPickerCouldNot', 'The folder picker could not open.'), request.signal);
+      const message = await errorText(hostApi, error, say('plugins.design.ui.theOwnerPickerCouldNot', 'The owner picker could not open.'), request.signal);
       if (!request.signal.aborted) setErrorText(message);
     } finally {
       choosing.current = null;
     }
   };
+  const close = (open: boolean) => { if (!open && !newFolder.saving) onClose(); };
+  const back = say('plugins.design.ui.back', 'Back');
+  if (step === 'new-folder') return (
+    <FlowSheet
+      open
+      onOpenChange={close}
+      title={newFolder.title}
+      screenKey={step}
+      footer={(
+        <ModalCardFooterActions cancel={{ onPress: () => setStep('folder'), disabled: newFolder.saving }} cancelLabel={back} note={newFolder.issue}>
+          {newFolder.primary}
+        </ModalCardFooterActions>
+      )}
+    >
+      {newFolder.field}
+    </FlowSheet>
+  );
+  if (step === 'folder') {
+    const tree = folderList && designFolderTree(folderList.folders, [], new Map());
+    return (
+      <FlowSheet
+        open
+        onOpenChange={close}
+        title={say('plugins.design.ui.chooseAFolder', 'Choose a folder')}
+        screenKey={step}
+        footer={(
+          <ModalCardFooterActions cancel={{ onPress: showDesign }} cancelLabel={back}>
+            <Button title={say('plugins.design.ui.done', 'Done')} variant="primary" disabled={!tree} onPress={() => {
+              setFolder(tree?.byId.get(draftFolderId) ?? null);
+              showDesign();
+            }} />
+          </ModalCardFooterActions>
+        )}
+      >
+        {errorTextValue ? <Text tone="danger" value={errorTextValue} /> : tree ? (
+          <>
+            <Select
+              label={say('plugins.design.ui.folder', 'Folder')}
+              options={[
+                { value: UNFILED, label: say('plugins.design.ui.none', 'None') },
+                ...[...tree.byId.keys()].map((id) => ({ value: id, label: tree.path(id).map(({ name }) => name).join(' / ') })),
+              ]}
+              value={draftFolderId}
+              onChange={(value) => setDraftFolderId(String(value))}
+            />
+            <Item title={newFolder.title} icon={<Icon name="plus" size="small" tone="secondary" />} showChevron={false} onPress={() => setStep('new-folder')} />
+          </>
+        ) : <LoadingState layout="line" rows={3} rowShape="compact" />}
+      </FlowSheet>
+    );
+  }
   return (
     <FlowSheet
       open
-      onOpenChange={(open) => { if (!open) onClose(); }}
+      onOpenChange={close}
       title={say('plugins.design.ui.createADesign', 'Create a design')}
+      screenKey={step}
       footer={(
         <ModalCardFooterActions cancel={{ onPress: onClose }}>
           <Button title={say('plugins.design.ui.createDesign', 'Create design')} variant="primary" onPress={() => {
@@ -81,8 +166,8 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, initialPres
         onChange={(value) => setPresetId(DESIGN_FRAME_PRESETS.find(({ id }) => id === value)?.id)}
       />
       <Stack gap="none">
-        <Item title={say('plugins.design.ui.owner', 'Owner')} detail={ownerLabel ?? say('plugins.design.ui.yours', 'Yours')} onPress={() => void choose('owner')} />
-        {owner ? null : <Item title={say('plugins.design.ui.folder', 'Folder')} detail={folder ? folder.name ?? say('plugins.design.ui.chosen', 'Chosen') : say('plugins.design.ui.none', 'None')} onPress={() => void choose('folder')} />}
+        <Item title={say('plugins.design.ui.owner', 'Owner')} detail={ownerLabel ?? say('plugins.design.ui.yours', 'Yours')} onPress={() => void chooseOwner()} />
+        {owner ? null : <Item title={say('plugins.design.ui.folder', 'Folder')} detail={folder ? folder.name : say('plugins.design.ui.none', 'None')} onPress={() => void openFolders()} />}
       </Stack>
       {errorTextValue ? <Text tone="danger" value={errorTextValue} /> : null}
     </FlowSheet>

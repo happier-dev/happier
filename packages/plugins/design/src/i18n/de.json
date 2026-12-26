@@ -1900,6 +1900,7 @@
   "plugins.design.ui.shared": "Geteilt",
   "plugins.design.ui.unknown": "Unbekannt",
   "plugins.design.ui.folder": "Ordner",
+  "plugins.design.ui.chooseAFolder": "Ordner wählen",
   "plugins.design.ui.chosen": "Ausgewählt",
   "plugins.design.ui.exploreIsNoLongerIn": "„Erkunden“ ist nicht mehr in dieser Nachricht.",
   "plugins.design.ui.thatChangeWasntSavedTry": "Diese Änderung wurde nicht gespeichert. Versuche es erneut.",

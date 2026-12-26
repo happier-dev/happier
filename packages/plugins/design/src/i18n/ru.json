@@ -1900,6 +1900,7 @@
   "plugins.design.ui.shared": "Общий доступ",
   "plugins.design.ui.unknown": "Неизвестно",
   "plugins.design.ui.folder": "Папка",
+  "plugins.design.ui.chooseAFolder": "Выбрать папку",
   "plugins.design.ui.chosen": "Выбран",
   "plugins.design.ui.exploreIsNoLongerIn": "«Исследовать» больше нет в этом сообщении.",
   "plugins.design.ui.thatChangeWasntSavedTry": "Это изменение не сохранено. Попробуйте ещё раз.",

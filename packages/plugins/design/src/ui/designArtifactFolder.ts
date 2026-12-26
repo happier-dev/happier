@@ -3,7 +3,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { errorMessage } from './designMessages.js';
 import { say } from './designText.js';
-import { designFolderTree } from './native/designHomeFolders.js';
+import { designFolderTree, type DesignFolderRead } from './native/designHomeFolders.js';
 
 export type DesignArtifactFolderHost = Pick<PluginUiHostApi, 'selectActionInput' | 'executeAction'>;
 
@@ -24,6 +24,25 @@ export async function designArtifactFolderName(host: DesignArtifactFolderHost, f
     if (!includePath) return listed.items.find(folder => folder.id === folderId)?.name;
     const path = designFolderTree(listed.items, [], new Map()).path(folderId);
     return path.length ? path.map(folder => folder.name).join(' / ') : undefined;
+}
+
+/**
+ * Make a folder at the revision its list was read at and return its id. The effect returns only the new revision, and a
+ * conflict means the folders changed, so either way `reread` asks the owner for the list again.
+ */
+export async function createDesignFolder(host: DesignArtifactFolderHost, folder: Readonly<{ name: string; parentId: string | null }>,
+    revision: DesignFolderRead['revision'], reread: () => Promise<unknown>): Promise<string> {
+    const id = globalThis.crypto.randomUUID();
+    const result = await host.executeAction('artifact.folders.create', { id, ...folder, expectedRevision: revision });
+    if (isPluginActionApprovalRequestCreated(result)) {
+        throw new Error(say('plugins.design.ui.approveTheRequestToFinishCreatingThe', 'Approve the request to finish creating the folder.'));
+    }
+    if (result.status === 'unavailable') throw new Error(result.reason);
+    await reread();
+    if (result.status === 'conflict') {
+        throw new Error(say('plugins.design.ui.yourFoldersChangedReviewThe', 'Your folders changed. Review the current folder and try again.'));
+    }
+    return id;
 }
 
 /** Keep the successful save visible if the separate personal folder write refuses. */

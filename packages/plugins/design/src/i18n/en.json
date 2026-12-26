@@ -1900,6 +1900,7 @@
   "plugins.design.ui.shared": "Shared",
   "plugins.design.ui.unknown": "Unknown",
   "plugins.design.ui.folder": "Folder",
+  "plugins.design.ui.chooseAFolder": "Choose a folder",
   "plugins.design.ui.chosen": "Chosen",
   "plugins.design.ui.exploreIsNoLongerIn": "Explore is no longer in this message.",
   "plugins.design.ui.thatChangeWasntSavedTry": "That change wasn’t saved. Try again.",

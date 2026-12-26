@@ -54,7 +54,6 @@ import {
   usePluginHostApi,
 } from '@happier-dev/plugin-ui';
 import { PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import {
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
   DESIGN_WORK_ARTIFACT_KIND_V1,
@@ -106,6 +105,7 @@ import {
   type DesignCover,
   type DesignCovers,
 } from './DesignSpecimenCards.js';
+import { createDesignFolder } from '../designArtifactFolder.js';
 import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
 import { DesignCreateFolderSheet } from './DesignCreateFolderSheet.js';
 import { useReadOnReturn } from './useReadOnReturn.js';
@@ -299,18 +299,7 @@ function useDesignFolders(
   }, [read, settled, unasked]);
   const create = async (name: string, parentId: string | null) => {
     if (index.revision === undefined) throw new Error(foldersFailure());
-    const result = await hostApi.executeAction('artifact.folders.create', {
-      id: globalThis.crypto.randomUUID(), name, parentId, expectedRevision: index.revision,
-    });
-    if (isPluginActionApprovalRequestCreated(result))
-      throw new Error(say('plugins.design.ui.approveTheRequestToFinishCreatingThe', 'Approve the request to finish creating the folder.'));
-    if (result.status === 'unavailable') throw new Error(result.reason);
-    if (result.status === 'conflict') {
-      await read([]);
-      throw new Error(say('plugins.design.ui.yourFoldersChangedReviewThe', 'Your folders changed. Review the current folder and try again.'));
-    }
-    // The effect returns only the new revision. Reload the folder names and parentage from the owner.
-    await read([]);
+    await createDesignFolder(hostApi, { name, parentId }, index.revision, () => read([]));
   };
   return {
     index,

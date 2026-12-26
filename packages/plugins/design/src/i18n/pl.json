@@ -1900,6 +1900,7 @@
   "plugins.design.ui.shared": "Udostępniona",
   "plugins.design.ui.unknown": "Nieznany",
   "plugins.design.ui.folder": "Folder",
+  "plugins.design.ui.chooseAFolder": "Wybierz folder",
   "plugins.design.ui.chosen": "Wybrany",
   "plugins.design.ui.exploreIsNoLongerIn": "„Eksploruj” nie jest już w tej wiadomości.",
   "plugins.design.ui.thatChangeWasntSavedTry": "Ta zmiana nie została zapisana. Spróbuj ponownie.",
