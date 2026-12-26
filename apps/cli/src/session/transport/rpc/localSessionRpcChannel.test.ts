@@ -75,6 +75,9 @@ vi.mock('socket.io-client', () => ({
 }));
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { registerSessionProviderInputAdmissionRpc, requestSessionProviderInputAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { callSessionRpc } from './sessionRpc';
 import { enableLocalSessionRpcCalls, handOverLocalSessionStopReason, readLocalSessionLiveWork, registerLocalSessionRpcTarget, registerLocalSessionTranscriptSecrets, retireGoneLocalSessionRpcHost } from './localSessionRpcChannel';
 import { bindToHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -436,6 +439,68 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       expect(relay.calls).toBe(0);
       expect(await findDescriptors(`${testHome}/servers`)).toEqual([]);
     } finally { live.release(); await live.retire(); }
+  });
+
+  it('opens the replacement provider input gate after its predecessor marker is removed', async () => {
+    const predecessor = await host();
+    const marker = {
+      trackingKey: mintSessionTrackingKey(), happySessionId: SESSION, pid: process.pid, startedBy: 'daemon' as const,
+    };
+    const replacementMarker = { ...marker, trackingKey: mintSessionTrackingKey() };
+    const queue = new MessageQueue2<{ mode: string }>(() => 'test');
+    const pending = ['continuation', 'waiting maple', 'waiting oak'];
+    // Home supplies the queued messages; the real consumer owns whether it can claim one.
+    const materialize = vi.fn(async () => {
+      const message = pending.shift();
+      if (message === undefined) return { type: 'no_pending' as const };
+      queue.pushImmediate(message, { mode: 'test' });
+      return { type: 'materialized' as const, localId: message, seq: null, content: null };
+    });
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: queue,
+      session: {
+        waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+        materializeNextPendingMessageSafely: materialize,
+      },
+    });
+    const scope = { serviceId: 'happier.agent.claude/anthropic', groupId: 'test-pool', epochId: 'generation-3' };
+    const callRpc = (method: string, request: unknown) => call(method, request);
+    const stop = new AbortController();
+    try {
+      await writeSessionMarker(marker);
+      await predecessor.retire();
+      const successor = await host();
+      try {
+        await writeSessionMarker(replacementMarker);
+        registerSessionProviderInputAdmissionRpc({ consumer, rpcHandlerRegistrar: successor.manager });
+        // The socket relay has no registered handler during the handoff.
+        relay.forward = null;
+        await expect(requestSessionProviderInputAdmission({
+          callRpc, ...scope, action: 'enforce', reason: 'generation_pending',
+        })).resolves.toEqual({ status: 'enforced' });
+        await consumer.drainPending({ reason: 'pending-wake' });
+        expect(materialize).not.toHaveBeenCalled();
+
+        expect(await removeSessionMarkerIfOwned({
+          ...marker, replacementHostPid: replacementMarker.pid,
+        })).toBe(true);
+        await expect(requestSessionProviderInputAdmission({
+          callRpc, ...scope, action: 'clear', applicationSettled: true,
+        })).resolves.toEqual({ status: 'cleared' });
+
+        for (const message of ['continuation', 'waiting maple', 'waiting oak']) {
+          await expect(consumer.waitForNextInput({ abortSignal: stop.signal })).resolves.toMatchObject({ message });
+        }
+        expect(pending).toEqual([]);
+      } finally {
+        stop.abort();
+        await successor.retire();
+        await removeSessionMarkerIfOwned(replacementMarker);
+      }
+    } finally {
+      await predecessor.retire();
+      await removeSessionMarkerIfOwned(marker);
+    }
   });
 
   it('enforces the relay transport budget on local bodies (nothing dispatched above it)', async () => {
