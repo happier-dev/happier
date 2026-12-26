@@ -105,6 +105,7 @@ describe.each([
       }
       await engine.vendor.replay!([{ id: '$prompt', result: { stopReason: 'cancelled' } }]);
       expect(await conversation.outcome()).toMatchObject({ status, reason: expect.stringMatching(reason) });
+      if (start === openSession || start === startRun) expect(engine.vendor.stops).toBe(0);
     } finally { await conversation.dispose(); }
   }));
 });

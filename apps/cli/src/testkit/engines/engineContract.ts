@@ -334,6 +334,27 @@ const TOOL = { name: 'Bash', input: { command: 'ls' } };
 const OTHER_TOOL = { name: 'Write', input: { filePath: 'other.txt', command: 'rm other.txt' } };
 const conversations = Object.values(import.meta.glob<ConversationRecording>('./recordings/*.conversation.json', { eager: true, import: 'default' }));
 
+const refusedToolEnd: Partial<Record<string, (vendor: SimulatedEngine['vendor']) => Promise<void>>> = {
+  // SDKResultSuccess.permission_denials carries the denied tool on a successful result.
+  Claude: vendor => vendor.replay!([{
+    type: 'result', uuid: '$id', session_id: '$conversation', subtype: 'success', is_error: false,
+    result: '', stop_reason: 'end_turn', terminal_reason: 'completed',
+    permission_denials: [{ tool_name: TOOL.name, tool_use_id: 'denied-tool', tool_input: TOOL.input }],
+  }]),
+  // App-server TurnStatus and CommandExecutionApprovalDecision: decline can finish normally.
+  Codex: vendor => vendor.finishTurn(),
+  // OpenCode's permission reply includes feedback, so the model finishes after the rejected tool result.
+  OpenCode: vendor => vendor.finishTurn(),
+  // Pi's MCP extension returns an error to the model on denial. Its normal assistant stop
+  // then carries an answer in the turn_end and agent_end frames (see pi-stop.conversation.json for their shape).
+  Pi: async vendor => {
+    await vendor.say('The tool was declined.');
+    await vendor.finishTurn();
+  },
+  // MSP advanced.json, approval-abort playback ending at row 44.
+  Muse: vendor => vendor.finishTurn(),
+};
+
 /**
  * Faults these scenarios found and their fix has not landed yet, by their row in the engine plan; * is every Agent. Such a
  * scenario must fail; once its fault is fixed it turns that Agent's test red until its line is deleted here.
@@ -341,6 +362,11 @@ const conversations = Object.values(import.meta.glob<ConversationRecording>('./r
 const OPEN_FAULTS: Readonly<Record<string, string>> = {
   // Its plan is a to-do list, a tool call; a Run without a Session keeps no record of its tool calls.
   'Kilo, background Run: shows the drafted plan (conversation recorded': '5',
+  // The retained Run host reinterprets native completion or cancellation after a denied tool.
+  'Claude, background Run: settles after the vendor ends a refused tool turn': '43',
+  'Codex, background Run: settles after the vendor ends a refused tool turn': '43',
+  'OpenCode, background Run: settles after the vendor ends a refused tool turn': '43',
+  'Muse, background Run: settles after the vendor ends a refused tool turn': '43',
 };
 
 /** The processes that were started for this conversation's folder: the Agent and what holds it. */
@@ -582,29 +608,18 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       expect(await conversation.outcome()).toEqual(COMPLETED);
     });
 
-    scenario('settles when a tool is refused and the vendor adds no word', async ({ vendor }, conversation) => {
+    scenario('settles after the vendor ends a refused tool turn', async ({ vendor }, conversation) => {
       const denied = vendor.askForTool(TOOL);
       await conversation.answer('denied');
       expect(await denied).toBe('refused');
-      await vendor.finishTurn();
-      // In a Session the person sees the refused tool; a Run hands on its result, so it must not pass for a finished one.
-      // Some simulated vendors always write a line of their own; that line is the Run's answer.
+      const end = refusedToolEnd[agent];
+      if (end) await end(vendor);
+      // ACP PromptResponse.stopReason, from the recorded Grok denial in issue 43.
+      else await vendor.replay!([{ id: '$prompt', result: { stopReason: 'cancelled' } }]);
       const outcome = await conversation.outcome();
-      if (agent === 'OpenCode') {
-        expect(outcome).toEqual(surface === 'Session'
-          ? { status: 'cancelled', reason: '' }
-          : { status: 'failed', reason: 'Native Agent turn cancelled' });
-        return;
-      }
-      if (agent === 'Pi') {
-        expect(outcome).toEqual({ status: 'failed',
-          reason: surface === 'Session' ? 'Test Agent turn failed: Provider session failed' : 'Provider session failed' });
-        return;
-      }
-      const answered = ['Working on it.', '"Done"'].some(line => conversation.shown().includes(line));
-      expect(outcome).toEqual(surface === 'Session' || answered ? COMPLETED
-        : { status: 'failed', reason: expect.stringMatching(/^\w+ was refused\. The Agent stopped there without an answer\.$/u) });
-    });
+      expect(outcome).toEqual({ status: expect.stringMatching(/^(cancelled|completed)$/), reason: '' });
+      expect(vendor.stops).toBe(0);
+    }, () => agent === 'Custom ACP' ? 'covered with the later approval control in acpStopReason.composed.test.ts' : false);
 
     scenario('asks only once for a tool the person allows for the whole conversation, and again for another tool', async ({ vendor, grantableTool }, conversation) => {
       const tool = grantableTool ?? TOOL;
