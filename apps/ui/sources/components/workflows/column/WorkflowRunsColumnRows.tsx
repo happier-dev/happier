@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -31,7 +32,6 @@ import { t, usePreferredLanguage } from '@/text';
 import { resolveWorkflowRunRowDetails, type WorkflowRunRowDetails } from '../library/workflowLibraryCells';
 import { readWorkflowRunTook } from '../library/WorkflowRunsHome';
 import { WorkflowRunsReadFailure } from '../library/WorkflowRunsReadFailure';
-import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import type {
@@ -62,7 +62,7 @@ export const WorkflowRunsColumnRows = React.memo(
         details: resolveWorkflowRunRowDetails(model.display.details), readPluginDetail: model.readPluginDetail }),
     [model.display.details, model.display.lines, model.readPluginDetail]);
     const formatTime = React.useCallback(
-      (at: number) => formatCachedDateTime(at, language, { timeStyle: 'short' }),
+      (at: number) => formatWithCachedDateTimeFormatter(at, undefined, { timeStyle: 'short' }),
       [language],
     );
     const sections = React.useMemo(() => {

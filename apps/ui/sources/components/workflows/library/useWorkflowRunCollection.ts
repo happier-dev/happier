@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
 import type { HappierCollectionGrouping, HappierCollectionWindow } from '@happier-dev/plugin-ui/presentation';
@@ -28,7 +29,6 @@ import { t, usePreferredLanguage } from '@/text';
 import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '../presentation/workflowRunDisplayName';
-import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 import { readWorkflowRunSourceId, useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
 import { resolveEditedByLabel } from '../run/workflowEditedBy';
@@ -201,7 +201,7 @@ export function useWorkflowRunCollection(focused: boolean) {
                 const dayStart = day ? day.getTime() : null;
                 const title = dayStart === null ? t('workflows.destination.display.unknownDate')
                     : dayStart === todayStart ? t('sessionHistory.today')
-                        : dayStart === todayStart - DAY_MS ? t('sessionHistory.yesterday') : formatCachedDateTime(day!, language, { dateStyle: 'medium' });
+                        : dayStart === todayStart - DAY_MS ? t('sessionHistory.yesterday') : formatWithCachedDateTimeFormatter(day!, undefined, { dateStyle: 'medium' });
                 date = { key: dateKey, title };
                 dates.set(dateKey, date);
             }

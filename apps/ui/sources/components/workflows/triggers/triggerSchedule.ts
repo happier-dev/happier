@@ -1,5 +1,5 @@
 import type { AutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { HAPPIER_CLOCK_TIME_FORMAT, parseHappierLocalDateTime, resolveHappierFutureLocalDateTime, type HappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
 
@@ -31,7 +31,7 @@ export function isExpiredOnceSchedule(trigger: OnceScheduleSource, nowMs = Date.
 
 /** A one-time instant in the viewer's clock: the year only when it isn't this year, and no zone. */
 export function formatOnceScheduleInstant(scheduledAt: number): string {
-    return formatWithCachedDateTimeFormatter(scheduledAt, getPreferredLanguage(), {
+    return formatWithCachedDateTimeFormatter(scheduledAt, undefined, {
         ...(new Date(scheduledAt).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' as const }),
         month: 'short', day: 'numeric', ...HAPPIER_CLOCK_TIME_FORMAT,
     });
@@ -221,13 +221,13 @@ export function parseCalendarSchedule(expression: string): CalendarSchedule | nu
 
 /** "February": a month's name in the person's language. */
 export function formatMonthName(month: number): string {
-    return formatWithCachedDateTimeFormatter(new Date(Date.UTC(2024, month - 1, 1)), getPreferredLanguage(), { month: 'long', timeZone: 'UTC' });
+    return formatWithCachedDateTimeFormatter(new Date(Date.UTC(2024, month - 1, 1)), undefined, { month: 'long', timeZone: 'UTC' });
 }
 
 /** "1 January" / "January 1": a yearly date in the person's language, independent of the year. */
 export function formatCalendarDate(schedule: Readonly<{ month: number; day: number }>): string {
     return formatWithCachedDateTimeFormatter(new Date(Date.UTC(2024, schedule.month - 1, schedule.day)),
-        getPreferredLanguage(), { day: 'numeric', month: 'long', timeZone: 'UTC' });
+        undefined, { day: 'numeric', month: 'long', timeZone: 'UTC' });
 }
 
 export function buildSimpleScheduleCron(schedule: SimpleSchedule): string {
@@ -239,7 +239,7 @@ export function buildSimpleScheduleCron(schedule: SimpleSchedule): string {
 /** A schedule's clock in every summary: the app's one clock, so "Every day at 9:00 AM" reads like the Event times beside it. */
 export function formatClockTime(schedule: Pick<SimpleSchedule, 'hour' | 'minute'>): string {
     return formatWithCachedDateTimeFormatter(new Date(Date.UTC(2023, 0, 1, schedule.hour, schedule.minute)),
-        getPreferredLanguage(), { ...HAPPIER_CLOCK_TIME_FORMAT, timeZone: 'UTC' });
+        undefined, { ...HAPPIER_CLOCK_TIME_FORMAT, timeZone: 'UTC' });
 }
 
 /** The editable field's round-trippable 24-hour value, independent of the display locale. */

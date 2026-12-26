@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
@@ -17,9 +18,9 @@ import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 import { VirtualizedList, type VirtualizedListRef } from '@/components/ui/lists/virtualized';
 
 import { WORKFLOW_ORDINAL_GAP_PX } from '@/components/workflows/editor/workflowEditorStyles';
@@ -179,9 +180,9 @@ function localDayKey(ms: number): number {
 }
 
 /** The label over the first row of each day, so each row can say just its time. */
-function formatDayLabel(at: number, todayKey: number, language: string): string {
+function formatDayLabel(at: number, todayKey: number): string {
     if (localDayKey(at) === todayKey) return t('sessionHistory.today');
-    return formatCachedDateTime(at, language, { month: 'short', day: 'numeric' });
+    return formatWithCachedDateTimeFormatter(at, undefined, { month: 'short', day: 'numeric' });
 }
 
 type InvocationRowInset = Readonly<{
@@ -291,6 +292,7 @@ const WorkflowInvocationRow = React.memo(function WorkflowInvocationRow(props: R
     theme: ReturnType<typeof useUnistyles>['theme'];
 }>) {
     const { entry, testIDPrefix, theme } = props;
+    usePreferredLanguage();
     const selected = useIsInvocationSelected(props.selectedStore, entry.invocation.id);
     const { day, nextSameDay } = entry;
     return <WorkflowActivityInvocation invocation={entry.invocation} presentation={props.presentation}>{row => {
@@ -376,6 +378,7 @@ const WorkflowInvocationRow = React.memo(function WorkflowInvocationRow(props: R
 
 export function WorkflowInvocationList(props: WorkflowInvocationListProps): React.ReactElement {
     const { theme } = useUnistyles();
+    const language = usePreferredLanguage();
     const testIDPrefix = props.testIDPrefix ?? 'workflow-invocations';
     const onSelectInvocation = useEventCallback(props.onSelectInvocation);
     const [selectedStore] = React.useState(() => createInvocationSelectionStore(props.selectedInvocationId));
@@ -390,7 +393,6 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
         let sameArray = prevArray.length === props.invocations.length;
         const nextById = new Map<string, InvocationRowEntry>();
         const todayKey = localDayKey(Date.now());
-        const language = getPreferredLanguage();
         const timestamps = props.invocations.map((invocation) => Date.parse(invocation.createdAt));
         const dayKeys = timestamps.map(localDayKey);
         const nextEntries = props.invocations.map((invocation, index) => {
@@ -398,7 +400,7 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
             const dayKey = dayKeys[index]!;
             const prevDayKey = index > 0 ? dayKeys[index - 1]! : Number.NaN;
             const nextDayKey = index + 1 < dayKeys.length ? dayKeys[index + 1]! : Number.NaN;
-            const day = index > 0 && prevDayKey === dayKey ? null : formatDayLabel(recordedAt, todayKey, language);
+            const day = index > 0 && prevDayKey === dayKey ? null : formatDayLabel(recordedAt, todayKey);
             const nextSameDay = index + 1 < dayKeys.length && nextDayKey === dayKey;
             const existing = prevById.get(invocation.id);
             const entry = existing !== undefined
@@ -414,7 +416,7 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
         previousEntriesRef.current = published;
         previousEntriesByIdRef.current = nextById;
         return published;
-    }, [props.invocations]);
+    }, [props.invocations, language]);
     const keyExtractor = React.useCallback((entry: InvocationRowEntry) => entry.invocation.id, []);
     const extraData = React.useMemo(() => ({
         invocationStatusContext: props.invocationStatusContext,

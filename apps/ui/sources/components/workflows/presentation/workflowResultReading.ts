@@ -5,7 +5,7 @@ import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews
 import { ReviewGetResponseV1Schema, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatWorkflowFieldLabel } from './workflowValuePresentation';
 
@@ -159,7 +159,7 @@ function readReviewResultRows(review: ReviewListItemV1): readonly WorkflowResult
   for (const key of ['startedAt', 'finishedAt'] as const) {
     const timestamp = review[key];
     if (timestamp === null) continue;
-    const text = formatWithCachedDateTimeFormatter(timestamp, getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'short' });
+    const text = formatWithCachedDateTimeFormatter(timestamp, undefined, { dateStyle: 'medium', timeStyle: 'short' });
     rows.push({ key, label: formatWorkflowFieldLabel(key), text });
   }
   return rows;

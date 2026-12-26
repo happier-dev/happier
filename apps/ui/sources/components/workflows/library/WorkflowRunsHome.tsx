@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -33,7 +34,6 @@ import { t, usePreferredLanguage } from '@/text';
 import { WorkflowListExtensionDemand, WORKFLOW_RUNS_COLLECTION_ID } from './WorkflowListExtensionDemand';
 import { WorkflowRunsViewGroupBy, WorkflowRunsViewMenu } from './WorkflowsViewMenu';
 import { resolveWorkflowRunRowDetails, workflowRunRowDetailChoices } from './workflowLibraryCells';
-import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns, useCollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 
@@ -268,7 +268,7 @@ export function WorkflowRunsPage(props: Readonly<{
   }, [requestFocus, open, context]);
   const anatomy =
     React.useMemo((): CollectionAnatomy<WorkflowRunCollectionRow> => {
-      const formatTime = (at: number) => formatCachedDateTime(at, language, { timeStyle: 'short' });
+      const formatTime = (at: number) => formatWithCachedDateTimeFormatter(at, undefined, { timeStyle: 'short' });
       const fields: CollectionField<WorkflowRunCollectionRow>[] = [
         {
           key: 'startedBy',
