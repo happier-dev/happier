@@ -2,7 +2,7 @@ import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
 import { log } from '@/utils/logging/log';
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { deleteHiddenSessionDraftsInTx, readDraftBoundSessionIdsInTx, tombstoneSessionDraftsForLifecycleInTx, tombstoneSessionDraftsForSessionsInTx } from '@/app/account/sessionDrafts/sessionDraftService';
+import { deleteHiddenSessionDraftsInTx, tombstoneSessionDraftsForLifecycleInTx, tombstoneSessionDraftsForSessionsInTx } from '@/app/account/sessionDrafts/sessionDraftService';
 import { SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
 
 const SESSION_DELETED_CHANGE_HINT = SessionDeletedChangeHintV1Schema.parse({
@@ -96,7 +96,8 @@ export async function deleteOwnedSession(
 }
 
 /** An admitted Account purge can delete independent trees together. Only
- * Sessions with retained lifecycle relationships need per-Session effects. */
+ * Sessions with retained lifecycle relationships need per-Session effects. The
+ * person's own unsent text needs none: it goes with their Account. */
 export async function deleteRetiredAccountSessionsInTx(
     tx: Tx,
     params: Readonly<{ accountId: string; sessionIds: readonly string[]; scopedLifecycleSessionIds: readonly string[] }>,
@@ -124,11 +125,9 @@ export async function deleteRetiredAccountSessionsInTx(
         lifecycleIds.push(...relatedSessions.map(session => session.id),
             ...consentBindings.map(artifact => artifact.approvalSessionId));
     }
-    const draftBoundSessionIds = await readDraftBoundSessionIdsInTx(tx, params.accountId);
     const lifecycleSessionIds = new Set([
         ...params.scopedLifecycleSessionIds,
         ...lifecycleIds,
-        ...draftBoundSessionIds,
     ]);
     const independentSessionIds: string[] = [];
     for (const sessionId of params.sessionIds) {

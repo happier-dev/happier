@@ -1,3 +1,4 @@
+import { sessionDraftPhysicalKey } from "@/app/account/sessionDrafts/sessionDraftPhysicalKey";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { AccountErasureResponseV1Schema } from "@happier-dev/protocol/auth/accountErasure";
@@ -55,6 +56,10 @@ it("retires and purges the 800-Session Usage cohort without a cursor fence or de
             await db.sessionMessage.createMany({ data: sessionIds.flatMap(sessionId => [1, 2].map(seq => ({
                 sessionId, seq, content: { t: "plain", v: {} },
             }))) });
+            // Unsent text outlives a lost Session access, but not its author's Account.
+            await db.userKVStore.createMany({ data: sessionIds.map(sessionId => ({
+                accountId: account.id, key: sessionDraftPhysicalKey({ kind: "session", sessionId })!, value: new Uint8Array([1]),
+            })) });
             const observedAt = new Date();
             const observer = await db.account.create({ data: { encryptionMode: "plain" } });
             await db.accountChange.createMany({
@@ -75,7 +80,7 @@ it("retires and purges the 800-Session Usage cohort without a cursor fence or de
             let sessionCursorFences = 0;
             let retirementTransactionId: string | undefined;
             let retirementProjectionWrites = 0;
-            const sparseRelationshipReads = { AccountSessionFollow: 0, SessionFollowEdge: 0, UserKVStore: 0 };
+            const sparseRelationshipReads = { AccountSessionFollow: 0, SessionFollowEdge: 0 };
             const stop = observePrismaRequests(db, { before: request => {
                 if (request.model === "Session" && (request.action === "deleteMany" || request.action === "deleteOne")) {
                     sessionDeletes++;
@@ -93,7 +98,7 @@ it("retires and purges the 800-Session Usage cohort without a cursor fence or de
                 const rawSql = typeof query === "string" ? query : undefined;
                 if (retirementTransactionId && request.transactionId === retirementTransactionId) {
                     if (request.action === "findMany" && (request.model === "AccountSessionFollow"
-                        || request.model === "SessionFollowEdge" || request.model === "UserKVStore")) {
+                        || request.model === "SessionFollowEdge")) {
                         sparseRelationshipReads[request.model]++;
                     }
                     if (rawSql?.includes('INSERT INTO "AccountChange"')) {
@@ -127,10 +132,10 @@ it("retires and purges the 800-Session Usage cohort without a cursor fence or de
         expect(scale.sessionCursorFences).toBeLessThanOrEqual(control.sessionCursorFences * (800 / 100));
         // After the Account is disabled, relationship census work grows only
         // with portable SQL chunks. Admission and physical purge have their own shapes.
-        for (const model of ["AccountSessionFollow", "SessionFollowEdge", "UserKVStore"] as const) {
+        for (const model of ["AccountSessionFollow", "SessionFollowEdge"] as const) {
             const relationChunks = portableQueryChunks({
                 values: scale.sessionIds,
-                bindingsPerValue: model === "UserKVStore" ? 3 : 2,
+                bindingsPerValue: 2,
                 fixedBindings: 4,
             }).length;
             expect(control.sparseRelationshipReads[model], model).toBeGreaterThan(0);
@@ -145,6 +150,7 @@ it("retires and purges the 800-Session Usage cohort without a cursor fence or de
         await expect(db.session.count({ where: { accountId: scale.accountId } })).resolves.toBe(0);
         await expect(db.sessionMessage.count({ where: { sessionId: { in: scale.sessionIds } } })).resolves.toBe(0);
         await expect(db.usageEvent.count({ where: { accountId: scale.accountId } })).resolves.toBe(0);
+        await expect(db.userKVStore.count({ where: { accountId: scale.accountId } })).resolves.toBe(0);
         await expect(db.accountChange.count({ where: { accountId: scale.observerId, sessionId: null } })).resolves.toBe(800);
     }, { authentication: "real" });
 });
