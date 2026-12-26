@@ -60,10 +60,10 @@ export type SessionSpawnNewInputV2 = {
         structuredInput?: undefined | {
             [x: string]: unknown;
             v: 1;
-            imageInputs?: ActionDtoShape_c7d967da9f167d31;
             mentions?: ActionDtoShape_8a6dd87f548ab095;
             vendorPluginMentions?: ActionDtoShape_d423c925b609ca34;
             skillMentions?: ActionDtoShape_0740d593ab133c2f;
+            imageInputs?: ActionDtoShape_c7d967da9f167d31;
             workflowImageInputCount?: number | undefined;
             browserContext?: ActionDtoShape_b8c53388921b4ad2;
             executionRunCompletion?: ActionDtoShape_0abd41569e68a993;
@@ -120,7 +120,6 @@ export type SessionServerStartSpawnDraftV1 = {
     identity?: ActionDtoShape_74faeb0eb8dcfca5;
     title?: string | undefined;
     profileId?: string | undefined;
-    configuration?: ActionDtoShape_0149612b5ad87200;
     terminal?: ActionDtoShape_f5d883072f32068b;
     directory: ActionDtoShape_57f4261280d9de66;
     allowedTools?: string[] | undefined;
@@ -131,15 +130,18 @@ export type SessionServerStartSpawnDraftV1 = {
     primaryTeamId?: null | string | undefined;
     memoryEnabled?: boolean | undefined;
     manager?: ActionDtoShape_79a33c9da1502d9e;
+    configuration?: ActionDtoShape_0149612b5ad87200;
     sessionPlacement?: ActionDtoShape_b91c767c0ea89c89;
     capabilitySelection?: ActionDtoShape_2f4d08f4b1dd834b;
+    unlistedTools?: 'ask' | 'deny' | undefined;
     roleId?: string | undefined;
+    crewId?: string | undefined;
+    codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     executionTarget: {
         serverId: string;
         machineId: string;
     };
-    crewId?: string | undefined;
-    unlistedTools?: 'ask' | 'deny' | undefined;
+    promptStack?: ActionDtoShape_455403265fc74056;
     placementOrigin?: ActionDtoShape_7422862546408acd;
     organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
     projectContext?: ActionDtoShape_332d7bf5230aed05;
@@ -148,7 +150,6 @@ export type SessionServerStartSpawnDraftV1 = {
     agentModeId?: string | undefined;
     multiProviderPoolId?: null | string | undefined;
     initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
-    codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     transcriptStorage?: 'direct' | 'persisted' | undefined;
     checkoutCreationDraft?: ActionDtoShape_cc0fb58e1e5db216;
     teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
@@ -165,7 +166,6 @@ export type SessionServerStartSpawnDraftV1 = {
     agentInstallConsent?: undefined | {
         vendorRecipe: boolean;
     };
-    promptStack?: ActionDtoShape_455403265fc74056;
     initialAccess?: ActionDtoShape_b7855f48544cb6c4;
     agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
     initialVoiceConversation?: ActionDtoShape_dc2bede32550c990;
