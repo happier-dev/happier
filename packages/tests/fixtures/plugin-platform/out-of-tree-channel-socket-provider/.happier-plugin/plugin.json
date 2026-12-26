@@ -325,9 +325,33 @@
                         "type": "object",
                         "properties": {
                           "title": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 256
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "key": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "\\S"
+                                  },
+                                  "fallback": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "\\S"
+                                  }
+                                },
+                                "required": [
+                                  "key",
+                                  "fallback"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
                           },
                           "externalUrl": {
                             "type": "string",
@@ -341,9 +365,33 @@
                               "type": "object",
                               "properties": {
                                 "label": {
-                                  "type": "string",
-                                  "minLength": 1,
-                                  "maxLength": 256
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "\\S"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "key": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        },
+                                        "fallback": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        }
+                                      },
+                                      "required": [
+                                        "key",
+                                        "fallback"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
                                 },
                                 "value": {
                                   "type": "string",
@@ -492,6 +540,18 @@
                                 "chatId",
                                 "messageThreadId",
                                 "allowedSenderIds"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "const": "telegramSenderPairingV1"
+                                }
+                              },
+                              "required": [
+                                "kind"
                               ],
                               "additionalProperties": false
                             },
@@ -841,6 +901,12 @@
                   "const": "durablePush"
                 }
               ]
+            },
+            "webhookEndpointId": {
+              "type": "string",
+              "minLength": 28,
+              "maxLength": 28,
+              "pattern": "^wh_ep_[A-Za-z0-9_-]{21}[AQgw]$(?![\\s\\S])"
             }
           },
           "required": [
