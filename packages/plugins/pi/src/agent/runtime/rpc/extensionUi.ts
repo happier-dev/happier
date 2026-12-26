@@ -27,7 +27,7 @@ function readString(value: unknown): string | null {
 }
 
 /** Pi's native notification transports extension input observations on the ordered RPC stream. */
-export function parsePiExtensionUserInput(value: unknown): string | null {
+export function parsePiExtensionUserInput(value: unknown): Readonly<{ text: string | null }> | null {
   if (!isRecord(value) || value.type !== 'extension_ui_request' || value.method !== 'notify'
     || typeof value.message !== 'string') return null;
   let payload: unknown;
@@ -36,19 +36,19 @@ export function parsePiExtensionUserInput(value: unknown): string | null {
   } catch {
     return null;
   }
-  return isRecord(payload) && payload.type === PI_USER_INPUT_NOTIFICATION_TYPE
-    && typeof payload.text === 'string' && payload.text.length > 0
-    ? payload.text : null;
+  if (!isRecord(payload) || payload.type !== PI_USER_INPUT_NOTIFICATION_TYPE) return null;
+  return { text: typeof payload.text === 'string' && payload.text.length > 0 ? payload.text : null };
 }
 
 export function parsePiBlockingExtensionUiRequest(value: unknown): PiBlockingExtensionUiRequest | null {
   if (!isRecord(value) || value.type !== 'extension_ui_request') return null;
   const id = readString(value.id);
-  const title = readString(value.title);
+  const title = readString(value.title) ?? '';
+  const message = readString(value.message);
   const method = value.method;
   if (
     !id
-    || !title
+    || (!title && !(method === 'confirm' && message))
     || (method !== 'select' && method !== 'confirm' && method !== 'input' && method !== 'editor')
   ) return null;
   const options: string[] = [];
@@ -66,7 +66,7 @@ export function parsePiBlockingExtensionUiRequest(value: unknown): PiBlockingExt
     method,
     title,
     options,
-    message: readString(value.message),
+    message,
     placeholder: readString(value.placeholder),
     prefill: readString(value.prefill),
   };
@@ -95,8 +95,8 @@ export function buildPiExtensionUiQuestionRequest(request: PiBlockingExtensionUi
       kind: 'questions' as const,
       questions: [{
         id: request.id,
-        prompt: request.title,
-        ...(request.message ? { description: request.message } : {}),
+        prompt: request.title || request.message || '',
+        ...(request.title && request.message ? { description: request.message } : {}),
         type: 'singleChoice' as const,
         required: true,
         choices: [

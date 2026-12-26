@@ -5,6 +5,53 @@ import { withPiEngine } from './pi';
 
 describeEngine('Pi', withPiEngine);
 
+describe.each([['Session', openSession], ['background Run', startRun]] as const)('Pi extension UI in a %s', (_surface, start) => {
+  // Pi 1.8.0 RPC frames from a local extension, with a loopback scripted model.
+  it('shows an extension notification once without asking for an answer', () => withPiEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const message = 'Budget almost used';
+      await engine.vendor.replay!([
+        { type: 'extension_ui_request', id: 'notice-budget', method: 'notify', message, notifyType: 'warning' },
+      ]);
+      await engine.vendor.say('Local model answered.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(() => {
+        const { rows } = conversation.readAppTranscriptSources();
+        const displayed = rows.flatMap(row => row.role === 'agent' ? row.content : [])
+          .flatMap(content => content.type === 'text' ? [content.text] : []).join('\n');
+        expect(displayed.split(message)).toHaveLength(2);
+      });
+      expect(conversation.asked).toBe(0);
+    } finally { await conversation.dispose(); }
+  }));
+
+  it('uses the message as the question and returns the answer to Pi when the title is empty', () => withPiEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const id = 'confirm-budget';
+      const message = 'Use the remaining budget?';
+      await engine.vendor.replay!([
+        { type: 'extension_ui_request', id, method: 'confirm', title: '', message },
+      ]);
+      await vi.waitFor(() => {
+        const [request] = Object.values(conversation.pendingAsks);
+        expect(request?.arguments).toMatchObject({ questions: [{ question: message }] });
+      });
+      await conversation.answerQuestions!(['Yes']);
+      await vi.waitFor(() => expect(engine.vendor.extensionUiResponses).toEqual([
+        { type: 'extension_ui_response', id, confirmed: true },
+      ]));
+      await engine.vendor.say('Local model answered.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await conversation.dispose(); }
+  }));
+});
+
 it('declines Plan mode on an open Pi Session', () => withPiEngine(async engine => {
   const conversation = await openSession(engine, 'First message');
   try {

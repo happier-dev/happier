@@ -1304,13 +1304,17 @@ describe('createPiRuntimeOperations', () => {
     await runtime.dispose();
   });
 
-  it('ignores unrelated or malformed extension notifications', async () => {
+  it('keeps malformed extension input observations out of the transcript', async () => {
     const capture: Capture = { specs: [], written: [], warnings: [] };
     const runtime = await createRuntime(capture);
     const events: AgentSessionRuntimeEvent[] = [];
     runtime.watch((event) => events.push(event));
-    for (const message of ['regular extension notice', '{', JSON.stringify({ type: 'other', text: 'unrelated' }),
-      JSON.stringify({ type: 'happy-pi-user-input', text: '' }), JSON.stringify({ type: 'happy-pi-user-input', text: 1 })]) {
+    const submission = sendPrompt(runtime, 'run until notified');
+    await waitForWrittenCount(capture, 1);
+    await ackLastCommand(capture);
+    await expect(submission).resolves.toEqual({ status: 'admitted' });
+    for (const text of ['', 1]) {
+      const message = JSON.stringify({ type: 'happy-pi-user-input', text });
       await emit(capture, { type: 'extension_ui_request', id: 'notify', method: 'notify', message });
     }
     expect(events.filter((event) => event.kind === 'transcript-message-committed')).toEqual([]);

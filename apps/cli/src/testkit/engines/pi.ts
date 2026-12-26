@@ -12,6 +12,7 @@ import { spawnEngineJsonStreamPeer } from './stdioPeer';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt, VendorUse } from './types';
 
 type PiVendor = SimulatedVendor & {
+  extensionUiResponses: readonly JsonValue[];
   /** The turn ends with the model provider's error, as Pi passes it on. */
   failTurn(errorMessage: string): Promise<void>;
   emitStdout(line: string): void;
@@ -35,6 +36,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
   const steers: string[] = [];
   const queued: string[] = [];
   const answers = new Map<string, (confirmed: boolean) => void>();
+  const extensionUiResponses: JsonValue[] = [];
   let live: LiveProcess | null = null;
   let answer = '';
   const replies: { text: string; use: VendorUse }[] = [];
@@ -93,7 +95,11 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
       const command = record as Command;
       const reply = (data: Readonly<Record<string, JsonValue>> = {}) =>
         native.emit({ type: 'response', id: command.id!, command: command.type, success: true, data });
-      if (command.type === 'extension_ui_response') { answers.get(command.id!)?.(command.confirmed === true); return; }
+      if (command.type === 'extension_ui_response') {
+        extensionUiResponses.push(record);
+        answers.get(command.id!)?.(command.confirmed === true);
+        return;
+      }
       if (command.type === 'get_state') {
         if (!catalogSent) await native.emit({ type: 'happier-pi-model-catalog', models: CATALOG.map(({ provider, id }) => ({ provider, id, name: id, reasoning: true })) });
         catalogSent = true;
@@ -172,7 +178,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
   await run({ agentId: 'pi', cwd, runtime: await createPiAgentRuntime({ plugin: { id: 'happier.agent.pi', version: '0.0.0' },
     agent: { id: 'pi' }, signal: new AbortController().signal }), services: { ...services, logger, exec: { ...services.exec, clients: { ...services.exec.clients, spawn: spawn as never } } },
     model: 'anthropic/claude-opus-5-5', effort: 'high', effortOption: 'reasoning_effort', vendor: {
-      prompts, steers, get stops() { return stops; }, get running() { return running; },
+      prompts, steers, extensionUiResponses, get stops() { return stops; }, get running() { return running; },
       say,
       emitStdout(line) {
         const emit = readLive().emitStdout;

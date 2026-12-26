@@ -5,7 +5,7 @@ import type {
 import { AgentRuntimeJsonValueSchema, readAgentSessionRuntimeRetryAttempt } from '@happier-dev/plugin-sdk/agents/runtime';
 import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 
-import { parsePiBlockingExtensionUiRequest, parsePiExtensionUserInput } from './extensionUi.js';
+import { parsePiBlockingExtensionUiRequest } from './extensionUi.js';
 
 type WithoutHostEnvelope<T> = T extends { sequence: number; sessionId: string; emittedAtMs: number }
   ? Omit<T, 'sequence' | 'sessionId' | 'emittedAtMs'> & Readonly<{ emittedAtMs?: number }>
@@ -374,7 +374,7 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
   const assistantTextByContentIndex = new Map<number, string>();
   let activeAssistantContentIndex = 0;
   let assistantMessageOrdinal = 0;
-  let customMessageOrdinal = 0;
+  let noticeOrdinal = 0;
   let activeAssistantMessageId: string | null = null;
 
   const clearAssistantSnapshotState = () => {
@@ -409,22 +409,29 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
     }];
   };
 
+  const projectNotice = (text: string | null, context: PiRuntimeEventProjectionContext): PiRuntimeEvent[] => {
+    if (!text) return [];
+    return [{
+      ...baseEvent(context),
+      ...(context.turnId ? { turnId: context.turnId } : {}),
+      kind: 'transcript-message-committed',
+      role: 'assistant',
+      messageId: `pi:${context.agentSessionId ?? 'session'}:${context.turnId ?? 'idle'}:note:${++noticeOrdinal}`,
+      text,
+    }];
+  };
+
   return {
     project(record, context) {
       const raw = isRecord(record) ? record : null;
       const type = readString(raw?.type);
+      if (type === 'extension_ui_request' && raw?.method === 'notify') {
+        return projectNotice(readRawString(raw.message), context);
+      }
       if ((type === 'message_start' || type === 'message_end') && isRecord(raw?.message) && raw.message.role === 'custom') {
-        if (type !== 'message_end' || raw.message.display !== true) return [];
-        const text = readRawString(raw.message.content);
-        if (!text) return [];
-        return [{
-          ...baseEvent(context),
-          ...(context.turnId ? { turnId: context.turnId } : {}),
-          kind: 'transcript-message-committed',
-          role: 'assistant',
-          messageId: `pi:${context.agentSessionId ?? 'session'}:${context.turnId ?? 'idle'}:note:${++customMessageOrdinal}`,
-          text,
-        }];
+        return type === 'message_end' && raw.message.display === true
+          ? projectNotice(readRawString(raw.message.content), context)
+          : [];
       }
       if (raw && type === 'message_start') {
         if (isRecord(raw.message) && raw.message.role === 'assistant') {
@@ -507,8 +514,7 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
       if (!raw || (type !== 'compaction_start' && type !== 'compaction_end')) {
         const events = projectPiRuntimeEvents(record, context);
         if (events !== null) return events;
-        if (type === 'extension_ui_request'
-          && (parsePiExtensionUserInput(record) !== null || parsePiBlockingExtensionUiRequest(record) !== null)) return [];
+        if (type === 'extension_ui_request' && parsePiBlockingExtensionUiRequest(record) !== null) return [];
         if (type) onUnreadEvent?.(type);
         return [];
       }

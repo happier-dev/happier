@@ -2040,13 +2040,13 @@ async function createPiConversationRuntimeOperations(
       usageProjector.observeRecord(record);
       const extensionUserInput = parsePiExtensionUserInput(record);
       if (extensionUserInput !== null) {
-        operations?.handleRuntimeRecord(record);
+        if (extensionUserInput.text === null) return;
         // Submission provenance is supplied by Pi's input hook, never inferred from user echoes.
         publishRuntimeEvent({
           kind: 'transcript-message-committed',
           messageId: `provider-user-prompt:${randomUUID()}`,
           role: 'user',
-          text: extensionUserInput,
+          text: extensionUserInput.text,
         });
         return;
       }
