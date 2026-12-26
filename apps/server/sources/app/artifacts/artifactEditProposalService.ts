@@ -97,9 +97,8 @@ PreparedArtifactEditProposalDecision | ProposalFailure {
             return { ok: false, error: 'doc_edit_proposal_invalid' };
         }
         const base = content.data.proposal.target.baseRevision;
-        if (base.headerVersion !== revision.headerVersion || base.bodyVersion !== revision.bodyVersion) return { ok: false, error: 'version-mismatch' };
-    } else if (message.replyTarget?.kind === 'canvas_node' &&
-        (source.revision.headerVersion !== revision.headerVersion || source.revision.bodyVersion !== revision.bodyVersion)) {
+        if (base.bodyVersion !== revision.bodyVersion) return { ok: false, error: 'version-mismatch' };
+    } else if (message.replyTarget?.kind === 'canvas_node' && source.revision.bodyVersion !== revision.bodyVersion) {
         return { ok: false, error: 'version-mismatch' };
     }
     try {

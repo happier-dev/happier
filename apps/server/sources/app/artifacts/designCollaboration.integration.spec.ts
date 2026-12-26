@@ -2,7 +2,7 @@ import { io as createClient, type Socket as ClientSocket } from "socket.io-clien
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT } from "@happier-dev/protocol/sessions";
 import { DiscussionCreateRequestV1Schema } from "@happier-dev/protocol/discussions/api";
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
@@ -434,6 +434,84 @@ describe("Design collaboration", () => {
         expect(await readArtifactBlob({ actorAccountId: owner.id, artifactId, blobId: replacement.blob.blobId }))
             .toMatchObject({ ok: true, value: replacement.blob });
         expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(2);
+    });
+
+    it.each(['title', 'drawing'] as const)('decides a Canvas proposal after another editor changes the %s', async (changed) => {
+        const [owner, editor] = await Promise.all(['plain', 'plain'].map(() =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const artifactId = crypto.randomUUID();
+        const originalTitle = bytes({ kind: 'design_work.v1', title: 'Original title' });
+        const renamedTitle = bytes({ kind: 'design_work.v1', title: 'Renamed by the other editor' });
+        const otherDrawing = bytes({ body: 'Drawing by the other editor' });
+        const proposedDrawing = bytes({ body: 'Drawing from the proposal' });
+        expect(await createArtifact({
+            artifactId, actorUserId: owner.id, header: originalTitle, body: bytes({ body: 'Original drawing' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        await makeShareEligibleForTest(owner.id, editor.id);
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, {
+            artifactId, actorAccountId: owner.id, principal: { kind: 'account', accountId: editor.id }, accessLevel: 'edit',
+        }))).toMatchObject({ ok: true });
+
+        const ref = { serverId: 'test-home', artifactId };
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const canvas = { ref, revision };
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const discussion = await createDiscussion({ actorAccountId: owner.id, authentication, request: DiscussionCreateRequestV1Schema.parse({
+            creationLocalId: crypto.randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Edit the label' } },
+            anchor: { kind: 'canvas', canvas }, firstMessage: {
+                localId: crypto.randomUUID(), mentionedAccountIds: [], replyTarget: { kind: 'canvas_node', canvas },
+                content: { t: 'plain', v: { kind: 'canvas_edit_proposal', proposal: {
+                    v: 1, target: { v: 1, ref, baseRevision: revision, frameId: 'frame', frameRevision: 1, nodeId: 'label' },
+                    operations: [{ op: 'set_text', nodeId: 'label', text: 'Updated label' }],
+                } } },
+            },
+        }) });
+        if (!discussion.ok) throw new Error(discussion.error);
+        const { discussion: { id: discussionId }, firstMessage } = discussion.value;
+        const proposalRef = { kind: 'discussion', discussion: { serverId: ref.serverId, discussionId }, messageId: firstMessage.id };
+        const afterEdit = changed === 'title' ? { headerVersion: 2, bodyVersion: 1 } : { headerVersion: 1, bodyVersion: 2 };
+        expect(await updateArtifact({ artifactId, actorUserId: editor.id, authentication, ...(changed === 'title'
+            ? { header: { bytes: renamedTitle, expectedVersion: 1 } }
+            : { body: { bytes: otherDrawing, expectedVersion: 1 } }),
+        })).toMatchObject({ ok: true });
+
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
+        artifactsRoutes(app);
+        try {
+            const accept = (expectedRevision: typeof revision) => app.inject({ method: 'POST', url: CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.accept,
+                payload: { proposalRef, expectedRevision, preparation: { canvas: { ref, revision: expectedRevision },
+                    body: privacyKit.encodeBase64(proposedDrawing) } },
+            });
+            const staleWrite = await accept(revision);
+            expect(staleWrite.statusCode, staleWrite.body).toBe(409);
+            expect(staleWrite.json()).toEqual({ error: 'version-mismatch' });
+            const response = await accept(afterEdit);
+            if (changed === 'title') {
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({
+                    docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: { headerVersion: 2, bodyVersion: 2 } },
+                });
+            } else {
+                expect(response.statusCode, response.body).toBe(409);
+                expect(response.json()).toEqual({ error: 'version-mismatch' });
+                expect(await db.discussionMessage.findUnique({ where: { id: firstMessage.id } }))
+                    .toMatchObject({ docEditProposalDispositionV1: { state: 'open' } });
+            }
+            const saved = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}` });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const { header, body, headerVersion, bodyVersion } = saved.json();
+            expect({ headerVersion, bodyVersion }).toEqual({ headerVersion: afterEdit.headerVersion, bodyVersion: 2 });
+            expect(decodePlainArtifactStoredContent(header)).toMatchObject({
+                title: changed === 'title' ? 'Renamed by the other editor' : 'Original title',
+            });
+            expect(decodePlainArtifactStoredContent(body)).toMatchObject({
+                body: changed === 'title' ? 'Drawing from the proposal' : 'Drawing by the other editor',
+            });
+        } finally {
+            await app.close();
+            restoreEnvironment();
+        }
     });
 
     it("commits an authored canvas pin on its DesignWork source and refuses a mismatched pin", async () => {
