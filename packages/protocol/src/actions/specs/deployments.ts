@@ -518,6 +518,8 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     ...(isDeploymentTargetLinkActionIdV1(id) ? { approvalPresentation: {
       technicalInputPaths: ['environmentId', 'expectedRevision', 'requestKey', 'targetId', 'role', 'source', 'targetKind',
         'machines', 'contentArtifactId', 'contentHeaderVersion', 'contentBodyVersion'] } } : {}),
+    ...(id === deploymentActionIds.DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1
+      ? { approvalPresentation: { technicalInputPaths: ['configRevision'] } } : {}),
     // A restore is approved by its consequence; every id only correlates the request with the Environment, the
     // capture receipt and the prepared operation, so they read under Technical details. The Machine stays named.
     ...(id === deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 ? { approvalPresentation: {
