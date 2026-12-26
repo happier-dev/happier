@@ -54,6 +54,7 @@ export type PlanLadderProps = Readonly<{
   onSwitchInterval?: ((interval: PlanInterval) => void) | null;
   /** False where plans cannot be bought on this platform; the comparison still shows. */
   purchasable: boolean;
+  canChoosePlan?: (planId: string, interval: PlanInterval) => boolean;
   busyPlanId: string | null;
   /** A plan above the person's: opens its upgrade sheet. */
   onChoosePlan: (planId: string) => void;
@@ -103,7 +104,8 @@ export const PlanLadder = React.memo(function PlanLadder(
     column: PlanLadderColumn,
     index: number,
   ): React.ReactNode => {
-    if (column.id === props.resubscribe?.planId && props.purchasable) {
+    const canChoose = () => props.canChoosePlan?.(column.id, planColumnInterval(column, interval)) ?? true;
+    if (column.id === props.resubscribe?.planId && props.purchasable && !column.full && canChoose()) {
       return (
         <RoundButton
           testID={`plan-ladder-resubscribe-${column.id}`}
@@ -179,6 +181,7 @@ export const PlanLadder = React.memo(function PlanLadder(
         </View>
       );
     }
+    if (!canChoose()) return null;
     return (
       <RoundButton
         testID={`plan-ladder-cta-${column.id}`}

@@ -326,6 +326,17 @@ describe('PlanUpgradeSheet billing period', () => {
         await screen.unmount();
     });
 
+    it('does not describe an unavailable yearly price using the old plan’s monthly offer', async () => {
+        const { screen } = await openWith('plus', 'pro', {
+            current: ladder('plus').find((column) => column.current)!,
+            interval: 'month', billedInterval: 'year',
+            loadSwitchEstimate: async () => ({ amountMinor: 1240, currency: 'usd' }),
+        });
+        expect(screen.getTextContent()).toContain('$12.40');
+        expect(screen.getTextContent()).not.toContain('$6.99/yr');
+        await screen.unmount();
+    });
+
     it('says a dearer plan is charged today when the amount is unknown, and that an ending plan renews again', async () => {
         let answer: (value: Estimate | null) => void = () => {};
         const loadSwitchEstimate = () => new Promise<Estimate | null>((resolve) => { answer = resolve; });

@@ -301,8 +301,6 @@ export async function openPlanCheckout(params: Readonly<{
             if (offer.kind !== 'none') return 'failed';
         } catch (error) {
             if (error instanceof PlanSurfaceRequestError && error.status === 409 && error.code === 'polar_subscription_active') {
-                if (!scope.shouldContinue()) return 'unavailable';
-                await openBillingManage(getAccountPlanEntry().data?.offers?.portalUrl ?? null);
                 return scope.shouldContinue() ? 'polar_subscription_active' : 'unavailable';
             }
             return 'failed';
@@ -434,18 +432,33 @@ export type BillingManageOpenResult = 'opened' | 'failed'
     /** The provider has no signed-in portal for this Account and the Home names no public one. */
     | 'customer_not_found';
 
+function resolveBillingManageTarget(source: string | null): 'app_store' | 'play' | 'store' | 'polar' | null {
+    const billingSource = normalizePlanBillingSource(source);
+    if (billingSource === 'app_store' || billingSource === 'play') {
+        if (supportsHostedCheckout()) return billingSource;
+        return getNativeStoreBillingReference() === 'account' ? 'store' : null;
+    }
+    return supportsHostedCheckout() ? 'polar' : null;
+}
+
+export function canOpenBillingManageHere(source: string | null): boolean {
+    return resolveBillingManageTarget(source) !== null;
+}
+
 /** Opens the billing provider's portal: a signed-in session where the server issues one, else the public email-code portal. */
 export async function openBillingManage(portalUrl: string | null, native?: { accountId: string; source: string | null }): Promise<BillingManageOpenResult> {
     const opened = (done: boolean) => done ? 'opened' as const : 'failed' as const;
     try {
-        if (native?.source === 'app_store' || native?.source === 'play') {
-            if (supportsHostedCheckout()) {
-                const url = native.source === 'app_store'
-                    ? 'https://apps.apple.com/account/subscriptions'
-                    : 'https://play.google.com/store/account/subscriptions';
-                return opened(await openExternalUrl(url));
-            }
-            const scope = getNativeStoreBillingReference() === 'account' ? storeScope(native.accountId) : null;
+        const target = resolveBillingManageTarget(native?.source ?? null);
+        if (target === null) return 'failed';
+        if (target === 'app_store' || target === 'play') {
+            const url = target === 'app_store'
+                ? 'https://apps.apple.com/account/subscriptions'
+                : 'https://play.google.com/store/account/subscriptions';
+            return opened(await openExternalUrl(url));
+        }
+        if (target === 'store') {
+            const scope = native ? storeScope(native.accountId) : null;
             const url = scope ? await getManagementURL(scope) : null;
             return opened(Boolean(url && scope?.shouldContinue() && await openExternalUrl(url)));
         }

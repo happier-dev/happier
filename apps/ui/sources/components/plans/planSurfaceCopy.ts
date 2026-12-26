@@ -377,8 +377,8 @@ export function formatPlanPeriod(
     if (!plan.renews) return t('planSurface.planEndsLine', { date });
     const interval = plan.interval ?? 'month';
     const next = plan.nextInterval ?? interval;
-    // A seat's holder doesn't pay the personal price of the plan it gives.
-    const offered = plan.via === 'team' ? undefined : prices.find((price) => price.interval === next);
+    // These are hosted offers. Store subscriptions and Team seats have their own billing amounts.
+    const offered = plan.via === 'account' && plan.source === 'polar' ? prices.find((price) => price.interval === next) : undefined;
     const price = offered ? shownPlanPrice(offered)?.amount : undefined;
     if (price === undefined) return t('planSurface.planRenewsOn', { date });
     if (next === 'year') return t('planInterval.renewsLine', { date, price });

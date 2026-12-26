@@ -62,7 +62,7 @@ import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/syn
 import { hasSupporterPack, hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import { settleFirstSupporterRing } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
-import { canApplySupporterCode, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { canApplySupporterCode, canOpenBillingManageHere, canPurchasePlanHere, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -456,7 +456,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const planPeriod = data?.plan ? formatPlanPeriod(data.plan, data.offers?.plans.find((plan) => plan.id === planId)?.prices ?? []) : null;
     // Its receipts and payment details stay with the billing provider after a plan ends.
     const manageablePlan = paidPlans && projectedPlan !== null
-        && (hostedCheckout || (storeCheckout && (projectedPlan.source === 'app_store' || projectedPlan.source === 'play')));
+        && canOpenBillingManageHere(projectedPlan.source);
     // Before the paid period ends the provider has said the payment failed; after it, the Home only hasn't heard.
     const overdueNotice = !currentPlan?.overdue ? null
         : t(manageablePlan && currentPlan.endsAt !== null && currentPlan.endsAt > Date.now() ? 'planSurface.paymentRetrying' : 'planSurface.overdue');
@@ -540,11 +540,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const yearlyOffered = ladder.some((column) => column.yearlyPrice);
     const billedInterval = data.plan?.interval ?? 'month';
     const interval = chosenInterval ?? billedInterval;
-    // A plan above the person's opens its upgrade sheet, their own opens it to bill the other way; with no current
-    // column to compare, checkout opens directly.
+    // The store sheet quotes the selected plan even if the Home offers no comparison column.
     const choosePlan = (chosenId: string, chosenPeriod: PlanInterval) => {
         const target = ladder.find((column) => column.id === chosenId);
-        if (!target || !currentColumn) {
+        if (!target || (!currentColumn && hostedCheckout)) {
             void startCheckout(chosenId, target ? planColumnInterval(target, chosenPeriod) : 'month').then(reportCheckout);
             return;
         }
@@ -665,13 +664,22 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         showSupporter={props.supporter}
                         compact={compact}
                         purchasable={purchasable}
+                        canChoosePlan={hostedCheckout ? undefined : (id, period) => {
+                            const plan = offers.plans.find((candidate) => candidate.id === id);
+                            return plan !== undefined && canPurchasePlanHere(plan, period);
+                        }}
                         busyPlanId={busyPlanId}
                         interval={interval}
                         billing={planBilling}
                         onSwitchInterval={changeSubscription && data.plan?.renews ? switchInterval : null}
                         onChoosePlan={(chosenId) => choosePlan(chosenId, interval)}
-                        onMovePlan={hostedCheckout || storeCheckout ? () => void manage() : null}
-                        resubscribe={endedColumn ? { planId: endedColumn.id, onPress: () => void startCheckout(endedColumn.id, planColumnInterval(endedColumn, interval)).then(reportCheckout) } : null}
+                        onMovePlan={manageablePlan ? () => void manage() : null}
+                        resubscribe={endedColumn ? {
+                            planId: endedColumn.id,
+                            onPress: () => hostedCheckout
+                                ? void startCheckout(endedColumn.id, planColumnInterval(endedColumn, interval)).then(reportCheckout)
+                                : choosePlan(endedColumn.id, interval),
+                        } : null}
                         onSetUpTeam={() => router.push(SETTINGS_ROUTES.teams)}
                     />
                     <PlanFootnotes>

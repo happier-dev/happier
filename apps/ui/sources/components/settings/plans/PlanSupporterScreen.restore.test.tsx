@@ -87,9 +87,12 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         Platform.OS = platformOS;
     });
 
-    it.each(['review', 'settlement', 'Apple referral settlement', 'changed price', 'changed offer', 'changed Play referral'] as const)('uses the Store product and signed Plan for native purchase %s', async (step) => {
+    it.each(['review', 'resubscribe', 'no comparison column', 'no product', 'full resubscribe', 'web subscription', 'settlement', 'Apple referral settlement', 'changed price', 'changed offer', 'changed Play referral'] as const)('uses the Store product and signed Plan for native purchase %s', async (step) => {
         const isPlayReferral = step === 'changed Play referral';
         const isAppleReferral = step === 'Apple referral settlement';
+        const resubscribing = step === 'resubscribe' || step === 'full resubscribe';
+        const serviceEndsAt = Date.now() - 86_400_000;
+        const historyEndsAt = Date.now() + 86_400_000;
         if (isPlayReferral) Platform.OS = 'android';
         const accountId = 'purchase-account';
         const homes = createHomeGovernanceHarness();
@@ -110,7 +113,11 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         const product = { identifier: isPlayReferral ? 'plus:monthly' : 'plus.ios', price: 8.49, priceString: 'CA$8.49', currencyCode: 'CAD', title: 'Plus', description: 'Monthly subscription' };
         const pkg = { identifier: '$rc_monthly', packageType: 'MONTHLY', product };
         const offering = { identifier: 'plus-ios', availablePackages: [pkg] };
-        let plan: AccountPlanResponseV1['plan'] = null;
+        let plan: AccountPlanResponseV1['plan'] = resubscribing
+            ? { id: 'plus', name: 'Plus', source: 'app_store', via: 'account', interval: 'month', endsAt: serviceEndsAt, renews: false, graceEndsAt: historyEndsAt, overdue: false }
+            : step === 'web subscription'
+                ? { id: 'plus', name: 'Plus', source: 'polar', via: 'account', interval: 'month', endsAt: historyEndsAt, renews: true, graceEndsAt: null, overdue: false }
+                : null;
         let offerId = 'plus-ios';
         let productId = product.identifier;
         let currentOffering = offering;
@@ -120,9 +127,11 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         storeSdk.purchasePackage.mockReset().mockResolvedValue({ customerInfo: { ...restoredCustomer, originalAppUserId: accountId } });
         homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: {
             ...free, plan, offers: {
-                ...free.offers, baseLimits: free.limits,
-                plans: [{ id: 'plus', name: 'Plus', limits: free.limits, prices: [
-                    { interval: 'month', currency: 'usd', amountMinor: 699, storeOfferingId: offerId, storeProductIds: { appStore: productId, playStore: 'plus:monthly' } },
+                ...free.offers, baseLimits: step === 'no comparison column' ? null : free.limits,
+                plans: [{ id: 'plus', name: 'Plus', limits: free.limits, full: step === 'full resubscribe', prices: [
+                    { interval: 'month', currency: 'usd', amountMinor: 699, ...(step === 'no product' ? {} : {
+                        storeOfferingId: offerId, storeProductIds: { appStore: productId, playStore: 'plus:monthly' },
+                    }) },
                 ] }],
             },
         } }) });
@@ -143,8 +152,23 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             await homes.setActionPolicy(serverId, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, 'ui', 'allowed');
             const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
             try {
-                await waitForHomeGovernance(() => expect(screen.findByTestId('plan-ladder-cta-plus')).toBeTruthy());
-                await screen.pressByTestIdAsync('plan-ladder-cta-plus');
+                if (step === 'web subscription' || step === 'no product' || step === 'full resubscribe') {
+                    if (step === 'web subscription') {
+                        await waitForHomeGovernance(() => expect(screen.findByTestId('plan-ladder-current-plus')).toBeTruthy());
+                        expect(screen.findAllByTestId('plan-ladder-move-free')).toHaveLength(0);
+                    } else if (step === 'no product') {
+                        await waitForHomeGovernance(() => expect(screen.findByTestId('plan-ladder-current-free')).toBeTruthy());
+                        expect(screen.findAllByTestId('plan-ladder-cta-plus')).toHaveLength(0);
+                    } else {
+                        await waitForHomeGovernance(() => expect(screen.findByTestId('plan-ladder-current-free')).toBeTruthy());
+                        expect(screen.findAllByTestId('plan-ladder-resubscribe-plus')).toHaveLength(0);
+                        expect(screen.findByTestId('plan-ladder-full-plus')).toBeTruthy();
+                    }
+                    return;
+                }
+                const checkoutButton = resubscribing ? 'plan-ladder-resubscribe-plus' : 'plan-ladder-cta-plus';
+                await waitForHomeGovernance(() => expect(screen.findByTestId(checkoutButton)).toBeTruthy());
+                await screen.pressByTestIdAsync(checkoutButton);
                 const review = shows.slice(before).find(([modal]) => modal.component === PlanUpgradeSheet)?.[0];
                 expect(review).toBeDefined();
                 const reviewProps = review?.props as Omit<Extract<PlanUpgradeSheetProps, { current: unknown }>, keyof CustomModalInjectedProps>;
@@ -164,7 +188,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
                         await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('CA$9.49'));
                         await act(async () => confirm().props.onPress());
                         await waitForHomeGovernance(() => expect(storeSdk.purchaseSubscriptionOption).toHaveBeenCalledExactlyOnceWith(referralOption));
-                    } else if (step === 'review') {
+                    } else if (step === 'review' || step === 'no comparison column' || resubscribing) {
                         await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('CA$8.49'));
                         expect(sheet.getTextContent()).not.toContain('$6.99');
                         expect(storeSdk.purchasePackage).not.toHaveBeenCalled();

@@ -247,7 +247,7 @@ describe('purchaseFlow', () => {
         }
     });
 
-    it('sends an existing web payer to their portal without starting a native purchase', async () => {
+    it('keeps the existing web subscription refusal on iOS without opening the portal', async () => {
         const platform = Platform.OS;
         Platform.OS = 'ios';
         const scope = await activateStorageAccountScope({ serverId: 'billing-home', accountId: 'acct-1' });
@@ -263,8 +263,13 @@ describe('purchaseFlow', () => {
         try {
             await refreshAccountPlan();
             await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('polar_subscription_active');
-            expect(browserOpen).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal/existing-account');
+            expect(browserOpen).not.toHaveBeenCalled();
+            expect(calls.some(({ url }) => url.endsWith('/v1/billing/portal'))).toBe(false);
             expect(storeSdk.configure).not.toHaveBeenCalled();
+
+            await expect(openBillingManage(null, { accountId: 'acct-1', source: 'polar' })).resolves.toBe('failed');
+            expect(browserOpen).not.toHaveBeenCalled();
+            expect(calls.some(({ url }) => url.endsWith('/v1/billing/portal'))).toBe(false);
         } finally {
             scope.dispose();
             Platform.OS = platform;

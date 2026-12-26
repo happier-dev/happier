@@ -303,6 +303,10 @@ describe('yearly plans', () => {
         expect(withdrawn).not.toContain('$');
     });
 
+    it.each(['app_store', 'play'])('states the renewal date of a %s subscription without quoting the hosted offer', (source) => {
+        expect(formatPlanPeriod({ ...member, source }, [month, year])).toBe(formatPlanPeriod(member, []));
+    });
+
     it('states the renewal date of a Team seat without the price of a personal plan', () => {
         const seat = formatPlanPeriod({ ...member, via: 'team', source: 'team' }, [month, year])!;
         expect(seat).toBe(formatPlanPeriod(member, []));

@@ -58,7 +58,7 @@ export type PlanUpgradeConfirmation = CheckoutOpenResult | 'changed' | 'store_pe
 
 type PlanUpgradeInput = Readonly<{
     mode?: 'upgrade';
-    current: PlanLadderColumn;
+    current: PlanLadderColumn | null;
     /** The plan to move to; the current one itself to bill it by the other period. */
     target: PlanLadderColumn;
     /** The period the page showed. A plan with both prices asks for it again here. */
@@ -123,14 +123,14 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const [chosen, setChosen] = React.useState<PlanInterval>(props.interval ?? 'month');
   const interval = planColumnInterval(target, chosen);
   const billedInterval = props.billedInterval ?? 'month';
-  const samePlan = current.id === target.id;
+  const samePlan = current?.id === target.id;
   const targetPrice = planColumnPrice(target, interval);
   const { loadStorePrice } = props;
   const [storeQuote, setStoreQuote] = React.useState<{ load: typeof loadStorePrice; interval: PlanInterval; price: string | null } | null>(null);
   const quotedStorePrice = storeQuote && storeQuote.load === loadStorePrice && storeQuote.interval === interval ? storeQuote.price : undefined;
   const price = loadStorePrice ? quotedStorePrice ?? null : shownPlanPrice(targetPrice)?.amount ?? null;
   const unit = interval === 'year' ? t('planInterval.perYear') : t('planSurface.perMonthShort');
-  const replacing = current.price !== null && current.price.amountMinor > 0;
+  const replacing = current?.price != null && current.price.amountMinor > 0;
   // A new period moves the date and the amount, so it waits until the person has seen both.
   const needsEstimate = !loadStorePrice && replacing && interval !== billedInterval;
   const { loadSwitchEstimate, estimateScope } = props;
@@ -174,6 +174,14 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   }, [attempt, interval, loadStorePrice, target.full]);
   const storeQuoteUnavailable = Boolean(loadStorePrice) && quotedStorePrice === null;
   const startsOn = estimate?.startsAt ? formatPlanDate(Date.parse(estimate.startsAt)) : null;
+  const replacedPrice = billedInterval === 'year' ? current?.yearlyPrice : current?.price;
+  const replacementDescription = !current || !replacing ? undefined : startsOn
+    ? t('planInterval.yearlyUntil', { date: startsOn })
+    : replacedPrice
+      ? t(billedInterval === 'year' ? 'planInterval.replacesYearly' : 'planSurface.replacesFromToday', {
+        plan: current.name, price: formatPrice(replacedPrice),
+      })
+      : undefined;
   const thenLine = price ? startsOn ? t('planInterval.thenMonthlyFrom', { date: startsOn, price })
     : interval === 'year' ? t('planInterval.thenEveryYear', { price }) : t('planSurface.thenEveryMonth', { price }) : undefined;
   const credit = estimate?.creditMinor ? t('planInterval.creditLeft', { amount: formatMinorAmount(estimate.creditMinor, estimate.currency) }) : null;
@@ -361,7 +369,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
 
   return (
     <View style={styles.body} testID="plan-upgrade-body">
-      {samePlan ? null : <PlanChanges
+      {samePlan || !current ? null : <PlanChanges
         from={current}
         to={target}
         columns={[
@@ -414,11 +422,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
               label: target.name,
               value: price,
               unit,
-              // The footer says how it bills, so a first plan's line stands on its price alone.
-              ...(replacing ? { description: startsOn ? t('planInterval.yearlyUntil', { date: startsOn })
-                : billedInterval === 'year'
-                  ? t('planInterval.replacesYearly', { plan: current.name, price: formatPrice(planColumnPrice(current, 'year')) })
-                  : t('planSurface.replacesFromToday', { plan: current.name, price: formatPrice(current.price) }) } : {}),
+              ...(replacementDescription ? { description: replacementDescription } : {}),
             },
           ]}
           {...(total ? { total } : {})}
