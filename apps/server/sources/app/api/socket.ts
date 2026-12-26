@@ -57,7 +57,6 @@ import { machineUpdateHandler, observeMachineAliveFromSocket, registerSessionPen
 import { registerMachineOperationCapabilitiesHandler, withdrawMachineConnectionCapabilitiesForSocketClaim } from './socket/machineOperationCapabilities';
 import { recordMachineDisconnect, schedulePresenceDeadline } from '@/app/presence/timeout';
 import { registerPresenceDeadlineNotifications } from '@/app/presence/presenceDeadlineNotification';
-import { machineTransferHandler } from "./socket/machineTransferHandler";
 import { machineLiveStreamRelayHandler } from "./socket/machineLiveStreamRelayHandler";
 import { externalSessionStatusDemandHandler } from "./socket/externalSessionStatusDemandHandler";
 import { registerPeerTcpTunnelRelaySocketHandler } from "./socket/peer/mediation/tunnel/registerRelay";
@@ -109,7 +108,7 @@ import { optimizeLocalClusterAdapterFetchSockets, readSocketAdapterRuntimeConfig
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { readSharedQaSchemaMismatchDiagnostic } from '@/storage/prismaErrors';
 import { isServerFeatureEnabledForHome, isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
-import { readMachineLiveStreamFeatureEnv, readMachineTransferFeatureEnv, readMachineTunnelFeatureEnv, readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { readMachineLiveStreamFeatureEnv, readMachineTunnelFeatureEnv, readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isMachineScopedSocketAdmissionCurrent, reconfirmMachineScopedSocketAdmissions } from './socket/machinePublication';
 import { confirmSessionScopedMachineAccess, readSessionScopedSocketBinding, reconfirmSessionScopedMachineAccess,
     resolveSessionScopedSocketBinding, resolveSocketResourceIdentity, watchSessionScopedMachineAccess } from "./socket/sessionScopedBinding";
@@ -284,10 +283,6 @@ export function startSocket(app: Fastify, options: Readonly<{
     const socketAdapterConfig = readSocketAdapterRuntimeConfigFromEnv(process.env, "memory");
     const socketAdapter = socketAdapterConfig.adapter;
     const shouldEnableRedisAdapter = socketAdapterConfig.redisStreamsEnabled;
-    const serverRoutedTransferEnabled = isServerFeatureEnabledForRequest(
-        'machines.transfer.serverRouted',
-        process.env,
-    );
     const serverRoutedLiveStreamEnabled = isServerFeatureEnabledForRequest(
         'machines.liveStream.serverRouted',
         process.env,
@@ -306,7 +301,6 @@ export function startSocket(app: Fastify, options: Readonly<{
             process.env,
         ),
     } as const;
-    const machineTransferFeatureEnv = readMachineTransferFeatureEnv(process.env);
     const machineLiveStreamFeatureEnv = readMachineLiveStreamFeatureEnv(process.env);
     const machineTunnelFeatureEnv = readMachineTunnelFeatureEnv(process.env);
     const peerMediationFeatureEnv = readPeerMediationFeatureEnv(process.env);
@@ -1353,14 +1347,6 @@ export function startSocket(app: Fastify, options: Readonly<{
         if (!ephemeralRunnerAdmission) {
             if (connection.connectionType === "user-scoped") {
                 externalSessionStatusDemandHandler(userId, socket, { io });
-            }
-            if (connection.connectionType === "machine-scoped") {
-                machineTransferHandler(userId, socket, {
-                    io,
-                    serverRoutedTransferEnabled,
-                    serverRoutedTransferMaxBytes: machineTransferFeatureEnv.serverRoutedMaxBytes,
-                    serverRoutedTransferMaxActiveTransfersPerSocket: machineTransferFeatureEnv.serverRoutedMaxActiveTransfersPerSocket,
-                });
             }
             if (connection.connectionType !== "session-scoped") {
                 machineLiveStreamRelayHandler(userId, socket, {

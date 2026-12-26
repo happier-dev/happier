@@ -113,7 +113,7 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
       onPendingSessionActivationHint: () => () => {}, waitForStartupAgentIsolation: async () => true,
       updateDaemonState: async () => 'published' as const, updateMachineMetadata: async () => 'published' as const,
       requestSessionMessageReplyRecoveryForSession: async () => {},
-      emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+      emitExternalSessionTranscriptUpdate: () => {},
       sendMachineLiveStreamRelayEnvelope: () => {},
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
       enqueueDaemonTerminalExactTurnEnd: async () => {},

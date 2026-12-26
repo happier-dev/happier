@@ -7,7 +7,6 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1 } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { startSocket } from './socket';
@@ -105,9 +104,9 @@ describe('Socket listener registration and Session consumption retention', () =>
             expect(machineSocket.server.listenerCount('machine-alive')).toBe(1);
             expect(userSocket.server.listenerCount('machine-alive')).toBe(0);
             expect(sessionSocket.server.listenerCount('machine-alive')).toBe(0);
-            expect(machineSocket.server.listenerCount(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE)).toBe(1);
-            expect(userSocket.server.listenerCount(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE)).toBe(0);
-            expect(sessionSocket.server.listenerCount(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE)).toBe(0);
+            expect(machineSocket.server.listenerCount('machine-transfer-envelope')).toBe(0);
+            expect(userSocket.server.listenerCount('machine-transfer-envelope')).toBe(0);
+            expect(sessionSocket.server.listenerCount('machine-transfer-envelope')).toBe(0);
             expect(userSocket.server.listenerCount('machine-update-metadata')).toBe(1);
             expect(machineSocket.server.listenerCount('machine-update-metadata')).toBe(1);
             expect(sessionSocket.server.listenerCount('machine-update-metadata')).toBe(0);

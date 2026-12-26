@@ -233,13 +233,9 @@ export {
 } from './workspaceSyncConflictProjection.js';
 
 export {
-  MachineTransferReceiveEnvelopeSchema,
-  MachineTransferSendEnvelopeSchema,
   TransferChunkEnvelopeSchema,
   TransferEndpointCandidateSchema,
   TransferStreamEnvelopeSchema,
-  type MachineTransferReceiveEnvelope,
-  type MachineTransferSendEnvelope,
   type TransferChunkEnvelope,
   type TransferEndpointCandidate,
   type TransferStreamEnvelope,

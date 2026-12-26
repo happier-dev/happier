@@ -59,9 +59,7 @@ import {
 import {
     registerConnectedServiceCredentialRoutesV2,
 } from "../connectedServicesV2/registerConnectedServiceCredentialRoutesV2";
-import {
-    registerConnectedServiceV1ShimRoutes,
-} from "../connectedServicesV2/registerConnectedServiceV1ShimRoutes";
+
 import {
     registerQualifiedConnectedAccountCredentialRoutesV4,
 } from "./registerQualifiedConnectedAccountCredentialRoutesV4";
@@ -2196,9 +2194,6 @@ describe("qualified Connected Account activated legacy compatibility", () => {
 
         await withAuthenticatedTestApp(
             (app) => {
-                registerConnectedServiceV1ShimRoutes(app, {
-                    credentialMaxLen: 220_000,
-                });
                 registerConnectedServiceCredentialRoutesV2(app, {
                     credentialMaxLen: 220_000,
                 });
@@ -2466,22 +2461,6 @@ describe("qualified Connected Account activated legacy compatibility", () => {
                 });
                 expect(unguardedV2Delete.statusCode).toBe(400);
                 expect(unguardedV2Delete.json()).toEqual({
-                    error: "connect_credential_invalid",
-                });
-
-                const unguardedV1Write = await app.inject({
-                    method: "POST",
-                    url: "/v1/connect/openai-codex/register-sealed",
-                    headers: { "x-test-user-id": e2eeAccount.id },
-                    payload: {
-                        sealed: {
-                            format: "account_scoped_v1",
-                            ciphertext: "replacement-v1",
-                        },
-                    },
-                });
-                expect(unguardedV1Write.statusCode).toBe(400);
-                expect(unguardedV1Write.json()).toEqual({
                     error: "connect_credential_invalid",
                 });
 

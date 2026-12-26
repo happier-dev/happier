@@ -7,24 +7,6 @@ async function loadTransferStreamModule() {
 const MAX_TRANSFER_CHUNK_PAYLOAD_BASE64_LENGTH = 16 * 1024 * 1024;
 
 describe('machine transfer stream schemas', () => {
-  it('fails closed when targetMachineId exceeds the bounded maximum length', async () => {
-    const mod = await loadTransferStreamModule();
-    expect(mod).not.toHaveProperty('error');
-    if ('error' in mod) return;
-
-    const tooLong = 'm'.repeat(512);
-    const parsed = mod.MachineTransferSendEnvelopeSchema.safeParse({
-      targetMachineId: tooLong,
-      envelope: {
-        transferId: 'transfer_1',
-        kind: 'chunk',
-        sequence: 0,
-        payloadBase64: 'YQ==',
-      },
-    });
-    expect(parsed.success).toBe(false);
-  });
-
   it('accounts for encryptedDataKeyEnvelopeBase64 as part of the chunk envelope surface', async () => {
     const mod = await loadTransferStreamModule();
     expect(mod).not.toHaveProperty('error');

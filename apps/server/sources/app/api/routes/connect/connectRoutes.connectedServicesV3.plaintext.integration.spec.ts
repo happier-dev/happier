@@ -1188,12 +1188,6 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
 
         const readCases = [
             {
-                url: "/v1/connect/openai-codex/credential",
-                accountId: e2eeAccount.id,
-                statusCode: 409,
-                error: "connect_credential_unsupported_format",
-            },
-            {
                 url: "/v2/connect/openai-codex/profiles/work/credential",
                 accountId: e2eeAccount.id,
                 statusCode: 409,

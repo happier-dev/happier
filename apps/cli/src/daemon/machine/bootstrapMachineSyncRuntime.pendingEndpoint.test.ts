@@ -88,7 +88,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
           return { v: 1, status: 'rejected', reason: 'internal_error' };
         },
         updateMachineMetadata: async () => 'published' as const,
-        emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+        emitExternalSessionTranscriptUpdate: () => {},
         sendMachineLiveStreamRelayEnvelope: () => {},
         getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
       };
@@ -253,7 +253,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
           await metadataAck.promise;
           return 'published' as const;
         },
-        emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+        emitExternalSessionTranscriptUpdate: () => {},
         sendMachineLiveStreamRelayEnvelope: () => {},
         getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
       };
@@ -592,7 +592,6 @@ describe('Pending recovery after Machine endpoint publication', () => {
         },
         updateMachineMetadata: async () => 'published' as const,
         emitExternalSessionTranscriptUpdate: () => {},
-        sendMachineTransferEnvelope: () => {},
         sendMachineLiveStreamRelayEnvelope: () => {},
         getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
       };

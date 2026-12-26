@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyRequest } from 'fastify';
 import type { Socket } from 'socket.io';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { createFakeSocket, getSocketHandler } from '../testkit/socketHarness';
-import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from './machineSocketInstallationProof';
+import { createFakeSocket } from '../testkit/socketHarness';
 
 const dbMocks = vi.hoisted(() => ({
     machineFindFirst: vi.fn(),
@@ -127,41 +125,6 @@ describe('server machine paths pass 2 cost contracts', () => {
             }));
         });
         dbMocks.isSignedCredentialCurrent.mockResolvedValue({ legacySignIn: true });
-    });
-
-    it('admits a server-routed machine transfer once instead of querying DB per chunk (102 -> 1 SQL)', async () => {
-        const { machineTransferHandler } = await import('./machineTransferHandler');
-        const emit = vi.fn();
-        const io = { to: vi.fn(() => ({ emit })) } as any;
-        const socket = createFakeSocket({ emit: vi.fn(), id: 'transfer-socket-1' }) as any;
-        socket.data = { clientType: 'machine-scoped', machineId: 'machine-source' };
-
-        machineTransferHandler('user-1', socket, { io });
-        const handler = getSocketHandler(socket, SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE);
-
-        await handler({
-            targetMachineId: 'machine-target',
-            envelope: {
-                transferId: 'transfer_bulk_1',
-                kind: 'open',
-                manifestHash: 'sha256:abc',
-                recipientPublicKeyBase64: Buffer.alloc(32).toString('base64'),
-            },
-        });
-        for (let seq = 1; seq <= 100; seq++) {
-            await handler({
-                targetMachineId: 'machine-target',
-                envelope: { transferId: 'transfer_bulk_1', kind: 'chunk', sequence: seq, payloadBase64: 'YQ==' },
-            });
-        }
-        await handler({
-            targetMachineId: 'machine-target',
-            envelope: { transferId: 'transfer_bulk_1', kind: 'finish', manifestHash: 'sha256:abc' },
-        });
-
-        expect(emit).toHaveBeenCalledTimes(102);
-        // Must query DB once at transfer admission, not 102 times (once per chunk)
-        expect(dbMocks.machineFindMany).toHaveBeenCalledTimes(1);
     });
 
     it('batches reconfirmMachineScopedSocketAdmissions across 50 sockets instead of 100 sequential queries', async () => {

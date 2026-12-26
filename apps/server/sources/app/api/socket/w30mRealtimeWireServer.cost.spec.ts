@@ -7,7 +7,6 @@ import {
     type MachineLiveStreamWireFrameV1,
 } from '@happier-dev/protocol';
 import { SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { mergeSessionCoalescedHint } from '@/app/changes/sessionProjectionChangeHint';
 import { RedisStreamsRoomEmitter } from '@/app/events/createRedisStreamsRoomEmitter';
@@ -263,66 +262,6 @@ describe('W30-M Server realtime WebSocket / presence / wire cost contracts', () 
         // Cleanup socket state
         getSocketHandler(sourceSocket, 'disconnect')();
         getSocketHandler(viewerSocket, 'disconnect')();
-    });
-
-    it('S3: machineTransferHandler + transferRelayLifecycle relay 50 chunks with 0 JSON.stringify and 0 Array.sort calls', async () => {
-        const { machineTransferHandler } = await import('./machineTransferHandler');
-        const emit = vi.fn();
-        const to = vi.fn(() => ({ emit }));
-        const io = { to } as any;
-        const sourceSocket = createFakeSocket({ emit: vi.fn(), id: 'tx-src' }) as any;
-        sourceSocket.data = { clientType: 'machine-scoped', machineId: 'machine-source' };
-        const targetSocket = createFakeSocket({ emit: vi.fn(), id: 'tx-dst' }) as any;
-        targetSocket.data = { clientType: 'machine-scoped', machineId: 'machine-target' };
-
-        machineTransferHandler('user-1', sourceSocket, { io, serverRoutedTransferMaxBytes: 1_000_000 });
-        machineTransferHandler('user-1', targetSocket, { io, serverRoutedTransferMaxBytes: 1_000_000 });
-
-        const srcHandler = getSocketHandler(sourceSocket, SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE);
-        const dstHandler = getSocketHandler(targetSocket, SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE);
-
-        // Open transfer first (admits DB check once)
-        await srcHandler({
-            targetMachineId: 'machine-target',
-            envelope: { transferId: 'tx-w30m-1', kind: 'open', manifestHash: 'abc', recipientPublicKeyBase64: 'AAAA' },
-        });
-
-        const stringifySpy = vi.spyOn(JSON, 'stringify');
-        const origSort = Array.prototype.sort;
-        let sortCount = 0;
-        Array.prototype.sort = function (...args: Parameters<typeof origSort>) {
-            sortCount += 1;
-            return origSort.apply(this, args);
-        };
-
-        try {
-            for (let seq = 1; seq <= 50; seq += 1) {
-                await srcHandler({
-                    targetMachineId: 'machine-target',
-                    envelope: {
-                        transferId: 'tx-w30m-1',
-                        kind: 'chunk',
-                        sequence: seq,
-                        payloadBase64: 'AAAA',
-                    },
-                });
-            }
-            // Symmetric reverse-direction ack and finish must resolve the same logical transfer key
-            await dstHandler({
-                targetMachineId: 'machine-source',
-                envelope: { transferId: 'tx-w30m-1', kind: 'ack', nextSequence: 51 },
-            });
-            await srcHandler({
-                targetMachineId: 'machine-target',
-                envelope: { transferId: 'tx-w30m-1', kind: 'finish' },
-            });
-        } finally {
-            Array.prototype.sort = origSort;
-        }
-
-        expect(stringifySpy).toHaveBeenCalledTimes(0);
-        expect(sortCount).toBe(0);
-        expect(emit.mock.calls.length).toBeGreaterThanOrEqual(51);
     });
 
     it('S4a: RedisStreamsRoomEmitter emits 50 room events with 0 Object.entries calls and identical xadd wire args', () => {

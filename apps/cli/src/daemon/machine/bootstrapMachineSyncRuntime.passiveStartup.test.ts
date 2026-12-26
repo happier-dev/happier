@@ -128,7 +128,7 @@ it('waits for the existing online feature refresh before the one-shot Workflow r
     },
     setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: () => {}, connect,
     updateDaemonState: async () => {}, updateMachineMetadata: async () => {},
-    emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+    emitExternalSessionTranscriptUpdate: () => {},
     sendMachineLiveStreamRelayEnvelope: () => {},
     getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
   } as unknown as ApiMachineClient;
@@ -190,7 +190,7 @@ it('republishes Agent install facts once on the connect edge after a detect sett
       if (options?.agentInventoryObservation) inventoryPublications++;
       return 'published';
     },
-    emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+    emitExternalSessionTranscriptUpdate: () => {},
     sendMachineLiveStreamRelayEnvelope: () => {},
     getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
   } as unknown as ApiMachineClient;
@@ -246,7 +246,7 @@ it('publishes the installation key of an upgraded computer before it looks for i
       published.push({ inventory: options?.agentInventoryObservation !== undefined, metadata: handler(published.at(-1)?.metadata ?? metadata) });
       return 'published';
     },
-    emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+    emitExternalSessionTranscriptUpdate: () => {},
     sendMachineLiveStreamRelayEnvelope: () => {},
     getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
   } as unknown as ApiMachineClient;
@@ -317,7 +317,6 @@ it('applies Agent Account settings after startup and reconnect, and retires its 
     updateDaemonState: async (handler: Parameters<ApiMachineClient['updateDaemonState']>[0]) => { state = handler(state); },
     updateMachineMetadata: async () => {},
     emitExternalSessionTranscriptUpdate: () => {},
-    sendMachineTransferEnvelope: () => {},
     sendMachineLiveStreamRelayEnvelope: () => {},
     getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
   } as unknown as ApiMachineClient;

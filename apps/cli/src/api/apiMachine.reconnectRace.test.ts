@@ -1,7 +1,7 @@
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedConnectionState, ReadinessProbeResult } from '@happier-dev/connection-supervisor';
-import { FeaturesResponseSchema, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, SESSION_SERVER_START_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, MACHINE_LIVE_STREAM_SOCKET_EVENT, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, SESSION_SERVER_START_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -71,14 +71,34 @@ function createClient(dependencies?: ApiMachineClientLifecycleDependencies, meta
     return client;
 }
 
-function sendTransfer(client: ApiMachineClient) {
-    client.sendMachineTransferEnvelope({ targetMachineId: 'machine-2', envelope: {
-        transferId: 'transfer-1', kind: 'chunk', sequence: 1, payloadBase64: 'YQ==',
-    } });
+function sendLiveStreamReceipt(client: ApiMachineClient) {
+    void client.sendMachineLiveStreamRelayEnvelope({
+        v: 1,
+        sourceMachineId: 'machine-1',
+        targetMachineId: 'machine-2',
+        message: {
+            kind: 'receipt',
+            receipt: {
+                v: 1,
+                id: 'stream.paused',
+                flowKind: 'live_stream',
+                routeKind: 'server_relay',
+                streamId: 'stream-1',
+                reasonCode: 'capture_source_unavailable',
+                maxBitrateBps: 64_000,
+                maxFramesPerSecond: 12,
+                maxFrameBytes: 8_192,
+                maxDurationMs: 60_000,
+            },
+        },
+    });
 }
 
-function expectTransfer(socket: ApiSessionSocketStub) {
-    expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, expect.objectContaining({ targetMachineId: 'machine-2' }));
+function expectLiveStreamReceipt(socket: ApiSessionSocketStub) {
+    expect(socket.emit).toHaveBeenCalledWith(
+        MACHINE_LIVE_STREAM_SOCKET_EVENT,
+        expect.objectContaining({ targetMachineId: 'machine-2' }),
+    );
 }
 
 async function connectPair(dependencies?: ApiMachineClientLifecycleDependencies, metadata?: Machine['metadata']) {
@@ -165,8 +185,8 @@ describe('ApiMachineClient reconnect race handling', () => {
         const queued = pair.first.getHandlers('disconnect');
         await reconnect(pair);
         for (const callback of queued) callback('transport close');
-        sendTransfer(pair.client);
-        expectTransfer(pair.second);
+        sendLiveStreamReceipt(pair.client);
+        expectLiveStreamReceipt(pair.second);
     });
 
     it('does not dispatch a stale RPC and dispatches once through the current transport', async () => {
@@ -214,8 +234,8 @@ describe('ApiMachineClient reconnect race handling', () => {
         const pair = await connectPair();
         pair.first.emit.mockClear();
         pair.first.disconnect();
-        sendTransfer(pair.client);
-        expect(pair.first.emit).not.toHaveBeenCalledWith(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, expect.anything());
+        sendLiveStreamReceipt(pair.client);
+        expect(pair.first.emit).not.toHaveBeenCalledWith(MACHINE_LIVE_STREAM_SOCKET_EVENT, expect.anything());
     });
 
     it.each(['same key', 'changed key', 'second drop', 'caller stop', 'failed reconnect'] as const)(
@@ -372,8 +392,8 @@ describe('ApiMachineClient reconnect race handling', () => {
         const queued = pair.first.getHandlers('connect_error');
         await reconnect(pair);
         for (const callback of queued) callback(Object.assign(new Error('expired token'), { data: { statusCode: 401 } }));
-        sendTransfer(pair.client);
-        expectTransfer(pair.second);
+        sendLiveStreamReceipt(pair.client);
+        expectLiveStreamReceipt(pair.second);
         expect(readState(pair.client).phase).toBe('online');
     });
 
@@ -405,8 +425,8 @@ describe('ApiMachineClient reconnect race handling', () => {
         });
         expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain('must-not-log');
         expect(readState(pair.client).phase).toBe('online');
-        sendTransfer(pair.client);
-        expectTransfer(pair.first);
+        sendLiveStreamReceipt(pair.client);
+        expectLiveStreamReceipt(pair.first);
     });
 
     it('does not classify an account-storage result as a connection-wide upgrade rejection', async () => {
@@ -414,8 +434,8 @@ describe('ApiMachineClient reconnect race handling', () => {
         pair.first.trigger('connect_error', { message: 'client-upgrade-required', data: { error: 'client-upgrade-required',
             requirement: { v: 1, kind: 'account-stored-content', minimumProtocolVersion: 2 } } });
         expect(readState(pair.client).phase).toBe('online');
-        sendTransfer(pair.client);
-        expectTransfer(pair.first);
+        sendLiveStreamReceipt(pair.client);
+        expectLiveStreamReceipt(pair.first);
     });
 
     it('stops reconnecting and reports a replaced machine from connect_error', async () => {
@@ -455,8 +475,8 @@ describe('ApiMachineClient reconnect race handling', () => {
         } });
         expect(pair.ownershipConflict).not.toHaveBeenCalled();
         expect(readState(pair.client).phase).toBe('online');
-        sendTransfer(pair.client);
-        expectTransfer(pair.second);
+        sendLiveStreamReceipt(pair.client);
+        expectLiveStreamReceipt(pair.second);
     });
 
     it('keeps takeover on failed attempts and clears it only after a successful connection', async () => {

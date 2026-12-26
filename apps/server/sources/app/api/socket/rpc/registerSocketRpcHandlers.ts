@@ -60,7 +60,6 @@ import { auth } from "@/app/auth/auth";
 import { eventRouter } from '@/app/events/eventRouter';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { hasCurrentSocketCredential, readCurrentSocketCredential } from "../socketCredentialCurrentness";
-import { transferRelayLifecycle } from "../transferRelayLifecycle";
 import {
     SOCKET_RPC_EVENTS,
     SocketRpcCancellationPayloadSchema,
@@ -3015,7 +3014,6 @@ export function registerSocketRpcHandlers(params: Readonly<{
     params.socket.on("disconnect", async () => {
         disconnected = true;
         pendingRegistrations.clear();
-        transferRelayLifecycle.disconnectSocket(params.socket.id);
         for (const active of activeCancellations.values()) {
             cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true });
         }

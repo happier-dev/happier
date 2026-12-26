@@ -314,7 +314,7 @@ import { EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1 } from '@happier-dev/protoco
 import { EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
-import type { ExternalSessionTranscriptInvalidationV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamRelayEnvelopeV1, MachineTransferReceiveEnvelope, MachineTransferSendEnvelope, PeerTcpTunnelRelayEnvelope, ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
+import type { ExternalSessionTranscriptInvalidationV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamRelayEnvelopeV1, PeerTcpTunnelRelayEnvelope, ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
 import { fetchChanges, fetchChangesAccountId } from './changes';
 import { hasUsablePushedChangesPage, MACHINE_ACCOUNT_CHANGE_KINDS, takePushedChangesPage, type QueuedPushedChangesPage } from './machine/machineAccountChangePages';
 import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowChangeHintV1Schema, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -849,7 +849,6 @@ export class ApiMachineClient {
         change: ManagedProviderRetainedCurrentnessInvalidation,
     ) => void | Promise<void>>();
     private connectedServicesProjectionListener: ((notification: ConnectedServicesProjectionNotification) => void | Promise<void>) | null = null;
-    private machineTransferListeners = new Set<(payload: MachineTransferReceiveEnvelope) => void>();
     private peerTcpTunnelRelayListeners = new Set<(payload: PeerTcpTunnelRelayEnvelope) => void>();
     private machineLiveStreamRelayListeners = new Set<(payload: MachineLiveStreamRelayEnvelopeV1) => void>();
     private liveStreamRelayRoutes: DaemonLiveStreamRelayRoutes | null = null;
@@ -4898,13 +4897,6 @@ export class ApiMachineClient {
         change.signal.throwIfAborted();
     }
 
-    onMachineTransferEnvelope(listener: (payload: MachineTransferReceiveEnvelope) => void): () => void {
-        this.machineTransferListeners.add(listener);
-        return () => {
-            this.machineTransferListeners.delete(listener);
-        };
-    }
-
     onPeerTcpTunnelRelayEnvelope(listener: (payload: PeerTcpTunnelRelayEnvelope) => void): () => void {
         this.peerTcpTunnelRelayListeners.add(listener);
         return () => {
@@ -4948,11 +4940,6 @@ export class ApiMachineClient {
     isMachineControlRegistrationReady(): boolean {
         return this.machineContentReady && this.socket !== null
             && this.machineControlRunningGeneration === this.activeTransportGeneration;
-    }
-
-    sendMachineTransferEnvelope(payload: MachineTransferSendEnvelope): void {
-        if (!this.socket) return;
-        this.socket.emit(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, payload);
     }
 
     hasConnectedClientRpcHandler(method: string): boolean {
@@ -7418,18 +7405,6 @@ export class ApiMachineClient {
             const method = this.normalizeConnectedClientRpcAvailabilityMethod(data.method);
             if (method) {
                 this.connectedClientRpcMethods.delete(method);
-            }
-        });
-
-        socket.on(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, (data: MachineTransferReceiveEnvelope) => {
-            for (const listener of this.machineTransferListeners) {
-                try {
-                    listener(data);
-                } catch (error) {
-                    logger.warn('[API MACHINE] Machine transfer listener threw (ignored)', {
-                        message: error instanceof Error ? error.message : String(error),
-                    });
-                }
             }
         });
 

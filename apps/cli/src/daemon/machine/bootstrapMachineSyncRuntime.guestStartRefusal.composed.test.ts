@@ -84,7 +84,7 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
       updateDaemonState: async () => 'published' as const,
       updateMachineMetadata: async () => 'published' as const,
       requestSessionMessageReplyRecoveryForSession: async () => {},
-      emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+      emitExternalSessionTranscriptUpdate: () => {},
       sendMachineLiveStreamRelayEnvelope: () => {},
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
     };

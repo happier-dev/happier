@@ -933,19 +933,6 @@ describe('session handoff schemas', () => {
         },
       }).success,
     ).toBe(false);
-
-    const tooLongMachineId = 'a'.repeat(300);
-    expect(
-      mod.MachineTransferReceiveEnvelopeSchema.safeParse({
-        sourceMachineId: tooLongMachineId,
-        targetMachineId: 'machine_target',
-        envelope: {
-          transferId: 'transfer_1',
-          kind: 'ack',
-          nextSequence: 0,
-        },
-      }).success,
-    ).toBe(false);
   }, 30_000);
 
   it('rejects oversized handoff status fields (bounded progress payload)', async () => {

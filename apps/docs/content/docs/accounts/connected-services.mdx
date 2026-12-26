@@ -1279,17 +1279,13 @@ remaining key.
 
 ## Security model
 
-For OAuth-based services, Happier clients do not exchange provider codes for tokens directly.
+In Happier 0.3, the Connected Account plugin handles the sign-in flow for its
+service. Codex and Claude subscription sign-ins exchange provider codes on the
+computer running the plugin. Google Search Console uses your Home to exchange
+and refresh tokens with its configured OAuth client.
 
-Instead:
-
-1. the client receives an OAuth code through device auth, paste, or embedded browser capture
-2. the client calls Happier server `/v2/connect/<serviceId>/oauth/exchange`
-3. the server exchanges the code with the provider
-4. the server returns an encrypted bundle sealed to the client public key
-5. the client decrypts the bundle locally and stores the resulting credential record
-
-This keeps provider secrets, including server-side OAuth client secrets, out of the UI bundle.
+Happier 0.2 used a different Home OAuth flow. Update your Home and clients
+together when moving to 0.3. Previously stored credentials remain readable.
 
 Token-based services, including GitHub token profiles when enabled, are stored as connected-service credentials and opened where the client/daemon needs to use them.
 

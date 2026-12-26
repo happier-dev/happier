@@ -12,7 +12,6 @@ export const SOCKET_RPC_EVENTS = {
   REQUEST: 'rpc-request',
   CANCEL: 'rpc-cancel',
   CONTINUATION: 'rpc-continuation',
-  MACHINE_TRANSFER_ENVELOPE: 'machine-transfer-envelope',
 } as const;
 
 export type SocketRpcEvent = (typeof SOCKET_RPC_EVENTS)[keyof typeof SOCKET_RPC_EVENTS];

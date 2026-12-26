@@ -7051,6 +7051,13 @@ accounting format, new writer or released client update floor is introduced.
 
 ## Connected Account authentication facts (0.3 development)
 
+Home 0.3 retires the 0.2 Connected Service OAuth exchange, Codex device
+authorization routes, and default-profile V1 credential shim. Update Home and
+clients together. Credential readers still open stored records from 0.2. The
+qualified OAuth token endpoint continues to serve Google Search Console.
+The retired Codex device authorization transactions were short-lived entries
+in the shared `RepeatKey` table. The table continues to serve current flows.
+
 Existing Codex and Antigravity native imports keep their credential revision
 when a development build adds the optional Happier profile selector. The
 selector is used when importing an earlier profile. The daemon can use an

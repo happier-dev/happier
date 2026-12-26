@@ -180,7 +180,7 @@ describe('requester pending reconnect through protected custody and the Home net
       updateDaemonState: async () => { endpointEntered.resolve(); await endpointAck.promise; return 'published' as const; },
       updateMachineMetadata: async () => 'published' as const,
       requestSessionMessageReplyRecoveryForSession: async () => {},
-      emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+      emitExternalSessionTranscriptUpdate: () => {},
       sendMachineLiveStreamRelayEnvelope: () => {},
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
     };

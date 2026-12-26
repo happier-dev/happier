@@ -105,7 +105,7 @@ it.each(['plain', 'e2ee'] as const)('tells the child only about a manager that c
       setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: vi.fn(),
       connect: (options: typeof connectOptions) => { connectOptions = options; },
       updateDaemonState: async () => 'published' as const, updateMachineMetadata: async () => 'published' as const,
-      emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
+      emitExternalSessionTranscriptUpdate: vi.fn(),
       sendMachineLiveStreamRelayEnvelope: vi.fn(),
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
     };

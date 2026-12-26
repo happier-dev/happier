@@ -53,7 +53,7 @@ it('purges an inactive deleted Session browser profile through the Machine delet
       onSessionDeletedChange: (listener: Parameters<ApiMachineClient['onSessionDeletedChange']>[0]) => {
         listeners.add(listener); return () => { listeners.delete(listener); };
       }, updateDaemonState: async () => {}, updateMachineMetadata: async () => {},
-      emitExternalSessionTranscriptUpdate() {}, sendMachineTransferEnvelope() {},
+      emitExternalSessionTranscriptUpdate() {},
     };
     let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
     try {

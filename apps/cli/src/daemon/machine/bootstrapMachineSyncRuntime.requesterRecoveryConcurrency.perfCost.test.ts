@@ -79,7 +79,6 @@ describe('#67b: bootstrapMachineSyncRuntime requester recovery concurrency', () 
         }
       },
       emitExternalSessionTranscriptUpdate: () => {},
-      sendMachineTransferEnvelope: () => {},
       sendMachineLiveStreamRelayEnvelope: () => {},
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
     } as unknown as ApiMachineClient;

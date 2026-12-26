@@ -120,7 +120,6 @@ it.each(['unchanged source', 'held row'] as const)('wakes native Usage on legacy
             },
             registerLiveStreamRelayRoutes: () => {}, updateDaemonState: async () => 'published' as const,
             updateMachineMetadata: async () => 'published' as const, emitExternalSessionTranscriptUpdate: () => {},
-            sendMachineTransferEnvelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
             listPendingRequesterSessionBootstraps: async () => [], listWaitingGuestStarts: async () => [],
             getPeerMediationMachineRpcHandlerManager: () => rpc,
         };

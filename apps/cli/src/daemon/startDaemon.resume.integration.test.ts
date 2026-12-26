@@ -83,8 +83,6 @@ const harness = vi.hoisted(() => {
     updateDaemonState: vi.fn(async () => {}),
     awaitPendingRpcRequests: vi.fn(async () => {}),
     shutdown: vi.fn(),
-    onMachineTransferEnvelope: vi.fn(() => () => {}),
-    sendMachineTransferEnvelope: vi.fn(),
     onPeerTcpTunnelRelayEnvelope: vi.fn(() => () => {}),
     sendPeerTcpTunnelRelayEnvelope: vi.fn(),
     onMachineLiveStreamRelayEnvelope: vi.fn(() => () => {}),

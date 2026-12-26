@@ -1,7 +1,6 @@
 import v8 from "node:v8";
 import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
-import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 
 vi.mock("@/app/machines/machineStateGuards", () => ({
   readMachineAvailabilityStates: async ({ machineIds }: { machineIds: string[] }) =>
@@ -12,8 +11,6 @@ import {
   trackWebSocketConnection,
   untrackWebSocketConnection,
 } from "./socketMetrics";
-import { machineTransferHandler } from "@/app/api/socket/machineTransferHandler";
-import { transferRelayLifecycle } from "@/app/api/socket/transferRelayLifecycle";
 import { createLocalServicePublicRuntime } from "@/app/local/services/public/runtime";
 
 function forceGc(): void {
@@ -97,87 +94,6 @@ describe("server heap retention & canonical lifecycle contracts", () => {
 
     // With indexed min-heap, 0 tombstones remain; unmodified lazy heap retains ~1.5-2.0 MB.
     expect(retained).toBeLessThan(350_000);
-  });
-
-  it("S2: machineTransferHandler uses canonical transferRelayLifecycle.hasActiveTransfer without per-socket leak", async () => {
-    const lifecycle = transferRelayLifecycle as unknown as {
-      hasActiveTransfer?: (identity: Readonly<{
-        namespace: "machine-transfer-v1";
-        userId: string;
-        transferId: string;
-        participants: readonly [string, string];
-      }>) => boolean;
-    };
-    expect(typeof lifecycle.hasActiveTransfer).toBe("function");
-
-    const createFakeSocket = (id: string, machineId: string) => {
-      const listeners = new Map<string, Array<(...args: any[]) => any>>();
-      return {
-        id,
-        data: { clientType: "machine-scoped", machineId },
-        on(event: string, fn: (...args: any[]) => any) {
-          const list = listeners.get(event) ?? [];
-          list.push(fn);
-          listeners.set(event, list);
-        },
-        emit() {},
-        async trigger(event: string, ...args: any[]) {
-          for (const fn of listeners.get(event) ?? []) {
-            await fn(...args);
-          }
-        },
-      };
-    };
-
-    const io = { to: () => ({ emit: () => {} }) } as any;
-    const sockA = createFakeSocket("s2-sock-a", "machine-a");
-    const sockB = createFakeSocket("s2-sock-b", "machine-b");
-    machineTransferHandler("user-s2", sockA as any, { io });
-    machineTransferHandler("user-s2", sockB as any, { io });
-
-    const identity = {
-      namespace: "machine-transfer-v1" as const,
-      userId: "user-s2",
-      transferId: "tx-canonical-1",
-      participants: ["machine:machine-a", "machine:machine-b"] as const,
-    };
-
-    expect(lifecycle.hasActiveTransfer!(identity)).toBe(false);
-    await sockA.trigger(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, {
-      targetMachineId: "machine-b",
-      envelope: { transferId: "tx-canonical-1", kind: "chunk", sequence: 1, payloadBase64: "YQ==" },
-    });
-    expect(lifecycle.hasActiveTransfer!(identity)).toBe(true);
-
-    // Peer socket B finishes transfer; canonical lifecycle clears active state for BOTH sockets.
-    await sockB.trigger(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, {
-      targetMachineId: "machine-a",
-      envelope: { transferId: "tx-canonical-1", kind: "abort", reason: "done" },
-    });
-    expect(lifecycle.hasActiveTransfer!(identity)).toBe(false);
-
-    // Endurance check: 5,000 transfers opened by A and finished by peer B must not leak on A.
-    forceGc();
-    forceGc();
-    const before = v8.getHeapStatistics().used_heap_size;
-    for (let i = 0; i < 5_000; i += 1) {
-      const transferId = `tx-peer-finish-${i}-${"x".repeat(48)}`;
-      await sockA.trigger(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, {
-        targetMachineId: "machine-b",
-        envelope: { transferId, kind: "chunk", sequence: 1, payloadBase64: "YQ==" },
-      });
-      await sockB.trigger(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, {
-        targetMachineId: "machine-a",
-        envelope: { transferId, kind: "abort", reason: "done" },
-      });
-    }
-    forceGc();
-    forceGc();
-    const retained = v8.getHeapStatistics().used_heap_size - before;
-    expect(retained).toBeLessThan(600_000);
-
-    await sockA.trigger("disconnect");
-    await sockB.trigger("disconnect");
   });
 
   it("S3: localServicePublicRuntime releases admission and viewer token hashes when exposures retire", async () => {

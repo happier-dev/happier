@@ -124,7 +124,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
             listPendingRequesterSessionBootstraps: async () => [], listWaitingGuestStarts: async () => [],
             onPendingSessionActivationHint: () => () => {}, waitForStartupAgentIsolation: async () => true,
             requestSessionMessageReplyRecoveryForSession: async () => {},
-            emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
+            emitExternalSessionTranscriptUpdate: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
         }) as never,
         attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
         startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,

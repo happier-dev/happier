@@ -60,9 +60,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { connectRoutes } from "./connectRoutes";
 import { auth } from "@/app/auth/auth";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
-import tweetnacl from "tweetnacl";
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { openBoxBundle } from "@happier-dev/protocol";
 import { resolveLegacyServiceAccountTokenIdentityFields } from "./qualifiedConnectedAccounts/identity";
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 
@@ -331,244 +329,32 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
         expect(register.json()).toEqual({ error: "connect_credential_invalid" });
     });
 
-    it("keeps the V1 credential shim read-only while preserving its default-profile projection", async () => {
-        const user = await createReadyE2eeAccount();
-
+    it.each([
+        { method: "POST", url: "/v2/connect/openai-codex/oauth/exchange" },
+        { method: "POST", url: "/v2/connect/openai-codex/oauth/device/start" },
+        { method: "POST", url: "/v2/connect/openai-codex/oauth/device/poll" },
+        { method: "POST", url: "/v1/connect/openai-codex/register-sealed" },
+        { method: "GET", url: "/v1/connect/openai-codex/credential" },
+    ] as const)("retires $method $url and keeps qualified OAuth reachable", async (request) => {
         const app = createTestApp();
-        connectRoutes(app as any);
+        connectRoutes(app);
         await app.ready();
 
-        const createViaV2 = await app.inject({
+        const current = await app.inject({
             method: "POST",
-            url: "/v2/connect/anthropic/profiles/default/credential",
-            headers: { "content-type": "application/json", "x-test-user-id": user.id },
+            url: "/v1/connect/qualified/oauth/token",
             payload: {
-                sealed: { format: "account_scoped_v1", ciphertext: "c2VhbGVk" },
-                metadata: { kind: "token", providerEmail: "user@example.com" },
-                expectedCredentialRevision: null,
+                service: { pluginId: "test-plugin", localId: "test-service" },
+                modeId: "oauth",
+                clientId: "test-client",
+                grant: { kind: "refreshToken", refreshToken: "test-token" },
             },
         });
-        expect(createViaV2.statusCode).toBe(200);
+        expect(current.statusCode).toBe(401);
 
-        const rejectedV1Mutation = await app.inject({
-            method: "POST",
-            url: "/v1/connect/anthropic/register-sealed",
-            headers: { "content-type": "application/json", "x-test-user-id": user.id },
-            payload: { sealed: { format: "account_scoped_v1", ciphertext: "c2VhbGVkLTI=" }, metadata: { kind: "token", providerEmail: "user@example.com" } },
-        });
-        expect(rejectedV1Mutation.statusCode).toBe(400);
-        expect(rejectedV1Mutation.json()).toEqual({
-            error: "connect_credential_invalid",
-        });
-
-        const getOne = await app.inject({
-            method: "GET",
-            url: "/v1/connect/anthropic/credential",
-            headers: { "x-test-user-id": user.id },
-        });
-        expect(getOne.statusCode).toBe(200);
-        expect(getOne.json()).toEqual({
-            credentialRevision: expect.any(String),
-            sealed: { format: "account_scoped_v1", ciphertext: "c2VhbGVk" },
-            metadata: expect.objectContaining({ kind: "token", providerEmail: "user@example.com" }),
-        });
-    });
-
-    it("does not let the v1 credential shim bypass the canonical qualified identity", async () => {
-        const user = await createReadyE2eeAccount();
-        await db.serviceAccountToken.create({
-            data: {
-                accountId: user.id,
-                vendor: "anthropic",
-                profileId: "default",
-                ...resolveLegacyServiceAccountTokenIdentityFields({
-                    serviceId: "openai",
-                    profileId: "default",
-                    credentialKind: "token",
-                }),
-                token: Buffer.from("c2VhbGVk", "utf8"),
-                metadata: {
-                    v: 2,
-                    format: "account_scoped_v1",
-                    kind: "token",
-                },
-            },
-        });
-        const app = createTestApp();
-        connectRoutes(app as any);
-        await app.ready();
-
-        const response = await app.inject({
-            method: "GET",
-            url: "/v1/connect/anthropic/credential",
-            headers: { "x-test-user-id": user.id },
-        });
-
-        expect(response.statusCode).toBe(404);
-        expect(response.json()).toEqual({
-            error: "connect_credential_not_found",
-        });
-    });
-
-    it("proxies OAuth token exchange and returns an encrypted bundle (openai-codex)", async () => {
-        const user = await db.account.create({ data: { publicKey: "pk-csv2-oauth-proxy" }, select: { id: true } });
-
-        const keyPair = tweetnacl.box.keyPair();
-        const publicKeyB64Url = Buffer.from(keyPair.publicKey).toString("base64url");
-
-        vi.stubGlobal("fetch", vi.fn(async (url: any, init: any) => {
-            expect(String(url)).toContain("auth.openai.com/oauth/token");
-            return {
-                ok: true,
-                status: 200,
-                json: async () => ({
-                    id_token: "id_token_1",
-                    access_token: "access_token_1",
-                    refresh_token: "refresh_token_1",
-                    expires_in: 3600,
-                }),
-            } as any;
-        }));
-
-        const app = createTestApp();
-        connectRoutes(app as any);
-        await app.ready();
-
-        const res = await app.inject({
-            method: "POST",
-            url: "/v2/connect/openai-codex/oauth/exchange",
-            headers: { "content-type": "application/json", "x-test-user-id": user.id },
-            payload: {
-                publicKey: publicKeyB64Url,
-                code: "code_1",
-                verifier: "verifier_1",
-                redirectUri: "http://localhost:1455/auth/callback",
-            },
-        });
-
-        expect(res.statusCode).toBe(200);
-        const body = res.json() as any;
-        expect(typeof body?.bundle).toBe("string");
-        expect(body?.access_token).toBeUndefined();
-        expect(body?.refresh_token).toBeUndefined();
-        expect(body?.id_token).toBeUndefined();
-
-        const bundleBytes = new Uint8Array(Buffer.from(body.bundle, "base64url"));
-        const opened = openBoxBundle({ bundle: bundleBytes, recipientSecretKeyOrSeed: keyPair.secretKey });
-        expect(opened).not.toBeNull();
-        const openedJson = JSON.parse(Buffer.from(opened!).toString("utf8"));
-        expect(openedJson).toEqual(
-            expect.objectContaining({
-                accessToken: "access_token_1",
-                refreshToken: "refresh_token_1",
-                idToken: "id_token_1",
-            }),
-        );
-    });
-
-    it("rejects oauth exchange when request fields exceed max length", async () => {
-        const user = await db.account.create({ data: { publicKey: "pk-csv2-oauth-maxlen" }, select: { id: true } });
-
-        const keyPair = tweetnacl.box.keyPair();
-        const publicKeyB64Url = Buffer.from(keyPair.publicKey).toString("base64url");
-
-        const fetchSpy = vi.fn(async () => ({
-            ok: true,
-            status: 200,
-            json: async () => ({
-                id_token: "id_token_1",
-                access_token: "access_token_1",
-                refresh_token: "refresh_token_1",
-                expires_in: 3600,
-            }),
-        }) as any);
-        vi.stubGlobal("fetch", fetchSpy);
-
-        const app = createTestApp();
-        connectRoutes(app as any);
-        await app.ready();
-
-        const res = await app.inject({
-            method: "POST",
-            url: "/v2/connect/openai-codex/oauth/exchange",
-            headers: { "content-type": "application/json", "x-test-user-id": user.id },
-            payload: {
-                publicKey: publicKeyB64Url,
-                code: "c".repeat(10_000),
-                verifier: "verifier_1",
-                redirectUri: "http://localhost:1455/auth/callback",
-            },
-        });
-
-        expect(res.statusCode).toBe(400);
-        expect(fetchSpy).not.toHaveBeenCalled();
-    });
-
-    it("returns connect_oauth_state_mismatch when state is missing for claude-subscription oauth exchange", async () => {
-        const user = await db.account.create({ data: { publicKey: "pk-csv2-oauth-state-missing" }, select: { id: true } });
-
-        const keyPair = tweetnacl.box.keyPair();
-        const publicKeyB64Url = Buffer.from(keyPair.publicKey).toString("base64url");
-
-        const app = createTestApp();
-        connectRoutes(app as any);
-        await app.ready();
-
-        const res = await app.inject({
-            method: "POST",
-            url: "/v2/connect/claude-subscription/oauth/exchange",
-            headers: { "content-type": "application/json", "x-test-user-id": user.id },
-            payload: {
-                publicKey: publicKeyB64Url,
-                code: "code_1",
-                verifier: "verifier_1",
-                redirectUri: "http://localhost:1455/auth/callback",
-            },
-        });
-
-        expect(res.statusCode).toBe(400);
-        expect(res.json()).toEqual({ error: "connect_oauth_state_mismatch" });
-    });
-
-    it("returns connect_oauth_timeout when token exchange times out", async () => {
-        harness.resetEnv({ HAPPIER_CONNECTED_SERVICES_OAUTH_EXCHANGE_TIMEOUT_MS: "1000" });
-        try {
-            const user = await db.account.create({ data: { publicKey: "pk-csv2-oauth-timeout" }, select: { id: true } });
-
-            const keyPair = tweetnacl.box.keyPair();
-            const publicKeyB64Url = Buffer.from(keyPair.publicKey).toString("base64url");
-
-            vi.stubGlobal("fetch", vi.fn(async (_url: any, init: any) => {
-                return await new Promise((_resolve, reject) => {
-                    init?.signal?.addEventListener?.("abort", () => {
-                        const err = new Error("AbortError");
-                        (err as any).name = "AbortError";
-                        reject(err);
-                    });
-                });
-            }));
-
-            const app = createTestApp();
-            connectRoutes(app as any);
-            await app.ready();
-
-            const res = await app.inject({
-                method: "POST",
-                url: "/v2/connect/openai-codex/oauth/exchange",
-                headers: { "content-type": "application/json", "x-test-user-id": user.id },
-                payload: {
-                    publicKey: publicKeyB64Url,
-                    code: "code_1",
-                    verifier: "verifier_1",
-                    redirectUri: "http://localhost:1455/auth/callback",
-                },
-            });
-
-            expect(res.statusCode).toBe(400);
-            expect(res.json()).toEqual({ error: "connect_oauth_timeout" });
-        } finally {
-            harness.resetEnv();
-        }
+        const retired = await app.inject(request);
+        expect(retired.statusCode).toBe(404);
+        expect(retired.json()).toMatchObject({ error: "Not Found" });
     });
 
     it("lists connected service profiles without returning plaintext secrets", async () => {

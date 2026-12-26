@@ -34,7 +34,6 @@ import { registerMachineDaemonStateHandler } from '@/app/api/socket/machineDaemo
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { registerMachineOperationCapabilitiesHandler } from '@/app/api/socket/machineOperationCapabilities';
 import { machineLiveStreamRelayHandler } from '@/app/api/socket/machineLiveStreamRelayHandler';
-import { machineTransferHandler } from '@/app/api/socket/machineTransferHandler';
 import { createMachinePool, updateMachinePool } from '@/app/machines/pools/machinePoolService';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { machinesRoutes } from './machinesRoutes';
@@ -699,39 +698,4 @@ describe('Machines Server Wave 2 Perf & DB Waterfall Cost Contracts (SQLite)', (
         expect(membershipReads).toHaveLength(2);
     });
 
-    it('SRV-5: machineTransferHandler batches source and target availability into 1 Machine findMany', async () => {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const [source, target] = await Promise.all(['src', 'dst'].map(label => db.machine.create({
-            data: {
-                id: randomUUID(),
-                accountId: owner.id,
-                active: true,
-                installationId: randomUUID(),
-                metadata: encodePlainMachineStoredContent({ host: label }),
-                dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-            },
-        })));
-        const { socket, handlers } = createFakeMachineSocket({
-            userId: owner.id,
-            machineId: source.id,
-            installationId: source.installationId!,
-        });
-        const toMock = vi.fn(() => ({ emit: vi.fn() }));
-        machineTransferHandler(owner.id, socket, {
-            io: { to: toMock } as any,
-            serverRoutedTransferEnabled: true,
-        });
-        const sendHandler = handlers.get(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE)!;
-        const measured = await countModels(() => sendHandler({
-            targetMachineId: target.id,
-            envelope: {
-                transferId: randomUUID(),
-                kind: 'abort',
-                reason: 'test-batch',
-            },
-        }));
-        const machineReads = measured.requests.filter(r => r.model === 'Machine');
-        expect(machineReads).toHaveLength(1);
-        expect(machineReads[0]!.action).toBe('findMany');
-    });
 });

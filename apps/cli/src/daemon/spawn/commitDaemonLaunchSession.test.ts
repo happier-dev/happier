@@ -266,7 +266,7 @@ async function withDaemonReopening(input: Readonly<{
     onSessionAccessReset: (listener: NonNullable<typeof recover>) => { recover = listener; return () => {}; },
     listPendingRequesterSessionBootstraps: async () => [],
     listWaitingGuestStarts: async () => [],
-    emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
+    emitExternalSessionTranscriptUpdate: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
     getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }) };
   const runtime = await bootstrapMachineSyncRuntime({ cliVersion: 'test', machineId, credentials: { token, encryption: null },
     requesterServerId: configuration.activeServerId,

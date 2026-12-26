@@ -55,7 +55,7 @@ async function computer(home: Readonly<{ held: () => TimedPendingResetStartV1[];
     updateDaemonState: async () => 'published' as const,
     updateMachineMetadata: async () => 'published' as const,
     requestSessionMessageReplyRecoveryForSession: async () => {},
-    emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+    emitExternalSessionTranscriptUpdate: () => {},
     sendMachineLiveStreamRelayEnvelope: () => {},
     getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
   };

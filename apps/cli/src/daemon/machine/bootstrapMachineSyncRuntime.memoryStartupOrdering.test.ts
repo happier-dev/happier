@@ -83,7 +83,6 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
       updateDaemonState: vi.fn(async () => {}),
       updateMachineMetadata: vi.fn(async () => {}),
       emitExternalSessionTranscriptUpdate: vi.fn(),
-      sendMachineTransferEnvelope: vi.fn(),
       sendMachineLiveStreamRelayEnvelope: vi.fn(),
       getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
         invokeLocal: async () => ({ ok: true }),

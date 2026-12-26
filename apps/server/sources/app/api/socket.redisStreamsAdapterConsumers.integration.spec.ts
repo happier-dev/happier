@@ -16,7 +16,6 @@ import {
     EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
     createExternalActionDaemonDispatcher,
 } from "./socket/externalActionDispatcher";
-import { machineTransferHandler } from "./socket/machineTransferHandler";
 import { buildRpcMethodRoom } from "./socket/rpc/rpcMethodRoom";
 
 // Every Machine of this composition is enrolled and current.
@@ -190,67 +189,4 @@ describe("Redis Streams adapter current consumer composition", () => {
         expect(decoyRequestCount).toBe(0);
     }, 60_000);
 
-    it("relays one current Machine transfer byte sequence through the production handler across nodes", async () => {
-        const cluster = await startCluster();
-        const accountId = "account:machine-transfer:cluster";
-        const sourceMachineId = "machine:transfer:source";
-        const targetMachineId = "machine:transfer:target";
-        const targetRoom = `machine:${targetMachineId}:${accountId}`;
-
-        cluster.nodes[0].io.on("connection", (socket) => {
-            if (socket.handshake.auth?.machineId !== sourceMachineId) return;
-            Object.assign(socket.data, {
-                clientType: "machine-scoped",
-                userId: accountId,
-                machineId: sourceMachineId,
-            });
-            machineTransferHandler(accountId, socket, {
-                io: cluster.nodes[0].io,
-                serverRoutedTransferEnabled: true,
-            });
-        });
-
-        const target = await connectClient(cluster.nodes[1].port, { room: targetRoom });
-        const source = await connectClient(cluster.nodes[0].port, { machineId: sourceMachineId });
-        await waitFor(
-            async () => (await cluster.nodes[0].io.in(targetRoom).fetchSockets()).length === 1,
-            "the remote exact Machine target",
-        );
-
-        const originalBytes = Buffer.from([0x00, 0xff, 0x10, 0x80, 0x7f, 0x42]);
-        let received: {
-            sourceMachineId: string;
-            targetMachineId: string;
-            envelope: {
-                transferId: string;
-                kind: string;
-                sequence: number;
-                payloadBase64: string;
-            };
-        } | null = null;
-        target.once(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, (payload) => {
-            received = payload;
-        });
-        source.emit(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, {
-            targetMachineId,
-            envelope: {
-                transferId: "transfer:redis-streams:binary",
-                kind: "chunk",
-                sequence: 1,
-                payloadBase64: originalBytes.toString("base64"),
-            },
-        });
-
-        await waitFor(() => received !== null, "the Machine transfer frame");
-        expect(received).toMatchObject({
-            sourceMachineId,
-            targetMachineId,
-            envelope: {
-                transferId: "transfer:redis-streams:binary",
-                kind: "chunk",
-                sequence: 1,
-            },
-        });
-        expect(Buffer.from(received!.envelope.payloadBase64, "base64")).toEqual(originalBytes);
-    }, 60_000);
 });
