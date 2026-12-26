@@ -8,6 +8,8 @@ import { projectReviewFindingRoots } from '@/components/reviews/finding/reviewFi
 import { formatReviewFindingLocation } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import { useReviewComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
@@ -21,6 +23,7 @@ export function ReviewApplyApprovalFields(props: Readonly<{
     request: ApprovalFieldsRequest;
     presentation: ApprovalFieldsPresentation;
     serverId: string | null;
+    onPage: boolean;
     children: (presentation: ApprovalFieldsPresentation) => React.ReactNode;
 }>) {
     const router = useRouter();
@@ -53,10 +56,11 @@ export function ReviewApplyApprovalFields(props: Readonly<{
     }, [commentIds, comments, reviewId, status]);
     const presentation = React.useMemo(() => facts.length === 0 ? props.presentation
         : { ...props.presentation, rows: [...facts, ...props.presentation.rows] }, [facts, props.presentation]);
+    const openReview = typeof reviewId === 'string' && facts.some(fact => fact.path === 'undecidedFindings')
+        ? <TextLinkButton testID="approvals.review-open" size="row" tone="strong" label={t('reviewWalkthrough.detail.openReview')}
+            onPress={() => router.push(artifactResourceRoute({ kind: 'artifact', artifactId: reviewId }, props.serverId ?? undefined) as never)} /> : null;
     return <>
         {props.children(presentation)}
-        {typeof reviewId === 'string' && facts.some(fact => fact.path === 'undecidedFindings')
-            ? <TextLinkButton testID="approvals.review-open" size="row" tone="strong" label={t('reviewWalkthrough.detail.openReview')}
-                onPress={() => router.push(artifactResourceRoute({ kind: 'artifact', artifactId: reviewId }, props.serverId ?? undefined) as never)} /> : null}
+        {openReview && props.onPage ? <ItemGroup><SectionContentRow>{openReview}</SectionContentRow></ItemGroup> : openReview}
     </>;
 }

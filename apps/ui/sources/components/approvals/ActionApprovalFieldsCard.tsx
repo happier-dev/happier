@@ -208,7 +208,8 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     );
     // Which findings go to the Agent is what the person decides, so it also leads a folded card.
     if (props.request?.actionId === 'review.apply' && props.request.status === 'open') return (
-        <ReviewApplyApprovalFields request={props.request} presentation={presentation} serverId={props.serverId ?? null}>
+        <ReviewApplyApprovalFields request={props.request} presentation={presentation} serverId={props.serverId ?? null}
+            onPage={props.anatomy === 'page'}>
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
         </ReviewApplyApprovalFields>
     );
