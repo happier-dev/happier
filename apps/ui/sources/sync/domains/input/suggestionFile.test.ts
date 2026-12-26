@@ -75,6 +75,19 @@ describe('searchFiles', () => {
         });
     });
 
+    it('offers a direct name match without waiting for a lookup that cannot finish, and says when nothing was found in time', async () => {
+        machineRipgrepMock.mockImplementation(async (_machineId, input) => input.maxDepth === 1
+            ? { ok: true, paths: input.query === 'home-marker' ? ['home-marker.txt'] : [], truncated: false }
+            : input.query ? { ok: false, error: 'timeout', errorCode: 'timeout' }
+                : { ok: true, paths: ['src/index.ts'], truncated: true });
+
+        const { searchFiles } = await import('./suggestionFile');
+        await expect(searchFiles(SCOPE_A, 'home-marker', { limit: 10 })).resolves.toMatchObject({
+            items: [expect.objectContaining({ fullPath: 'home-marker.txt' })], corpusTruncated: true,
+        });
+        await expect(searchFiles(SCOPE_A, 'not-there', { limit: 10 })).resolves.toMatchObject({ items: [], corpusTruncated: true });
+    });
+
     it('matches hyphenated filenames and extensions', async () => {
         machineRipgrepMock.mockResolvedValue({
             success: true,

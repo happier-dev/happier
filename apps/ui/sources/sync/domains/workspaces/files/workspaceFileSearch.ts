@@ -671,18 +671,25 @@ export async function searchWorkspaceFiles(
         return project(rankFileSearchResults(cachedResults, query, limit + 1), false);
     }
 
-    const globResult = await listByName();
+    // The recursive lookup of a very large folder can run until its time is over, so the root's
+    // own level is asked first: a match there is offered at once, with what the index knows.
+    const rootResult = await listByName('file', 1);
+    let globResult = rootResult;
+    if (rootResult && rootResult.files.length === 0) {
+        try {
+            globResult = await listByName();
+        } catch (error) {
+            if (!(error instanceof WorkspaceFileSearchUnavailableError)) throw error;
+            globResult = null;
+        }
+    }
     if (!globResult) {
         return project(rankFileSearchResults(cachedResults, query, limit + 1), cache.truncated);
     }
 
-    // The recursive lookup of a very large folder can stop before it reaches a file that
-    // lies directly in the root, so the root's own level is asked separately.
-    const rootFiles = globResult.truncated ? (await listByName('file', 1))?.files ?? [] : [];
-
     const known = cache.paths;
     let changed = false;
-    for (const item of [...globResult.files, ...rootFiles]) {
+    for (const item of globResult.files) {
         if (!known.has(item.fullPath)) {
             known.add(item.fullPath);
             cache.files.push(item);

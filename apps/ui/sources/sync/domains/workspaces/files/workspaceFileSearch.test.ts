@@ -826,6 +826,7 @@ describe('workspaceFileSearch', () => {
     it('retains glob-discovered matches in the partial index when the next query adds no paths', async () => {
         machineRipgrepMock
             .mockResolvedValueOnce({ ok: true, paths: ['src/index.ts'], truncated: true })
+            .mockResolvedValueOnce({ ok: true, paths: [], truncated: false })
             .mockResolvedValueOnce({ ok: true, paths: ['.github/workflows/publish-github-release.yml'], truncated: false })
             .mockResolvedValue({ ok: true, paths: [], truncated: false });
 
@@ -839,14 +840,14 @@ describe('workspaceFileSearch', () => {
 
         const first = await search();
         expect(first.some((r) => r.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
-        // One index build + one targeted glob.
-        expect(machineRipgrepMock).toHaveBeenCalledTimes(2);
+        // One index build + the root's own level + one targeted glob.
+        expect(machineRipgrepMock).toHaveBeenCalledTimes(3);
 
         const second = await search();
         expect(second.some((r) => r.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
         // Partial coverage still queries the daemon; the retained matcher supplies
         // the earlier discovery even when this query contributes no new paths.
-        expect(machineRipgrepMock).toHaveBeenCalledTimes(3);
+        expect(machineRipgrepMock).toHaveBeenCalledTimes(5);
     });
 
     it('queries the complete workspace when a truncated cache has only a weak local match', async () => {
