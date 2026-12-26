@@ -8,6 +8,7 @@ import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import type { StorageState } from '@/sync/store/types';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readStepSessionRunId } from '@/sync/domains/session/readStepSessionRunId';
 import { readRollbackEligibleTurnStarts } from '@/sync/domains/session/rollback/rollbackEligibleTurnStarts';
 import {
     readSessionListRowForServerId,
@@ -157,7 +158,15 @@ export function selectSessionViewShellSessionForRouteState(
         const row = normalizedExpectedServerId
             ? readSessionListRowForServerId(state.sessionListRowsByServerId, normalizedExpectedServerId, sessionId)
             : null;
-        return row ? buildSessionFromListRenderable(row, { serverId: normalizedExpectedServerId }) : null;
+        if (!row) return null;
+        const shell = buildSessionFromListRenderable(row, { serverId: normalizedExpectedServerId });
+        // The list lock only describes display hydration. A step's exact read can still
+        // open its owner details through the Workflow Run before publishing a full Session.
+        if (shell.encryptionMode === 'e2ee' && shell.encryptedContentAvailability === 'encrypted_content_unavailable'
+            && readStepSessionRunId(shell.origin)) {
+            return { ...shell, encryptedContentAvailability: null };
+        }
+        return shell;
     }
     let resolvedServerScopeId = normalizeServerId((session as { serverId?: unknown }).serverId);
     if (normalizedExpectedServerId) {

@@ -24,6 +24,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { useSessionSearchContentDemand } from '@/components/appShell/search/useSessionSearchInventory';
 import { resolveSessionBlockedSurfaceState } from '@/components/sessions/shell/sessionBlockedSurfaceState';
+import { selectSessionViewShellSessionForRouteState } from '@/components/sessions/shell/sessionViewStableSession';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
@@ -249,11 +250,11 @@ describe('a step Session another person’s computer started', () => {
             const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
             const { serverId } = connection;
             const readSession = () => storage.getState().sessions[STEP];
-            const refreshList = () => runWithServerRequestAuthorityForServerAccountScope({
+            const refreshList = (contentDemand: 'session' | 'list-projection') => runWithServerRequestAuthorityForServerAccountScope({
                 serverId, activeRequest: async () => { throw new Error('Expected the scoped Home'); },
             }, async authority => fetchAndApplySessions({
                 serverId, credentials: fixture.credentials, encryption: authority.context.encryption,
-                sessionDataKeys: new Map(), requiredHydrationSessionIds: [STEP], awaitSessionListHydration: true,
+                sessionDataKeys: new Map(), contentDemand, requiredHydrationSessionIds: [STEP], awaitSessionListHydration: true,
                 request: async (path, init) => new URL(path, fixture.serverUrl).pathname === '/v2/sessions'
                     ? Response.json({ sessions: [createCompactSessionListRowFixture(V2SessionRecordSchema.parse(fixture.row))],
                         nextCursor: null, hasNext: false })
@@ -266,9 +267,8 @@ describe('a step Session another person’s computer started', () => {
                 applySessions: rows => storage.getState().applySessions(rows),
                 log: { log: () => {} },
             }));
-            await sync.refreshSessions({ awaitSessionListHydration: true });
-            await refreshList();
-            expect(readSession()).toMatchObject({ origin: fixture.row.origin, metadata: null });
+            await refreshList('list-projection');
+            expect(readSession()).toBeUndefined();
             expect(runReads).toBe(0);
             expect(fixture.writes()).toBe(0);
 
@@ -290,6 +290,14 @@ describe('a step Session another person’s computer started', () => {
             }
 
             const open = () => sync.ensureSessionVisibleForMessageRoute(STEP, { serverId, hydrateMessages: false });
+            const readBlockedSurface = () => {
+                const shell = selectSessionViewShellSessionForRouteState(storage.getState(), STEP, serverId);
+                if (!shell) throw new Error('Expected the Session page to have a shell');
+                return resolveSessionBlockedSurfaceState({ authSurfaceState: null, sessionPresent: true,
+                    routeHydrationState: { kind: 'loading', sessionId: STEP, serverId, reason: 'cold' },
+                    contentAvailability: readSessionContentAvailability(shell),
+                });
+            };
             routeRequests.length = 0;
             const opening = open();
             try {
@@ -297,19 +305,16 @@ describe('a step Session another person’s computer started', () => {
                     runReadStarted.promise.then(() => 'claim started'),
                     opening.then(result => ({ result, routeRequests })),
                 ])).toBe('claim started');
-                expect(resolveSessionBlockedSurfaceState({ authSurfaceState: null, sessionPresent: true,
-                    routeHydrationState: { kind: 'loading', sessionId: STEP, serverId, reason: 'cold' },
-                    contentAvailability: readSessionContentAvailability(readSession()),
-                })).toBeNull();
+                expect(readBlockedSurface()).toBeNull();
             } finally {
                 releaseRunRead.resolve();
                 await opening;
             }
             expect(await opening).toMatchObject({ kind: 'available' });
             if (runGone) {
-                expect(readSessionContentAvailability(readSession())).toBe('encrypted_content_unavailable');
+                expect(readBlockedSurface()).toEqual({ kind: 'content_blocked', availability: 'encrypted_content_unavailable' });
                 expect(fixture.writes()).toBe(0);
-                await refreshList();
+                await refreshList('session');
                 routeRequests.length = 0;
                 await open();
                 expect(readSessionContentAvailability(readSession())).toBe('encrypted_content_unavailable');
