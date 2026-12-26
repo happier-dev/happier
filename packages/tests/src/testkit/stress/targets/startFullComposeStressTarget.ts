@@ -107,7 +107,7 @@ function writeJsonFile(path: string, value: unknown): void {
 
 function renderGeneratedStressServerDockerfile(): string {
     return `# syntax=docker/dockerfile:1
-FROM node:26.14.0-bookworm@sha256:9f86aa4ebc43c4d83c6c53ed61ec5b969a5204c6c59af9ff36a1d566b9b6218f AS server-stress
+FROM node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be AS server-stress
 RUN apt-get update && apt-get install -y python3 ffmpeg make g++ build-essential && rm -rf /var/lib/apt/lists/*
 WORKDIR /repo
 ENV HAPPIER_INSTALL_SCOPE=server,protocol,agents,cli-common,release-runtime

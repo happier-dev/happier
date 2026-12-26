@@ -13,7 +13,7 @@ const run = promisify(execFile);
 const docker = async (...args: string[]) => (await run('docker', args, { maxBuffer: 16 * 1024 * 1024 })).stdout.trim();
 
 // A plain Debian server: systemd, sshd and nothing of Happier.
-const IMAGE = `FROM node:26.14.0-bookworm@sha256:9f86aa4ebc43c4d83c6c53ed61ec5b969a5204c6c59af9ff36a1d566b9b6218f
+const IMAGE = `FROM node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
 ENV container=docker
 RUN apt-get update && apt-get install -y --no-install-recommends acl ca-certificates dbus-user-session git libpam-systemd openssh-server procps sudo systemd systemd-sysv \\
   && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* && systemctl enable ssh

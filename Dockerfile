@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
-ARG NODE_ALPINE_IMAGE=node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb
-ARG NODE_DEBIAN_IMAGE=node:26.14.0-bookworm@sha256:9f86aa4ebc43c4d83c6c53ed61ec5b969a5204c6c59af9ff36a1d566b9b6218f
+ARG NODE_ALPINE_IMAGE=node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
+ARG NODE_DEBIAN_IMAGE=node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
 ARG BUILDPLATFORM
 
 # Shared deps (alpine) for website/docs/webapp builds
