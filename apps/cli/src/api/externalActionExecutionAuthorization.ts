@@ -7,7 +7,7 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, readManagedProvisionerCredentialRoot
 import { deliverExternalActionRequest } from './deliverExternalActionRequest';
 import { reportDefaultAccountUse, reportRequesterMachineUse } from './machine/requesterMachineNotice';
 export { deliverExternalActionRequest } from './deliverExternalActionRequest';
-import { isProjectCheckoutRemovalActionIdV1, isProjectSessionDefaultsPreparationReadActionIdV1, isReviewAgentRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_SEND_ACTION_ID_V1, isExecutionRunStartActionIdV1, isProjectCheckoutRemovalActionIdV1, isProjectSessionDefaultsPreparationReadActionIdV1, isReviewAgentRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1145,6 +1145,12 @@ export function readExactProviderRestartMachineId(actionId: string, input: unkno
   return typeof machineId === 'string' ? machineId.trim() : undefined;
 }
 
+export function requiresDetachedRunLaunchRequester(actionId: string, input: unknown): boolean {
+  const sessionId = readRecord(input)?.sessionId;
+  return (isExecutionRunStartActionIdV1(actionId) || actionId === EXECUTION_RUN_SEND_ACTION_ID_V1)
+    && (typeof sessionId !== 'string' || sessionId.trim().length === 0);
+}
+
 export function requiresOriginalAccountMachineActionProof(actionId: string, input?: unknown,
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface' | 'externalActionTarget'>, placement?: OriginalActionPlacement,
   target = context?.externalActionTarget): boolean {
@@ -1154,10 +1160,6 @@ export function requiresOriginalAccountMachineActionProof(actionId: string, inpu
     || readExactProviderRestartMachineId(actionId, input) !== undefined)) return true;
   const action = ActionIdSchema.safeParse(actionId);
   const spec = action.success ? getActionSpec(action.data) : null;
-  const hasSession = input !== null && typeof input === 'object' && 'sessionId' in input
-    && typeof input.sessionId === 'string' && input.sessionId.trim().length > 0;
-  const detachedRunLaunch = !hasSession && (actionId === 'execution.run.start' || actionId === 'execution.run.ensure'
-    || actionId === 'execution.run.send' || actionId === 'execution.run.ensure_or_start');
   if (actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1) {
     // The installed target uses this Home admission to open the proposed preset.
     const plan = MachineSetupPlanInputV1Schema.safeParse(input);
@@ -1225,7 +1227,7 @@ export function requiresOriginalAccountMachineActionProof(actionId: string, inpu
     || ACTION_ID_FAMILIES_V1.machine_work_summary.some(id => id === actionId)
     || ACTION_ID_FAMILIES_V1.usage_sources.some(id => id === actionId && id !== 'usage.sources.dismiss')
     || ACTION_ID_FAMILIES_V1.machine_agent_install.some(id => id === actionId)
-    || detachedRunLaunch
+    || requiresDetachedRunLaunchRequester(actionId, input)
     || isMachineTerminalActionId(actionId)
     || actionId === 'machines.managed.acquire' || actionId === 'machines.managed.inspect'
     || actionId === 'machines.managed.bootstrap.retry'

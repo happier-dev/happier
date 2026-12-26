@@ -1,4 +1,4 @@
-import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { startsRunsFromOwnDeviceV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -157,7 +157,7 @@ import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCus
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
 import { reconcileExternalActionTarget, requiresManagedMachineDaemonIngress, resolveManagedControlControllerTarget, resolveExternalActionMachineTarget, resolveSelectedExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExactProviderRestartMachineId, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withScopedExternalActionAuthorizationVerification, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
+import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExactProviderRestartMachineId, readExternalActionRequesterInvocation, requiresDetachedRunLaunchRequester, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withScopedExternalActionAuthorizationVerification, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { projectInstalledCredentialsForCall, projectRequesterAccountActionAuthorization, readRequesterActionCredentialRefusal, requireAccountKeysForClientActions } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
 import { ManagedResourceTargetV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -2206,8 +2206,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       }
       // A semantic Machine selector needs the same admitted delivery as an
       // outer CLI selector, even for Machine-placed friendly commands.
+      const originalDetachedRunLaunch = originalCliCaller && hasStoredSessionCredentialProvenance(credentials)
+        && executionPlacement === 'machine' && requiresDetachedRunLaunchRequester(spec.id, admittedInput);
       const needsDaemonIngress = Boolean(exactRestartMachineId) || managedMachineDaemonIngress || Boolean(boundWorkflowSession) || requiresSessionDaemonAdmission
-        || selectedOriginalMachine?.kind === 'ready' || workspaceMachineId !== undefined && allowsDaemonIngress || liveResultCustody || requireDaemonIngress || declaredDaemonIngress;
+        || selectedOriginalMachine?.kind === 'ready' || workspaceMachineId !== undefined && allowsDaemonIngress || liveResultCustody || requireDaemonIngress || declaredDaemonIngress
+        || originalDetachedRunLaunch;
       const usesDaemonIngress = needsDaemonIngress || params.externalActionClient && allowsDaemonIngress;
       const daemonTargetServerId = fixedServerId ?? approvalServerId;
       const probedDaemonTarget = usesDaemonIngress && originalCliCaller
@@ -2235,7 +2238,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         ? await resolveCurrentAccountAdministrationMachine({ token: credentials.token,
           serverHttpBaseUrl: resolveActionServerApiUrl(),
           signal: combineInvocationSignals(invocationSignal, context.signal) }) : null;
-      const originalMachineTarget = workspaceMachineId !== undefined || sessionDispatch !== null || selectedOriginalMachine?.kind === 'ready' || (context.externalActionTarget
+      // The Run's implicit target is this CLI's registered Machine for the
+      // selected Home. It can be reachable through Home without a local daemon publication.
+      const registeredRunMachineId = originalDetachedRunLaunch && !ownDaemon && !params.machineId
+        && !context.externalActionTarget && !selectedOriginalMachine && !workspaceMachineId
+        ? await readRegisteredMachineId(approvalServerId, readAccountIdFromToken(credentials.token))
+        : null;
+      const originalMachineTarget = workspaceMachineId !== undefined || sessionDispatch !== null || selectedOriginalMachine?.kind === 'ready'
+        || registeredRunMachineId !== null || (context.externalActionTarget
         ? context.externalActionTarget.kind === 'machine' : Boolean(params.machineId || liveResultMachineId));
       const ownManagedNativeIngress = (ordinary || machineCliSignIn) && managedMachineDaemonIngress && executionPlacement === 'account'
         && !controlControllerTarget && !originalMachineTarget;
@@ -2284,7 +2294,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           ?? (liveResultMachineId ? { kind: 'machine' as const, machineId: liveResultMachineId } : undefined)
           ?? (selectedOriginalMachine?.kind === 'ready'
             ? { kind: 'machine' as const, machineId: selectedOriginalMachine.machineId } : undefined)
-          ?? (workspaceMachineId ? { kind: 'machine' as const, machineId: workspaceMachineId } : undefined);
+          ?? (workspaceMachineId ? { kind: 'machine' as const, machineId: workspaceMachineId } : undefined)
+          ?? (registeredRunMachineId ? { kind: 'machine' as const, machineId: registeredRunMachineId } : undefined);
         if (sessionDispatch) {
           // Message input uses its live publisher or the Machine enqueue/resume
           // path. Retained Session effects bind the exact Session before signing.

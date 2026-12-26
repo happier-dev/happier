@@ -3807,6 +3807,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   });
 
   it.each([
+    { actionId: 'execution.run.start', mode: 'plain', authenticationKind: 'account', implicitMachine: true },
+    { actionId: 'execution.run.start', mode: 'e2ee', authenticationKind: 'terminal', implicitMachine: true },
     { actionId: 'execution.run.start', mode: 'plain', authenticationKind: 'account' },
     { actionId: 'execution.run.ensure', mode: 'plain', authenticationKind: 'account' },
     { actionId: 'execution.run.send', mode: 'plain', authenticationKind: 'account' },
@@ -3814,9 +3816,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { actionId: 'execution.run.start', mode: 'e2ee', authenticationKind: 'terminal' },
     { actionId: 'execution.run.start', mode: 'plain', authenticationKind: 'account', sessionId: 'existing-session' },
   ] as const)(
-    'admits own Run $actionId ($authenticationKind, $mode, $sessionId) through its scoped requester owner', async testCase => {
+    'admits own Run $actionId ($authenticationKind, $mode, $sessionId, implicit Machine: $implicitMachine) through its scoped requester owner', async testCase => {
       const { actionId, mode, authenticationKind } = testCase;
       const sessionId = 'sessionId' in testCase ? testCase.sessionId : null;
+      const implicitMachine = 'implicitMachine' in testCase;
+      const serverId = implicitMachine ? configuration.activeServerId : 'home';
       await withTempDir('happier-own-run-requester-', async taskDir => {
         const previousServersDir = configuration.serversDir;
         configuration.serversDir = join(taskDir, 'servers');
@@ -3824,19 +3828,26 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           const events: string[] = [];
           const target = await home(mode, events, { custodianAccountId: 'bob', originalOwnAction: actionId, authenticationKind,
             allowedTerminalSecurity: authenticationKind === 'terminal',
-            localDaemon: true, localDaemonExecution: { ok: false, errorCode: 'project_requester_credentials_unavailable' } });
-          const serverDir = join(configuration.serversDir, 'home');
-          await mkdir(serverDir, { recursive: true });
-          await writeFile(join(serverDir, 'daemon.state.json'), JSON.stringify({ pid: process.pid,
-            httpPort: Number(new URL(target.url).port), startedAt: Date.now(), startedWithCliVersion: 'test',
-            machineId: 'alice-machine', accountId: 'bob', controlToken: 'test-daemon-control' }));
+            localDaemon: !implicitMachine, localDaemonExecution: { ok: false, errorCode: 'project_requester_credentials_unavailable' } });
+          if (implicitMachine) {
+            const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+            await updateMachineRegistration(() => ({ machineId: 'alice-machine', accountId: 'bob', confirmedByServer: true }));
+            const unavailableRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(new Error('Machine RPC did not carry the requester'));
+            onTestFinished(() => { unavailableRpc.mockRestore(); });
+          } else {
+            const serverDir = join(configuration.serversDir, 'home');
+            await mkdir(serverDir, { recursive: true });
+            await writeFile(join(serverDir, 'daemon.state.json'), JSON.stringify({ pid: process.pid,
+              httpPort: Number(new URL(target.url).port), startedAt: Date.now(), startedWithCliVersion: 'test',
+              machineId: 'alice-machine', accountId: 'bob', controlToken: 'test-daemon-control' }));
+          }
           const executor = createCliActionExecutorFromCredentials({
             credentials: { token: token(authenticationKind), encryption: mode === 'plain' ? null
               : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' },
             // Direct Machine Run CLI commands do not force the external client transport.
             ...(sessionId ? { externalActionClient: true } : {}),
-            serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
-            machineId: 'alice-machine',
+            serverId, serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+            ...(implicitMachine ? {} : { machineId: 'alice-machine' }),
             actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
           });
           const start = { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
