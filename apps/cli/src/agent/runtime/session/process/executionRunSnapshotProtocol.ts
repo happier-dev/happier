@@ -13,6 +13,7 @@ import { ReviewScmScopeV1Schema } from '@happier-dev/protocol/reviews/scope';
 import { ExecutionRunScmCommitMessageInputV1Schema, ExecutionRunScmCommitMessageScopeV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ScmWorkingSnapshotSchema, ScmCommitOidSchema, ScmCommitExpectedRefSchema, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
+import { CapabilitySupportSchema } from '@happier-dev/protocol/providers/capabilities/v1';
 import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { AgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
@@ -117,6 +118,7 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS = [
       endpointUrl: z.string(), credentialHeader: z.string(), credentialValue: z.string(), modelId: z.string(),
       route: z.strictObject({ kind: asHostProtocolZod(TeamCredentialRequestProtocolKindV1Schema), path: z.string(),
         backgroundTaskOutputTokenBudget: z.optional(z.number()) }),
+      imageInput: z.optional(asHostProtocolZod(CapabilitySupportSchema)),
       thinkingControl: z.optional(asHostProtocolZod(ProviderModelDescriptorV1Schema.shape.thinkingControl)),
       modelSettings: z.optional(z.strictObject({ maxTokens: z.optional(z.nullable(z.number())),
         temperature: z.optional(z.nullable(z.number())) })),

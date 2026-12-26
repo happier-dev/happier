@@ -83,7 +83,7 @@ type BackgroundTaskGenerationBinding = Readonly<{
 }>;
 
 export type BackgroundTaskStreamingEndpoint = BackgroundTaskBrokerEndpoint
-    & Pick<BackgroundTaskGenerationBinding, 'route' | 'modelId' | 'thinkingControl' | 'modelSettings'>;
+    & Pick<BackgroundTaskGenerationBinding, 'route' | 'modelId' | 'imageInput' | 'thinkingControl' | 'modelSettings'>;
 
 export function bindBackgroundTaskGeneration(input: BackgroundTaskGenerationBinding & Readonly<{
     sanitize?(text: string): string;
@@ -138,7 +138,8 @@ async function openBackgroundTaskStreamingEndpoint(input: BackgroundTaskGenerati
     });
     const endpoint: BackgroundTaskStreamingEndpoint = {
         endpointUrl: consumer.endpointUrl, credentialHeader, credentialValue: consumer.renderedCredential,
-        route: input.route, modelId: input.modelId, thinkingControl: input.thinkingControl, modelSettings: input.modelSettings,
+        route: input.route, modelId: input.modelId, imageInput: input.imageInput,
+        thinkingControl: input.thinkingControl, modelSettings: input.modelSettings,
     };
     return { endpoint, cleanup: consumer.cleanup };
 }

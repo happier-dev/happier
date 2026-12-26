@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
 
 import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/speechText';
+import { parseProviderCatalogResponse } from '@happier-dev/protocol/providers/catalog/response';
+import { projectProviderCatalogProbeModelDescriptorV1 } from '@happier-dev/protocol/providers/catalog/merge';
 
+import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration, bindBackgroundTaskStreamingGeneration, bindManagedBackgroundTaskBrokerRequest } from './backgroundTaskRequest';
 import { readProviderBrokerGenerationRouteV1 } from './requestPolicyV1';
 
@@ -93,6 +96,59 @@ const fixtures = [
 ] as const;
 
 describe('Broker streaming generation', () => {
+    it('sends fresh pictures only for a probed picture model across the attached Runner relay', async () => {
+        const bodies: unknown[] = [];
+        await withUpstream(async (req, res) => {
+            const bytes: Buffer[] = [];
+            for await (const chunk of req) bytes.push(chunk);
+            bodies.push(JSON.parse(Buffer.concat(bytes).toString()));
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            res.end(sse(chat({ content: 'Ready.' }, 'stop')) + sse('[DONE]'));
+        }, async endpointUrl => {
+            const signal = new AbortController().signal;
+            const probe = parseProviderCatalogResponse('openai-models', { data: [
+                { id: 'picture-model', architecture: { input_modalities: ['text', 'image'] } },
+                { id: 'text-model', architecture: { input_modalities: ['text'] } },
+            ] });
+            for (const candidate of probe.models) {
+                const model = projectProviderCatalogProbeModelDescriptorV1(candidate);
+                const owner = bindBackgroundTaskGeneration({
+                    route: readProviderBrokerGenerationRouteV1('openai-chat')!, modelId: model.id,
+                    imageInput: model.capabilities?.imageInput,
+                    request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+                });
+                const relay = await owner.openStreamingEndpoint!(signal);
+                try {
+                    const response = AgentRuntimeDaemonServiceResponseV1Schema.parse(JSON.parse(JSON.stringify({
+                        ok: true, result: { kind: 'execution_run.provider.prepared', ok: true, voiceStreamingEndpoint: relay.endpoint,
+                            environmentOverlay: [], additionalRedactionValues: [] },
+                    })));
+                    if (!response.ok || response.result.kind !== 'execution_run.provider.prepared' ||
+                        !response.result.ok || !response.result.voiceStreamingEndpoint) throw new Error('Expected Runner relay');
+                    const endpoint = response.result.voiceStreamingEndpoint;
+                    const runner = bindBackgroundTaskGeneration({ ...endpoint, request: bindBackgroundTaskBrokerRequest(endpoint) });
+                    const send = runner.createStreaming!([]);
+                    await send({ text: 'First turn', signal, ...(runner.imageDestination ? { images: [picture] } : {}) });
+                    if (model.id === 'picture-model') {
+                        await send({ text: 'Next utterance', signal, ...(runner.imageDestination ? { images: [{ ...picture, base64: 'BAUG' }] } : {}) });
+                        await send({ text: 'Sharing stopped', signal });
+                    }
+                } finally {
+                    await relay.cleanup();
+                }
+            }
+        });
+        expect(bodies).toHaveLength(4);
+        expect(bodies[0]).toMatchObject({ model: 'picture-model', ...fixtures[0].question });
+        expect(bodies[1]).toMatchObject({ messages: expect.arrayContaining([
+            { role: 'user', content: [{ type: 'text', text: 'Next utterance' },
+                { type: 'image_url', image_url: { url: 'data:image/png;base64,BAUG' } }] },
+        ]) });
+        expect(bodies[3]).toMatchObject({ model: 'text-model', messages: [{ role: 'user', content: 'First turn' }] });
+        expect(JSON.stringify(bodies.slice(1))).not.toContain(picture.base64);
+        expect(JSON.stringify(bodies.slice(2))).not.toContain('BAUG');
+    });
+
     it.each(fixtures)('streams $protocol and continues with the correlated tool result', async fixture => {
         const requests: Array<{ path: string | undefined; credential: string | undefined }> = [];
         const bodies: unknown[] = [];
