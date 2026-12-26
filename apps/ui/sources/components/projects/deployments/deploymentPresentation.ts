@@ -9,7 +9,8 @@ import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deplo
 import { DEPLOYMENT_TEARDOWN_STEPS_V1, type DeploymentTeardownContentV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { isNativeDeploymentPromotionSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentEnvironmentContentV1, DeploymentMachineResultV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptFailureV1, DeploymentReceiptDetailV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentHealthSavedCheckCauseV1, isDeploymentServiceRunningWithoutCheckV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { deploymentHealthSavedCheckCauseV1, isDeploymentServiceRunningWithoutCheckV1, type DeploymentEnvironmentReadDetailV1,
+  type DeploymentHealthLeadingCauseV1 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -674,6 +675,11 @@ type EnvironmentHealthPresentationInput = Pick<DeploymentEnvironmentReadDetailV1
   healthFeed?: Pick<NonNullable<DeploymentEnvironmentReadDetailV1['healthFeed']>, 'leadingCause'>;
 }>;
 
+export function deploymentServiceHealthTitle(cause: Extract<DeploymentHealthLeadingCauseV1, { kind: 'service' }>) {
+  return t(cause.state === 'stopped' ? 'projects.deployments.overviewStatus.serviceStopped'
+    : 'projects.deployments.overviewStatus.serviceUnhealthy', { name: cause.name });
+}
+
 export function deploymentEnvironmentHealthPresentation(
   detail: EnvironmentHealthPresentationInput,
   latestState?: ReceiptState,
@@ -682,8 +688,7 @@ export function deploymentEnvironmentHealthPresentation(
   const cause = detail.healthFeed?.leadingCause === undefined
     ? deploymentHealthSavedCheckCauseV1(detail.healthAggregate) : detail.healthFeed.leadingCause;
   const causeTitle = cause?.kind === 'service'
-    ? t(cause.state === 'stopped' ? 'projects.deployments.overviewStatus.serviceStopped'
-      : 'projects.deployments.overviewStatus.serviceUnhealthy', { name: cause.name })
+    ? deploymentServiceHealthTitle(cause)
     : cause?.kind === 'savedCheck'
       ? t('projects.deployments.checksFailing', { names: cause.checks.map(check => check.name).join(', ') })
       : null;

@@ -25,6 +25,8 @@ export type DeploymentEnvironmentReadDetailV1 = DeploymentEnvironmentDetailV1 & 
 /** Current native facts, independent of the historical receipt's captured health. */
 export type DeploymentEnvironmentHealthServiceV1 = Readonly<{
     serviceId: string;
+    composeService?: string;
+    cause?: Extract<DeploymentHealthLeadingCauseV1, { kind: 'service' }>;
     state: DeploymentHealthStatusV1;
     observedAt: number | null;
     reason: string | null;

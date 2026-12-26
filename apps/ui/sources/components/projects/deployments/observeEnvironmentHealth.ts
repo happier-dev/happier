@@ -1,4 +1,4 @@
-import { projectDeploymentHealthFactsV1, type DeploymentReadTransportV1,
+import { deploymentHealthServiceCauseV1, projectDeploymentHealthFactsV1, type DeploymentReadTransportV1,
     type DeploymentEnvironmentHealthFeedV1, type DeploymentEnvironmentHealthMemberV1, type DeploymentHealthObservationV1,
     type DeploymentHealthServicesObservationV1, type DeploymentSavedCheckObservationV1,
     type DeploymentReadScopeV1, type DeploymentReadOptionsV1, type DeploymentReadResultV1 } from '@happier-dev/deployments';
@@ -370,17 +370,26 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             const { snapshot, rows, presence } = owner.read(environment.id);
             const value = snapshot.value;
             // A currently reachable Machine may have replaced the installation the Environment names.
-            const services = rows.flatMap(row => row.deployment?.installationId !== member.installationId ? [] : [{ serviceId: row.serviceId,
-                name: row.name, state: row.health?.status ?? 'unknown', observedAt: row.health?.observedAtMs ?? null,
-                reason: row.health?.reason ?? (row.health ? null : 'coverage_unavailable'),
-                ...(row.health?.expectedDown ? { expectedDown: row.health.expectedDown } : {}),
-            }]);
+            const matchingRows = rows.flatMap(row => row.deployment?.installationId === member.installationId
+                ? [{ row, composeService: row.deployment.service.composeService }] : []);
             const failure = presence !== 'online' ? { code: 'machine_unavailable', retryable: false }
                 : snapshot.error ? { code: snapshot.error.code ?? 'deployment_read_failed', retryable: snapshot.error.retryable ?? false }
                 : value?.kind === 'unavailable' ? { code: value.reason, retryable: false }
-                : services.length !== rows.length ? { code: 'target_mismatch', retryable: false } : undefined;
+                : matchingRows.length !== rows.length ? { code: 'target_mismatch', retryable: false } : undefined;
             const status = failure ? 'unavailable' : value?.kind === 'snapshot' ? 'ready' : 'loading';
-            if (link && status === 'ready' && snapshot.freshness === 'fresh') {
+            const current = status === 'ready' && snapshot.freshness === 'fresh';
+            const services = matchingRows.map(({ row, composeService }) => {
+                const health = row.health;
+                const cause = current && health
+                    ? deploymentHealthServiceCauseV1(member.machineId, { ...health, serviceId: row.serviceId, name: row.name })
+                    : undefined;
+                return { serviceId: row.serviceId, composeService, ...(cause ? { cause } : {}), name: row.name,
+                    state: health?.status ?? 'unknown', observedAt: health?.observedAtMs ?? null,
+                    reason: health?.reason ?? (health ? null : 'coverage_unavailable'),
+                    ...(health?.expectedDown ? { expectedDown: health.expectedDown } : {}),
+                };
+            });
+            if (link && current) {
                 observations.push({ environmentId: environment.id, targetLinkId: link.id, targetLinkRevision: link.revision,
                     machineId: member.machineId, installationId: member.installationId, role: 'runtime',
                     source: { kind: 'native' }, observedAtMs: services.reduce(

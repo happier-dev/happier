@@ -181,6 +181,7 @@ async function renderDatabase(
     /** Open from the Project Source route with a saved Workflow to link. */
     linkWorkflow?: string;
     databaseSizeActionRefused?: boolean;
+    observeEnvironmentHealth?: import('@happier-dev/deployments').DeploymentReadTransportV1['observeEnvironmentHealth'];
     database?: string;
     retainedBackup?: boolean;
     noBackup?: boolean;
@@ -941,6 +942,7 @@ async function renderDatabase(
         value: { ok: true, items: [receipt.deployment], nextCursor: null },
       }),
       readReceipt: readRetainedReceipt,
+      ...(input.observeEnvironmentHealth ? { observeEnvironmentHealth: input.observeEnvironmentHealth } : {}),
       listDataServicePage: async (_scope, query) => {
         const data = detail.content.template?.data?.find(service => service.service === query.database);
         return { ok: true, value: { items: [{ environment: detail.environment, content: detail.content, title: detail.content.name,
@@ -1137,6 +1139,31 @@ describe('Environment → Database → Private console', () => {
       finishRead('repository_password_incorrect');
       await view.dispose();
     }
+  });
+
+  it('shows completed backup history before repository inventory settles', async () => {
+    const inventory = Promise.withResolvers<null>();
+    const view = await renderDatabase({
+      restore: async () => { throw new Error('Opening the picker must not run a restore'); },
+      answers: {
+        inventoryBeforeRead: () => inventory.promise,
+        history: { kind: 'history', environmentId: 'ignored', configRevision: 1,
+          history: { entries: [{ operationId: 'finished-backup', action: 'backup', state: 'succeeded',
+            startedAt: 1, completedAt: 2, configRevision: 1, snapshotIds: ['f'.repeat(64)] }] } },
+      },
+    });
+    try {
+      expect(await view.settle(`${page}.history.finished-backup`)).not.toBeNull();
+      const { t } = await import('@/text');
+      const strip = view.screen.findAllByProps({ testID: `${page}.facts.strip` })[0];
+      expect(strip?.props.facts).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'restorePoints', value: t('common.loading') }),
+      ]));
+      await view.screen.pressByTestIdAsync(`${page}.restore`);
+      await view.settle('project-deployments.restore.choices.loading');
+      await act(async () => inventory.resolve(null));
+      expect(await view.settle(`project-deployments.restore.choice.${'f'.repeat(64)}`)).not.toBeNull();
+    } finally { inventory.resolve(null); await view.dispose(); }
   });
 
   it('reuses settled Database backup inventory when opening Restore instead of reading inventory twice', async () => {
@@ -2525,6 +2552,32 @@ describe('Environment → Data → Add (P10)', () => {
 });
 
 describe('Environment → Data → Database page (P9)', () => {
+  it('shows the selected database outage and keeps Restore available when another service leads Environment health', async () => {
+    const view = await renderDatabase({
+      restore: async () => { throw new Error('Opening the picker must not run a restore'); },
+      observeEnvironmentHealth: (_scope, admitted, publish) => {
+        const member = admitted.runtimeTargetLink!.members[0]!;
+        publish({ environmentId: admitted.environment.id, status: 'ready',
+          members: [{ machineId: member.machineId, installationId: member.installationId, status: 'ready',
+            services: [{ serviceId: 'instance/postgres', composeService: 'postgres', name: 'postgres', state: 'down',
+              cause: { kind: 'service', state: 'unhealthy', machineId: member.machineId, serviceId: 'instance/postgres', name: 'postgres' },
+              observedAt: 1, reason: 'unhealthy' }] }],
+          leadingCause: { kind: 'service', state: 'stopped', name: 'web', serviceId: 'web', machineId: member.machineId },
+        });
+        return () => {};
+      },
+    });
+    try {
+      expect(await view.settle(`${page}.health.action`)).not.toBeNull();
+      expect(view.screen.getTextContent()).toContain('postgres is unhealthy');
+      routerMock.spies.push.mockClear();
+      await view.screen.pressByTestIdAsync(`${page}.health.action`);
+      expect(JSON.stringify(routerMock.spies.push.mock.calls[0]?.[0])).toMatch(/instance(?:\/|%2F)postgres/);
+      await view.screen.pressByTestIdAsync(`${page}.restore`);
+      expect(await view.settle(`project-deployments.restore.choice.${'f'.repeat(64)}`)).not.toBeNull();
+    } finally { await view.dispose(); }
+  });
+
   it('shows the size read refusal instead of a dash on the declared database', async () => {
     const { t } = await import('@/text');
     const view = await renderDatabase();

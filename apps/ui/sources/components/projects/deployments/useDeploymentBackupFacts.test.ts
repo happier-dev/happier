@@ -22,7 +22,7 @@ it('never calls a backup that left a service out that service’s last backup', 
     ...(missingServices ? { missingServices } : {}) });
   const entries = [run('partial', 20, ['database-2']), run('full', 10)];
   const { action: _action, state: _state, startedAt: _startedAt, ...lastSuccessfulBackup } = entries[0]!;
-  const facts = { status: 'ready' as const, missed: [], restorePoints: null, entries,
+  const facts = { status: 'ready' as const, missed: [], entries,
     history: { kind: 'history' as const, environmentId: 'environment', configRevision: 1, lastSuccessfulBackup, history: { entries } } };
   expect(deploymentBackupAttention(facts)).toMatchObject({ failed: null, incomplete: { operationId: 'partial' }, lastGood: { operationId: 'partial' } });
   expect(deploymentBackupAttention(facts, 'database-2')).toMatchObject({ incomplete: { operationId: 'partial' }, lastGood: { operationId: 'full' } });
@@ -68,9 +68,9 @@ it('counts only currently kept database snapshots, including captures whose rece
   try {
     expect(reads).toBe(0);
     await hook.rerender(true);
-    expect(hook.getCurrent().facts).toMatchObject({ status: 'loading' });
+    expect(hook.getCurrent().restorePoints).toEqual({ status: 'loading' });
     await act(async () => held.resolve());
-    await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ status: 'ready', restorePoints: { status: 'ready', count: 2 } }));
+    await vi.waitFor(() => expect(hook.getCurrent().restorePoints).toEqual({ status: 'ready', count: 2 }));
     expect(hook.getCurrent().inventory?.snapshots).toHaveLength(3);
     expect(reads).toBe(1);
     await hook.rerender(true);
@@ -82,16 +82,16 @@ it('counts only currently kept database snapshots, including captures whose rece
     await act(async () => hook.getCurrent().reload());
     expect(hook.getCurrent().inventory).toBeNull();
     await act(async () => held.resolve());
-    await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ restorePoints: { status: 'ready', count: 1 } }));
+    await vi.waitFor(() => expect(hook.getCurrent().restorePoints).toEqual({ status: 'ready', count: 1 }));
     expect(hook.getCurrent().inventory?.snapshots).toHaveLength(2);
     unavailable = true;
     await act(async () => hook.getCurrent().reload());
-    await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ restorePoints: { status: 'unavailable' } }));
+    await vi.waitFor(() => expect(hook.getCurrent().restorePoints).toEqual({ status: 'unavailable' }));
     expect(hook.getCurrent().inventory).toBeNull();
     unavailable = false;
     snapshots = [];
     await act(async () => hook.getCurrent().reload());
-    await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ restorePoints: { status: 'ready', count: 0 } }));
+    await vi.waitFor(() => expect(hook.getCurrent().restorePoints).toEqual({ status: 'ready', count: 0 }));
     expect(hook.getCurrent().inventory?.snapshots).toHaveLength(0);
     expect(reads).toBe(4);
   } finally { await hook.unmount(); account.dispose(); }
@@ -186,12 +186,12 @@ it('hides the prior Account count when a new lifetime reads the same target oper
   const hook = await renderHook(actions => useDeploymentBackupFacts(actions, input, true, ['database']), { initialProps: previous.actions });
   let next: Awaited<ReturnType<typeof openAccount>> | null = null;
   try {
-    await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ restorePoints: { status: 'ready', count: 1 } }));
+    await vi.waitFor(() => expect(hook.getCurrent().restorePoints).toEqual({ status: 'ready', count: 1 }));
     next = await openAccount('next', 0, true);
     await hook.rerender(next.actions);
-    expect(hook.getCurrent().facts).toEqual({ status: 'loading' });
+    expect(hook.getCurrent().restorePoints).toEqual({ status: 'loading' });
     await act(async () => held.resolve());
-    await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ restorePoints: { status: 'ready', count: 0 } }));
+    await vi.waitFor(() => expect(hook.getCurrent().restorePoints).toEqual({ status: 'ready', count: 0 }));
   } finally { await hook.unmount(); previous.account.dispose(); next?.account.dispose(); }
 });
 

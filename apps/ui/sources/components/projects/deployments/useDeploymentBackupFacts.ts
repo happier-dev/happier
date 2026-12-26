@@ -6,13 +6,13 @@ import type { createDeploymentActions } from './deploymentActions';
 type BackupHistoryEntry = DeploymentBackupHistoryResult['history']['entries'][number];
 type MissedSchedule = Readonly<{ triggerId: string; dueAt: number; lastRunAt: number | null }>;
 export type DeploymentBackupRestorePointCount =
+  | Readonly<{ status: 'loading' }>
   | Readonly<{ status: 'ready'; count: number }>
   | Readonly<{ status: 'unavailable' }>;
 /** History counts attempts; only native inventory can report snapshots still kept in the repository. */
 export type DeploymentBackupFacts =
   | Readonly<{ status: 'loading' }>
   | Readonly<{ status: 'ready'; history: DeploymentBackupHistoryResult | null; missed: readonly MissedSchedule[];
-      restorePoints: DeploymentBackupRestorePointCount | null;
       /** The history of the sources asked for: a run made before they joined the backups holds nothing of them. */
       entries: readonly BackupHistoryEntry[] }>
   | Readonly<{ status: 'unavailable' }>;
@@ -29,15 +29,17 @@ export function useDeploymentBackupFacts(
   { includeMissedSchedules = true }: Readonly<{ includeMissedSchedules?: boolean }> = {},
 ) {
   const key = input ? JSON.stringify([input, restorePointSourceIds, includeMissedSchedules]) : null;
-  const [settled, setSettled] = React.useState<{
+  const [historyRead, setHistoryRead] = React.useState<{
+    key: string | null;
+    actions: typeof actions;
+    facts: DeploymentBackupFacts;
+  } | null>(null);
+  const [inventoryRead, setInventoryRead] = React.useState<{
     key: string | null;
     actions: typeof actions;
     generation: number;
-    facts: DeploymentBackupFacts;
-    inventory: DeploymentBackupInventoryResultV1 | null;
-  }>({
-    key: null, actions: null, generation: -1, facts: LOADING_FACTS, inventory: null,
-  });
+    result: DeploymentBackupInventoryResultV1 | null;
+  } | null>(null);
   const [generation, setGeneration] = React.useState(0);
   React.useEffect(() => {
     if (!actions || !input || !presented) return;
@@ -45,52 +47,61 @@ export function useDeploymentBackupFacts(
     const { signal } = abort;
     void Promise.allSettled([actions.backupHistory(input, { signal }),
       includeMissedSchedules ? actions.missedBackupSchedules({ environmentId: input.environmentId }, { signal }) : Promise.resolve(null),
-      restorePointSourceIds === null ? Promise.resolve(null) : actions.backupInventory(input, { signal }),
-    ]).then(([history, missed, inventory]) => {
+    ]).then(([history, missed]) => {
       if (signal.aborted) return;
-      if (history.status === 'rejected' && (missed.status === 'rejected' || missed.value === null)
-        && (inventory.status === 'rejected' || inventory.value === null)) {
-        setSettled({ key, actions, generation, facts: { status: 'unavailable' }, inventory: null });
+      if (history.status === 'rejected' && (missed.status === 'rejected' || missed.value === null)) {
+        setHistoryRead({ key, actions, facts: { status: 'unavailable' } });
         return;
       }
-      const retainedInventory = restorePointSourceIds !== null && inventory.status === 'fulfilled'
-        ? inventory.value
-        : null;
-      let restorePoints: DeploymentBackupRestorePointCount | null = null;
-      let entries: readonly BackupHistoryEntry[] = history.status === 'fulfilled' ? history.value.history.entries : [];
-      if (restorePointSourceIds !== null) {
-        const sources = new Set(restorePointSourceIds);
-        const kept = new Set(retainedInventory?.snapshots.flatMap(row =>
-          row.source && sources.has(row.source.sourceId) ? [row.snapshot.snapshotId] : []));
-        restorePoints = retainedInventory !== null ? { status: 'ready', count: kept.size } : { status: 'unavailable' };
-        // Runs of the saved setup copy these sources; an earlier one is known to by a copy that is still kept.
-        entries = entries.filter(entry => entry.action !== 'backup' || entry.configRevision === input.configRevision
-          || entry.snapshotIds.some(snapshotId => kept.has(snapshotId)));
-      }
-      setSettled({
+      setHistoryRead({
         key,
         actions,
-        generation,
         facts: {
           status: 'ready',
           history: history.status === 'fulfilled' ? history.value : null,
           missed: missed.status === 'fulfilled' ? missed.value ?? NO_MISSED : NO_MISSED,
-          restorePoints,
-          entries,
+          entries: history.status === 'fulfilled' ? history.value.history.entries : [],
         },
-        inventory: retainedInventory,
       });
     });
+    if (restorePointSourceIds !== null) {
+      void Promise.allSettled([actions.backupInventory(input, { signal })]).then(([inventory]) => {
+        if (signal.aborted) return;
+        setInventoryRead({ key, actions, generation, result: inventory.status === 'fulfilled' ? inventory.value : null });
+      });
+    }
     return () => { abort.abort(); };
     // Parsed operands and source IDs may be rebuilt by callers; their serialized values own this read's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actions, key, presented, generation]);
   const reload = React.useCallback(() => setGeneration(value => value + 1), []);
-  const current = input !== null && settled.key === key && settled.actions === actions;
+  const currentHistory = historyRead?.key === key && historyRead.actions === actions ? historyRead.facts : LOADING_FACTS;
+  const currentInventory = inventoryRead?.key === key && inventoryRead.actions === actions ? inventoryRead : null;
+  const configRevision = input?.configRevision;
+  const { facts, restorePoints } = React.useMemo((): {
+    facts: DeploymentBackupFacts | null;
+    restorePoints: DeploymentBackupRestorePointCount | null;
+  } => {
+    if (configRevision === undefined) return { facts: null, restorePoints: null };
+    if (restorePointSourceIds === null) return { facts: currentHistory, restorePoints: null };
+    const sources = new Set(restorePointSourceIds);
+    const kept = new Set(currentInventory?.result?.snapshots.flatMap(row =>
+      row.source && sources.has(row.source.sourceId) ? [row.snapshot.snapshotId] : []));
+    // Runs of the saved setup copy these sources; an earlier one is known to by a copy that is still kept.
+    const facts = currentHistory.status === 'ready' ? { ...currentHistory,
+      entries: currentHistory.entries.filter(entry => entry.action !== 'backup' || entry.configRevision === configRevision
+        || entry.snapshotIds.some(snapshotId => kept.has(snapshotId))),
+    } : currentHistory;
+    return { facts, restorePoints: currentInventory?.result ? { status: 'ready', count: kept.size }
+      : { status: currentInventory ? 'unavailable' : 'loading' } };
+    // The serialized key keeps the source filter stable across equivalent inline vectors.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configRevision, currentHistory, currentInventory, key]);
   return {
-    facts: input ? (current ? settled.facts : LOADING_FACTS) : null,
+    facts,
+    restorePoints,
     // Invalidate retained inventory while a reload is in-flight so Restore never reuses pre-refresh snapshots.
-    inventory: current && settled.generation === generation ? settled.inventory : null,
+    inventory: currentInventory?.generation === generation ? currentInventory.result : null,
     reload,
   };
 }

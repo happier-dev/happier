@@ -24,6 +24,12 @@ export function deploymentEnvironmentHealthBasisV1(detail: DeploymentEnvironment
         link && link.targetKind !== 'ownServer' ? link.activeDeploymentId : null]);
 }
 
+export function retainDeploymentEnvironmentHealthV1(detail: DeploymentEnvironmentReadDetailV1,
+    previous: DeploymentEnvironmentReadDetailV1 | null | undefined): DeploymentEnvironmentReadDetailV1 {
+    return previous?.healthFeed && deploymentEnvironmentHealthBasisV1(previous) === deploymentEnvironmentHealthBasisV1(detail)
+        ? { ...detail, healthFeed: previous.healthFeed, healthAggregate: previous.healthAggregate } : detail;
+}
+
 export function stopDeploymentEnvironmentHealthObservationV1(entry: Entry): void {
     const observation = entry.healthObservation;
     entry.healthObservation = undefined;
@@ -53,12 +59,11 @@ function replaceObservation(entry: Entry, basis: string, subscribe: (signal: Abo
 }
 
 /** The controller's existing projection and demand entries own this subscription. */
-export function reconcileDeploymentEnvironmentHealthObservationV1(entry: Entry, enabled: boolean,
+export function reconcileDeploymentEnvironmentHealthObservationV1(entry: Entry, detail: DeploymentEnvironmentReadDetailV1 | null,
     scope: DeploymentReadScopeV1, transport: DeploymentReadTransportV1,
-    onHealth?: Parameters<NonNullable<DeploymentReadTransportV1['observeEnvironmentCollectionHealth']>>[2]): void {
-    const detail = entry.projection.getSnapshot().value as DeploymentEnvironmentReadDetailV1 | null;
+    onHealth: Parameters<NonNullable<DeploymentReadTransportV1['observeEnvironmentHealth']>>[2]): void {
     const observe = transport.observeEnvironmentHealth;
-    if (!enabled || !detail || !observe) {
+    if (!detail || !observe) {
         stopDeploymentEnvironmentHealthObservationV1(entry);
         return;
     }
@@ -66,10 +71,7 @@ export function reconcileDeploymentEnvironmentHealthObservationV1(entry: Entry, 
     if (entry.healthObservation?.basis === basis) return;
     replaceObservation(entry, basis, signal => observe(scope, detail, (healthFeed, healthAggregate) => {
         if (entry.healthObservation?.abort.signal !== signal) return;
-        const snapshot = entry.projection.getSnapshot();
-        if (snapshot.value) entry.projection.publish({ ...snapshot,
-            value: { ...snapshot.value as DeploymentEnvironmentReadDetailV1, healthFeed, healthAggregate } });
-        onHealth?.(detail.environment.id, healthAggregate, healthFeed.leadingCause);
+        onHealth(healthFeed, healthAggregate);
     }, { signal }));
 }
 

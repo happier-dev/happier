@@ -77,6 +77,7 @@ import { useSessionListRelativeNowMs } from '@/hooks/session/sessionListRuntimeC
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { DeploymentServiceHealthNotice } from './DeploymentServiceHealthNotice';
 import { readDeploymentNativeServiceRoster } from './databasePresentation';
 import { DeploymentSecretBindingsNotice } from './DeploymentSecretBindingsNotice';
 import type { DeploymentCiInput } from './DeploymentCiToken';
@@ -1527,22 +1528,20 @@ export const DeploymentEnvironmentDetail = React.memo(
           return null;
         case 'unhealthy': {
           const { fact: health, cause, causeTitle } = deploymentEnvironmentHealthPresentation(detail);
+          const tone = health.tone === 'danger' ? 'danger' : 'warning';
+          if (cause?.kind === 'service') return <DeploymentServiceHealthNotice
+            testID="project-deployments.environment.attention.unhealthy"
+            tone={tone} cause={cause} serverId={props.serverId} />;
           const failingChecks = cause?.kind === 'savedCheck' ? cause.checks : [];
           const onlyCheck = failingChecks.length === 1 ? failingChecks[0]! : null;
           return (
             <AttentionBanner
               testID="project-deployments.environment.attention.unhealthy"
-              tone={health.tone === 'danger' ? 'danger' : 'warning'}
+              tone={tone}
               title={causeTitle ?? health.value}
               description={failingChecks.length > 0 ? t('projects.deployments.overviewStatus.savedCheckFailingBody')
-                : cause?.kind === 'service' ? t('projects.deployments.overviewStatus.serviceCauseBody')
                 : services.length > 0 ? t('projects.deployments.overviewStatus.unhealthyBody') : undefined}
-              // The named cause carries its own next step: a stopped or unhealthy service opens its page on its Machine.
-              {...(cause?.kind === 'service' ? { action: {
-                label: t('projects.deployments.overviewStatus.openService'),
-                onPress: () => router.push(machinePageHref({ door: 'rail', target: { machineId: cause.machineId, serverId: props.serverId },
-                  tab: { id: 'services', page: 'service', service: cause.serviceId } }) as never),
-              } } : failingChecks.length > 0 ? { action: {
+              {...(failingChecks.length > 0 ? { action: {
                 label: t(onlyCheck ? 'projects.deployments.overviewStatus.openCheck' : 'projects.deployments.overviewStatus.openChecks'),
                 onPress: onlyCheck
                   ? () => router.push(buildServiceCheckHref(onlyCheck) as never)

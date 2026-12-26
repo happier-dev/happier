@@ -1360,7 +1360,10 @@ describe('deployment scoped read transport', () => {
         const feed = () => hook.getCurrent().feed;
         try {
             await vi.waitFor(() => expect(feed()).toMatchObject({ status: 'ready', environmentId: detail.environment.id,
-                members: [{ machineId: 'machine', services: [{ serviceId: 'app/web', state: 'down', observedAt: 100, reason: 'not_ready' }] }] }));
+                members: [{ machineId: 'machine', services: [{ serviceId: 'app/web', composeService: 'web',
+                    state: 'down', observedAt: 100, reason: 'not_ready', cause: {
+                        kind: 'service', state: 'unhealthy', machineId: 'machine', serviceId: 'app/web', name: 'Web',
+                    } }] }] }));
             await vi.waitFor(() => expect(hook.getCurrent().result).toMatchObject({ status: 'ready', items: [{
                 machineId: 'machine', services: [{ serviceId: 'app/web', state: 'down' }],
             }] }));
@@ -1372,6 +1375,7 @@ describe('deployment scoped read transport', () => {
             state = 'up';
             invalidate?.(content().digest);
             await vi.waitFor(() => expect(feed()?.members[0]?.services[0]).toMatchObject({ state: 'up', observedAt: 200, reason: null }));
+            expect(feed()?.members[0]?.services[0]?.cause).toBeUndefined();
             await vi.waitFor(() => expect(hook.getCurrent().result).toMatchObject({ status: 'ready', items: [{ services: [{ state: 'up', observedAt: 200 }] }] }));
             expect(methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(2);
             installationId = 'replacement-installation';

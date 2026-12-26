@@ -13,7 +13,7 @@ import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptUrlFactsV1, pr
 import { readDeploymentSecretRevisionFacts } from '../secrets/readDeploymentSecretRevisionFacts.js';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
-import { deploymentEnvironmentHealthBasisV1, reconcileDeploymentEnvironmentHealthObservationV1,
+import { reconcileDeploymentEnvironmentHealthObservationV1, retainDeploymentEnvironmentHealthV1,
     reconcileDeploymentDomainHealthObservationV1,
     stopDeploymentEnvironmentHealthObservationV1, type DeploymentEnvironmentHealthObservationV1 } from './deploymentEnvironmentHealthObservation.js';
 import type {
@@ -195,8 +195,12 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
             const servingId = detail?.runtimeTargetLink?.activeDeploymentId;
             const observe = !retired && [...entry.demands].some(({ current, consumeHealth }) =>
                 (consumeHealth === true || consumeHealth === servingId) && isDeploymentReadDemandActiveV1(current));
-            reconcileDeploymentEnvironmentHealthObservationV1(entry, observe, scope, transport,
-                observeCollectionHealth ? undefined : publishCollectionHealth);
+            reconcileDeploymentEnvironmentHealthObservationV1(entry, observe ? detail : null, scope, transport, (healthFeed, healthAggregate) => {
+                const snapshot = entry.projection.getSnapshot();
+                const current = snapshot.value as DeploymentEnvironmentReadDetailV1 | null;
+                if (current) entry.projection.publish({ ...snapshot, value: { ...current, healthFeed, healthAggregate } });
+                if (!observeCollectionHealth) publishCollectionHealth(healthFeed.environmentId, healthAggregate, healthFeed.leadingCause);
+            });
             for (const candidate of entries.values()) {
                 if (candidate.resource.kind === 'domains' && candidate.resource.environmentId === entry.resource.environmentId) {
                     syncDomainHealth(candidate, entry.resource.environmentId!);
@@ -205,6 +209,21 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         }
         if (entry.resource.kind === 'collection') reconcileCollectionHealthObservation(entry);
         if (entry.resource.kind === 'domains') syncDomainHealth(entry, entry.resource.environmentId!);
+        if (entry.resource.kind === 'dataServicePage' && entry.resource.environmentId) {
+            const page = entry.projection.getSnapshot().value as DeploymentDataServiceReadPageV1 | null;
+            const selected = page?.items[0]?.selected;
+            const detail = active(entry) && selected?.address?.kind === 'selfHosted' && !selected.address.neverDeployed
+                && selected.detail.content !== null ? selected.detail : null;
+            reconcileDeploymentEnvironmentHealthObservationV1(entry, detail, scope, transport, (healthFeed, healthAggregate) => {
+                const snapshot = entry.projection.getSnapshot();
+                const current = snapshot.value as DeploymentDataServiceReadPageV1 | null;
+                const first = current?.items[0];
+                if (current && first?.selected) entry.projection.publish({ ...snapshot, value: { ...current,
+                    items: [{ ...first, selected: { ...first.selected, detail: { ...first.selected.detail, healthFeed, healthAggregate } } },
+                        ...current.items.slice(1)],
+                } });
+            });
+        }
     };
     const environmentMatches = (row: DeploymentEnvironmentHeaderV1) => row.serverId === scope.serverId
         && (scope.projectSourceId === undefined || row.projectSourceId === scope.projectSourceId);
@@ -374,8 +393,16 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         if (entry.resource.kind === 'environment') {
             const detail = withMemberVersions(value as DeploymentEnvironmentDetailV1);
             const previous = entry.projection.getSnapshot().value as DeploymentEnvironmentReadDetailV1 | null;
-            value = previous?.healthFeed && deploymentEnvironmentHealthBasisV1(previous) === deploymentEnvironmentHealthBasisV1(detail)
-                ? { ...detail, healthFeed: previous.healthFeed, healthAggregate: previous.healthAggregate } : detail;
+            value = retainDeploymentEnvironmentHealthV1(detail, previous);
+        }
+        if (entry.resource.kind === 'dataServicePage' && entry.resource.environmentId) {
+            const page = value as DeploymentDataServiceReadPageV1;
+            const first = page.items[0];
+            const previous = entry.projection.getSnapshot().value as DeploymentDataServiceReadPageV1 | null;
+            if (first?.selected) {
+                const detail = retainDeploymentEnvironmentHealthV1(first.selected.detail, previous?.items[0]?.selected?.detail);
+                value = { ...page, items: [{ ...first, selected: { ...first.selected, detail } }, ...page.items.slice(1)] };
+            }
         }
         entry.projection.publish({ status: 'ready', value, failure: null });
         syncHealthObservation(entry);

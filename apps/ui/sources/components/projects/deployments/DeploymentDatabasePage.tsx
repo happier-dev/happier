@@ -100,6 +100,7 @@ import {
   useDeploymentDataServicePage,
   useEnvironmentBackupSummary,
 } from './useDeploymentReads';
+import { DeploymentServiceHealthNotice } from './DeploymentServiceHealthNotice';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -157,6 +158,15 @@ export function DeploymentDatabasePage(
   const selectedManagedLink = database?.kind === 'managed' && isManagedPostgresqlDataLinkV1(database.link)
     ? database.link.targetLink.id : null;
   const activeSelfHosted = !redacted && database?.kind === 'selfHosted' && !database.neverDeployed;
+  const healthFeed = activeSelfHosted ? detail?.healthFeed : undefined;
+  const databaseOutage = React.useMemo(() => {
+    if (!healthFeed) return undefined;
+    for (const member of healthFeed.members) {
+      const outage = member.services.find(service => service.composeService === props.database && service.cause);
+      if (outage?.cause) return { cause: outage.cause, tone: outage.state === 'down' ? 'danger' as const : 'warning' as const };
+    }
+    return undefined;
+  }, [healthFeed, props.database]);
   const canBackup = activeSelfHosted || selectedManagedLink !== null;
   const configuredBackup =
     detail?.content?.backup && 'configRevision' in detail.content.backup
@@ -561,8 +571,9 @@ export function DeploymentDatabasePage(
         : lastGood ? formatAsOfTime(lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet'),
       ...(lastVerified ? { detail: t('projects.deployments.databaseBackupVerified') } : {}),
       ...(missed || (!lastGood && facts?.status !== 'loading') ? { tone: 'attention' as const } : {}) },
-    ...(ready?.restorePoints ? [{ key: 'restorePoints', label: t('projects.deployments.databaseRestorePoints'),
-      value: ready.restorePoints.status === 'ready' ? String(ready.restorePoints.count) : '—' }] : []),
+    ...(backup.restorePoints ? [{ key: 'restorePoints', label: t('projects.deployments.databaseRestorePoints'),
+      value: backup.restorePoints.status === 'ready' ? String(backup.restorePoints.count)
+        : backup.restorePoints.status === 'loading' ? t('common.loading') : '—' }] : []),
     // A self-hosted database is one service on one server (lab database/selfhosted, J5); said once, here.
     ...(database.kind === 'selfHosted' ? [{ key: 'availability', label: t('projects.deployments.databaseAvailability'),
       value: t('projects.deployments.databaseAvailabilityOneServer'),
@@ -648,6 +659,8 @@ export function DeploymentDatabasePage(
             {...(openConnect && connectExports.length === 0 ? { actions: <SectionActionButton testID={`${id}.connect`}
               title={t('projects.deployments.databaseConnectTitle')} onPress={openConnect} /> } : {})}
           />
+          {databaseOutage ? <DeploymentServiceHealthNotice testID={`${id}.health`} serverId={detail.environment.serverId}
+            cause={databaseOutage.cause} tone={databaseOutage.tone} /> : null}
           {headerFacts.length > 0 ? (
             // The headline facts as one ruled sheet of cells (lab dDb), two to a row on a phone.
             <ItemGroup testID={`${id}.facts`}>

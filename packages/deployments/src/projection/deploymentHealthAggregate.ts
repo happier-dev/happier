@@ -104,6 +104,15 @@ export type DeploymentHealthLeadingCauseV1 = ServiceCause
 
 type RoleEvidence = Readonly<{ evidence: DeploymentHealthRoleEvidenceV1; cause?: ServiceCause }>;
 
+export function deploymentHealthServiceCauseV1(machineId: string, service: Readonly<{
+    serviceId: string; name?: string; status: DeploymentHealthStatusV1; reason?: string; expectedDown?: 'stop';
+}>): ServiceCause | undefined {
+    const { status, reason, expectedDown } = service;
+    const state = status === 'down' && (expectedDown === 'stop' || reason === 'stopped') ? 'stopped'
+        : !expectedDown && (status === 'down' || status === 'degraded') ? 'unhealthy' : null;
+    return state ? { kind: 'service', state, machineId, serviceId: service.serviceId, name: service.name ?? service.serviceId } : undefined;
+}
+
 function roleEvidence(role: DeploymentHealthRoleV1, observation: Observation | undefined): readonly RoleEvidence[] {
     if (!observation) return [{ evidence: { role, status: 'unknown', source: 'unobserved', reason: 'coverage_unavailable' } }];
     if ('services' in observation) {
@@ -144,10 +153,10 @@ function roleEvidence(role: DeploymentHealthRoleV1, observation: Observation | u
                 ...(expectedDown ? { expectedDown } : {}),
                 ...(reason === undefined ? {} : { reason }),
                 ...(expectedOperationId === undefined ? {} : { expectedOperationId }) };
-            const state = status === 'down' && (expectedDown === 'stop' || reason === 'stopped') ? 'stopped'
-                : !expectedDown && (status === 'down' || status === 'degraded') ? 'unhealthy' : null;
-            return service && state ? { evidence, cause: { kind: 'service', state, machineId: observation.machineId,
-                serviceId: service.serviceId, name: service.name ?? service.serviceId } } : { evidence };
+            const cause = service && deploymentHealthServiceCauseV1(observation.machineId, {
+                ...evidence, serviceId: service.serviceId, ...(service.name === undefined ? {} : { name: service.name }),
+            });
+            return cause ? { evidence, cause } : { evidence };
         });
     }
     const source = observation.source;
