@@ -9291,6 +9291,7 @@ const ja: typeof en = {
         identityCnDescription: '発行者が同じ名前を 2 人に付けない場合のみ使えます。',
         identityFingerprint: 'フィンガープリント',
         identityFingerprintDescription: 'アカウントごとに証明書は 1 つです。更新したら、あらためて接続し直します。',
+        incompatibleIdentityFormat: '別のIDフィールドを選んでください。この形式ではゲートウェイが現在のフィールドを送信できません。',
         allowedDomains: '許可するドメイン',
         domain: 'ドメイン',
         addDomain: 'ドメインを追加',

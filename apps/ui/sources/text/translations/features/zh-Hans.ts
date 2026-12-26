@@ -9231,6 +9231,7 @@ const zhHans: typeof en = {
         identityCnDescription: '仅当你的颁发者绝不会给两个人相同的名称时使用。',
         identityFingerprint: '指纹',
         identityFingerprintDescription: '每个账户一个证书。更新证书后需要重新连接。',
+        incompatibleIdentityFormat: '请选择其他身份字段。网关无法用此格式发送当前字段。',
         allowedDomains: '允许的域名',
         domain: '域名',
         addDomain: '添加域名',

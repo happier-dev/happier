@@ -9334,6 +9334,7 @@ const ca: typeof en = {
         identityCnDescription: 'Només si el teu emissor mai no dona el mateix nom a dues persones.',
         identityFingerprint: 'Empremta digital',
         identityFingerprintDescription: 'Un certificat per compte. Renovar-lo vol dir tornar a connectar-se.',
+        incompatibleIdentityFormat: 'Tria un altre camp d’identitat. La passarel·la no pot enviar el camp actual en aquest format.',
         allowedDomains: 'Dominis permesos',
         domain: 'Domini',
         addDomain: 'Afegeix un domini',

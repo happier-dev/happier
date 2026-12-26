@@ -9367,6 +9367,7 @@ const fr: typeof en = {
         identityCnDescription: 'Seulement si ton émetteur ne donne jamais le même nom à deux personnes.',
         identityFingerprint: 'Empreinte',
         identityFingerprintDescription: 'Un certificat par compte. Le renouveler oblige à se reconnecter.',
+        incompatibleIdentityFormat: 'Choisis un autre champ d’identité. La passerelle ne peut pas envoyer le champ actuel dans ce format.',
         allowedDomains: 'Domaines autorisés',
         domain: 'Domaine',
         addDomain: 'Ajouter un domaine',

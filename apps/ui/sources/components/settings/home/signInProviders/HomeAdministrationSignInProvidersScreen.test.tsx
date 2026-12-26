@@ -988,6 +988,39 @@ describe('Certificate on Sign-in platforms', () => {
         });
     });
 
+    it('requires a new identity field before saving a gateway format that cannot carry Directory ID', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-directory-format.example', accountId: 'owner-1' });
+        const entries = [
+            ...certificateEntries({
+                [`${MTLS}IDENTITY_SOURCE`]: { value: 'ad_sid', declaration: { type: 'enum', section: 'features', group: 'mtls', bounds: { values: ['san_email', 'fingerprint', 'ad_sid'] } } },
+            }),
+            homeSettingEntryFixture(`${MTLS}FORWARDED_FORMAT`, {
+                value: 'rfc9440_client_cert',
+                declaration: { type: 'enum', section: 'features', group: 'mtls', bounds: { values: ['legacy_headers', 'rfc9440_client_cert'] } },
+            }),
+        ];
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 4, entries }) });
+        harness.answer(serverId, '/v1/home/settings/set', { body: homeSettingsProjectionFixture({ revision: 5, entries }) });
+        harness.answer(serverId, '/v1/home/reachability/get', { body: homeReachabilityFixture() });
+        routeParams.value = { setting: 'homeAdministration.signInProviders.certificateGateway' };
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        const legacy = `${ROW}.section:gateway.body.format:legacy_headers`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(legacy)).not.toBeNull());
+        await screen.pressByTestIdAsync(legacy);
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        expect(screen.findByTestId(`${ROW}.section:recognise.body.source.incompatible-format`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:fingerprint`);
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/home/settings/set').map(({ input }) => input)).toEqual([{
+            expectedRevision: 4,
+            values: { [`${MTLS}FORWARDED_FORMAT`]: 'legacy_headers', [`${MTLS}IDENTITY_SOURCE`]: 'fingerprint' },
+        }]));
+    });
+
     it('says when Direct connections could not be read, with Retry, beside the gateway', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-reach.example', accountId: 'owner-1' });
         harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });

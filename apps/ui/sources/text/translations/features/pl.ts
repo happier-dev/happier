@@ -9362,6 +9362,7 @@ const pl: typeof en = {
         identityCnDescription: 'Tylko jeśli Twój wystawca nigdy nie nadaje dwóm osobom tej samej nazwy.',
         identityFingerprint: 'Odcisk palca',
         identityFingerprintDescription: 'Jeden certyfikat na konto. Odnowienie oznacza ponowne połączenie.',
+        incompatibleIdentityFormat: 'Wybierz inne pole tożsamości. Brama nie może przesłać obecnego pola w tym formacie.',
         allowedDomains: 'Dozwolone domeny',
         domain: 'Domena',
         addDomain: 'Dodaj domenę',

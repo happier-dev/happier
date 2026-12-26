@@ -9328,6 +9328,7 @@ const pt: typeof en = {
         identityCnDescription: 'Só se o seu emissor nunca der o mesmo nome a duas pessoas.',
         identityFingerprint: 'Impressão digital',
         identityFingerprintDescription: 'Um certificado por conta. Renová-lo significa ligar de novo.',
+        incompatibleIdentityFormat: 'Escolha outro campo de identidade. O gateway não pode enviar o campo atual neste formato.',
         allowedDomains: 'Domínios permitidos',
         domain: 'Domínio',
         addDomain: 'Adicionar domínio',

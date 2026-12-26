@@ -9251,6 +9251,7 @@ const zhHant: typeof en = {
         identityCnDescription: '僅當你的簽發者絕不會給兩個人相同的名稱時使用。',
         identityFingerprint: '指紋',
         identityFingerprintDescription: '每個帳號一個憑證。更新憑證後需要重新連線。',
+        incompatibleIdentityFormat: '請選擇其他身分欄位。閘道無法用此格式傳送目前的欄位。',
         allowedDomains: '允許的網域',
         domain: '網域',
         addDomain: '新增網域',

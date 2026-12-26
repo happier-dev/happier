@@ -32,6 +32,7 @@ import {
     homeCertificateForwardedFormatTitle,
     homeCertificateHeaderTemplate,
     homeAccountTypeName,
+    homeCertificateIdentityFormatWarning,
     homeCertificateIdentityOptions,
     readHomeCertificateForwardedFormat,
     homeSignInMethodName,
@@ -318,6 +319,7 @@ function RecogniseSection(props: SectionProps) {
     const format = readHomeCertificateForwardedFormat(entries, editor.values);
     const options = React.useMemo(() => homeCertificateIdentityOptions(entry, format), [entry, format]);
     const chosen = readHomeCertificateIdentitySource(entries, editor.values);
+    const formatWarning = homeCertificateIdentityFormatWarning(entries, editor.values);
     const domainsEntry = entries.allowedEmailDomains;
     const domains = draftedEmailDomains(entries, editor.values);
     if (!entry) return null;
@@ -351,7 +353,7 @@ function RecogniseSection(props: SectionProps) {
                 accessibilityLabel={t('homeGovernance.certificate.recogniseTitle')}
                 testIDPrefix={`${testID}.source`}
                 disabled={!writable}
-                value={chosen}
+                value={formatWarning ? null : chosen}
                 onChange={(id) => editor.stage(entry.key, entry.value === id ? null : { kind: 'value', value: id })}
                 options={options.map((option) => ({
                     id: option.id,
@@ -360,6 +362,9 @@ function RecogniseSection(props: SectionProps) {
                     ...(option.id === chosen && (chosen === 'san_email' || chosen === 'san_upn') ? { detail: domainDetail } : {}),
                 }))}
             />
+            {formatWarning ? (
+                <NoticeLine testID={`${testID}.source.incompatible-format`} iconName="warning" iconColor={theme.colors.state.warning.foreground} title={formatWarning} wrap />
+            ) : null}
             <FieldErrors editor={editor} keys={[entry.key]} testID={`${testID}.source`} />
         </>
     );

@@ -489,6 +489,7 @@ export const en = {
         identityCnDescription: 'Only if your issuer never gives two people the same name.',
         identityFingerprint: 'Fingerprint',
         identityFingerprintDescription: 'One certificate per account. Renewing it means connecting again.',
+        incompatibleIdentityFormat: 'Choose a different identity field. Your gateway format cannot send the current one.',
         allowedDomains: 'Allowed domains',
         domain: 'Domain',
         addDomain: 'Add domain',

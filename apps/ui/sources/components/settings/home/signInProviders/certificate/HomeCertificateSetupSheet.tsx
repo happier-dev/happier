@@ -22,7 +22,7 @@ import type { HomeAdministrationContext } from '../../governance/homeAdministrat
 import { homeAdministrationCertificateSectionPath, homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
 import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { SignInProvidersRestartBanner } from '../SignInProvidersRestartBanner';
-import { homeCertificateForwardedFormatTitle, homeCertificateSectionValue, readHomeCertificateForwardedFormat } from './homeCertificatePresentation';
+import { homeCertificateForwardedFormatTitle, homeCertificateIdentityFormatWarning, homeCertificateSectionValue, readHomeCertificateForwardedFormat } from './homeCertificatePresentation';
 import { draftedIssuers, draftedTrustedProxies, draftedValue, type HomeCertificateEntries, type HomeCertificateSectionId } from './homeCertificateSettings';
 import { HomeCertificateSetupBody, type HomeCertificateSetupStep } from './HomeCertificateSections';
 import { HomeCertificateTest } from './HomeCertificateTest';
@@ -136,7 +136,10 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
         return { onPress: () => setStep(STEPS[index - 1]!), testID: `${TESTID}.back`, disabled: writing };
     }, [index, step, writing]);
 
-    const blocker = entries !== null && step === 'trust' ? gatewayBlocker(entries, editor.values) : null;
+    const blocker = !entries ? null
+        : step === 'trust' ? gatewayBlocker(entries, editor.values)
+        : step === 'recognise' ? homeCertificateIdentityFormatWarning(entries, editor.values)
+        : null;
     const canContinue = entries !== null && blocker === null;
     const footer = React.useMemo(() => step === 'saved' ? (
         <ModalCardFooterActions

@@ -9371,6 +9371,7 @@ const ru: typeof en = {
         identityCnDescription: 'Только если ваш издатель никогда не даёт двум людям одно имя.',
         identityFingerprint: 'Отпечаток',
         identityFingerprintDescription: 'Один сертификат на аккаунт. После обновления нужно подключиться заново.',
+        incompatibleIdentityFormat: 'Выберите другое поле идентификации. Шлюз не может передать текущее поле в этом формате.',
         allowedDomains: 'Разрешённые домены',
         domain: 'Домен',
         addDomain: 'Добавить домен',

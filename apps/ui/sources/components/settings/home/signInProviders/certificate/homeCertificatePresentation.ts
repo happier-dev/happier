@@ -133,6 +133,13 @@ export function readHomeCertificateIdentitySource(entries: HomeCertificateEntrie
     return isIdentitySource(value) ? value : null;
 }
 
+export function homeCertificateIdentityFormatWarning(entries: HomeCertificateEntries, draft: HomeSettingDraft): string | null {
+    const source = readHomeCertificateIdentitySource(entries, draft);
+    const format = readHomeCertificateForwardedFormat(entries, draft);
+    const carried: readonly string[] = HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT[format];
+    return source && !carried.includes(source) ? t('homeGovernance.certificate.incompatibleIdentityFormat') : null;
+}
+
 /** Whether a certificate creates an account at first sign-in, as the Home's admission allows it. */
 export type HomeCertificateNewAccounts = 'create' | 'only_connected' | 'nobody';
 

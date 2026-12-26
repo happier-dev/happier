@@ -9343,6 +9343,7 @@ const de: typeof en = {
         identityCnDescription: 'Nur wenn dein Aussteller nie zwei Personen denselben Namen gibt.',
         identityFingerprint: 'Fingerabdruck',
         identityFingerprintDescription: 'Ein Zertifikat pro Konto. Wer es erneuert, verbindet sich neu.',
+        incompatibleIdentityFormat: 'Wähle ein anderes Identitätsfeld. Das Gateway kann das aktuelle Feld in diesem Format nicht senden.',
         allowedDomains: 'Erlaubte Domains',
         domain: 'Domain',
         addDomain: 'Domain hinzufügen',

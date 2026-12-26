@@ -9342,6 +9342,7 @@ const it: typeof en = {
         identityCnDescription: 'Solo se il tuo emittente non dà mai lo stesso nome a due persone.',
         identityFingerprint: 'Impronta digitale',
         identityFingerprintDescription: 'Un certificato per account. Rinnovarlo significa collegarsi di nuovo.',
+        incompatibleIdentityFormat: 'Scegli un altro campo di identità. Il gateway non può inviare il campo attuale in questo formato.',
         allowedDomains: 'Domini consentiti',
         domain: 'Dominio',
         addDomain: 'Aggiungi dominio',

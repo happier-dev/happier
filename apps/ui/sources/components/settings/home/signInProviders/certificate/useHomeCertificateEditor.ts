@@ -11,7 +11,7 @@ import type { HomeAdministrationContext } from '../../governance/homeAdministrat
 import { buildHomeSettingWrite, type HomeSettingDraft, type HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 import { useHomeSettingsWrite } from '../../governance/useHomeSettingsWrite';
 import { confirmHomeCertificateMapping } from './HomeCertificateMappingReviewSheet';
-import { homeCertificateSectionValue } from './homeCertificatePresentation';
+import { homeCertificateIdentityFormatWarning, homeCertificateSectionValue } from './homeCertificatePresentation';
 import {
     homeCertificateDraftActions,
     useHomeCertificateDraft,
@@ -68,7 +68,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
     const values = useHomeCertificateDraft(store, selectValues);
     const errors = useHomeCertificateDraft(store, selectErrors);
     const failure = useHomeCertificateDraft(store, selectFailure);
-    const settings = home.settings;
+    const { reload, settings } = home;
     const entries = React.useMemo(() => (settings ? selectHomeCertificateEntries(settings) : null), [settings]);
     const projection = context.projection;
     const method = React.useMemo(() => readHomeCertificateMethod(projection), [projection]);
@@ -97,7 +97,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
         if (!original) return true;
         // A deliberate retry uses the refreshed baseline. An in-flight review keeps its original revision.
         if (rejectedRevision !== null && settings.revision <= rejectedRevision) {
-            home.reload();
+            void reload();
             return false;
         }
         const baseline = rejectedRevision === null ? original : settings;
@@ -109,6 +109,14 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
         if (!built.changed) {
             homeCertificateDraftActions.clear(store);
             return true;
+        }
+        const proposedEntries = selectHomeCertificateEntries(baseline);
+        if (proposedEntries && (draft[proposedEntries.forwardedFormat?.key ?? ''] || draft[proposedEntries.identitySource?.key ?? ''])) {
+            const warning = homeCertificateIdentityFormatWarning(proposedEntries, draft);
+            if (warning) {
+                homeCertificateDraftActions.setFailure(store, warning);
+                return false;
+            }
         }
         homeCertificateDraftActions.setFailure(store, null);
         const request = {
@@ -157,7 +165,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
         } finally {
             saving.current = false;
         }
-    }, [context.projection, context.scope.serverId, entries, settings, store, write]);
+    }, [context.projection, context.scope.serverId, entries, reload, settings, store, write]);
 
     const editable = context.projection.capabilities.manageHomeSettings && context.mutationsAvailable;
     return React.useMemo(

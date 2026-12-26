@@ -9229,6 +9229,7 @@ const es: typeof en = {
         identityCnDescription: 'Solo si tu emisor nunca da el mismo nombre a dos personas.',
         identityFingerprint: 'Huella digital',
         identityFingerprintDescription: 'Un certificado por cuenta. Renovarlo implica volver a conectarse.',
+        incompatibleIdentityFormat: 'Elige otro campo de identidad. La puerta de enlace no puede enviar el campo actual en este formato.',
         allowedDomains: 'Dominios permitidos',
         domain: 'Dominio',
         addDomain: 'Añadir dominio',
