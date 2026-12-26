@@ -10,6 +10,7 @@ import { formatAutomationSourceStatusCode } from '@/components/automations/list/
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { formatQuietSkippedRunRowSubtitle } from '@/components/workflows/run/workflowRunDetailPresentation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
@@ -32,6 +33,7 @@ function describeResult(result: GithubChecksNowResultV1): string {
     if (result.kind === 'notStarted') {
         if (result.reason === 'filtered') return t('workflows.triggers.activity.filterRejected');
         if (result.reason === 'outsideFreshness') return t('workflows.triggers.activity.tooOld');
+        if (result.reason === 'overlap_coalesced') return formatQuietSkippedRunRowSubtitle({ skippedReason: result.reason });
         return t('workflows.triggers.activity.checkNow.notStarted');
     }
     return t(`workflows.triggers.activity.checkNow.${result.kind}`);
