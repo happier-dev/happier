@@ -2222,27 +2222,9 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Yes"
   },
   {
-   "nodeId": "record-abstention",
-   "kind": "group",
-   "parentNodeId": "act#then",
-   "label": "Record the classifier’s decision"
-  },
-  {
-   "nodeId": "notify-abstain",
-   "kind": "action",
-   "parentNodeId": "record-abstention",
-   "label": "Leave decision for the person"
-  },
-  {
-   "nodeId": "record-abstention#always",
-   "kind": "groupAlways",
-   "parentNodeId": "record-abstention",
-   "label": "Always"
-  },
-  {
    "nodeId": "finish-abstain",
    "kind": "finish",
-   "parentNodeId": "record-abstention#always",
+   "parentNodeId": "act#then",
    "label": "Abstained for human decision"
   },
   {
