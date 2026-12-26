@@ -2112,7 +2112,7 @@ const capabilityNoticeTranslations = {
     'nie udało się jej sprawdzić; ponowna próba przy następnym uruchomieniu',
     'Brakuje wtyczki {name} i jej narzędzi', 'Nie udało się sprawdzić wtyczek, dlatego w tej sesji brakuje ich narzędzi. Happier spróbuje ponownie przy następnym uruchomieniu.',
     'jego zapisany sekret został zmieniony lub usunięty. Rozpocznij nową sesję, aby go użyć',
-    "Nie udało się uruchomić Twoich serwerów MCP", "nie udało się ich odczytać przy uruchamianiu"]),
+    "Nie udało się uruchomić Twoich serwerów MCP", "nie udało się ich odczytać przy uruchamianiu", "Zmienne i konfiguracja projektu"]),
 } as const;
 
 return { capabilityNoticeTranslations };

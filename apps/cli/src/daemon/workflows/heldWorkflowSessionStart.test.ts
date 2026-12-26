@@ -75,7 +75,8 @@ import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { RestrictedStartLaunchProfileV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { prepareRestrictedStartContentOmissionsV1, RestrictedStartLaunchProfileV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { projectArmedWorkflowLaunchFactsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
@@ -142,6 +143,7 @@ async function createFixture(homeNames: keyof typeof secrets,
   const folderChecks: unknown[] = [];
   const home = { installationXWingPk: installed.installationXWingPk, recipientChanged: false, accessEnded: false, servesKeyCopy: false, keyCopy: null as string | null, grants: new Array<SessionSecretGrantRequestV1>() };
   const births: z.infer<typeof SessionBirthSchema>[] = [];
+  const startContentNotices: NonNullable<NonNullable<ReturnType<typeof readRestrictedSessionBirthCarrier>>['workflowStep']>['startContentNotice'][] = [];
   const toolNotices: Parameters<Parameters<typeof refuseStartToolServers>[1]>[0][] = [];
   const bearers = new Set<string>();
   // The Home: it names one Session per tag and keeps what it was given.
@@ -230,12 +232,13 @@ async function createFixture(homeNames: keyof typeof secrets,
   const prepare = async (credentials: StoredCredentials = held, creationKey = `workflow:${runId}:step`,
     connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: (name: string) => boolean = () => true, agentTarget?: AgentExecutionTargetV1,
     botStart?: { memoryEnabled?: boolean }, profileId?: string, modelSelection?: SessionModelSelection,
-    capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1) => {
+    capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1,
+    promptStack?: import('@happier-dev/protocol/prompts/library/promptStacksV1').PromptStackEntryV1[]) => {
     const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
       executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
       agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}),
       ...(botStart ? { identity: { bot: { kind: 'bot' } }, ...botStart } : {}), ...(profileId ? { profileId } : {}), ...(modelSelection ? { modelSelection } : {}),
-      ...(capabilitySelection ? { capabilitySelection } : {}) }));
+      ...(capabilitySelection ? { capabilitySelection } : {}), ...(promptStack ? { promptStack } : {}) }));
     return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext() },
       serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
       installation, isCurrent: async () => true, isAcceptedStep });
@@ -245,7 +248,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     api: { getOrCreateSession: async () => { throw new Error('The owner of the computer must not create this Session'); } },
     credentials: { token: token('alice'), encryption: null }, directory: '/repo', onCommitted: () => { order.push('receipt'); },
     options: options ?? { directory: '/repo', spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
-  return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, folderChecks, births, toolNotices, bearers, post, prepare, launch };
+  return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, folderChecks, births, toolNotices, startContentNotices, bearers, post, prepare, launch };
 }
 
 /** The Workflow startup of this computer up to the Session launch, for one prepared step. */
@@ -290,6 +293,8 @@ async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started:
         await refuseStartToolServers(readAdmittedSessionStartValues(started.authorization)?.mcp, async notice => {
           f.toolNotices.push(notice);
         });
+        const notice = readRestrictedSessionBirthCarrier(started.authorization)?.workflowStep?.startContentNotice;
+        if (notice) f.startContentNotices.push(notice);
         // The Session runs now, and the Home serves the guest's own sign-in its key.
         Object.assign([...f.rows.values()].find(({ id }) => id === committed.session.sessionId)!, { active: true });
         f.home.servesKeyCopy = true;
@@ -457,7 +462,19 @@ describe('prepareHeldWorkflowSessionStart', () => {
         triggerId: '55555555-5555-4555-8555-555555555555', machineId, installationId };
       const { armedWorkflow, accountCurrentness, automationCause } = await createRetainedArmedWorkflowFixture(holder, seed, undefined, undefined, {
         directory: process.cwd(), accountXWingPublicKey: f.held.accountXWingPublicKey,
-        capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: ['saved-tool'], forceExcludeServerIds: [] } },
+        readSignIns: async material => ({
+          accounts: [], defaultsByAgentTargetKey: {},
+          startContentOmissions: await prepareRestrictedStartContentOmissionsV1(readKeptWorkflowStartContentProbesV1(material, []), machineId, {
+            readSkillRules: async () => ({ machineId, rules: [], isFeatureEnabled: () => true, readProjectKey: async () => null }),
+            readProjectKey: async () => null,
+            readAccountPrompts: async () => [],
+            readProjectPrompts: async () => ({ entries: [], designPrompt: null }),
+            renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
+            toolServers: () => ({ agentAcceptsUserMcp: true, agentId: 'claude', machineId, canStart: false, readCatalog: async () => null }),
+            readGitIdentity: async () => { throw new Error('Requester Git identity unavailable'); },
+            readProjectContent: async directory => directory === process.cwd(),
+          }),
+        }),
       });
       const ended = new AbortController();
       const result = await runRetainedArmedWorkflow<unknown, WorkflowClaimForCoordination>({ homeId, happyHomeDir: configuration.happyHomeDir, installationXWingSeed: seed,
@@ -483,6 +500,10 @@ describe('prepareHeldWorkflowSessionStart', () => {
         } }).catch((error: unknown) => { if (!ended.signal.aborted) throw error; });
       expect(f.births, JSON.stringify([result, f.order])).toHaveLength(1);
       expect(f.toolNotices).toEqual([{ v: 1, items: [{ kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable' }] }]);
+      expect(f.startContentNotices).toEqual([{ v: 1, items: [
+        { kind: 'project_setup', name: 'Project variables and setup', code: 'session_on_others_machine' },
+        { kind: 'git_identity', name: 'Commit identity', code: 'content_unreadable' },
+      ] }]);
     });
   });
 
@@ -562,6 +583,15 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const launched = await f.launch(start);
       expect(launched.ok && launched.session.restrictedStartSkills?.incomplete).toBe(true);
       expect(prompts.incomplete).toBe(false);
+    });
+  });
+
+  it('names a prompt selected at runtime after the guest prepares their Workflow', async () => {
+    await withGuestRun('guest', async f => {
+      const start = await f.prepare(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        [{ id: 'step-prompt', ref: { kind: 'doc', artifactId: 'requester-prompt' }, enabled: true, placement: 'system_append' }]);
+      const prompts = readBroughtPromptSources(readRestrictedSessionBirthCarrier(start.authorization)?.startValues?.prompts);
+      expect(prompts).toMatchObject({ status: 'ready', incomplete: true });
     });
   });
 

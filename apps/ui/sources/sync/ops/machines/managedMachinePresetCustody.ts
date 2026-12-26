@@ -6,7 +6,7 @@ import {
     type ProjectArmedWorkflowRunMaterialV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readRunProviderRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
-import { readArmedWorkflowSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readArmedWorkflowSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';

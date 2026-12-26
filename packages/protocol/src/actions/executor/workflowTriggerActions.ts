@@ -117,7 +117,7 @@ import type { WorkflowApprovedOperationNativeAccountV1 } from './workflowRunActi
 import type { WorkflowDefinitionMetadataV1, WorkflowDefinitionSavedByV1 } from '../../workflows/workflowDefinitionV1.js';
 import type { ProviderConnectionsCatalogSnapshotV1 } from '../../providers/connections/catalogSchemasV1.js';
 import { readRunProviderVersionsV1 } from '../../workflows/workflowRunProvidersV1.js';
-import { readWorkflowRunSignInNeedsV1 } from '../../workflows/workflowRunSignInsV1.js';
+import { readWorkflowRunSignInNeedsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import { createWorkflowTriggerRenewalRequestV1, listArmedSavedWorkflowsV1, mayRenewArmedWorkflowV1, readArmedWorkflowHolderV1, readHeldStartRenewalV1, selectWorkflowActionChoicesV1, type ArmedWorkflowCopyV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
@@ -453,8 +453,8 @@ function refuse(code: string, details?: unknown): never {
 type TriggerWorkflowSource = Awaited<ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>;
 
 /** A computer that opens no Library runs the Workflow, and those inside it, exactly as this save read them. */
-export async function readTriggerWorkflowCopy({ target, source, inputs, resolveWorkflow, readActionsSettings, readProviderConnections, readRequesterRoles, signal }: Readonly<{ target: TriggerTargetV1;
-  source: TriggerWorkflowSource; inputs?: unknown; signal?: AbortSignal }> & Pick<WorkflowTriggerActionsDependencies,
+export async function readTriggerWorkflowCopy({ target, source, inputs, roleOverrides, resolveWorkflow, readActionsSettings, readProviderConnections, readRequesterRoles, signal }: Readonly<{ target: TriggerTargetV1;
+  source: TriggerWorkflowSource; inputs?: WorkflowTriggerContextV1['inputs']; roleOverrides?: WorkflowTriggerContextV1['roleOverrides']; signal?: AbortSignal }> & Pick<WorkflowTriggerActionsDependencies,
   'resolveWorkflow' | 'readActionsSettings' | 'readProviderConnections' | 'readRequesterRoles'>) {
   const { definition, metadata, revision, savedBy, version } = source;
   const read = await readArmedWorkflowCopyV1({ definition,
@@ -465,7 +465,7 @@ export async function readTriggerWorkflowCopy({ target, source, inputs, resolveW
   if (!read.ok) refuse(read.error.code, read.error);
   const definitions = [definition, ...Object.values(read.copy.children).map(child => child.definition)];
   const actionChoices = readActionsSettings ? selectWorkflowActionChoicesV1(await readActionsSettings(), definitions) : undefined;
-  const choices = { request: { source: definitions, inputs }, savedSources: [] };
+  const choices = { request: { source: definition, inputs, roleOverrides }, savedSources: [], readChild: (ref: string) => read.copy.children[ref]?.definition };
   const { roleIds } = readWorkflowRunSignInNeedsV1(choices);
   const roles = await readScheduledWorkflowRoles(roleIds, readRequesterRoles, signal);
   const rolesDigest = readScheduledWorkflowRolesDigest(roleIds, roles);
@@ -1233,7 +1233,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const schedule = AutomationScheduleTriggerInputSchema.safeParse(reviewed?.trigger);
       if (armingIssuer && (!reviewed || !schedule.success)) refuse('automation_rearm_required');
       if (!workflow) refuse('automation_rearm_required');
-      const { workflowCopy, versions, definitions, roles, rolesDigest } = await readTriggerWorkflowCopy({ ...workflow, inputs: context.inputs,
+      const { workflowCopy, versions, definitions, roles, rolesDigest } = await readTriggerWorkflowCopy({ ...workflow, inputs: context.inputs, roleOverrides: context.roleOverrides,
         readActionsSettings: deps.readActionsSettings, readProviderConnections: deps.readProviderConnections,
         readRequesterRoles: deps.readRequesterRoles, signal });
       if (deps.automaticRenewal && !mayRenewArmedWorkflowV1(workflowCopy, workflow.replaced, deps.automaticRenewal.accountId, rolesDigest)) {
@@ -1605,7 +1605,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const providers = kept && heldProviders ? await deps.readProviderConnections?.().catch(() => undefined) : undefined;
       const providerVersions = providers && readRunProviderVersionsV1((heldProviders ?? []).map(({ connectionId }) => connectionId), providers);
       const roleIds = kept && armed && prepared.definition && readWorkflowRunSignInNeedsV1({
-        request: { source: [prepared.definition, ...prepared.children?.values() ?? []], inputs: value.context.inputs }, savedSources: [],
+        request: { source: prepared.definition, inputs: value.context.inputs, roleOverrides: value.context.roleOverrides }, savedSources: [],
+        readChild: ref => prepared.children?.get(ref),
       }).roleIds;
       const roles = roleIds ? await readScheduledWorkflowRoles(roleIds, deps.readRequesterRoles, options?.caller?.signal).catch(() => undefined) : undefined;
       const rolesDigest = roleIds ? readScheduledWorkflowRolesDigest(roleIds, roles) : null;

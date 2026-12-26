@@ -1,3 +1,4 @@
+import { createUiStartToolServerReader, prepareUiWorkflowStartContentOmissions, readUiStartGitIdentity } from '@/sync/ops/actions/readUiStartContentOmissions';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -41,7 +42,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { resolveBundledAgentIdFromContributionIdentity, resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
+import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
 import { readCloudCredential } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
@@ -64,12 +65,10 @@ import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTrans
     type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2, type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { readWorkflowFullReplayRequestV1, WorkflowDefinitionListRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
-import { ReviewReviewerChangeV1Schema } from '@happier-dev/protocol/reviews/reviewStart';
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import type { RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
-import { readWorkflowRunLaunchSelectionsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { readWorkflowRunSignInNeedsV1, sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveExecutionRunIdFromActionRequestId, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { openRunStartChoicesReceiptV1, sealRunStartChoicesReceiptV1,
@@ -97,17 +96,10 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
-import { ScmGitIdentitySchema } from '@happier-dev/protocol/scm/gitIdentity';
-import type { RunStartContentOmissionsV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
-import { hasRestrictedRunStartToolServerOmissionV1, listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentOmissionsV1, prepareRestrictedSessionStartV1, selectStartSkills, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentOmissionsV1, prepareRestrictedSessionStartV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { readUiStartProjectKey, readUiStartSkillRules } from '@/sync/ops/actions/readUiStartSkillRules';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
-import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
-import { prepareRestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
-import { getAgentCore } from '@happier-dev/agents';
-import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
-import { readMcpServerCatalogInContext } from '@/sync/api/account/apiMcpServerCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { prepareForeignRunLaunch, type readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
@@ -173,19 +165,6 @@ type MachineCustody = Readonly<{
 }>;
 
 type HostResourceFrameReceiver = (value: unknown) => void;
-
-function createUiStartToolServerReader(account: LazyActionAccountContext, machineId: string, canStart: boolean, signal?: AbortSignal) {
-    let catalog: ReturnType<typeof readMcpServerCatalogInContext> | undefined;
-    return (agentTarget: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']['agentTarget']) => {
-        const agentId = agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;
-        return { machineId, agentId, canStart,
-            agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
-            readCatalog: async () => {
-                const snapshot = await (catalog ??= readMcpServerCatalogInContext(account, signal));
-                return snapshot.status === 'ready' ? { ...snapshot.catalog, strictMode: false } : null;
-            } };
-    };
-}
 
 /** One persisted manual Start can read its prior birth using this exact request's Account. */
 export type RecoverScopedSessionStart = (account: LazyActionAccountContext) => Promise<ActionExecuteResult | null>;
@@ -1205,8 +1184,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let requesterRawSettings: Awaited<ReturnType<typeof readExternalActionRequesterSettingsSnapshot>>['raw'] | undefined;
     const readRequesterGitIdentity = async () => {
         const raw = requesterRawSettings ?? (await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw;
-        const identity = readRecord(raw).scmGitIdentity;
-        return identity == null ? null : ScmGitIdentitySchema.parse(identity);
+        return readUiStartGitIdentity(raw);
     };
     if (providerCatalogPromise) {
         const catalogOutcome = await providerCatalogPromise;
@@ -1527,17 +1505,18 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const launchProfiles = new Map<string, RestrictedStartLaunchProfileV1>();
                     const startEnvironments: RunStartEnvironmentV1[] = [];
                     const cache = new Map<string, ReturnType<typeof readForeignRunLaunchProfile>>();
-                    const replacements = replaySource && replay?.intent === 'another_round' && replay.reviewers
-                        ? Object.values(replay.reviewers).map(reviewer => ReviewReviewerChangeV1Schema.parse(reviewer)) : [];
-                    const originalChoices = replay?.intent === 'another_round' && !replacements.length
+                    const replacement = replaySource?.replacementReview;
+                    const startRequest = replacement
+                        ? { source: { kind: 'inline' as const, definition: replacement.definition }, inputs: replacement.inputs }
+                        : sources.request;
+                    const originalChoices = replay?.intent === 'another_round' && !replacement
                         && reviewDiscussionId && replaySource?.startChoicesReceipt
                         ? openRunStartChoicesReceiptV1(contentRoot, { ...root, runId: replay.runId }, replaySource.startChoicesReceipt)
                         : null;
                     const receivedReview = originalChoices?.find(choice => 'reviewId' in choice);
                     const originalReview = receivedReview?.reviewId === reviewDiscussionId ? receivedReview : undefined;
-                    const selections = replay ? replacements.flatMap(({ launchProfileId, secretReferenceOverlay }) =>
-                        launchProfileId || secretReferenceOverlay ? [{ profileId: launchProfileId, secretReferenceOverlay }] : [])
-                        : readWorkflowRunLaunchSelectionsV1(sources);
+                    const selections = !replay || replacement
+                        ? readWorkflowRunLaunchSelectionsV1({ ...sources, request: startRequest }) : [];
                     const launchChoices: RunStartChoiceV1[] = [];
                     const selectedLaunches = originalReview
                         ? (originalChoices ?? []).filter(choice => 'selector' in choice)
@@ -1552,17 +1531,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     // A step starts when this device is no longer there, so its Roles and connected accounts go with the start.
                     const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     const selectedProfiles = [...launchProfiles.values()];
-                    const choices = { ...sources, request: replay ? { source: replacements } : sources.request, launchProfiles: selectedProfiles };
-                    const selectedNeeds = readWorkflowRunSignInNeedsV1(choices);
-                    const replayNeeds = originalReview ? {
-                        agentTargets: new Map(originalReview.agentTargets.map(target => [buildBackendTargetKeyV2(target), target])),
-                        connectedServices: originalReview.connectedServices,
-                        providerConnectionIds: new Set(originalReview.providerConnectionIds),
-                        roleIds: new Set(originalReview.roleIds),
-                    } : undefined;
-                    const roles = await readUiRequesterRoles(account, params.signal, (replayNeeds ?? selectedNeeds).roleIds);
-                    const needs = replayNeeds ?? (replay ? selectedNeeds : readWorkflowRunSignInNeedsV1({ ...choices, roles }));
-                    const lentSignIns = !replay || originalReview || replacements.length
+                    const choices = { ...sources, request: startRequest, launchProfiles: selectedProfiles };
+                    const frozenNeeds = replaySource?.signInNeeds;
+                    const roleIds = (frozenNeeds ?? readWorkflowRunSignInNeedsV1(choices)).roleIds;
+                    const roles = await readUiRequesterRoles(account, params.signal, roleIds);
+                    const needs = frozenNeeds ?? readWorkflowRunSignInNeedsV1({ ...choices, roles });
+                    const lentSignIns = !replay || replaySource
                         ? await readWorkflowRunSignInsInContext(account, needs,
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal)
                         : undefined;
@@ -1584,45 +1558,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     }, authority => readOwnSessionKeysOnMachine({ authority, sessionIds: namedSessionIds, machineId: root.machineId,
                         signal: params.signal, assertCurrent: account.assertCurrent }));
                     const project = params.workflowPlacement?.workflowPreparation.project;
-                    const projectFolder = project?.machineId === root.machineId ? { machineId: root.machineId, path: project.directory } : undefined;
-                    const { readUiStartSkillRules } = await import('@/sync/ops/actions/readUiStartSkillRules');
-                    const skillRules = readUiStartSkillRules(account, root.machineId, params.signal);
-                    const { agentTargets } = replay && !replayNeeds ? readWorkflowRunSignInNeedsV1({ ...choices, roles }) : needs;
-                    const [skills, promptsIncomplete] = await Promise.all([
-                        Promise.all((agentTargets.size ? [...agentTargets.values()] : [undefined]).map(agentTarget => selectStartSkills({
-                            spawnInput: { agentTarget, ...(projectFolder ? { directory: { kind: 'path', path: projectFolder.path } } : {}) },
-                            readSkillRules: () => skillRules,
-                        }))),
-                        prepareRestrictedStartPromptsV1({ ...createUiStartPromptPorts(account, params.signal), projectFolder })
-                            .then(prompts => prompts !== undefined, () => true),
-                    ]);
-                    const skillsIncomplete = skills.some(result => result.incomplete || result.selected.some(({ skillId }) =>
-                        !FIRST_PARTY_SKILLS_V1.some(bundled => bundled.skillId === skillId)));
-                    const startContentOmissions: RunStartContentOmissionsV1 = [];
-                    if (!replay) {
-                        if (skillsIncomplete) startContentOmissions.push('skill');
-                        if (promptsIncomplete) startContentOmissions.push('prompt_library');
-                        const tools = createUiStartToolServerReader(account, root.machineId, false, params.signal);
-                        const toolOmissions = await Promise.all([...agentTargets.values()].map(target =>
-                            hasRestrictedRunStartToolServerOmissionV1(tools(target), projectFolder?.path ?? null,
-                                projectFolder ? () => readUiStartProjectKey(account, root.machineId, projectFolder.path, params.signal) : null)));
-                        if (toolOmissions.some(Boolean)) startContentOmissions.push('mcp_server');
-                        if (await readRequesterGitIdentity().then(() => false, () => true)) startContentOmissions.push('git_identity');
-                    }
-                    const birthSignIns = startContentOmissions.length
+                    const { agentTargets } = needs;
+                    const startContentOmissions = await prepareUiWorkflowStartContentOmissions(account, root.machineId,
+                        readWorkflowStartContentProbesV1({ ...sources, agentTargets: agentTargets.values(),
+                            cwd: project?.machineId === root.machineId ? project.directory : undefined }), params.signal, readRequesterGitIdentity);
+                    const birthSignIns = startContentOmissions
                         ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;
                     params.signal?.throwIfAborted();
-                    const startChoicesReceipt = reviewDiscussionId && (!replay || originalReview)
-                        ? sealRunStartChoicesReceiptV1(contentRoot, { ...root, runId: confirmedRun.data.runId }, [...launchChoices, {
-                            reviewId: reviewDiscussionId, agentTargets: [...agentTargets.values()], connectedServices: [...needs.connectedServices],
-                            providerConnectionIds: [...needs.providerConnectionIds], roleIds: [...needs.roleIds],
-                        }], getRandomBytes)
+                    const startChoicesReceipt = reviewDiscussionId && (!replay || replacement || originalReview)
+                        ? sealRunStartChoicesReceiptV1(contentRoot, { ...root, runId: confirmedRun.data.runId },
+                            [...launchChoices, { reviewId: reviewDiscussionId }], getRandomBytes)
                         : undefined;
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,
                         ...(startChoicesReceipt ? { startChoicesReceipt } : {}),
-                        launchFacts: { ...projectWorkflowMaterializationLaunchFacts(requesterSettings),
-                            ...(skillsIncomplete ? { skillsIncomplete: true } : {}),
-                            ...(promptsIncomplete ? { promptsIncomplete: true } : {}) },
+                        launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings),
                         roles, ...(birthSignIns ? { signIns: birthSignIns } : {}),
                         ...(launchProfiles.size ? { launchProfiles: choices.launchProfiles } : {}),
                         ...(reviewKey ? { reviewKey } : {}),

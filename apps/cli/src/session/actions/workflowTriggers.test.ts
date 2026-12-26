@@ -401,6 +401,7 @@ describe('CLI workflow trigger Account codec', () => {
   }, 60_000);
   it('leaves an encrypted Account’s schedule on another person’s Full computer with the Workflow it runs, and no Account key', async () => {
     const secret = new Uint8Array(32).fill(7);
+    const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint);
     network.currentness.mockResolvedValue({ mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint, updatedAt: 1 });
@@ -435,7 +436,13 @@ describe('CLI workflow trigger Account codec', () => {
     app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
     app.get('/v1/account/encryption/currentness', async () => network.currentness());
     app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [] }));
-    let accountSettings: Readonly<{ content: unknown; version: number }> = { content: null, version: 0 };
+    const { sealAccountSettingsV2RawContent } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
+    let accountSettings: Readonly<{ content: unknown; version: number }> = { version: 1, content: sealAccountSettingsV2RawContent({
+      credentials: { token, encryption: { type: 'legacy', secret } },
+      raw: { scmGitIdentity: { displayName: 'Requester commit name', email: 'unreadable email' } },
+      envelopeKind: 'encrypted', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      randomBytes: length => new Uint8Array(randomBytes(length)),
+    }) };
     app.get('/v2/account/settings', async () => accountSettings);
     app.post('/v2/account/settings', async request => {
       accountSettings = { content: AccountSettingsV2UpdateRequestSchema.parse(request.body).content, version: accountSettings.version + 1 };
@@ -514,7 +521,6 @@ describe('CLI workflow trigger Account codec', () => {
       machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'machine-owner', machineId: row.id,
         installationId: 'installation', role: 'use', encryptionMode: 'plain' } } }));
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
-    const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
     const signedInWith = (encryption: NonNullable<Parameters<typeof createCliWorkflowTriggerActions>[0]['credentials']['encryption']>) => createCliWorkflowTriggerActions({
       credentials: { token, encryption, credentialProvenance: 'stored_session' }, resolveSession: async () => ({ project: { machineId: row.id, directory: '/work' }, nativeGoalOwner: false }),
       serverHttpBaseUrl: origin, resolveWorkflow: async () => ({ definition }), requesterCustody: { serverId: 'home', serverIdentityId: 'srv_home',
@@ -533,7 +539,9 @@ describe('CLI workflow trigger Account codec', () => {
     expect(kept).toMatchObject({ definition: { inlineDefinition: { blocks: [{ id: 'prompt' }] }, workspace: { directory: '/work' } } });
     // Their AI account comes along as it is now, without what would renew it.
     expect(kept!.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { accessToken: 'claude-access' } } } }]);
-    expect(JSON.stringify(kept)).not.toContain('only-the-person-renews');
+    expect(kept!.signIns?.startContentOmissions).toContain('git_identity');
+    expect(JSON.stringify(kept)).not.toMatch(/only-the-person-renews|Requester commit name|unreadable email/);
+    accountSettings = { content: null, version: 2 };
     const { sets: [saved] } = await actions.list({ scope: 'account_inline' });
     expect(saved?.context?.armedWorkflow?.accounts).toEqual([{ account: claude, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' }]);
     expect(Object.keys(kept!.launchFacts).sort()).toEqual(['actionChoices', 'allowLists', 'policy', 'workDepthLimit']);

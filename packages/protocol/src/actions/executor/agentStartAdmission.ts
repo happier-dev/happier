@@ -730,7 +730,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     actionId: string;
     input: Readonly<Record<string, unknown>>;
     context: ActionExecutorContext;
-    baseline: AgentStartContextV1['baseline'];
+    baseline: Partial<AgentStartContextV1['baseline']>;
     effectiveSelection?: Readonly<{
         selection: WorkflowResolvedStepSelectionV1;
         overrideEngine?: boolean;
@@ -1075,7 +1075,7 @@ function readExecutionRunPersonalModelSelection(value: unknown): SessionModelSel
     return parsed.success ? createPersonalSessionModelSelection(parsed.data, 0) : unresolved;
 }
 /** Selection translation only. All policy, role and depth decisions stay in admitAgentStartV1. */
-export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>>, target: PersistedBackendTargetRefV2 | Unresolved | undefined, context: ActionExecutorContext, baseline: AgentStartContextV1['baseline']): AgentStartFactsV1 {
+export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>>, target: PersistedBackendTargetRefV2 | Unresolved | undefined, context: ActionExecutorContext, baseline: Partial<AgentStartContextV1['baseline']>): AgentStartFactsV1 {
     const modelTarget = input.runnerAgentTarget === undefined ? target
         : selection(AgentExecutionTargetV1Schema, input.runnerAgentTarget) ?? unresolved;
     const modelSelection = input.modelSelection !== undefined
@@ -1204,7 +1204,7 @@ export function readAgentStartTargetV1(value: unknown) {
     return parsed.success ? parsed.data : null;
 }
 /** The calling Session's own Agent and model. Its Roles snapshot gives this engine to every Role that names no Agent. */
-export function isCallerEngineV1(engine: RoleEngineV1, baseline: AgentStartContextV1['baseline']): boolean {
+export function isCallerEngineV1(engine: RoleEngineV1, baseline: Partial<AgentStartContextV1['baseline']>): boolean {
     const caller = baseline.configuration;
     const callerModel = baseline.appliedTeamModelSelection?.ref
         ?? (caller?.modelSelection && ('ref' in caller.modelSelection ? caller.modelSelection.ref : caller.modelSelection));
@@ -1286,7 +1286,7 @@ export function limitAgentStartToCallerV1<Input extends Readonly<Record<string, 
     };
 }
 /** A Role start that names no model of its own and runs its caller's, on the caller's Agent. */
-function takesCallerModel(input: Readonly<Record<string, unknown>>, engine: RoleEngineV1, baseline: AgentStartContextV1['baseline']): boolean {
+function takesCallerModel(input: Readonly<Record<string, unknown>>, engine: RoleEngineV1, baseline: Partial<AgentStartContextV1['baseline']>): boolean {
     return input.modelId === undefined && input.modelSelection === undefined && input.teamCredentialModel === undefined
         && input.childSelection === undefined && engine.modelId !== undefined && isCallerEngineV1(engine, baseline);
 }
@@ -1296,7 +1296,7 @@ export function projectAgentStartSelectionV1(input: Readonly<Record<string, unkn
     intent?: Extract<ReturnType<typeof admitAgentStartV1>, {
         ok: true;
     }>['stamped']['intent'];
-}>, kind: 'spawn_new' | 'execution_run', baseline: AgentStartContextV1['baseline'], modelSelection?: SessionModelSelection | null) {
+}>, kind: 'spawn_new' | 'execution_run', baseline: Partial<AgentStartContextV1['baseline']>, modelSelection?: SessionModelSelection | null) {
     const stamped = selection;
     const target = parseBackendTargetKeyV2(stamped.engine.agentTargetKey);
     const result: Record<string, unknown> = { ...(kind === 'execution_run' ? projectRoleRunIntentV1(input, stamped.intent) : input), ...(kind === 'spawn_new' ? { agentTarget: target } : { backendTarget: target }) };

@@ -21,6 +21,7 @@ import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from './builtins/planWithAPanel.js';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './builtins/repositoryReview.js';
 import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './builtins/reviewAndConverge.js';
 import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from './materializeWorkflowAcceptedSnapshotV1.js';
+import { readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
@@ -75,6 +76,35 @@ async function finiteContract(actionId: 'projects.script.run' | 'projects.comput
 function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Input> = {}) {
   return materializeWorkflowAcceptedSnapshotV1({ definition, context, admission: { kind: 'user' }, effects: { resolveTargetAvailability: available }, ...overrides });
 }
+
+it.each([
+  { name: 'Action engine override', actionId: 'execution.run.start', provider: 'override' },
+  { name: 'shared Review model', actionId: 'review.start', provider: 'shared' },
+])('sends the sign-ins used by native admission for $name', async ({ actionId, provider }) => {
+  const otherAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+  const model = (target: typeof agentTarget, id: string) => ({
+    agentTargetKey: buildBackendTargetKeyV2(target), providerConnectionId: id, modelId: 'example',
+  });
+  const actionInput = actionId === 'review.start'
+    ? { instructions: 'Review the change', reviewers: [{ kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) }],
+      modelSelection: model(agentTarget, provider) }
+    : { intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      backendTarget: agentTarget, modelSelection: model(agentTarget, 'authored') };
+  const source = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{
+    kind: 'action', id: 'start', actionId,
+    input: Object.fromEntries(Object.entries(actionInput).map(([field, value]) => [field, { kind: 'literal', value }])),
+    ...(actionId === 'execution.run.start' ? { execution: { agentTarget: otherAgent,
+      modelSelection: { v: 1, ref: model(otherAgent, provider), updatedAt: 1 } } } : {}),
+  }] });
+  const accepted = await materialize({ definition: source, effects: { resolveTargetAvailability: available,
+    readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+  } });
+  if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+  const sent = readWorkflowRunSignInNeedsV1({ request: { source }, savedSources: [] });
+  const admitted = readWorkflowRunSignInNeedsV1({ acceptedStarts: accepted.agentStartLeaves });
+  expect(admitted.providerConnectionIds).toEqual(new Set([provider]));
+  expect(sent.providerConnectionIds).toEqual(admitted.providerConnectionIds);
+});
 
 it.each(Object.entries({
   'webhooks.call': { url: 'https://workflow.example.test/', body: { ready: true } },

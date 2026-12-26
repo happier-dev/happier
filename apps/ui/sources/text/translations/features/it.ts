@@ -2128,7 +2128,7 @@ const capabilityNoticeTranslations = {
     'non è stato possibile verificarlo; si riprova al prossimo avvio',
     'Mancano il plugin {name} e i suoi strumenti', 'Non è stato possibile verificare i plugin, quindi in questa sessione mancano i loro strumenti. Happier riprova al prossimo avvio.',
     'il suo segreto salvato è cambiato o è stato eliminato. Avvia una nuova sessione per usarlo',
-    "Non è stato possibile avviare i tuoi server MCP", "non è stato possibile leggerli all’avvio"]),
+    "Non è stato possibile avviare i tuoi server MCP", "non è stato possibile leggerli all’avvio", "Variabili e configurazione del progetto"]),
 } as const;
 
 return { capabilityNoticeTranslations };

@@ -3,7 +3,7 @@ import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agen
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { ScmGitIdentitySchema } from '@happier-dev/protocol/scm/gitIdentity';
-import { prepareRestrictedRunStartContentOmissionsV1, prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { prepareRestrictedRunStartContentOmissionsV1, prepareRestrictedStartContentOmissionsV1, prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -189,10 +189,9 @@ function createCliStartCapabilityReads(input: StartCapabilityContext, readOperat
       serverId: string, canStart: boolean): NonNullable<Parameters<typeof prepareRestrictedSessionStartV1>[0]['toolServers']> }>;
 }
 
-export function prepareCliRestrictedRunStartContentOmissions(input: StartCapabilityContext & Readonly<{ machineId: string }>,
-  readOperation: ReturnType<typeof createRequesterAgentReads>['readOperation'], runInput: unknown) {
+function createCliStartOmissionPorts(input: StartCapabilityContext, readOperation: ReturnType<typeof createRequesterAgentReads>['readOperation']) {
   const capabilities = createCliStartCapabilityReads(input, readOperation);
-  return prepareRestrictedRunStartContentOmissionsV1(runInput, input.machineId, {
+  return {
     ...capabilities,
     readGitIdentity: async () => {
       const snapshot = (await readOperation()).readSnapshot();
@@ -200,6 +199,22 @@ export function prepareCliRestrictedRunStartContentOmissions(input: StartCapabil
       const identity = snapshot.rawSettings?.scmGitIdentity;
       return identity == null ? null : ScmGitIdentitySchema.parse(identity);
     },
-    toolServers: agentTarget => capabilities.toolServers(agentTarget, input.serverIdentityId, false),
+    toolServers: (agentTarget: Parameters<typeof capabilities.toolServers>[0]) => capabilities.toolServers(agentTarget, input.serverIdentityId, false),
+  };
+}
+
+export function prepareCliRestrictedRunStartContentOmissions(input: StartCapabilityContext & Readonly<{ machineId: string }>,
+  readOperation: ReturnType<typeof createRequesterAgentReads>['readOperation'], runInput: unknown) {
+  return prepareRestrictedRunStartContentOmissionsV1(runInput, input.machineId, createCliStartOmissionPorts(input, readOperation));
+}
+
+export function prepareCliKeptWorkflowStartContentOmissions(input: StartCapabilityContext & Readonly<{ machineId: string; serverId: string }>,
+  readOperation: ReturnType<typeof createRequesterAgentReads>['readOperation'], starts: Parameters<typeof prepareRestrictedStartContentOmissionsV1>[0]) {
+  return prepareRestrictedStartContentOmissionsV1(starts, input.machineId, {
+    ...createCliStartOmissionPorts(input, readOperation),
+    readProjectContent: async directory => {
+      const { readStartProjectContentOnDevice } = await import('@/workspaces/activation/projectRequestDevice');
+      return await readStartProjectContentOnDevice(input, directory);
+    },
   });
 }

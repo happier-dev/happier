@@ -14,7 +14,7 @@ import type { ScmGitIdentity } from '../../scm/gitIdentity.js';
 import type { RestrictedStartProjectFolderV1, RestrictedStartProjectPromptsV1 } from './restrictedStartPromptsV1.js';
 import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
-import { prepareRestrictedSessionStartV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
+import { prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
 const shared = formatSharedSavedSecretRefV1('resource-1');
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent' };
@@ -559,4 +559,14 @@ describe('start values for another person\'s Machine', () => {
     expect(accepts({ secretEnvironmentNames: ['AGENT_TOKEN'] })).toBe(true);
     expect(accepts({ launchProfile: profile({}, { secretBindings: { PROFILE_TOKEN: shared } }) })).toBe(false);
   });
+});
+
+it('names the Project of a Workflow Session whose saved setup could not be read', async () => {
+  const project = async (readProjectContent: () => Promise<boolean>) => await prepareRestrictedStartContentOmissionsV1(
+    [{ cwd: folder.path, session: true }], 'other-machine', {
+      readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }),
+      readSkillRules: async () => noSkills, readProjectKey: async () => null, readGitIdentity: async () => null, readProjectContent,
+      toolServers: () => ({ machineId: 'other-machine', agentId: null, canStart: false, agentAcceptsUserMcp: false, readCatalog: async () => null }) });
+  expect(await project(async () => { throw new Error('offline'); })).toEqual(['project_setup']);
+  expect(await project(async () => false)).toBeUndefined();
 });

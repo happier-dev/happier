@@ -1,3 +1,5 @@
+import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { prepareCliKeptWorkflowStartContentOmissions } from '@/session/creation/restrictedSessionStart';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -9,8 +11,8 @@ import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
 import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1,
-  readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readArmedWorkflowSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -146,12 +148,17 @@ export async function readDueStartSignIns(lender: RunLender,
 
 /** The same for a start another person's computer keeps, and which version of each that is. */
 export async function readKeptWorkflowSignIns(lender: RunLender,
-  start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], machineId: string): ReturnType<ReadKeptWorkflowSignInsV1> {
+  start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0] & Parameters<typeof readKeptWorkflowStartContentProbesV1>[0], machineId: string,
+  home?: Readonly<{ serverId: string; serverIdentityId: string }>): ReturnType<ReadKeptWorkflowSignInsV1> {
   const needs = readArmedWorkflowSignInNeedsV1(start);
   const { signIns, accounts } = await readSignIns(lender, needs, { kind: 'machine', machineId });
-  const own = await prepareKeptOwnAgentsV1(needs.agentTargets.values(), createRequesterAgentReads(lender));
+  const reads = createRequesterAgentReads(lender);
+  const own = await prepareKeptOwnAgentsV1(needs.agentTargets.values(), reads);
   if (!own.ok) throw createActionExecuteFailureError(own);
-  return { signIns: withRunOwnAgentsV1(signIns, own.ownAgents), accounts, ownAgents: own.versions };
+  const startContentOmissions = home && await prepareCliKeptWorkflowStartContentOmissions({ ...lender, ...home, machineId }, reads.readOperation,
+    readKeptWorkflowStartContentProbesV1(start, needs.agentTargets.values()));
+  const birthSignIns = startContentOmissions ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;
+  return { signIns: withRunOwnAgentsV1(birthSignIns, own.ownAgents), accounts, ownAgents: own.versions };
 }
 
 /** The accounts a schedule was saved with, for a start that is due now. A token that has ended since says so by its account's name. */

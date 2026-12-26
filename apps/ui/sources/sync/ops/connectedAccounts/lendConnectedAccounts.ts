@@ -1,3 +1,5 @@
+import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { prepareUiWorkflowStartContentOmissions } from '@/sync/ops/actions/readUiStartContentOmissions';
 import { readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -11,7 +13,8 @@ import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/proto
 import { createOwnAgentVersionSourceV1, readKeptAccountVersionV1, type OwnAgentVersionSourceV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, type readWorkflowRunSignInNeedsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
@@ -174,7 +177,7 @@ export async function readOwnAgentVersionSourceInContext(account: LazyActionAcco
 
 /** The accounts and own Agents themselves, for a saved start that another person's computer keeps, and which version of each that is. */
 export async function readKeptWorkflowSignInsInContext(account: LazyActionAccountContext,
-    start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], computer: OtherComputer, signal?: AbortSignal): ReturnType<ReadKeptWorkflowSignInsV1> {
+    start: Parameters<ReadKeptWorkflowSignInsV1>[0] & Pick<Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], 'launchProfiles'>, computer: OtherComputer, signal?: AbortSignal): ReturnType<ReadKeptWorkflowSignInsV1> {
     const needs = readArmedWorkflowSignInNeedsV1(start);
     const { signIns, accounts } = await readSignInsInContext(account, needs, computer, signal);
     const own = await prepareKeptOwnAgentsV1(needs.agentTargets.values(), {
@@ -182,7 +185,10 @@ export async function readKeptWorkflowSignInsInContext(account: LazyActionAccoun
         readSavedSecretValues: refs => readSavedSecretValuesInContext(account, refs,
             createSavedSecretComputerInContext(account, computer.custodianAccountId, signal), signal) });
     if (!own.ok) throw createActionExecuteFailureError(own);
-    return { signIns: withRunOwnAgentsV1(signIns, own.ownAgents), accounts, ownAgents: own.versions };
+    const startContentOmissions = await prepareUiWorkflowStartContentOmissions(account, computer.machineId,
+        readKeptWorkflowStartContentProbesV1(start, needs.agentTargets.values()), signal);
+    const birthSignIns = startContentOmissions ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;
+    return { signIns: withRunOwnAgentsV1(birthSignIns, own.ownAgents), accounts, ownAgents: own.versions };
 }
 
 /** The person's own Agents a Run uses, which that computer can't read, added to its accounts. */

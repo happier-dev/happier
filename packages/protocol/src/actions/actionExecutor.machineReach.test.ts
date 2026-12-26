@@ -738,6 +738,27 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(await start()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     expect(starts).toEqual([]);
   });
+  it('names the omitted Role when an Agent starts its Crew member as a Session', async () => {
+    const { agentStartContext } = agent;
+    if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+    const executor = createActionExecutor({
+      sessionSpawnNew: async () => ({ type: 'success', sessionId: 'spawned' }),
+    });
+    const context: ActionExecutorContext = {
+      ...agent, machineDriveReach: { kind: 'own_machine' },
+      agentStartContext: {
+        ...agentStartContext,
+        rolesLeftOut: [{ roleId: 'with-provider', name: 'With Provider', reason: 'provider_connection' }],
+        baseline: { ...agentStartContext.baseline, configuration: { agentTarget: startHere.agentTarget } },
+        crew: { source: { kind: 'session_edit', sessionId: source }, rows: [
+          { rowId: 'missing-role', as: 'session', roleId: 'with-provider', job: 'Read the diff' },
+        ] },
+      },
+    };
+    expect(await executor.execute('session.spawn_new', { ...startHere, crewRowId: 'missing-role' }, context))
+      .toMatchObject({ ok: false, errorCode: 'role_target_unavailable', details: { roleLeftOut: { reason: 'provider_connection' } } });
+  });
+
   it('delegates by Role alone to the Crew row that Role fills, and refuses an engine-less Role outside the Crew as unavailable', async () => {
     const starts: unknown[] = [];
     const executor = createActionExecutor({

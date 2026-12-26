@@ -374,36 +374,72 @@ export function hasRestrictedRunStartToolServerOmissionV1(tools: RestrictedStart
   }).then(result => result !== undefined, () => true);
 }
 
+type StartContentProbeV1 = Readonly<{
+  agentTarget?: AgentExecutionTargetV1 | undefined;
+  cwd?: string | null | undefined;
+  capabilitySelection?: SessionCapabilitySelectionV1 | undefined;
+  promptStack?: readonly PromptStackEntryV1[] | undefined;
+  session?: true;
+}>;
+
+type StartContentPortsV1 = RestrictedStartPromptPortsV1 & Readonly<{
+  readSkillRules(): Promise<RestrictedStartSkillRulesV1 | null>;
+  readProjectKey(directory: string): Promise<string | null | undefined>;
+  readGitIdentity(): Promise<ScmGitIdentity | null>;
+  toolServers(agentTarget: AgentExecutionTargetV1 | undefined): RestrictedStartToolServersInputV1;
+  readProjectContent?(directory: string): Promise<boolean>;
+}>;
+
+/** The kinds left behind by these starts. Read each Account-wide source once for the launch. */
+export async function prepareRestrictedStartContentOmissionsV1(starts: readonly StartContentProbeV1[], machineId: string,
+  ports: StartContentPortsV1): Promise<RunStartContentOmissionsV1 | undefined> {
+  if (starts.length === 0) return undefined;
+  const directories = new Map<string, {
+    key?: ReturnType<typeof ports.readProjectKey>;
+    prompts?: ReturnType<typeof ports.readProjectPrompts>;
+    content?: Promise<boolean>;
+  }>();
+  let rules: ReturnType<typeof ports.readSkillRules> | undefined;
+  let accountPrompts: ReturnType<typeof ports.readAccountPrompts> | undefined;
+  const [results, gitUnreadable] = await Promise.all([
+    Promise.all(starts.map(async ({ agentTarget, cwd, capabilitySelection, promptStack, session }) => {
+      const folder = cwd ? directories.get(cwd) ?? {} : undefined;
+      if (cwd && folder) directories.set(cwd, folder);
+      const [skills, prompts, tools, project] = await Promise.all([
+        selectStartSkills({ spawnInput: { agentTarget, capabilitySelection, ...(cwd ? { directory: { kind: 'path', path: cwd } } : {}) },
+          readSkillRules: () => rules ??= ports.readSkillRules() }),
+        prepareRestrictedStartPromptsV1({ ...ports, promptStack,
+          readAccountPrompts: () => accountPrompts ??= ports.readAccountPrompts(),
+          readProjectPrompts: input => folder ? folder.prompts ??= ports.readProjectPrompts(input) : ports.readProjectPrompts(input),
+          projectFolder: cwd ? { machineId, path: cwd } : undefined,
+        }).then(result => result !== undefined, () => true),
+        hasRestrictedRunStartToolServerOmissionV1(ports.toolServers(agentTarget), cwd ?? null,
+          cwd && folder ? () => folder.key ??= ports.readProjectKey(cwd) : null, capabilitySelection),
+        session && cwd && folder && ports.readProjectContent ? folder.content ??= ports.readProjectContent(cwd).catch(() => true) : false,
+      ]);
+      return { skill: skills.incomplete || skills.selected.some(({ skillId }) => !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === skillId)),
+        prompts, tools, project };
+    })),
+    ports.readGitIdentity().then(() => false, () => true),
+  ]);
+  const kinds: RunStartContentOmissionsV1 = [];
+  if (results.some(result => result.skill)) kinds.push('skill');
+  if (results.some(result => result.prompts)) kinds.push('prompt_library');
+  if (results.some(result => result.tools)) kinds.push('mcp_server');
+  if (gitUnreadable) kinds.push('git_identity');
+  if (results.some(result => result.project)) kinds.push('project_setup');
+  return kinds.length ? kinds : undefined;
+}
+
 /** What this person's background Run leaves on their own Account. A failed read contributes its kind. */
-export async function prepareRestrictedRunStartContentOmissionsV1(input: unknown, machineId: string,
-  ports: RestrictedStartPromptPortsV1 & Readonly<{
-    readSkillRules(): Promise<RestrictedStartSkillRulesV1 | null>;
-    readProjectKey(directory: string): Promise<string | null | undefined>;
-    readGitIdentity(): Promise<ScmGitIdentity | null>;
-    toolServers(agentTarget: AgentExecutionTargetV1 | undefined): RestrictedStartToolServersInputV1;
-  }>,
-): Promise<RunStartContentOmissionsV1 | undefined> {
+export function prepareRestrictedRunStartContentOmissionsV1(input: unknown, machineId: string, ports: StartContentPortsV1) {
   const agentTarget = readBackgroundRunAgentTargetV1(input)?.target;
   const start = readRecord(input);
   const review = readRecord(start.intentInput);
   const cwd = typeof start.cwd === 'string' ? start.cwd
     : start.intent === 'review' && typeof review.cwd === 'string' ? review.cwd : null;
   const capabilitySelection = SessionCapabilitySelectionV1Schema.safeParse(start.capabilitySelection).data;
-  const [skills, prompts, tools, gitUnreadable] = await Promise.all([
-    selectStartSkills({ spawnInput: { agentTarget, capabilitySelection, ...(cwd ? { directory: { kind: 'path', path: cwd } } : {}) },
-      readSkillRules: ports.readSkillRules }),
-    prepareRestrictedStartPromptsV1({ ...ports, projectFolder: cwd ? { machineId, path: cwd } : undefined })
-      .then(result => result !== undefined, () => true),
-    hasRestrictedRunStartToolServerOmissionV1(ports.toolServers(agentTarget), cwd,
-      cwd ? () => ports.readProjectKey(cwd) : null, capabilitySelection),
-    ports.readGitIdentity().then(() => false, () => true),
-  ]);
-  const kinds: RunStartContentOmissionsV1 = [];
-  if (skills.incomplete || skills.selected.some(({ skillId }) => !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === skillId))) kinds.push('skill');
-  if (prompts) kinds.push('prompt_library');
-  if (tools) kinds.push('mcp_server');
-  if (gitUnreadable) kinds.push('git_identity');
-  return kinds.length ? kinds : undefined;
+  return prepareRestrictedStartContentOmissionsV1([{ agentTarget, cwd, capabilitySelection }], machineId, ports);
 }
 
 export function listRestrictedStartProviderSessionGrantsV1(provider: RestrictedSessionStartValuesV1['provider']) {

@@ -75,6 +75,7 @@ export function describeRunStartContentOmissions(omissions: RunStartContentOmiss
     prompt_library: 'promptLibrary.library',
     mcp_server: 'capabilities.notice.openMcp',
     git_identity: 'settingsSourceControl.gitIdentity.title',
+    project_setup: 'capabilities.notice.projectSetup',
   } as const;
   return t('capabilities.notice.couldntLoad', { name: omissions.map(kind => t(labels[kind])).join(', ') });
 }

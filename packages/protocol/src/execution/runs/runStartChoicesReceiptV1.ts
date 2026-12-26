@@ -1,6 +1,3 @@
-import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
-import { ConnectedServiceBindingsV2Schema } from '../../connect/connectedServiceBindings.js';
-import { ProviderConnectionIdSchema } from '../../providers/ids.js';
 import { deriveRunStartChoicesReceiptKeyV1 } from '../../crypto/keyDerivation.js';
 import { decryptSecretStringV1, encryptSecretStringV1 } from '../../crypto/settingsSecretStringsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -13,12 +10,8 @@ const choiceSchema = lazyZodSchema(() => z.strictObject({
 }));
 
 export type RunStartChoiceV1 = z.infer<typeof choiceSchema>;
-const reviewChoiceSchema = lazyZodSchema(() => z.strictObject({
+const reviewChoiceSchema = lazyZodSchema(() => z.object({
   reviewId: z.string().check(z.minLength(1)),
-  agentTargets: z.array(AgentExecutionTargetV1Schema),
-  connectedServices: z.array(ConnectedServiceBindingsV2Schema),
-  providerConnectionIds: z.array(ProviderConnectionIdSchema),
-  roleIds: z.array(z.string()),
 }));
 const choicesSchema = lazyZodSchema(() => z.array(z.union([choiceSchema, reviewChoiceSchema])));
 type ReceiptChoice = z.infer<typeof choicesSchema>[number];

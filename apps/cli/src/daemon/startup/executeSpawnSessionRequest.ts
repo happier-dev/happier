@@ -790,6 +790,7 @@ export async function executeSpawnSessionRequest(
         let trackedRunner: TrackedSession | null = null;
         const hasHostedLaunchResourceCustody = () => trackedRunner?.hostedSession !== undefined;
         const runnerReported = () => trackedRunner?.happySessionMetadataFromLocalWebhook !== undefined;
+        const readRunnerPid = () => trackedRunner?.pid;
         const rollbackManagedAllocation = async () => {
             if (!managedDirectoryOwner || !managedAllocation?.created) return;
             try { await managedDirectoryOwner.rollbackFreshSpawn({ ...managedAllocation,
@@ -2692,6 +2693,17 @@ export async function executeSpawnSessionRequest(
                     workspace: sessionTargetWorkspace, baseline: sessionTargetBaseline ?? undefined });
             }
             recordPreparationPhase('runner_webhook');
+            const workflowNotice = scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.workflowStep?.startContentNotice;
+            const runnerPid = readRunnerPid();
+            if (workflowNotice && runnerPid !== undefined && spawnResult.type === 'success' && spawnResult.sessionId
+                && committedLaunchSession?.sessionCreationOutcome?.disposition === 'created') {
+                const sessionId = spawnResult.sessionId;
+                await import('@/session/transport/rpc/localSessionRpcChannel')
+                    .then(({ publishLocalSessionCapabilityNotice }) => publishLocalSessionCapabilityNotice({
+                        sessionId, expectedHostPid: runnerPid, notice: workflowNotice, signal: launchSignal ?? new AbortController().signal,
+                    }))
+                    .catch(() => logger.warn('[DAEMON RUN] Workflow start content notice could not be published'));
+            }
             // Only a start that worked ends the old place: a refused handoff reopens the Session in its sandbox.
             if (prepared.leavesPlacement && spawnResult.type === 'success' && launchExistingSessionId) {
                 await persistSessionPlacementEnded({ credentials: params.credentials, sessionId: launchExistingSessionId })

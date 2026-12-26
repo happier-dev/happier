@@ -1,3 +1,4 @@
+import { readWorkflowRunSignInNeedsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import {
   createWorkflowActionApprovalSigningInputV1,
   digestWorkflowActionApprovalInputV1,
@@ -465,7 +466,11 @@ export async function prepareOwnedWorkflowReplaySourceV1(params: Readonly<{
   const namedSessionIds = changedReview
     ? readNamedSessionIdsV1(changedReview.inputs, [changedReview.definition, changedReview.inputs])
     : readNamedSessionIdsV1(inputs, [definition, ...Object.values(frozenChildren), inputs]);
+  const signInNeeds = !changedReview && 'origin' in accepted
+    ? readWorkflowRunSignInNeedsV1({ acceptedStarts: await readWorkflowAcceptedAgentStartLeavesV1(accepted) })
+    : undefined;
   return { key: { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) }, namedSessionIds,
+    signInNeeds, replacementReview: changedReview,
     startChoicesReceipt: 'startChoicesReceipt' in accepted ? accepted.startChoicesReceipt : undefined };
 }
 

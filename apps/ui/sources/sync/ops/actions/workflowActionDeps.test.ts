@@ -3286,9 +3286,21 @@ describe('UI Workflow Action front door', () => {
     });
 
     it('leaves an encrypted Account’s schedule on another person’s Full computer with the Workflow it runs, and no Account key', async () => {
+        const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
         machineRpc.mockResolvedValue({ ok: true });
         try {
+            const fetch = runtimeFetch.getMockImplementation()!;
+            const { credentials } = h.account;
+            if (!('secret' in credentials) || typeof credentials.secret !== 'string') throw new Error('Expected encrypted Account credentials');
+            runtimeFetch.mockImplementation((url, init) => new URL(String(url)).pathname === '/v2/account/settings'
+                ? Promise.resolve(json({ version: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    kind: 'account_settings', material: { type: 'legacy', secret: decodeBase64(credentials.secret, 'base64url') },
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    payload: { scmGitIdentity: { email: 'guest@example.com' } },
+                    randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+                }) } })) : fetch(url, init));
             const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
                 project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
             expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
@@ -3297,13 +3309,13 @@ describe('UI Workflow Action front door', () => {
             expect(payload).not.toHaveProperty('armedWorkflow');
             const opened = openSessionRequesterBootstrapRpcRequestV1({ request: payload, machineId: 'machine-a',
                 installationId: 'test-installation', installationXWing: installationXWingFixture(otherComputer.secretKey) });
-            const { credentials } = h.account;
-            if (!('secret' in credentials) || typeof credentials.secret !== 'string') throw new Error('Expected encrypted Account credentials');
             expect(JSON.stringify(opened)).not.toContain(credentials.secret);
             if (!opened || !('armedWorkflow' in opened) || !opened.armedWorkflow || !triggerId) throw new Error('Expected the kept Workflow');
             const kept = await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
                 holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a', installationId: 'test-installation' } });
             expect(kept).toMatchObject({ definition: { inlineDefinition: { blocks: definition.blocks.map(({ id }) => ({ id })) }, workspace: { directory: '/repo' } } });
+            expect(kept?.signIns?.startContentOmissions).toContain('git_identity');
+            expect(JSON.stringify(kept)).not.toContain('guest@example.com');
             expect(Object.keys(kept!.launchFacts).sort()).toEqual(['actionChoices', 'allowLists', 'policy', 'workDepthLimit']);
         } finally { h.account.dispose(); }
     });

@@ -1,3 +1,4 @@
+import type { WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { expect, it } from 'vitest';
 
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
@@ -10,7 +11,8 @@ import { ProviderContributionV1Schema } from '../providers/contributions/v1.js';
 import { parseProviderActionRequestV1 } from '../providers/providerActionsV1.js';
 import { SessionModelSelectionV2Schema } from '../providers/selection/v2.js';
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProviderRefusalV1, readRunProvidersV1, readRunProviderVersionsV1 } from './workflowRunProvidersV1.js';
-import { readArmedWorkflowSignInNeedsV1, readWorkflowRunSignInNeedsV1, selectWorkflowStepProviderV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import { readArmedWorkflowSignInNeedsV1, readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
+import { selectWorkflowStepProviderV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -65,7 +67,7 @@ it('lends only the connection chosen by a carried Preset', async () => {
   const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'guest-preset', name: 'Guest Preset',
     createdAt: 1, updatedAt: 1, preferredModelSelection });
   const source = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget },
-    blocks: [{ kind: 'step', id: 'review', document: { text: 'Review' } }] });
+    blocks: [{ kind: 'step', id: 'review', document: { text: 'Review' }, execution: { profileId: 'guest-preset' } }] });
   const { providerConnectionIds } = readWorkflowRunSignInNeedsV1({ request: { source }, savedSources: [], launchProfiles: [profile] });
   const providers = readRunProvidersV1(providerConnectionIds, { snapshot: guest.snapshot, definitions,
     computer: { kind: 'machine', machineId: 'friend' } });
@@ -159,7 +161,7 @@ it('lends only the Providers of Roles selected by authored steps, including save
       runsAs: { kind: 'background_run', intent: 'task' }, enabled: true, workspaceWrites: 'deny', secondOpinion: 'off' } })) } };
   const id = '00000001-0000-4000-8000-000000000000';
   const step = (id: string, execution: unknown) => ({ kind: 'step', id, document: { text: 'Go' }, execution });
-  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { roleId: 'overridden' },
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [{ name: 'engine', valueType: 'json', required: true }], defaults: { roleId: 'overridden' },
     blocks: [step('native', { agentTarget }), step('input', { engine: { kind: 'input', name: 'engine' } }),
       { kind: 'workflow', id: 'embedded', workflowRef: id, input: {} }] });
   const child = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
@@ -168,6 +170,58 @@ it('lends only the Providers of Roles selected by authored steps, including save
     inputs: { engine: { role: 'input-value' }, note: { roleId: 'input-value' } } }, roles,
     savedSources: [{ artifactId: id, revision: { headerVersion: 1, bodyVersion: 1 }, header: {}, access: 'owner',
       body: JSON.stringify({ kind: 'workflow-definition.v1', definition: child }) }] });
-  expect(needs.roleIds).toEqual(new Set(roleIds));
-  expect(needs.providerConnectionIds).toEqual(new Set(['child-role']));
+  expect(needs.roleIds).toEqual(new Set(['input-value', 'child-role']));
+  expect(needs.providerConnectionIds).toEqual(new Set(['input-value', 'child-role']));
+});
+
+const roleEngine = (providerConnectionId: string) => ({
+  agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId, modelId: 'model-a',
+});
+const localRole = (roleId: string, providerConnectionId: string) => ({
+  roleId, name: roleId, instructions: [], engine: roleEngine(providerConnectionId), runsAs: { kind: 'session' },
+});
+const handAndSave = (definition: ReturnType<typeof WorkflowDefinitionV1Schema.parse>, inputs?: unknown, roleOverrides?: WorkflowRunStartRequestV1['roleOverrides']) => [
+  readWorkflowRunSignInNeedsV1({ request: { source: { kind: 'inline', definition }, inputs, roleOverrides }, savedSources: [] }),
+  readArmedWorkflowSignInNeedsV1({ definition: { inlineDefinition: definition, inputs, roleOverrides } }),
+];
+
+it('Save and hand start skip the Provider of an unused local Role', () => {
+  const definition = WorkflowDefinitionV1Schema.parse({ ...workflow('named'), roles: [localRole('unused', 'all')] });
+  for (const needs of handAndSave(definition)) expect(needs.providerConnectionIds).toEqual(new Set(['named']));
+});
+
+it('Save and hand start select the overridden Role Provider', () => {
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
+    roles: [localRole('worker', 'all')],
+    blocks: [{ kind: 'step', id: 'work', document: { text: 'Go' }, execution: { roleId: 'worker' } }] });
+  for (const needs of handAndSave(definition, undefined, [{ roleId: 'worker', engine: roleEngine('named') }])) {
+    expect(needs.providerConnectionIds).toEqual(new Set(['named']));
+  }
+});
+
+it('Save and hand start select a Role through a declared input', () => {
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
+    inputs: [{ name: 'engine', valueType: 'json', required: true }], defaults: {},
+    roles: [localRole('worker', 'named'), localRole('unused', 'other')],
+    blocks: [{ kind: 'step', id: 'work', document: { text: 'Go' }, execution: { engine: { kind: 'input', name: 'engine' } } }] });
+  for (const needs of handAndSave(definition, { engine: { role: 'worker' }, note: { role: 'unused', providerConnectionId: 'other' } })) {
+    expect(needs.providerConnectionIds).toEqual(new Set(['named']));
+  }
+});
+
+it('collects the Provider of a Role selected through the generated Review participant', async () => {
+  const { buildReviewStepsWorkflowV1 } = await import('./builtins/reviewAndConverge.js');
+  const { ReviewStartInputSchema } = await import('../reviews/reviewStart.js');
+  const review = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review it.',
+    reviewers: [{ kind: 'agent', choice: { kind: 'role', roleId: 'own-reviewer' },
+      placement: { executionTarget: { serverId: 'home', machineId: 'friend' }, directory: { kind: 'path', path: '/repo' } } }],
+  }), { reviewId: 'review', roundOrdinal: 1 });
+  const role = localRole('own-reviewer', 'named');
+  const roles: RequesterRolesV1 = { changes: { status: 'ready', overrides: {} }, leftOut: [],
+    own: { status: 'ready', entries: [{ roleId: 'own-reviewer', role: { ...role, runsAs: { kind: 'session' },
+      enabled: true, workspaceWrites: 'deny', secondOpinion: 'off' } }] } };
+  const needs = readWorkflowRunSignInNeedsV1({ request: { source: { kind: 'inline', definition: review.definition }, inputs: review.inputs },
+    savedSources: [], roles });
+  expect(needs.roleIds).toEqual(new Set(['own-reviewer']));
+  expect(needs.providerConnectionIds).toEqual(new Set(['named']));
 });

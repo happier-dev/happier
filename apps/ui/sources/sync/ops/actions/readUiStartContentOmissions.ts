@@ -1,0 +1,42 @@
+import { getAgentCore } from '@happier-dev/agents';
+import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { ScmGitIdentitySchema } from '@happier-dev/protocol/scm/gitIdentity';
+import { prepareRestrictedStartContentOmissionsV1, type prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { readMcpServerCatalogInContext } from '@/sync/api/account/apiMcpServerCatalog';
+import { readStartProjectContentOnDevice } from '@/sync/api/projects/projectRequestDevice';
+import type { LazyActionAccountContext } from './actionAccountContext';
+import { createUiStartPromptPorts } from './readUiStartPrompts';
+import { readUiStartProjectKey, readUiStartSkillRules } from './readUiStartSkillRules';
+
+export function createUiStartToolServerReader(account: LazyActionAccountContext, machineId: string, canStart: boolean, signal?: AbortSignal) {
+    let catalog: ReturnType<typeof readMcpServerCatalogInContext> | undefined;
+    return (agentTarget: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']['agentTarget']) => {
+        const agentId = agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;
+        return { machineId, agentId, canStart,
+            agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
+            readCatalog: async () => {
+                const snapshot = await (catalog ??= readMcpServerCatalogInContext(account, signal));
+                return snapshot.status === 'ready' ? { ...snapshot.catalog, strictMode: false } : null;
+            } };
+    };
+}
+
+export function readUiStartGitIdentity(raw: unknown) {
+    const identity = readRecord(raw).scmGitIdentity;
+    return identity == null ? null : ScmGitIdentitySchema.parse(identity);
+}
+
+export function prepareUiWorkflowStartContentOmissions(account: LazyActionAccountContext, machineId: string,
+    starts: Parameters<typeof prepareRestrictedStartContentOmissionsV1>[0], signal?: AbortSignal,
+    readGitIdentity = async () => readUiStartGitIdentity((await account.readRawSettingsSnapshot()).raw)) {
+    return prepareRestrictedStartContentOmissionsV1(starts, machineId, {
+        ...createUiStartPromptPorts(account, signal),
+        readSkillRules: () => readUiStartSkillRules(account, machineId, signal),
+        readProjectKey: directory => readUiStartProjectKey(account, machineId, directory, signal),
+        readProjectContent: directory => readStartProjectContentOnDevice(account, machineId, directory, signal),
+        readGitIdentity,
+        toolServers: createUiStartToolServerReader(account, machineId, false, signal),
+    });
+}

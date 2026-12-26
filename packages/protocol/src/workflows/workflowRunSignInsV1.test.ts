@@ -2,7 +2,8 @@ import { expect, it, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import { readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from './workflowRunLaunchProfilesV1.js';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 
 const agent = (localId: string) => ({ kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId } });
 const bindings = (binding: Record<string, unknown>) => ({ v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': binding } });
@@ -51,7 +52,7 @@ it('preserves account lending for Runs inside Sessions and Runs on Team Provider
   }
 });
 
-it('names only the Agents and accounts the Workflows and their inputs choose', () => {
+it('names only the Agents and accounts chosen by actual starts', () => {
   const step = (id: string, execution: Record<string, unknown>) => ({ kind: 'step', id, document: { text: 'Go' }, execution });
   const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: agent('claude') },
     blocks: [step('one', { roleId: 'my-planner', connectedServices: bindings(work.connected) }), step('two', { connectedServices: bindings(work.pool) })] });
@@ -65,8 +66,8 @@ it('names only the Agents and accounts the Workflows and their inputs choose', (
       engine: { agentTargetKey: buildBackendTargetKeyV2(agent('planner')) }, runsAs: { kind: 'background_run', intent: 'task' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } }] } },
     savedSources: [{ artifactId: '00000001-0000-4000-8000-000000000000', revision: { headerVersion: 1, bodyVersion: 1 }, header: {},
       body: JSON.stringify({ definition: saved }), access: 'owner' }] });
-  expect([...needs.agentTargets.keys()].sort()).toEqual(['claude', 'helper', 'other', 'picked', 'planner', 'reviewer'].map(id => buildBackendTargetKeyV2(agent(id))));
-  expect([...needs.roleIds]).toEqual(expect.arrayContaining(['my-planner', 'my-critic', 'helper']));
+  expect([...needs.agentTargets.keys()].sort()).toEqual(['claude', 'planner'].map(id => buildBackendTargetKeyV2(agent(id))));
+  expect([...needs.roleIds]).toEqual(['my-planner']);
   // A Pool names no account by itself. The one it uses now goes along, see below.
   expect(listWorkflowRunLentAccountsV1([...needs.connectedServices, ...needs.connectedServices]))
     .toEqual([{ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' }]);
@@ -153,4 +154,12 @@ it('gives a step its account, or the reason that account could not be lent', asy
     { source: 'team_resource', resourceId: 'shared', deliveryMode: 'direct', disclosedMember: { service, accountId: 'work' } }]) {
     expect.soft(choose(binding), JSON.stringify(binding)).toEqual({ ok: false, code: 'connected_account_not_lendable' });
   }
+});
+
+it('looks for content left behind by a Review step too', () => {
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+  expect(readWorkflowStartContentProbesV1({ savedSources: [], cwd: '/project', agentTargets: [agentTarget], request: { source: { kind: 'inline', definition: {
+    version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'review', actionId: 'review.start', input: {
+      reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'codex' }] } } }],
+  } } } })).toEqual([{ agentTarget, cwd: '/project' }]);
 });

@@ -10,8 +10,9 @@ import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/exter
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { areSessionMcpSelectionsEquivalent } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
-import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { selectPromptStackSystemAppendEntriesV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
+import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -218,24 +219,31 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const authority = authorization && readRestrictedSessionHttpAuthority(authorization, token);
     if (!authorization || !authority) throw new WorkflowSessionCompositionError('credential_scope_denied');
     const launchProfile = presetId ? readWorkflowRunLaunchProfileV1(heldWorkflowRun.birth, presetId) : null;
-    const { skillsIncomplete, promptsIncomplete } = heldWorkflowRun.birth.launchFacts;
-    const hasChosenSkills = sessionInput.capabilitySelection?.skills &&
+    const omissions = signIns?.startContentOmissions;
+    // Action steps can choose content at runtime, after the requester prepares the Run.
+    const hasChosenSkills = !omissions?.includes('skill') && sessionInput.capabilitySelection?.skills &&
       (await selectStartSkills({ spawnInput: sessionInput, readSkillRules: async () => null })).selected.length > 0;
-    const hasChosenPrompts = selectPromptStackSystemAppendEntriesV1({ surface: 'coding', sessionEntries: sessionInput.promptStack }).length > 0;
+    const hasChosenPrompts = !omissions?.includes('prompt_library') &&
+      selectPromptStackSystemAppendEntriesV1({ surface: 'coding', sessionEntries: sessionInput.promptStack }).length > 0;
+    const startContentItems = [
+      ...(omissions?.includes('project_setup') ? [{ kind: 'project_setup' as const, name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] : []),
+      ...(omissions?.includes('git_identity') ? [{ kind: 'git_identity' as const, name: 'Commit identity', code: 'content_unreadable' }] : []),
+    ];
     const mcp = sessionInput.capabilitySelection?.mcp;
     // The guest picked a tool server, but this held Run cannot read their tool list.
-    const toolListUnreadable = guestRecipient && mcp && !areSessionMcpSelectionsEquivalent(mcp, { ...mcp, forceIncludeServerIds: [] });
+    const toolListUnreadable = !omissions?.includes('mcp_server') && guestRecipient && mcp && !areSessionMcpSelectionsEquivalent(mcp, { ...mcp, forceIncludeServerIds: [] });
     retainRestrictedSessionBirthCarrier(authorization, { birth,
       startValues: {
         ...(ownAgent ? { agent: ownAgent.definition } : {}),
         ...(launchProfile ? { launchProfile } : {}),
         ...(named ? { provider: named.provider } : {}),
         ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}),
-        ...(skillsIncomplete || hasChosenSkills ? { skillsIncomplete: true } : {}),
-        ...(promptsIncomplete || hasChosenPrompts ? { prompts: { inheritedBlocks: [], sessionBlocks: [], incomplete: true } } : {}),
-        ...(toolListUnreadable ? { mcp: { servers: [], unreadable: true } } : {}),
+        ...(omissions?.includes('skill') || hasChosenSkills ? { skillsIncomplete: true } : {}),
+        ...(omissions?.includes('prompt_library') || hasChosenPrompts ? { prompts: { inheritedBlocks: [], sessionBlocks: [], incomplete: true } } : {}),
+        ...(omissions?.includes('mcp_server') || toolListUnreadable ? { mcp: { servers: [], unreadable: true } } : {}),
       },
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
+      ...(startContentItems.length ? { startContentNotice: { v: 1, items: startContentItems } } : {}),
       // The Session's own process reads its key back from here, as every Session of another person does.
       publishKey: async bornSessionId => {
         const publication: Parameters<typeof publishRestrictedSpawnSessionKeyV1>[0] = { authorization, installation: installationRecipient,

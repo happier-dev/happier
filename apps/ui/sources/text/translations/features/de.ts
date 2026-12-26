@@ -2130,7 +2130,7 @@ const capabilityNoticeTranslations = {
     'es konnte nicht geprüft werden und wird beim nächsten Start erneut versucht',
     'Das Plugin {name} und seine Tools fehlen', 'Die Plugins konnten nicht geprüft werden, deshalb fehlen ihre Tools in dieser Session. Happier versucht es beim nächsten Start erneut.',
     'sein gespeichertes Secret wurde geändert oder gelöscht. Starte eine neue Session, um ihn zu verwenden',
-    "Deine MCP-Server konnten nicht starten", "sie konnten beim Start nicht gelesen werden"]),
+    "Deine MCP-Server konnten nicht starten", "sie konnten beim Start nicht gelesen werden", "Projektvariablen und -einrichtung"]),
 } as const;
 
 return { capabilityNoticeTranslations };

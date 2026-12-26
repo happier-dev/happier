@@ -1,5 +1,5 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
-import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, hasStartProjectContentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
@@ -10,10 +10,18 @@ import { createProjectAccountSnapshotMutation, mutateProjectAccountOrganization,
 type Device = Readonly<{ credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string; signal?: AbortSignal }>;
 
 /** This computer holds the person's keys, so it opens their rows for work on another person's computer. */
-async function readRows({ credentials, serverId, serverHttpBaseUrl, machineId, signal }: Device, actionId: string) {
+async function readSelectedRows({ credentials, serverId, serverHttpBaseUrl, machineId, signal }: Device) {
   const rows = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({ credentials, serverId,
     ...(signal ? { signal } : {}), selection: { kinds: ['workspace-ref', 'project-organization'] } }));
-  return await addProjectSetupConsentsV1(actionId, selectProjectRequestRowsV1(rows, machineId), () => trustOf({ credentials, serverHttpBaseUrl, signal }).list());
+  return selectProjectRequestRowsV1(rows, machineId);
+}
+
+async function readRows(device: Device, actionId: string) {
+  return await addProjectSetupConsentsV1(actionId, await readSelectedRows(device), () => trustOf(device).list());
+}
+
+export async function readStartProjectContentOnDevice(device: Device, directory: string) {
+  return hasStartProjectContentV1(await readSelectedRows(device), device.machineId, directory);
 }
 const trustOf = ({ credentials, serverHttpBaseUrl, signal }: Pick<Device, 'credentials' | 'serverHttpBaseUrl' | 'signal'>) =>
   createProjectSetupTrustClient({ credentials, serverHttpBaseUrl, ...(signal ? { signal } : {}) });

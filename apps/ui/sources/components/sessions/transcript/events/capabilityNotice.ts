@@ -30,13 +30,16 @@ export function describeCapabilityNotice(event: unknown): CapabilityNoticePresen
   if (!notice || notice.items.length === 0) return null;
   const lines = notice.items.map((item) => {
     if (item.code === 'plugin_account_list_failed') return t('capabilities.notice.pluginListUnchecked');
+    const name = item.kind === 'project_setup' ? t('capabilities.notice.projectSetup')
+      : item.kind === 'git_identity' ? t('settingsSourceControl.gitIdentity.title')
+      : item.kind === 'skill' && item.itemId ? skillDisplayName(item.name, item.itemId) : item.name;
     const title = item.code === 'plugin_account_census_failed'
       ? t('capabilities.notice.pluginMissing', { name: item.name })
       : item.kind === 'mcp_server'
       ? item.code === 'mcp_catalog_unavailable' && !item.itemId
         ? t('capabilities.notice.mcpCatalogCouldntStart')
         : t('capabilities.notice.couldntStart', { name: item.name })
-      : t('capabilities.notice.couldntLoad', { name: item.kind === 'skill' && item.itemId ? skillDisplayName(item.name, item.itemId) : item.name });
+      : t('capabilities.notice.couldntLoad', { name });
     const reason = describeReason(item);
     return reason ? `${title} · ${reason}` : title;
   });
@@ -46,6 +49,12 @@ export function describeCapabilityNotice(event: unknown): CapabilityNoticePresen
     { key: `${item.requestId}:code`, label: t('approvals.failureTechnicalLabels.causeCode'), value: item.code },
     { key: `${item.requestId}:id`, label: t('approvals.failureTechnicalLabels.requestId'), value: item.requestId },
   ] : []);
+  if (first.kind === 'project_setup') {
+    return { lines, href: '/projects', linkLabel: t('projects.title'), technicalDetails };
+  }
+  if (first.kind === 'git_identity') {
+    return { lines, href: SETTINGS_ROUTES.sourceControl, linkLabel: t('settingsSourceControl.gitIdentity.title'), technicalDetails };
+  }
   if (first.kind === 'prompt_library') {
     return { lines, href: '/settings/prompts', linkLabel: t('promptLibrary.library'), technicalDetails };
   }

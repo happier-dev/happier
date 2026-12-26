@@ -1,5 +1,5 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
-import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, hasStartProjectContentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { SavedSecretComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import { resolveWorkflowRepositoryConsentV1, WorkflowDefinitionListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -72,4 +72,10 @@ export async function saveProjectRequestRowsOnDevice(account: Account, machineId
     return await saveProjectRequestRowsV1(result, { actionId, machineId,
         write: change => rows.mutateSnapshot(change),
         list: async project => { await rows.mutateOrganization({ ...project, mutate: value => ({ ...value, hidden: false }) }); } });
+}
+
+/** Whether this folder has setup or variable bindings on the requester's device. */
+export async function readStartProjectContentOnDevice(account: Account, machineId: string, directory: string, signal?: AbortSignal) {
+    return hasStartProjectContentV1(selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId),
+        machineId, directory);
 }

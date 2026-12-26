@@ -21,7 +21,7 @@ import type { createWorkflowRunAccountStorage } from '@/sync/api/automations/api
 import { isWorkflowOperationErrorCode } from '@/sync/domains/workflows/workflowActionError';
 import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
-import { readArmedWorkflowSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readArmedWorkflowSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { prepareHostedWorkflowAutomationArmV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { readHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCustody';

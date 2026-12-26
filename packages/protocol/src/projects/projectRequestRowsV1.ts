@@ -165,6 +165,20 @@ export type PreparedStartProjectV1 = Readonly<{
   missingSecrets: readonly Readonly<{ name: string; reason: 'unavailable' | 'not_shareable' | 'belongs_to_somebody_else' }>[];
 }>;
 
+function readStartProjectFolder(rows: ProjectRequestRowsV1, machineId: string, rootPath: string) {
+  // All of these rows are of one Home, whatever name each has for it.
+  const folder = resolveWorkspaceRefV1(rows.workspaceRefs, { serverId: 'home', machineId, rootPath }, { normalizeServerId: () => 'home' });
+  if (folder.kind !== 'resolved') return undefined;
+  const project = projectWorkspaceRefV1(folder.ref);
+  const saved = rows.setups?.find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectKey);
+  return { ref: folder.ref, saved };
+}
+
+export function hasStartProjectContentV1(rows: ProjectRequestRowsV1, machineId: string, directory: string): boolean {
+  const value = readStartProjectFolder(rows, machineId, directory)?.saved?.value;
+  return Boolean(value?.setupSelection || value?.setupContent || Object.keys(value?.environmentBindings?.bindings ?? {}).length);
+}
+
 /** What a Session in this folder gets of its person's own Project there, read by their device: the opened setup and the values of the secrets it names. */
 export async function prepareStartProjectV1(input: SetupPorts & Readonly<{
   /** The person's folders on that computer. */
@@ -175,13 +189,9 @@ export async function prepareStartProjectV1(input: SetupPorts & Readonly<{
   readSavedSecrets(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>;
 }>): Promise<PreparedStartProjectV1> {
   const { rows, machineId, directory: rootPath } = input;
-  // All of these rows are of one Home, whatever name each has for it.
-  const folder = resolveWorkspaceRefV1(rows.workspaceRefs, { serverId: 'home', machineId, rootPath }, { normalizeServerId: () => 'home' });
-  if (folder.kind !== 'resolved') return { project: { rows: { workspaceRefs: [] } }, missingSecrets: [] };
-  const project = projectWorkspaceRefV1(folder.ref);
-  const saved = rows.setups?.find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectKey);
-  if (!saved) return { project: { rows: { workspaceRefs: [folder.ref] } }, missingSecrets: [] };
-  const { key, value: { environmentBindings, ...value } } = await openSetup(saved, input);
+  const folder = readStartProjectFolder(rows, machineId, rootPath);
+  if (!folder?.saved) return { project: { rows: { workspaceRefs: folder ? [folder.ref] : [] } }, missingSecrets: [] };
+  const { key, value: { environmentBindings, ...value } } = await openSetup(folder.saved, input);
   if (value.setupSelection && !value.setupContent || value.setupContent && !value.openedSetup) {
     throw Object.assign(new Error('The Project setup is unavailable'), { code: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 });
   }

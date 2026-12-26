@@ -75,7 +75,7 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalo
 import { ProviderConnectionV1Schema } from '../../providers/connections/v1.js';
 import { ProviderMachineGrantV1Schema } from '../../providers/grants/v1.js';
 import { readRunProvidersV1 } from '../../workflows/workflowRunProvidersV1.js';
-import { readArmedWorkflowSignInNeedsV1 } from '../../workflows/workflowRunSignInsV1.js';
+import { readArmedWorkflowSignInNeedsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import { validateExecutionRunProfileResult } from '../../execution/runs/resultContract.js';
 import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
 
@@ -1417,7 +1417,9 @@ it('gives another person’s computer only a Provider connection that is on ther
     } },
   });
   const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-  const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: definition.defaults, blocks: [
+  const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: definition.defaults,
+    roles: [{ roleId: 'unused', name: 'Unused', instructions: [], runsAs: { kind: 'session' },
+      engine: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'other', modelId: 'model' } }], blocks: [
     { kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' },
       execution: { executionTarget: { kind: 'session' }, modelSelection: { v: 1, updatedAt: 1,
         ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'mine', modelId: 'model' } } } }] }) };

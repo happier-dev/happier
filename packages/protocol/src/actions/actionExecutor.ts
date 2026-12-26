@@ -3652,7 +3652,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ? await openCrewStartDocumentsV1({ kind: 'session', crewId,
             crewRowId: input.crewRowId, roleId, parent: parentRoster,
             inheritDefaultList: !selectsNewSessionProject(input) }, {
-            roles: start.roles, isSessionEngine: engine => isCallerEngineV1(engine, baseline), ...createCrewStartDocumentPortsV1(deps, ctx),
+            roles: start.roles, rolesLeftOut: start.rolesLeftOut, isSessionEngine: engine => isCallerEngineV1(engine, baseline),
+            ...createCrewStartDocumentPortsV1(deps, ctx),
           }) : undefined;
         if (crewStart && !crewStart.ok) return crewStart;
         const role = crewStart?.startedCrewRow ? crewStart.role : roleId ? start.roles[roleId] : undefined;

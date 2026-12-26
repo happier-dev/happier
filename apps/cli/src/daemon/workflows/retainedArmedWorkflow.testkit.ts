@@ -16,12 +16,13 @@ export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWo
   signIns?: RetainedArmedWorkflowV1['signIns'], session?: RetainedArmedWorkflowV1['session'],
   start: Readonly<{ agentTarget?: AgentExecutionTargetV1; directory?: string; accountXWingPublicKey?: Uint8Array;
     capabilitySelection?: SessionCapabilitySelectionV1;
-    roleId?: string; roles?: RetainedArmedWorkflowV1['roles'] }> = {}) {
+    roleId?: string; roles?: RetainedArmedWorkflowV1['roles'];
+    readSignIns?: (material: RetainedArmedWorkflowV1) => Promise<RetainedArmedWorkflowV1['signIns']> }> = {}) {
   const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'guest-content-key' };
   const accountXWingPublicKey = start.accountXWingPublicKey ?? (await createXWingDraft11Recipient(new Uint8Array(32).fill(1))).publicKey;
   const { homeId, accountId, automationId, triggerId } = holder;
   const contentRoot = new Uint8Array(32).fill(2);
-  const material = RetainedArmedWorkflowV1Schema.parse({ v: 1,
+  const definitionMaterial = RetainedArmedWorkflowV1Schema.parse({ v: 1,
     runKeySeed: encodeBase64(deriveArmedWorkflowRunKeySeedV1(contentRoot, holder)),
     scope: { homeId, accountId, automationId, templateVersion: 2, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae' },
     definition: { inlineDefinition: { version: 1, inputs: [], defaults: session ? { conversation: { kind: 'origin_session' } }
@@ -35,6 +36,8 @@ export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWo
     launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
     runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: accountCurrentness,
       ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(accountXWingPublicKey), bindingFingerprint: `content-public-key-sha256:${'a'.repeat(64)}` } } });
+  const preparedSignIns = await start.readSignIns?.(definitionMaterial);
+  const material = preparedSignIns ? { ...definitionMaterial, signIns: preparedSignIns } : definitionMaterial;
   const armedWorkflow = await sealRetainedArmedWorkflowV1({ material, holder,
     randomBytes: length => new Uint8Array(nodeRandomBytes(length)),
     installationXWingPublicKey: (await createXWingDraft11Recipient(installationXWingSeed)).publicKey });

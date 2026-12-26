@@ -1,3 +1,4 @@
+import type { SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -11,7 +12,7 @@ type OpenedRestrictedSessionStart = Readonly<{
   startValues?: RestrictedSessionStartValuesV1 | undefined;
   invocation?: ExternalActionRequesterInvocationV1 | undefined;
   /** This computer started the Session itself, as a step of an encrypted guest's Run it holds the key of. */
-  workflowStep?: Readonly<{ runId: string; workDepth: number; recipientFingerprint: string; publishKey(sessionId: string): Promise<void> }> | undefined;
+  workflowStep?: Readonly<{ runId: string; workDepth: number; recipientFingerprint: string; startContentNotice?: SessionCapabilityNoticeV1; publishKey(sessionId: string): Promise<void> }> | undefined;
 }>;
 
 type ReadableRestrictedSessionStart = Readonly<{ birth?: undefined; startValues: RestrictedSessionStartValuesV1 }>;

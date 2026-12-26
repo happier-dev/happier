@@ -2135,7 +2135,7 @@ const capabilityNoticeTranslations = {
     'no s’ha pogut comprovar i es tornarà a provar en el pròxim inici',
     'Falten el plugin {name} i les seves eines', 'No s’han pogut comprovar els plugins, i per això falten les seves eines en aquesta sessió. Happier ho tornarà a provar en el pròxim inici.',
     'el seu secret desat ha canviat o s’ha eliminat. Inicia una sessió nova per utilitzar-lo',
-    "Els teus servidors MCP no s’han pogut iniciar", "no s’han pogut llegir en iniciar-ho"]),
+    "Els teus servidors MCP no s’han pogut iniciar", "no s’han pogut llegir en iniciar-ho", "Variables i configuració del projecte"]),
 } as const;
 
 return { capabilityNoticeTranslations };

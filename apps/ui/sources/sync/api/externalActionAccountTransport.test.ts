@@ -2538,17 +2538,22 @@ describe('captured Account Action response decoding', () => {
                 secretReferenceOverlay: { v: 1, bindings: { START_TOKEN: { ref: savedRef, revision: 2 } } } } }] } };
         const requesterContent = variant === 'background step with requester content';
         if (variant === 'predecessor Account with a background step' || requesterContent) {
+            const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
             authored = { definition: { version: 1, inputs: [], defaults: {},
-                roles: [{ roleId: 'helper', name: 'Helper', instructions: [], runsAs: { kind: 'background_run', intent: 'task' } }],
-                blocks: [{ kind: 'step', id: 'guest-work', document: { text: 'Go' }, execution: { roleId: 'helper',
-                    ...(requesterContent ? { agentTarget: { kind: 'agent', identity: chosenAgent } } : {}) } }],
+                roles: [{ roleId: 'helper', name: 'Helper', instructions: [], runsAs: { kind: 'background_run', intent: 'task' },
+                    ...(requesterContent ? { engine: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: chosenAgent }) } } : {}) }],
+                blocks: [{ kind: 'step', id: 'guest-work', document: { text: 'Go' }, execution: { roleId: 'helper' } },
+                    ...(requesterContent ? [{ kind: 'action', id: 'guest-session', actionId: 'session.spawn_new', input: {
+                        directory: { kind: 'literal', value: { kind: 'path', path: '/guest-project' } },
+                        agentTarget: { kind: 'literal', value: { kind: 'agent', identity: chosenAgent } },
+                    } }] : [])],
             } };
         }
         const originalInput = { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d',
             ...(replayWithNewInput ? { inputs: { params: { sessionId: 'own-here' } } } : {}), source: { kind: 'inline',
             ...(replay ? { replay: { runId: sourceRunId, ...(reviewReplay ? { intent: 'another_round' } : {}),
                 ...(replayWithReplacement ? { reviewers: { 'step-1-reviewer-2': { kind: 'engine', engineId: 'claude',
-                    connectedServices: ownCodex.selection } } } : {}),
+                    connectedServices: null } } } : {}),
             } } : {}), definition: {
             version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
                 { kind: 'step', id: 'ask', document: { text: 'Go' }, input: [], execution: { agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } }, connectedServices: ownCodex.selection } },
@@ -2598,9 +2603,12 @@ describe('captured Account Action response decoding', () => {
             const reviewSource = reviewReplay ? buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
                 scope: 'repository', instructions: 'Review it.',
                 reviewers: [
-                    { kind: 'agent', choice: { kind: 'preset', presetId, presetName: 'Guest reviewer' },
+                    replayWithReplacement ? { kind: 'model', launch: {
+                        executionTarget: { serverId: root.serverIdentityId, machineId }, directory: { kind: 'path', path: '/repo' },
+                        agentTarget: { kind: 'agent', identity: chosenAgent }, connectedServices: ownCodex.selection,
+                    } } : { kind: 'agent', choice: { kind: 'preset', presetId, presetName: 'Guest reviewer' },
                         placement: { executionTarget: { serverId: root.serverIdentityId, machineId }, directory: { kind: 'path', path: '/repo' } } },
-                    { kind: 'engine', engineId: 'codex', connectedServices: ownCodex.selection },
+                    { kind: 'engine', engineId: 'codex', connectedServices: replayWithReplacement ? null : ownCodex.selection },
                 ],
             }), { reviewId: 'previous-review-discussion', roundOrdinal: 1 }) : undefined;
             const accepted = await materializeWorkflowAcceptedSnapshotV1({
@@ -2661,7 +2669,8 @@ describe('captured Account Action response decoding', () => {
         } else {
             await answerChangedReviewer(secret);
         }
-        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
+        if (requesterContent) await answerOwnProject(machineId, '/guest-project', { PRIVATE_GUEST_VARIABLE: 'private-value' }, secret);
+        else homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: ownCodexPoolAnswer });
         const ownAgents = await answerOwnAgents({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
             randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }, custodian.accountId);
@@ -2700,7 +2709,7 @@ describe('captured Account Action response decoding', () => {
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: predecessor ? null : 1 }),
                 material: predecessor ? { type: 'legacy', secret } : { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
                 payload: { workDepthLimit: 3, actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [] } } },
-                    ...(requesterContent ? { scmGitIdentity: { email: 'requester@example.com' } } : {}) },
+                    ...(requesterContent || variant === 'encrypted replay' ? { scmGitIdentity: { email: 'requester@example.com' } } : {}) },
             }) } } });
         homes.answer(serverId, authorizationPath, { select: body => {
             const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -2773,8 +2782,13 @@ describe('captured Account Action response decoding', () => {
         if (!opened?.workflowRunBirth) throw new Error('Expected the Run key');
         if (requesterContent || reviewWithReceipt) {
             expect(opened.workflowRunBirth.signIns?.startContentOmissions).toEqual(
-                requesterContent ? ['skill', 'prompt_library', 'mcp_server', 'git_identity'] : ['skill', 'prompt_library', 'mcp_server']);
-            if (requesterContent) return;
+                requesterContent ? ['skill', 'prompt_library', 'mcp_server', 'git_identity', 'project_setup'] : ['skill', 'prompt_library', 'mcp_server']);
+            expect(opened.workflowRunBirth.launchFacts).not.toHaveProperty('skillsIncomplete');
+            expect(opened.workflowRunBirth.launchFacts).not.toHaveProperty('promptsIncomplete');
+            if (requesterContent) {
+                expect(JSON.stringify(opened.workflowRunBirth)).not.toContain('PRIVATE_GUEST_VARIABLE');
+                return;
+            }
         }
         if (predecessor) {
             const root = deriveAccountContentRootV2(secret);
@@ -2794,8 +2808,9 @@ describe('captured Account Action response decoding', () => {
             expect(opened.workflowRunBirth.reviewKey).toMatchObject({ discussionId: reviewId, reviewDataKey: encodeBase64(reviewDataKey) });
             expect(readReview.mock.calls.map(([id]) => id)).toEqual([reviewId]);
             expect(opened.workflowRunBirth.launchProfiles).toBeUndefined();
-            expect(opened.workflowRunBirth.signIns?.accounts).toEqual(replayWithReplacement
-                ? [expect.objectContaining({ account: { service: ownCodex.service, accountId: 'own-account' } })] : undefined);
+            expect(opened.workflowRunBirth.signIns?.accounts).toEqual([
+                expect.objectContaining({ account: { service: ownCodex.service, accountId: 'own-account' } }),
+            ]);
             expect(opened.workflowReplaySourceKey).toEqual({ runId: sourceRunId, runDataKey: encodeBase64(sourceKey) });
             return;
         }
@@ -2831,6 +2846,12 @@ describe('captured Account Action response decoding', () => {
                 if (!receipt) throw new Error('Review start did not carry its start choices receipt');
                 const receiptScope = { serverIdentityId: root.serverIdentityId, accountId: captured.accountId, installationId, runId: input.runId };
                 const contentRoot = deriveAccountContentRootV2(secret);
+                const { deriveRunStartChoicesReceiptKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+                const { decryptSecretStringV1 } = await import('@happier-dev/protocol/crypto/settingsSecretStringsV1');
+                const key = deriveRunStartChoicesReceiptKeyV1(contentRoot, receiptScope);
+                const plaintext = decryptSecretStringV1({ t: 'enc-v1', c: receipt }, key);
+                if (plaintext === null) throw new Error('Review start choices were unreadable');
+                expect(JSON.parse(plaintext)).toEqual(expect.arrayContaining([{ reviewId }]));
                 expect(openRunStartChoicesReceiptV1(contentRoot, receiptScope, receipt)).toEqual(expect.arrayContaining([
                     expect.objectContaining({ selector: { profileId: presetId } }),
                     expect.objectContaining({ reviewId }),
@@ -2931,6 +2952,7 @@ describe('captured Account Action response decoding', () => {
                     externalActionTarget: { kind: 'machine', machineId } } })).rejects.toMatchObject({ code: 'waiting_for_keys' });
             expect(opened.workflowReplaySourceKey === undefined).toBe(true);
         } else if (replay) {
+            if (variant === 'encrypted replay') expect(opened.workflowRunBirth.signIns?.startContentOmissions).toContain('git_identity');
             expect(opened.workflowRunBirth.launchProfiles).toBeUndefined();
             expect(opened).toMatchObject({ workflowReplaySourceKey: { runId: sourceRunId, runDataKey: encodeBase64(sourceKey) } });
             expect(JSON.stringify(authorization).includes(encodeBase64(sourceKey))).toBe(false);
@@ -2952,9 +2974,13 @@ describe('captured Account Action response decoding', () => {
         const accounts = [{ account: { service: ownCodex.service, accountId: 'own-account' },
             content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCodex.revision,
                 payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownCodex.expiry } } } }];
-        expect(opened.workflowRunBirth.signIns).toEqual(replay ? undefined : {
-            defaultsByAgentTargetKey: {}, accounts, ownAgents, pools: [{ service: ownCodex.service, groupId: 'pool', accountId: 'own-account' }],
-        });
+        if (replay) {
+            expect(opened.workflowRunBirth.signIns?.accounts).toEqual(otherComputer ? undefined : accounts);
+        } else {
+            expect(opened.workflowRunBirth.signIns).toEqual({
+                defaultsByAgentTargetKey: {}, accounts, ownAgents, pools: [{ service: ownCodex.service, groupId: 'pool', accountId: 'own-account' }],
+            });
+        }
         // That computer checks the person's rule before each step's Session, so only that rule's condition goes along.
         expect(opened.workflowRunBirth.sessionStartRules).toEqual([{ automationId: 'own-rules', triggerId: 'before-session', triggerRevision: 4,
             trigger: rule('before-session', 'session.spawn_new') }]);

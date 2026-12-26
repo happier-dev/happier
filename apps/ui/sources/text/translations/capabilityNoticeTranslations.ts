@@ -23,6 +23,7 @@ type Words = readonly [
   savedSecretUnavailable: string,
   mcpCatalogCouldntStart: string,
   startContentUnreadable: string,
+  projectSetup: string,
 ];
 
 export function copy(words: Words) {
@@ -48,6 +49,7 @@ export function copy(words: Words) {
     savedSecretUnavailable: words[17],
     mcpCatalogCouldntStart: words[18],
     startContentUnreadable: words[19],
+    projectSetup: words[20],
   };
 }
 
@@ -58,5 +60,5 @@ export const capabilityNoticeTranslations = {
     'it couldn’t be checked and is tried again at the next start',
     'The {name} plugin and its tools are missing', 'Plugins couldn’t be checked, so their tools are missing in this session. Happier tries again at the next start.',
     'its saved secret changed or was deleted. Start a new session to use it',
-    "Your MCP servers couldn’t start", "they couldn’t be read when this was started"]),
+    "Your MCP servers couldn’t start", "they couldn’t be read when this was started", "Project variables and setup"]),
 } as const;

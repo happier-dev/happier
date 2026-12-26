@@ -1146,7 +1146,8 @@ if (trigger.kind === 'sessionLifecycle') {
       const ref = content.workflowTarget?.workflowDefinitionId ?? kept.workflowDefinitionId;
       const read = inlineDefinition ? { target: { kind: 'inline' as const, definition: inlineDefinition }, source: { definition: inlineDefinition } }
         : ref ? { target: { kind: 'workflow' as const, ref }, source: await resolveWorkflow(ref) } : unavailable('source_unavailable');
-      const { workflowCopy, versions: saved, definitions, roles, rolesDigest } = await readTriggerWorkflowCopy({ ...read, inputs: content.inputs, resolveWorkflow,
+      const { workflowCopy, versions: saved, definitions, roles, rolesDigest } = await readTriggerWorkflowCopy({ ...read, inputs: content.inputs,
+        roleOverrides: content.roleOverrides, resolveWorkflow,
         readActionsSettings: params.readActionsSettings, readProviderConnections: params.readProviderConnections,
         readRequesterRoles: params.readRequesterRoles, signal });
       const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions, 'unavailable');
