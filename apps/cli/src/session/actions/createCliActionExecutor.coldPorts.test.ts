@@ -16,8 +16,10 @@ it('keeps Session transition implementations cold through the real Action factor
   const cliRoot = projectPath();
   const repoDir = join(cliRoot, '..', '..');
   const owner = (path: string) => JSON.stringify(pathToFileURL(join(cliRoot, 'src', path)).href);
-  const heavyPaths = ['sessionAgentTransitionCoordinator', 'sessionContinuationInspection', 'previewSessionAgentTransitionBrief']
-    .map(name => pathToFileURL(join(cliRoot, 'src/session/agentTransition', `${name}.ts`)).href);
+  const implementationNames = ['sessionAgentTransitionCoordinator', 'sessionContinuationInspection', 'previewSessionAgentTransitionBrief'];
+  const heavyPaths = implementationNames.map(name => pathToFileURL(join(cliRoot, 'src/session/agentTransition', `${name}.ts`)).href);
+  const isImplementation = (path: string) => implementationNames.some(name =>
+    path.endsWith(`/session/agentTransition/${name}`) || path.endsWith(`/session/agentTransition/${name}.ts`));
   await withTempDir('happier-cold-action-ports-', async directory => {
     const observations = join(directory, 'loaded.ndjson');
     const observer = join(directory, 'observe.mjs');
@@ -85,7 +87,6 @@ it('keeps Session transition implementations cold through the real Action factor
     });
     const [code] = await closed;
     expect(code, diagnostics.join('')).toBe(0);
-    console.info(diagnostics.join(''));
     expect(diagnostics.join('')).toContain('cold-action-ports-verified');
 
     const entry = join(directory, 'component.ts');
@@ -94,17 +95,26 @@ it('keeps Session transition implementations cold through the real Action factor
     const { readWorkspacePackages, createWorkspaceSourceResolver, SOURCE_RUNTIME_OUTPUT_OPTIONS } = await import(
       /* @vite-ignore */ pathToFileURL(join(repoDir, 'packages/cli-common/sourceRuntimeEntries.mjs')).href
     );
+    const { CLI_RUNTIME_EXTERNAL_PACKAGES } = await import('@happier-dev/cli-common/componentArtifacts');
     const built = await build({
       absWorkingDir: repoDir, entryPoints: [entry], outdir: join(directory, 'output'), write: false,
       bundle: true, splitting: true, format: 'esm', platform: 'node', target: 'node20', ...SOURCE_RUNTIME_OUTPUT_OPTIONS,
       conditions: ['happier-source'], tsconfig: join(cliRoot, 'tsconfig.json'), metafile: true, logLevel: 'silent',
-      plugins: [createWorkspaceSourceResolver({ workspacePackages: await readWorkspacePackages(repoDir), requireFromProject: createRequire(join(cliRoot, 'package.json')) })],
+      plugins: [{
+        name: 'retain-session-transition-splits',
+        setup(builder) {
+          // Follow all static imports and only the deferred implementations this probe exercises.
+          builder.onResolve({ filter: /.*/ }, ({ kind, path }) =>
+            kind === 'dynamic-import' && !isImplementation(path) ? { path, external: true } : undefined);
+        },
+      }, createWorkspaceSourceResolver({ workspacePackages: await readWorkspacePackages(repoDir),
+        requireFromProject: createRequire(join(cliRoot, 'package.json')), externalPackages: [...CLI_RUNTIME_EXTERNAL_PACKAGES] })],
     });
     const outputs = built.metafile!.outputs;
-    const heavy = Object.entries(outputs).filter(([, output]) => Object.entries(output.inputs).some(([input, detail]) =>
-      /\/sessionAgentTransitionCoordinator\.ts$|\/sessionContinuationInspection\.ts$|\/previewSessionAgentTransitionBrief\.ts$/u.test(input) && detail.bytesInOutput > 0))
-      .map(([path]) => path);
-    expect(heavy.length).toBeGreaterThan(0);
+    const heavy = new Map(implementationNames.map(name => [name, Object.entries(outputs)
+      .filter(([, output]) => Object.entries(output.inputs).some(([input, detail]) =>
+        input.endsWith(`/session/agentTransition/${name}.ts`) && detail.bytesInOutput > 0))
+      .map(([path]) => path)]));
     const reachable = (includeDynamic: boolean) => {
       const seen = new Set<string>();
       const pending = Object.entries(outputs).filter(([, output]) => output.entryPoint && resolve(repoDir, output.entryPoint) === entry).map(([path]) => path);
@@ -124,12 +134,10 @@ it('keeps Session transition implementations cold through the real Action factor
     };
     const cold = reachable(false);
     const allDemand = reachable(true);
-    expect(heavy.filter(path => cold.has(path))).toEqual([]);
-    expect(heavy.every(path => allDemand.has(path))).toBe(true);
-    console.info('Emitted Action component reachability', {
-      coldOutputs: cold.size, allDemandOutputs: allDemand.size, heavyOutputs: heavy.length,
-      coldBytes: [...cold].reduce((total, path) => total + outputs[path].bytes, 0),
-      allDemandBytes: [...allDemand].reduce((total, path) => total + outputs[path].bytes, 0),
-    });
+    for (const [name, paths] of heavy) {
+      expect(paths.length, name).toBeGreaterThan(0);
+      expect(paths.filter(path => cold.has(path)), name).toEqual([]);
+      expect(paths.every(path => allDemand.has(path)), name).toBe(true);
+    }
   });
 }, 120_000);
