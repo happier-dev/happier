@@ -170,6 +170,23 @@ it.each(['FAILED', 'CRASHED', 'SKIPPED', 'REMOVED'])(
   }),
 );
 
+it.each([true, false])('cancels the retained hosted deployment and reports Railway’s result (acknowledged: %s)', async acknowledged => {
+  const requests: GraphqlRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    const payload = JSON.parse(new TextDecoder().decode(request.body)) as GraphqlRequest;
+    requests.push(payload);
+    const data = payload.query.includes('deploymentCancel') ? { deploymentCancel: acknowledged }
+      : { deployment: providerObservation };
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data })) };
+  } });
+  await expect(runRailwayHostedDeployment('cancel', { ...lifecycle, operation: 'deploy', providerDeploymentId: nativeDeploymentId },
+    { http, signal: new AbortController().signal, now: () => 42 }))
+    .resolves.toMatchObject({ state: acknowledged ? 'cancelled' : 'succeeded', providerDeploymentId: nativeDeploymentId });
+  expect(requests.filter(({ query }) => query.startsWith('mutation'))).toEqual([
+    { query: expect.stringContaining('deploymentCancel(id: $id)'), variables: { id: nativeDeploymentId } },
+  ]);
+});
+
 it('settles an acknowledged cancellation of a queued deployment without waiting for its record', () =>
   withVendor(request => request.query.includes('deploymentCancel') ? { data: { deploymentCancel: true } }
     : { data: null, errors: [{ message: 'Deployment not found' }] },

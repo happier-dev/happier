@@ -16,6 +16,7 @@ const roles = {
   deploy: railwayLifecycleActions.deploy,
   observe: railwayLifecycleActions.observe,
   rollback: railwayLifecycleActions.rollback,
+  cancel: railwayLifecycleActions.cancel,
   'variables.read': variableActions['variables-read'],
   'variables.sync': variableActions['variables-sync'],
 } as const;

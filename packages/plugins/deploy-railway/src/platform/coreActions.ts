@@ -318,7 +318,7 @@ async function rollback(input: DeploymentTargetRollbackInputV1, context: Railway
   }
 }
 
-async function cancel(input: DeploymentTargetCancelInputV1, context: PluginAccountActionContext): Promise<DeploymentTargetRoleResultV1> {
+async function cancel(input: DeploymentTargetCancelInputV1, context: RailwayAccountIo): Promise<DeploymentTargetRoleResultV1> {
   const id = deploymentId(input);
   const scope = readRailwayCoordinates(input);
   const graphql = railwayGraphql(context);
@@ -347,6 +347,10 @@ export const railwayLifecycleActions = {
     confirmation: { title: { key: 'plugins.deployRailway.text.rollBackToThisRailwayDeploymentQuestion', fallback: 'Roll back to this Railway deployment?' } },
     inputSchema: railwayRoleInput(inputs.rollback.jsonSchema), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: RailwayAccountIo) => rollback(value as unknown as DeploymentTargetRollbackInputV1, context) },
+  cancel: { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.cancelTheSelectedRailwayDeployment', fallback: 'Cancel the selected Railway deployment' }, dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: { key: 'plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion', fallback: 'Cancel this Railway deployment?' } },
+    inputSchema: railwayRoleInput(inputs.cancel.jsonSchema), resultSchema: output.jsonSchema,
+    run: (value: JsonValue, context: RailwayAccountIo) => cancel(value as unknown as DeploymentTargetCancelInputV1, context) },
 } as const;
 
 type RailwayInspectAction = Omit<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>, 'inputSchema'> & {
@@ -364,7 +368,7 @@ export const railwayInspectAction: RailwayInspectAction = { ...railwayAccountAct
 
 /** Annotated with the public declaration type so declaration emit names only SDK exports. */
 export const coreActions: Readonly<Record<
-  'service-create' | 'targets-inspect-v1' | 'service-link' | keyof typeof railwayLifecycleActions | 'cancel' | 'teardown',
+  'service-create' | 'targets-inspect-v1' | 'service-link' | keyof typeof railwayLifecycleActions | 'teardown',
   PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>>
 >> = {
   ...railwayLifecycleActions,
@@ -385,10 +389,6 @@ export const coreActions: Readonly<Record<
       const input = value as unknown as Preparation;
       return linkedContent({ ...input, providerIdentity: selectedScope(input).providerIdentity }, input);
     } },
-  cancel: { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.cancelTheSelectedRailwayDeployment', fallback: 'Cancel the selected Railway deployment' }, dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: { key: 'plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion', fallback: 'Cancel this Railway deployment?' } },
-    inputSchema: railwayRoleInput(inputs.cancel.jsonSchema), resultSchema: output.jsonSchema,
-    run: (value: JsonValue, context: PluginAccountActionContext) => cancel(value as unknown as DeploymentTargetCancelInputV1, context) },
   teardown: { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.removeTheSelectedRailwayService', fallback: 'Remove the selected Railway service' }, dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
     confirmation: { title: { key: 'plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion', fallback: 'Delete this Railway service and its deployments? The Railway project stays, even when it is empty; delete it at Railway.' } },
     inputSchema: railwayRoleInput(inputs.teardown.jsonSchema), resultSchema: output.jsonSchema,
