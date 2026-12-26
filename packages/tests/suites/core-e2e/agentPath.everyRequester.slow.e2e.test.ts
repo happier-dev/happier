@@ -322,23 +322,53 @@ describe('one message from the person who asks to the Agent and back', () => {
     delivered.push({ logPath: agent.logPath, message: instructions });
   }
 
-  it('explains why an attached Run cannot open a personal Saved Secret reference', async () => {
-    const { askers, agent } = computers.encrypted;
-    const { person, selectedKey } = askers['another person'];
+  async function saveBoundPreset(person: Person, key: string, name: string) {
+    const resourceId = randomUUID();
+    await accept(person, 'secrets.shared.create', await prepareSavedSecretResourceCreateForOperation({
+      credentials: person.credentials, accountId: accountIdOf(person), accountMode: 'e2ee',
+      resourceId, displayName: 'Own Agent key', kind: 'token', value: key, serverHttpBaseUrl: fixture.server.baseUrl,
+    }));
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name,
+      preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget), createdAt: Date.now(), updatedAt: Date.now(),
+      envVarRequirements: [{ name: 'ANTHROPIC_API_KEY', kind: 'secret', required: true }] });
+    const created = await accept(person, 'launch_profiles.create', { profile, expectedRevision: 'absent' });
+    if (!created || typeof created !== 'object' || !('revision' in created) || typeof created.revision !== 'number') {
+      throw new Error('Preset creation omitted its revision');
+    }
+    await accept(person, 'launch_profiles.save', { id: profile.id, expectedRevision: created.revision, profile,
+      secretBindings: { ANTHROPIC_API_KEY: formatSharedSavedSecretRefV1(resourceId) } });
+    return { presetId: profile.id };
+  }
+
+  it.each(['picked Saved Secret', 'Preset binding'] as const)("uses the guest's %s for an attached Run", async selection => {
+    const { askers, machine } = computers.encrypted;
+    const { person } = askers['another person'];
     const sessionId = sessions.get(person);
     expect(sessionId).toBeDefined();
+    const key = `${SYNTHETIC_CREDENTIAL_MARKER}${randomUUID()}`;
+    const selectedKey = selection === 'picked Saved Secret' ? await selectOwnAgentKey(person, key) : await saveBoundPreset(person, key, 'Attached Agent Preset');
     const instructions = `path-message-${randomUUID()}`;
-    const refused = await person.executeAsPerson('execution.run.start', {
+    const { runId } = ExecutionRunStartResponseSchema.parse(await accept(person, 'execution.run.start', {
       ...selectedKey, sessionId, intent: 'agent', backendTarget: agentTarget, instructions,
       modelSelection: null, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
-    });
-    expect(refused).toMatchObject({
-      ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
-      details: { executionRunStart: { runCreation: 'noRunCreated' } },
-      failureCause: { phase: 'requester.settings', nativeErrorReason: 'requester_settings_withheld' },
-    });
-    expect((await readFakeClaudeLogEvents(agent.logPath)).some(event =>
-      event.type === 'sdk_stdin' && String(event.userText).includes(instructions))).toBe(false);
+    }));
+    const read: Call = ['execution.run.get', { sessionId, runId, includeStructured: true }];
+    await verifySelectedKey(read, person, instructions, key);
+    const transcript = await accept(person, 'session.transcript.get', { sessionId });
+    expect(JSON.stringify(transcript).includes(key), 'Session transcript').toBe(false);
+    const files = await readdir(machine.homeDir, { recursive: true, withFileTypes: true });
+    expect(files.filter(entry => entry.isFile() && entry.parentPath.split(/[\\/]/u).includes('review-keys'))).toEqual([]);
+    if (selection === 'picked Saved Secret') {
+      expect(await accept(person, 'execution.run.wait', { sessionId, runId, timeoutSeconds: 60 }))
+        .toMatchObject({ ok: true, status: 'succeeded' });
+      const second = `path-message-${randomUUID()}`;
+      // Resuming still needs the guest's admitted Run settings.
+      expect(await person.executeAsPerson('execution.run.send', { sessionId, runId, message: second,
+        delivery: 'prompt', resume: true, localInputId: randomUUID() }))
+        .toMatchObject({ ok: false, errorCode: 'requester_admitted_facts_unavailable' });
+      expect((await readFakeClaudeLogEvents(computers.encrypted.agent.logPath)).some(event =>
+        event.type === 'sdk_stdin' && String(event.userText).includes(second))).toBe(false);
+    }
   });
 
   it("uses the guest's selected Saved Secret for a Workflow Role's Run", async () => {
@@ -371,23 +401,10 @@ describe('one message from the person who asks to the Agent and back', () => {
     const onMachine = { executionRunTargetMachineId: machineId,
       externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
     const key = `${SYNTHETIC_CREDENTIAL_MARKER}${randomUUID()}`;
-    const resourceId = randomUUID();
-    await accept(person, 'secrets.shared.create', await prepareSavedSecretResourceCreateForOperation({
-      credentials: person.credentials, accountId: accountIdOf(person), accountMode: 'e2ee',
-      resourceId, displayName: 'Own Agent key', kind: 'token', value: key, serverHttpBaseUrl: fixture.server.baseUrl,
-    }));
-    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Own Agent Preset',
-      preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget), createdAt: Date.now(), updatedAt: Date.now(),
-      envVarRequirements: [{ name: 'ANTHROPIC_API_KEY', kind: 'secret', required: true }] });
-    const created = await accept(person, 'launch_profiles.create', { profile, expectedRevision: 'absent' });
-    if (!created || typeof created !== 'object' || !('revision' in created) || typeof created.revision !== 'number') {
-      throw new Error('Preset creation omitted its revision');
-    }
-    await accept(person, 'launch_profiles.save', { id: profile.id, expectedRevision: created.revision, profile,
-      secretBindings: { ANTHROPIC_API_KEY: formatSharedSavedSecretRefV1(resourceId) } });
+    const preset = await saveBoundPreset(person, key, 'Own Agent Preset');
     const instructions = `path-message-${randomUUID()}`;
     const { runId } = ExecutionRunStartResponseSchema.parse(await accept(person, 'execution.run.start', {
-      sessionId: null, cwd: machine.workspaceDir, presetId: profile.id, intent: 'agent', backendTarget: agentTarget, instructions,
+      sessionId: null, cwd: machine.workspaceDir, ...preset, intent: 'agent', backendTarget: agentTarget, instructions,
       modelSelection: null, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
     }, onMachine));
     await verifySelectedKey(['execution.run.get', { sessionId: null, runId, includeStructured: true }, onMachine], person, instructions, key);

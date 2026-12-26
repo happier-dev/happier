@@ -47,10 +47,10 @@ const RunStartEnvironmentSelectorV1Schema = lazyZodSchema(() => z.strictObject({
   environmentVariableNames: z.optional(z.array(z.string())),
 }));
 
-const RunStartEnvironmentV1Schema = lazyZodSchema(() => z.strictObject({
+export const RunStartEnvironmentV1Schema = lazyZodSchema(() => z.strictObject({
   selection: RunStartEnvironmentSelectorV1Schema,
   values: z.record(z.string(), z.string()),
-  /** A detached Run needs the body too. Workflow steps already have it in their birth. */
+  /** A person’s Run needs the Preset body too. Workflow steps already have it in their birth. */
   launchProfile: z.optional(RestrictedStartLaunchProfileV1Schema),
 }));
 export type RunStartEnvironmentV1 = z.infer<typeof RunStartEnvironmentV1Schema>;

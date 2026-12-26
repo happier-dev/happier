@@ -1,3 +1,4 @@
+import { readdir } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -16,6 +17,9 @@ import { reloadConfiguration } from '@/configuration';
 import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
 import { readAdmittedRoleOverrides } from '@/daemon/agentRuntime/readAdmittedRoleOverrides';
 import { readAdmittedRoleSources } from '@/daemon/agentRuntime/readAdmittedRoleSources';
+import { createRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV, requesterSessionReviewKeyDirectory } from '@/daemon/sessionEncryption/requesterSessionCustody';
+import { withRunStartHandoverForSession } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
@@ -33,8 +37,8 @@ afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
 
 // The runner of a guest's Session can't open their Account; the background program there answers from what their start brought.
 async function withGuestRunner(overrides: AccountRoleOverridesReadV1,
-    use: (runner: Readonly<{ rpc: RpcHandlerManager; sessionId: string; staged: unknown[] }>) => Promise<void>,
-    runningTurn?: Readonly<{ turnId: string; workDepth: number }>): Promise<void> {
+    use: (runner: Readonly<{ rpc: RpcHandlerManager; sessionId: string; staged: unknown[]; custodyPath?: string }>) => Promise<void>,
+    runningTurn?: Readonly<{ turnId: string; workDepth: number }>, handover = false): Promise<void> {
     await withTempDir('happier-guest-role-', async (directory) => {
         vi.stubEnv('HAPPIER_HOME_DIR', directory);
         vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
@@ -80,7 +84,12 @@ async function withGuestRunner(overrides: AccountRoleOverridesReadV1,
             readAccountRoleOverrides: roles.read, prepareAccountRoleOverrides: roles.prepare,
             readDefaultEngine: () => ({ agentTargetKey: buildBackendTargetKeyV2(backendTarget) }), readAppliedChildSelection });
         const unexpected = async (): Promise<never> => { throw new Error('Unexpected Session write'); };
-        const environment = { ...process.env };
+        const custody = handover ? await createRequesterSessionCredentialCustody({
+            happyHomeDir: directory, sessionId, attribution: { serverId: homeId, accountId, machineId, installationId: 'installation' }, credentials,
+        }) : undefined;
+        const environment = { ...process.env, ...(custody ? {
+            [REQUESTER_SESSION_CREDENTIAL_FILE_ENV]: custody.path, [REQUESTER_SESSION_ID_ENV]: sessionId,
+        } : {}) };
         const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain',
             authorizeRequest: createSessionRpcAuthorization({ sessionId, localMachineId: machineId, serverUrl,
                 isClosed: () => false, readHomeServerIdentityId: () => homeId }), logger: () => {} });
@@ -106,7 +115,7 @@ async function withGuestRunner(overrides: AccountRoleOverridesReadV1,
                 persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
             }) };
         });
-        try { await use({ rpc, sessionId, staged }); }
+        try { await use({ rpc, sessionId, staged, custodyPath: custody?.path }); }
         finally {
             await registration.dispose();
             await parent.close();
@@ -170,6 +179,33 @@ it.each(['ui', 'cli', 'rpc'] as const)('counts a start handed over from %s durin
         }, undefined, 'local_session_channel', { surface, authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true });
         expect(answer).toMatchObject({ ok: false, errorCode: 'work_depth_exceeded' });
     }, { turnId: 'deep-turn', workDepth: 50 });
+});
+
+it('leaves the person’s start environment for their request when the Session Agent starts a Run', async () => {
+    await withGuestRunner({ status: 'ready', overrides: {} }, async ({ rpc, sessionId, custodyPath }) => {
+        if (!custodyPath) throw new Error('Missing Session custody');
+        const requestId = 'person-start';
+        const handoverDirectory = requesterSessionReviewKeyDirectory(custodyPath, sessionId);
+        await withRunStartHandoverForSession({ serverId: 'home', sessionId, requesterAccountId: 'guest-account', requestId,
+            startEnvironment: { selection: { profileId: 'own-preset' }, values: { AGENT_KEY: 'guest-test-value' } },
+        }, async () => {
+            const files = await readdir(handoverDirectory);
+            expect(files).toHaveLength(1);
+            const request = { method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
+                params: { ...delegate, roleId: 'scout', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+                authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+            } as const;
+            const answer = await rpc.handleRequest({ ...request, callerAuthority: 'account_automation' },
+                undefined, 'local_session_channel', { surface: 'agent', authority: 'account_automation', actionRequestId: requestId });
+            expect(answer).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            expect(await readdir(handoverDirectory)).toEqual(files);
+            await rpc.handleRequest({ ...request, callerAuthority: 'account_automation' }, undefined, 'local_session_channel',
+                { surface: 'ui', authority: 'account_automation', actionCaller: { kind: 'host' },
+                    bypassApprovals: true, actionRequestId: requestId });
+            expect(await readdir(handoverDirectory)).toEqual([]);
+        });
+    }, undefined, true);
 });
 
 // Home says who pressed. The sign-in their start lent this Session doesn't.

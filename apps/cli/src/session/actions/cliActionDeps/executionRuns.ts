@@ -31,7 +31,8 @@ import { describeExecutionRunTransportNextStep, startsRunOnAgentDefaultAccountV1
 import type { ExecutionRunStartRequest } from '@happier-dev/protocol/execution/runs/startRequest';
 import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { readBackgroundRunAccountsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readBackgroundRunAccountsV1, selectRunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { describeExecutionRunProtocolV2 } from './preflight';
 import { buildExecutionRunCallOptions } from '@happier-dev/protocol/actions/executor/executionRuns';
@@ -289,15 +290,24 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         failureCause: { ...refuseActionOnSessionWithoutRequesterSignInV1().failureCause, errorCode: 'requester_session_custody_unavailable' } }
       : { ok: false as const, code };
 
-  /** A guest's Review key goes to their Session process beside this one call, never in it. */
-  const withRequesterReviewRunKey = async <T>(sessionId: string, opts: ExecutionRunActionTransportOptions | undefined, run: () => Promise<T>): Promise<T> => {
+  /** The guest's own Session process gets only what this admitted request brought. */
+  const withRequesterRunStartHandover = async <T>(sessionId: string, opts: ExecutionRunActionTransportOptions | undefined,
+    run: () => Promise<T>, start?: ExecutionRunStartRequest): Promise<T> => {
     const requester = readRequesterAccountActionTransportContext(opts?.externalActionExecutionAuthorization
       ?? opts?.runtimeAccountContext?.externalActionExecutionAuthorization);
-    if (!requester?.reviewRunKey) return await run();
+    if (!requester) return await run();
+    const binding = requester.authorization.binding;
+    const startEnvironment = start && startsEncryptedForeignRunV1(binding) && isAdmittedForSessionHere(sessionId, opts)
+      && 'authentication' in binding && binding.authentication.kind === 'account'
+      && !binding.sessionActionSource && !binding.workflowActionOrigin && opts?.workDepth === undefined
+      ? selectRunStartEnvironmentV1(requester.runSignIns?.startEnvironments, {
+        profileId: start.launchProfileId, secretReferenceOverlay: start.secretReferenceOverlay,
+      }) : undefined;
+    if (!requester.reviewRunKey && !startEnvironment) return await run();
     if (!params.serverId || !opts?.actionRequestId) throw new Error('requester_session_custody_unavailable');
-    const { withReviewRunKeyForSession } = await import('@/daemon/sessionEncryption/reviewRunKeyHandover');
-    return await withReviewRunKeyForSession({ serverId: params.serverId, sessionId, requestId: opts.actionRequestId,
-      requesterAccountId: requester.authorization.binding.accountId, reviewRunKey: requester.reviewRunKey }, run);
+    const { withRunStartHandoverForSession } = await import('@/daemon/sessionEncryption/reviewRunKeyHandover');
+    return await withRunStartHandoverForSession({ serverId: params.serverId, sessionId, requestId: opts.actionRequestId,
+      requesterAccountId: binding.accountId, reviewRunKey: requester.reviewRunKey, startEnvironment }, run);
   };
 
   /** The Session's process ended with the Run, or the Session was stopped. Resuming a Run or starting a Review's next one starts it, as a message does. */
@@ -701,8 +711,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         const ownProcess = await readOwnProcessContext(transport.code, sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_START, request, opts);
         if (ownProcess) {
           const { startExecutionRun } = await import("@/session/services/executionRuns");
-          return await withRequesterReviewRunKey(sessionId, opts, () => startExecutionRun({ ...ownProcess,
-            request: withoutInheritedProfile(withSignInsBroughtAlong(sessionId, request, opts), opts) }));
+          return await withRequesterRunStartHandover(sessionId, opts, () => startExecutionRun({ ...ownProcess,
+            request: withoutInheritedProfile(withSignInsBroughtAlong(sessionId, request, opts), opts) }), request);
         }
         return {
           ...refuseWithoutTransport(transport.code, sessionId, opts),
@@ -747,7 +757,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       if (withAccount) return withAccount.result;
       request = withSignInsBroughtAlong(transport.sessionId, request, opts);
       const { startExecutionRun } = await import("@/session/services/executionRuns");
-      const started = await withRequesterReviewRunKey(transport.sessionId, opts, () => startExecutionRun({
+      const started = await withRequesterRunStartHandover(transport.sessionId, opts, () => startExecutionRun({
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
@@ -756,7 +766,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         localActionContext: localActionContext && { ...localActionContext, bypassApprovals: true },
         request: localActionContext ? withoutInheritedProfile(request, opts) as typeof request : request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
-      }));
+      }), request);
       if (started.ok && opts?.onStartMachine) {
         const machineId = readExecutionRunTransportMachineId(transport);
         if (machineId) opts.onStartMachine(machineId);
@@ -1016,7 +1026,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         const ownProcess = await readOwnProcessContext(transport.code, sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, request, opts);
         if (ownProcess) {
           const { executeExecutionRunAction } = await import("@/session/services/executionRuns");
-          return await withRequesterReviewRunKey(sessionId, opts, () => executeExecutionRunAction({ ...ownProcess, request: withoutNamedReview(request) }));
+          return await withRequesterRunStartHandover(sessionId, opts, () => executeExecutionRunAction({ ...ownProcess, request: withoutNamedReview(request) }));
         }
         return { ...refuseWithoutTransport(transport.code, sessionId, opts), ...(transport.candidates ? { candidates: transport.candidates } : {}) };
       }
@@ -1029,7 +1039,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       const turn = await resolveExecutionRunTurnContext(transport.sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, opts);
       if (!turn.ok) return turn;
       const { executeExecutionRunAction } = await import("@/session/services/executionRuns");
-      return await withRequesterReviewRunKey(transport.sessionId, opts, () => executeExecutionRunAction({
+      return await withRequesterRunStartHandover(transport.sessionId, opts, () => executeExecutionRunAction({
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,

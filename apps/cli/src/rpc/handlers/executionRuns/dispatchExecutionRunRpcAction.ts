@@ -19,7 +19,7 @@ import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActio
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
-import { isOwnWorkflowStepV1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isHomeAdmittedPresentUserHostInvocation, isOwnWorkflowStepV1, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
@@ -82,7 +82,8 @@ import { resolveReviewExecutionRunIntentInput } from '@/agent/reviews/resolveRev
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
-import { readReviewRunKeyForSession, type HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
+import { takeRunStartHandoverForSession, type HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
+import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
@@ -306,6 +307,7 @@ type RunInvocation = Pick<ExecutionRunRpcActionContext, 'projectLaunchContext' |
   requesterQualification?: RunRequesterQualification;
   /** The Discussion key this Session's daemon left for exactly this Review request. */
   heldReviewRunKey?: HeldReviewRunKey;
+  heldStartEnvironment?: RunStartEnvironmentV1;
 }>;
 const personRunStarterAccountId = Symbol('personRunStarterAccountId');
 type RunRequesterQualification = Readonly<{
@@ -854,6 +856,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           isRecord(reviewRound) ? reviewRound : undefined));
       const requesterReviewPorts = invocation?.heldReviewRunKey ? bindRequesterReviewRunPorts({ held: invocation.heldReviewRunKey }) : undefined;
       const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
+      const startCaller = usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined;
       const started = await params.manager.start({
         ...runStartRequest,
         ...(requesterReviewPorts ? { requesterReviewPorts } : {}),
@@ -921,7 +924,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         })(),
         ...(parentRunId ? { parentRunId } : {}),
         ...(parentCallId ? { parentCallId } : {}),
-      }, usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined);
+      }, invocation?.heldStartEnvironment
+        ? { ...startCaller, heldStartEnvironment: invocation.heldStartEnvironment }
+        : startCaller);
       return { ok: true, ...started };
     } catch (error) {
       const actionRefusal = parseActionExecuteFailure(error);
@@ -1672,18 +1677,28 @@ export function createExecutionRunRpcActionExecutor(
       const observesProtectedRun = isProtectedRunObservation(params.context, actionId);
       let protectedSettings: RunInvocation['protectedSettings'];
       let heldReviewRunKey: RunInvocation['heldReviewRunKey'];
+      let heldStartEnvironment: RunInvocation['heldStartEnvironment'];
       const signedStart = callerContext?.callerInputAuthorization?.binding;
       const readsProtectedSettings = !observesProtectedRun && readProtectedRunSettings !== undefined
         && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId);
       const encryptedGuestRun = signedStart !== undefined && startsEncryptedForeignRunV1(signedStart);
+      const request = readRecord(input);
+      const handoverCaller = withoutSessionOwnerReceipt(params.context.sessionId, callerContext);
+      // The daemon may reach the guest's Session with an automation ceiling on its local RPC.
+      // The signed start it admitted has its own request ID and private file.
+      const admittedLocalStart = handoverCaller?.bypassApprovals === true
+        && isPresentUserHostInvocation({ ...handoverCaller, authority: 'present_user' });
+      if (params.context.sessionId !== null && handoverCaller?.actionRequestId && !handoverCaller.agentAuthoredContent
+        && (admittedLocalStart || isPresentUserHostInvocation(handoverCaller) || isHomeAdmittedPresentUserHostInvocation(handoverCaller, actionId))
+        && (actionId === EXECUTION_RUN_START_ACTION_ID_V1 || readReviewRunRequestV1(actionId, request))) {
+        const handover = await takeRunStartHandoverForSession(handoverCaller.actionRequestId);
+        heldReviewRunKey = handover?.review;
+        heldStartEnvironment = handover?.startEnvironment;
+      }
       if (readsProtectedSettings || encryptedGuestRun) {
         try {
           if (readsProtectedSettings) protectedSettings = await readProtectedRunSettings(callerContext);
           if (protectedSettings?.settingsWithheld || encryptedGuestRun) {
-            const request = readRecord(input);
-            if (readReviewRunRequestV1(actionId, request)) {
-              heldReviewRunKey = await readReviewRunKeyForSession(callerContext?.actionRequestId ?? undefined) ?? undefined;
-            }
             const start = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? request
               : actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !request.runId ? readRecord(request.start) : null;
             const newReview = start?.intent === 'review' && resolveReviewExecutionRunIntentInput(start.intentInput).kind !== 'review_follow_up';
@@ -1691,7 +1706,7 @@ export function createExecutionRunRpcActionExecutor(
             // A background Review writes with the Discussion key its own request brought.
             const bringsReviewKey = !readsProtectedSettings
               && readRequesterAccountActionContext(callerContext?.callerInputAuthorization)?.reviewRunKey !== undefined;
-            if (newReview && !rolesLeftOut && !bringsReviewKey) {
+            if (newReview && !rolesLeftOut && !bringsReviewKey && !heldReviewRunKey) {
               throw createRequesterSettingsUnavailableError('requester_account_settings', REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1);
             }
             const roleId = start?.roleId ?? (newReview ? resolveExecutionRunImplicitRoleIdV1('review') : undefined);
@@ -1744,7 +1759,7 @@ export function createExecutionRunRpcActionExecutor(
       // The settings just read, or the protected snapshot, supply Action governance and native launch.
       let context: RpcActionExecutorContext & RunInvocationContext = observesProtectedRun
         ? callerContext ?? {}
-        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification, heldReviewRunKey });
+        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment });
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
       if (await deps.isActionEnabled?.(actionId, context ?? {}) === false) return await executor.execute(actionId, input, context);
@@ -1786,7 +1801,7 @@ export function createExecutionRunRpcActionExecutor(
         if (createsRun && params.context.resolveProjectLaunchContext && !projectLaunchContext) return { ok: false, errorCode: 'project_requester_credentials_unavailable',
           error: 'Project launch requester custody is unavailable', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
         context = { ...context, [runInvocation]: {
-          protectedSettings, requesterQualification, heldReviewRunKey, projectLaunchContext: projectLaunchContext ?? undefined, projectSetupOperation,
+          protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment, projectLaunchContext: projectLaunchContext ?? undefined, projectSetupOperation,
         } };
       }
       const hostRoleStart = context?.authority === 'present_user'

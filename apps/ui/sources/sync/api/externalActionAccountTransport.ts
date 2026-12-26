@@ -1372,7 +1372,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const runInput = readRecord(params.input);
                     const profileId = typeof runInput.launchProfileId === 'string' ? runInput.launchProfileId : undefined;
                     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(runInput.secretReferenceOverlay).data;
-                    if (!runInput.sessionId && (profileId || secretReferenceOverlay)) {
+                    if (profileId || secretReferenceOverlay) {
                         const launch = await prepareForeignRunLaunch(account, { profileId, secretReferenceOverlay }, params.signal);
                         if (!launch.ok) return launch;
                         runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,

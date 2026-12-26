@@ -10,7 +10,7 @@ import { configuration } from '@/configuration';
 import { readStoredCredentials } from '@/persistence';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createRequesterSessionCredentialCustody } from './requesterSessionCredentials';
-import { readReviewRunKeyForSession, withReviewRunKeyForSession } from './reviewRunKeyHandover';
+import { takeRunStartHandoverForSession, withRunStartHandoverForSession } from './reviewRunKeyHandover';
 
 it('opens each hosted Session custody using its own environment and refuses a different Session', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-hosted-custody-'));
@@ -33,7 +33,7 @@ it('opens each hosted Session custody using its own environment and refuses a di
   }
 });
 
-it('hands a Review key to its own request in the guest’s Session process and keeps nothing afterwards', async () => {
+it('consumes the Review key and start environment only for their own request in the guest’s Session', async () => {
   await withConfiguredDaemonTestHome({ prefix: 'review-key-handover-' }, async () => {
     const serverId = configuration.activeServerId;
     const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir, sessionId: 'guest-session',
@@ -41,25 +41,32 @@ it('hands a Review key to its own request in the guest’s Session process and k
       credentials: { token: 'guest-test-token', encryption: null } });
     const read = (sessionId: string, requestId: string) => runInHostedSessionScope({ environment: {
       HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: custody.path, HAPPIER_SESSION_REQUESTER_SESSION_ID: sessionId,
-    } }, () => readReviewRunKeyForSession(requestId));
+    } }, () => takeRunStartHandoverForSession(requestId));
     const reviewRunKey = { discussionId: 'discussion', reviewDataKey: encodeBase64(new Uint8Array(32).fill(3)), dataEncryptionKey: encodeBase64(
       sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'artifact', contentRoot: new Uint8Array(32).fill(4),
         dataKey: new Uint8Array(32).fill(3), randomBytes: size => new Uint8Array(size).fill(5) })) };
-    const request = { serverId, sessionId: 'guest-session', requesterAccountId: 'guest', requestId: 'request-1', reviewRunKey };
+    const startEnvironment = { selection: { profileId: 'own-preset' }, values: { AGENT_KEY: 'guest-test-value' } };
+    const request = { serverId, sessionId: 'guest-session', requesterAccountId: 'guest', requestId: 'request-1',
+      reviewRunKey, startEnvironment };
     const files = async () => (await readdir(configuration.happyHomeDir, { recursive: true })).filter(name => name.includes('review-keys') && name.endsWith('.json'));
 
-    await expect(withReviewRunKeyForSession(request, async () => {
-      expect(await read('guest-session', 'request-1')).toMatchObject({ reviewRunKey, machineId: 'machine', credentials: { token: 'guest-test-token' } });
+    await withRunStartHandoverForSession(request, async () => {
       expect(await read('guest-session', 'request-2')).toBeNull();
       expect(await read('other-session', 'request-1')).toBeNull();
+      expect(await files()).toHaveLength(1);
+      expect(await read('guest-session', 'request-1')).toMatchObject({ startEnvironment,
+        review: { reviewRunKey, machineId: 'machine', credentials: { token: 'guest-test-token' } } });
+      expect(await files()).toEqual([]);
+      expect(await read('guest-session', 'request-1')).toBeNull();
+    });
+    await expect(withRunStartHandoverForSession(request, async () => {
       expect(await files()).toHaveLength(1);
       throw new Error('the round could not start');
     })).rejects.toThrow('the round could not start');
     expect(await files()).toEqual([]);
-    expect(await read('guest-session', 'request-1')).toBeNull();
 
     // Another guest's key never lands beside this guest's sign-in.
-    await expect(withReviewRunKeyForSession({ ...request, requesterAccountId: 'someone-else' }, async () => 'ran')).rejects
+    await expect(withRunStartHandoverForSession({ ...request, requesterAccountId: 'someone-else' }, async () => 'ran')).rejects
       .toMatchObject({ message: 'requester_account_material_unavailable' });
     expect(await files()).toEqual([]);
   });

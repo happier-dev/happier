@@ -3502,6 +3502,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     } else if (ingress.sessionId === null) {
       environments = readRequesterAccountActionContext(ingress.requesterExecutionAuthorization
         ?? readRunRequesterAuthorization(launchIngress))?.runSignIns?.startEnvironments;
+    } else if (startCaller?.heldStartEnvironment) {
+      environments = [startCaller.heldStartEnvironment];
     }
     const broughtEnvironment = selectRunStartEnvironmentV1(environments, {
       profileId: ingress.launchProfileId, secretReferenceOverlay: ingress.secretReferenceOverlay,

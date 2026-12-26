@@ -48,7 +48,9 @@ export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams
 type RequestedBy = Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
 export type ExecutionRunRequestedStartParams = Omit<ExecutionRunIngressStartParams, 'actionRequestAttributionV1'> & RequestedBy;
 export type ExecutionRunStartCaller = Pick<ActionExecutorContext,
-  'callerInputConstraints' | 'externalActionCredential' | 'admittedWorkflowStepStart'>;
+  'callerInputConstraints' | 'externalActionCredential' | 'admittedWorkflowStepStart'> & Readonly<{
+    heldStartEnvironment?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').RunStartEnvironmentV1;
+  }>;
 
 type WithoutRunId<Input> = Input extends unknown ? Omit<Input, 'runId'> : never;
 export type ExecutionRunPermissionCompletionInput = WithoutRunId<ReturnType<typeof ExecutionRunPermissionRespondInputSchema.parse>>;

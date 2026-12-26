@@ -57,13 +57,16 @@ export function readBackgroundRunAgentTargetV1(input: unknown): Readonly<{ key: 
 
 /**
  * This start inside a Session uses something from the person's Account: an account it names, their default one, or an
- * Agent they set up themselves. A Team's account or the computer's own sign-in is none of these.
+ * Agent they set up themselves, a Preset they selected, or a Saved Secret they picked.
  */
 export function startsSessionRunOnPersonsAccountV1(actionId: string, input: unknown): boolean {
   const start = readRecord(input);
   return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && typeof start.sessionId === 'string'
-    && (startsRunOnAgentDefaultAccountV1(actionId, input) || readBackgroundRunAgentTargetV1(input)?.target.definitionId !== undefined || Object.values(readRecord(readRecord(start.connectedServices).bindingsByServiceId))
-      .some(binding => readRecord(binding).source === 'connected'));
+    && (typeof start.launchProfileId === 'string'
+      || Object.keys(readRecord(readRecord(start.secretReferenceOverlay).bindings)).length > 0
+      || startsRunOnAgentDefaultAccountV1(actionId, input) || readBackgroundRunAgentTargetV1(input)?.target.definitionId !== undefined
+      || Object.values(readRecord(readRecord(start.connectedServices).bindingsByServiceId))
+        .some(binding => readRecord(binding).source === 'connected'));
 }
 
 const SIDE_QUESTION_TRANSCRIPT_CALL_ID_PREFIX = 'subagent_run_side_question_';

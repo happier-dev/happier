@@ -111,7 +111,7 @@ import { execFileSync } from 'node:child_process';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { bindRequesterSessionRuntimeMachineAdmissionCurrentness, prepareRequesterSessionBootstrap, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV, requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
-import { readReviewRunKeyForSession } from '../sessionEncryption/reviewRunKeyHandover';
+import { takeRunStartHandoverForSession } from '../sessionEncryption/reviewRunKeyHandover';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import * as processCustody from '@/subprocess/supervision/processCustody';
@@ -1255,7 +1255,7 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
       const env = createEnvKeyScope([REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV]);
       env.patch({ [REQUESTER_SESSION_CREDENTIAL_FILE_ENV]: requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir, sessionId, attribution: { serverId: fixture.serverId } }),
         [REQUESTER_SESSION_ID_ENV]: sessionId });
-      const held = await readReviewRunKeyForSession(context?.localActionContext?.actionRequestId).finally(() => env.restore());
+      const held = (await takeRunStartHandoverForSession(context?.localActionContext?.actionRequestId).finally(() => env.restore()))?.review;
       started.push({ ...request, key: held?.reviewRunKey, asks: held && readAccountIdFromToken(held.credentials.token) });
       return answer(`review-run-${started.length}`);
     });

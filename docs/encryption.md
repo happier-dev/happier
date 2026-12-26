@@ -595,8 +595,9 @@ the box names. A new round names only its Run, so the Machine compares with its 
 private record of that Run (`readReviewRunKeyRefusal`), never with an answer from the
 Home; without that record the person starts a new Review. For a Review in a Session,
 the daemon leaves the key in a private file beside that Session's sign-in only while
-the start call runs. The Run holds it in memory until its round is written, and the
-next round brings its own.
+the Session reads and removes it. At the end of the call, the daemon removes any file
+the Session left behind. The Run holds the key in memory until its round is written,
+and the next round brings its own.
 
 A Run the person starts in their Session there on an account they name, on the Agent's
 own default, or with one of their own Agents, goes the same way
@@ -608,6 +609,14 @@ names the account in the request and keeps both, in memory, for the Runs of that
 its Run (`/connected-service-run/brought-agents`) before it opens it. A start without a
 device, such as one by the Session's Agent, can only name an account or own Agent sent
 before; the default, or another account, is refused with `connected_account_not_lent`.
+
+For a Run in their own Session, a guest with Full access can choose a Saved Secret or
+a Preset with a Saved Secret binding. The App seals the selected start environment for
+that Machine in `runSignIns`. The daemon puts only the matching environment in the
+same private handover it uses for a Review key. The Session consumes it for that one
+request from the person. The Run registers the selected values for transcript
+redaction before launching the Agent. Agent-initiated starts cannot consume this
+handover.
 
 Used directly, this sign-in can't approve a device, create or revoke an API token,
 end another sign-in, change Machine access, erase the Account, link or disconnect an
