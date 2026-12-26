@@ -59,6 +59,7 @@ function selectedWorkflowRole(params: Readonly<{
 
 function compareCapturedInputs(params: Readonly<{
   block: WorkflowBlock;
+  defaults: WorkflowDefinitionV1['defaults'];
   previous: Inputs;
   current: Inputs;
   previousEvents?: readonly WorkflowTriggerEventValueV1[];
@@ -83,8 +84,18 @@ function compareCapturedInputs(params: Readonly<{
     }
     return reference;
   };
+  const { block, defaults } = params;
+  if (block.kind === 'step' || block.kind === 'action' || block.kind === 'workflow') {
+    const { execution } = block;
+    const conversation = execution?.conversation ?? defaults.conversation;
+    const participant = execution?.participant ?? defaults.participant;
+    const engine = readWorkflowEngineChoiceV1(defaults, execution);
+    if (execution?.conversation === undefined && conversation?.kind === 'input') requireInput(conversation.name);
+    if (execution?.participant === undefined && participant?.kind === 'input') requireInput(participant.name);
+    if (execution?.engine === undefined && engine && 'kind' in engine && engine.kind === 'input') requireInput(engine.name);
+  }
   const keep = <T>(value: T) => value;
-  rewriteWorkflowBlockReferences(params.block, {
+  rewriteWorkflowBlockReferences(block, {
     producer: keep, child: keep,
     inputName: name => { requireInput(name); return name; },
     reference,
@@ -217,7 +228,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
         }
       }
       if (!overridden && old.definition === source.definition) {
-        compareCapturedInputs({ block: old.block, previous: source.inputs, current: params.inputs,
+        compareCapturedInputs({ block: old.block, defaults: old.definition.defaults, previous: source.inputs, current: params.inputs,
           previousEvents: source.triggerEventValues, currentEvents: params.triggerEventValues });
       } else if (!overridden && !sameAuthoredValue(old.definition.inputs, next.definition.inputs)) {
         throw new WorkflowExecutionSeedError('workflow_seed_input_changed');

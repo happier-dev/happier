@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { workflowInvocationKey, WorkflowRuntimeInterruption, type WorkflowStepExecutor } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } as const;
@@ -114,6 +115,38 @@ describe('occurrence-seeded workflow execution', () => {
       executionSeed: { kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, sourceAttemptId } },
     })).resolves.toEqual({ state: 'failed', reason: 'workflow_seed_input_changed' });
     expect(target.store.list()).toEqual([]);
+  });
+
+  it.each([
+    { sessionId: 'A', overridden: false, state: 'succeeded' },
+    { sessionId: 'B', overridden: false, state: 'failed' },
+    { sessionId: 'B', overridden: true, state: 'succeeded' },
+  ] as const)('checks a reused step’s effective Session binding ($sessionId, override: $overridden)', async ({ sessionId, overridden, state }) => {
+    const first = step('first');
+    const workflow = {
+      ...definition([overridden ? first : { ...first, execution: {} }, step('second', [previous])]),
+      inputs: [{ name: 'targetSession', valueType: 'json', hostType: 'session', required: true }],
+      defaults: { agentTarget, conversation: { kind: 'input', name: 'targetSession' } },
+    } satisfies WorkflowDefinitionV1;
+    const source = await sourceFacts(workflow, { targetSession: { serverId: 'home', sessionId: 'A' } });
+    const sourceAttemptId = source.facts.find(row => row.progress.invocationPath.blockId === 'second')!.index.id;
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    const outcome = await target.run({ runId: targetRunId, definition: workflow,
+      inputs: { targetSession: { serverId: 'home', sessionId } },
+      executionSeed: { kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, sourceAttemptId } },
+    });
+    if (state === 'failed') {
+      expect(outcome).toEqual({ state, reason: 'workflow_seed_input_changed' });
+      expect(calls).toEqual([]);
+    } else {
+      expect(outcome).toMatchObject({ state });
+      expect(calls).toEqual([['second', ['first']]]);
+    }
   });
 
   it('refuses an attempt from a different occurrence even when the block id matches', async () => {
