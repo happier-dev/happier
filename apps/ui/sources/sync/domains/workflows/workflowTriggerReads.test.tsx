@@ -90,7 +90,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         const { freezeArtifactForStore } = await import('@/components/store/publish/freezeArtifactForStore');
         const root = '3268c335-afd9-4ad3-985f-bff21d3c635e';
         const child = '562b1fdb-5d81-4a47-828d-6a9c4258d797';
-        const rootDefinition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'workflow', id: 'run-member', workflowRef: child }] });
+        const rootDefinition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'workflow', id: 'run-member', workflowRef: child, input: {} }] });
         const childDefinition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review',
             document: { text: 'Review', references: [], attachments: [] } }] });
         for (const [definitionId, definition] of [[root, rootDefinition], [child, childDefinition]] as const) {
@@ -274,11 +274,13 @@ describe('Account trigger reads through real Action and Automation owners', () =
         onTestFinished(subscription.dispose);
         const hook = await renderHook(() => useDeploymentSavedChecks(lifetime, environmentId, true, 'Staging'));
         const { DeploymentEnvironmentSettingsPanel } = await import('@/components/projects/deployments/DeploymentEnvironmentSettingsPanel');
-        const { createDeploymentReadControllerV1 } = await import('@happier-dev/deployments');
+        const { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1 } = await import('@happier-dev/deployments');
         const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
         const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
         const { serviceCheckStatusWord } = await import('@/components/projects/deployments/serviceCheckPresentation');
-        const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId }) });
+        const environmentDetail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId }) });
+        const detail = { ...environmentDetail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(environmentDetail),
+            builtInUrls: null, memberVersions: {}, secretRevisions: [] };
         const controller = createDeploymentReadControllerV1({ scope: lifetime.scope, transport: {
             listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
             readEnvironment: async () => ({ ok: true, value: detail }),
@@ -288,7 +290,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         onTestFinished(() => controller.retire());
         const screen = await renderAccountScreen(<DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
             demand={{ mounted: true, visible: true, focused: true }} machineName={id => id} environmentTitle={() => 'Staging'}
-            definitionDocument={{ document: '', change: () => {} }} lifetime={lifetime} />);
+            definitionDocument={{ document: '', changed: false, change: () => {} }} lifetime={lifetime} />);
         const checkRow = () => screen.findByTestId('project-deployments.environment.settings.checks-alerts.saved.app-http');
         const checkText = () => checkRow()?.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
             .map(node => node.props.children).join(' ');
@@ -313,14 +315,17 @@ describe('Account trigger reads through real Action and Automation owners', () =
             })]);
         };
         const kvReads = () => home.requests.filter(request => request.path === kvPath).length;
-        const automationReads = () => home.requests.filter(request => request.path.startsWith('/v3/automations'));
+        const automationReads = () => home.requests.filter(request => request.path.startsWith('/v3/automations')).map(request => {
+            const url = new URL(request.path, 'https://trigger-read.test');
+            return { path: url.pathname, hostedWorkflowSite: url.searchParams.get('hostedWorkflowSite'), input: request.input };
+        });
         await waitForHomeGovernance(() => expect(checkRow()).not.toBeNull());
         const publications = observed.mock.calls.length;
         await act(async () => push(1, healthResultCheckpointKey('production')));
         expect(kvReads()).toBe(1);
         expect(observed).toHaveBeenCalledTimes(publications);
         expect(automationReads()).toMatchObject([
-            { path: '/v3/automations/query?hostedWorkflowSite=1', input: { healthCheckSources: { environmentId } } },
+            { path: '/v3/automations/query', hostedWorkflowSite: '1', input: { healthCheckSources: { environmentId } } },
         ]);
         expect(Number(readAutomationDefinitionDetailsDemand(lifetime))).toBe(0);
         expect(checkText()).toContain(serviceCheckStatusWord('down'));
@@ -329,8 +334,8 @@ describe('Account trigger reads through real Action and Automation owners', () =
         await waitForHomeGovernance(() => expect(hook.getCurrent().rows[0]?.healthStatus).toBe('up'));
         await waitForHomeGovernance(() => expect(checkText()).toContain(serviceCheckStatusWord('up')));
         expect(kvReads()).toBe(2);
-        expect(home.requests.filter(request => request.path.startsWith('/v3/automations'))).toMatchObject([
-            { path: '/v3/automations/query?hostedWorkflowSite=1', input: { healthCheckSources: { environmentId } } },
+        expect(automationReads()).toMatchObject([
+            { path: '/v3/automations/query', hostedWorkflowSite: '1', input: { healthCheckSources: { environmentId } } },
         ]);
 
         status = 'unknown';
@@ -1009,7 +1014,8 @@ describe('Account trigger reads through real Action and Automation owners', () =
             expect(isUnfilteredAccountDetailCensusRequest({ cursor: undefined })).toBe(true);
             expect(isUnfilteredAccountDetailCensusRequest({ limit: 10 })).toBe(false);
             expect(isUnfilteredAccountDetailCensusRequest({ scope: 'account_inline' })).toBe(false);
-            expect(isUnfilteredAccountDetailCensusRequest({ phase: 'active' } as Parameters<typeof isUnfilteredAccountDetailCensusRequest>[0])).toBe(false);
+            const unexpectedFilter = { cursor: undefined, phase: 'active' };
+            expect(isUnfilteredAccountDetailCensusRequest(unexpectedFilter)).toBe(false);
 
             const beforeFiltered = home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;
             await listWorkflowTriggerSets({ scope: 'account_inline' });

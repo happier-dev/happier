@@ -7,6 +7,7 @@ import {
   createDeploymentReadControllerV1,
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
+import type { DeploymentEnvironmentContentV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import {
   createDeploymentEnvironmentHeaderV1,
@@ -211,7 +212,7 @@ afterEach(async () => {
 });
 
 function environment(declared: Readonly<{ domains?: readonly unknown[]; services?: readonly string[];
-  template?: ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']['template'] }> = {}) {
+  template?: DeploymentEnvironmentContentV1['template'] }> = {}) {
   const base = createDeploymentEnvironmentDetailV1();
   const detail = {
     ...base,
@@ -466,11 +467,11 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       onOpenReceipt={() => {}} />);
     // The row names its declared Domain (Reached at, or the line under its name on a phone) and its volume mount.
     const row = () => screen.findAll(node => node.props.testID === `project-deployments.environment.services.${service}`)[0];
-    const rowText = () => JSON.stringify(row()?.findAll(node => typeof node.props.children === 'string').map(node => node.props.children) ?? []);
+    const { MiddleEllipsisText } = await import('@/components/ui/text/MiddleEllipsisText');
+    const reachedAt = () => row()?.findAllByType(MiddleEllipsisText).map(node => node.props.value) ?? [];
     try {
-      await waitForHomeGovernance(() => expect(rowText()).toContain('app.example.test'));
+      await waitForHomeGovernance(() => expect(reachedAt()).toEqual(['app.example.test']));
       expect(String(screen.findByTestId(`project-deployments.environment.services.${service}.connections`)!.props.children)).toContain('/data');
-      expect(rowText()).not.toContain('loose.example.test');
       // A row that is reached somewhere keeps the Reached at column (UI-FIDELITY-R4 R4-11).
       const { Collection } = await import('@happier-dev/plugin-ui');
       const fields = screen.findAllByType(Collection).find(node => node.props.testID === 'project-deployments.environment.services.table')!

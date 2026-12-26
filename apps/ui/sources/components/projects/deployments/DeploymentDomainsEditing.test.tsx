@@ -8,6 +8,7 @@ import {
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
 import { OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentDefinitionV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
@@ -396,6 +397,7 @@ function refusedAction(result: unknown) {
 async function connectDomainActions(environment: Detail['environment'], boundary: DomainBoundary): Promise<DeploymentDomainEditing['actions']> {
   const { serverId } = scope;
   const { addDomain, setBindings, previewDomainDns, createDomainDns, inspectPlatformTarget, offerDomainAddress, offerTemporaryDomainAddress } = boundary;
+  if (environment.controllerMachineId === null) throw new Error('Expected an Environment with a controller');
   const common = { machineId: environment.controllerMachineId, installationId: 'installation-a', tokenEpoch: 0 };
   await answerExternalActionAccountForHome(homes, serverId, { ...common, actionId: 'deployments.domains.add',
     execute: (input, context) => {
@@ -498,6 +500,7 @@ it('runs the saved HTTP check for this Domain on its observer when Check again i
   }));
   const automation = {
     id: automationId, name: 'Domain availability', description: null, enabled: true,
+    deploymentEnvironment: { serverId: scope.serverId, projectSourceId: detail.environment.projectSourceId, environmentId: detail.environment.id },
     targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
     createdAt: 1, updatedAt: 1, assignments: [], observationOnly: { kind: 'observationOnly', templateVersion: 1 },
     triggers: [{ id: triggerId, kind: 'pluginEvent', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
@@ -517,7 +520,7 @@ it('runs the saved HTTP check for this Domain on its observer when Check again i
   const page = AutomationDefinitionDetailsResponseSchema.parse({ automations: [automation], nextCursor: null });
   homes.answer(scope.serverId, 'POST /v3/automations/query', { select: raw => {
     const query = AutomationDefinitionDetailsRequestSchema.parse(raw);
-    expect(query.healthCheckSources?.environmentId).toBe(detail.environment.id);
+    expect(query.healthCheckSources).toEqual({ environmentId: detail.environment.id });
     return { body: page };
   } });
   const parsed = ingestPluginManifestV2(plugin.manifest);
@@ -1014,7 +1017,7 @@ describe('Environment → Domains: add form (P6)', () => {
 });
 
 describe('Environment → Domains: Service defaults for saved Compose and apps (PAGE-ACCEPT-100 D7, R2-D16)', () => {
-  const withDatabase = (definition: Detail['content']['definition']) => {
+  const withDatabase = (definition: DeploymentEnvironmentDefinitionV1) => {
     const base = createDeploymentEnvironmentDetailV1();
     // A real default PostgreSQL template's provenance: the database is the template's data service.
     const template = { templateRef: { sourceId: 'store', itemId: 'postgres', version: '17.0.0',

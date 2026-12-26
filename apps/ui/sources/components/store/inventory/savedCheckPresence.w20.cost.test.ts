@@ -1,3 +1,4 @@
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   AutomationDefinitionDetailSchema,
@@ -86,7 +87,7 @@ function homeMonitorAutomation(id: string) {
 }
 
 function machineCheckAutomation(id: string) {
-  const triggerId = '33333333-3333-4333-8333-333333333333';
+  const triggerId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333333');
   const sourceSelectorId = '44444444-4444-4444-8444-444444444444';
   return AutomationDefinitionDetailSchema.parse({
     ...unrelatedAutomation(id),
@@ -182,13 +183,12 @@ describe('W20-F1 UI readSavedCheckPresence (server-filtered limit:1, no global d
         },
       });
       const lifetime = captureActiveServerAccountScopeLifetime()!;
-      const beforeCount = account.home.requests.filter(r => r.path === '/v3/automations/query').length;
+      const reads = () => account.home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query');
+      const beforeCount = reads().length;
 
       expect(await readSavedCheckPresence(lifetime)).toBe('absent');
 
-      const queryRequests = account.home.requests
-        .filter(r => r.path === '/v3/automations/query')
-        .slice(beforeCount);
+      const queryRequests = reads().slice(beforeCount);
       expect(queryRequests).toHaveLength(1);
       expect(queryRequests[0]?.input).toMatchObject({
         details: true,
