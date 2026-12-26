@@ -64,7 +64,7 @@ function buildToolCallMessage(params: {
 
 describe('buildChatListItems', () => {
     it.each(['full', 'cached'] as const)('gives one row to words that Voice heard and sent, or read out from the answer above, through %s', (path) => {
-        const voice = { happier: { kind: 'conversation_turn.v1', payload: { v: 1, deviceDisplayName: 'Chrome' },
+        const voice: Message['meta'] = { happier: { kind: 'conversation_turn.v1', payload: { v: 1, deviceDisplayName: 'Chrome' },
             conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice' } } };
         const messages = ([
             ['user-text', 'heard', 'Please discard my changes', voice],

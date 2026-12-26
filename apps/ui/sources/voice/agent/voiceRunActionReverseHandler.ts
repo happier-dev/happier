@@ -1,7 +1,7 @@
 import { VoiceRunActionDispatchRequestV1Schema, UiActionDispatchResultV1Schema,
   voiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectKnownAccountAuthorityRetirementReceipt } from '@happier-dev/protocol/actions/accountAuthorityRetirement';
@@ -105,7 +105,7 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
           } });
         const artifactId = approval?.success ? approval.data.artifactId : undefined;
         const feature = artifactId ? await getRegisteredVoiceVisualFeature() : null;
-        let settled = initial;
+        let settled: ActionExecuteResult = initial;
         if (artifactId && isVoiceBrowserReviewId(artifactId)) {
           if (!feature?.available) return failure('tool_cancelled');
           const answer = feature.browserWork.followReview(artifactId, ask.voiceApprovalGuidance, signal);

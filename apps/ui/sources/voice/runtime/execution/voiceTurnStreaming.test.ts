@@ -229,8 +229,8 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
             });
         },
     });
-    const createRuntime = ({ runId }: { runId: string }) =>
-        createBackgroundTaskRuntime(runId, generate, bindDirectVoiceTurn(generate.createStreaming!, generate.imageDestination));
+    const createRuntime = ({ runId }: { runId?: string }) =>
+        createBackgroundTaskRuntime(runId!, generate, bindDirectVoiceTurn(generate.createStreaming!, generate.imageDestination));
     const manager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Expected the admitted Run runtime'); } });
     const runs: Parameters<typeof startExecutionRun>[0]['runs'] = new Map();
     const controllers: Parameters<typeof startExecutionRun>[0]['controllers'] = new Map();
@@ -302,6 +302,7 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
     setVoiceSessionSnapshot(snapshot, null, { accountScope: lifetime.scope, conversationScope: null });
     const visual = await getRegisteredVoiceVisualFeature();
     if (!visual?.available) throw new Error('Expected the installed visual feature');
+    const feature = visual;
     vi.stubGlobal('Path2D', class {});
     vi.stubGlobal('Image', class {
         onload?: () => void;
@@ -326,7 +327,7 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
     const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
     function ComputerShare() {
         return useMachineComputerVoiceShare({
-            feature: visual,
+            feature,
             scope: { machineId: 'remote', source: { kind: 'machine-person', personId: lifetime.scope.accountId } },
             accountLifetime: lifetime,
             selection: {
