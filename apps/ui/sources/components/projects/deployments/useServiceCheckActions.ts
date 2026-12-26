@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
@@ -72,7 +73,7 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
         if (trigger?.enabled) return;
       }
       if (isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger)) {
-        const target = { automationId, triggerId: trigger.id, expectedRevision: trigger.revision };
+        const target = { automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id), expectedRevision: trigger.revision };
         const home = homeCheckOf(row);
         const seed = !paused && !home ? (await sync.getHealthCheckEditAndPlacementSeed(automationId, triggerId))?.placementSeed : null;
         const definition = home?.definition ?? (seed?.placement === 'home' ? seed.definition : undefined);
