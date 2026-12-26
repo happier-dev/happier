@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
 import type { TrackedSession } from '../types';
-import { isPidPlaceholderSessionId } from '../sessionRegistry';
 
 /**
  * Daemon-issued identity of one tracked Session.
@@ -29,6 +28,10 @@ export function parseSessionTrackingKey(value: unknown): SessionTrackingKey | nu
   return typeof value === 'string' && TRACKING_KEY_PATTERN.test(value)
     ? value as SessionTrackingKey
     : null;
+}
+
+export function isPidPlaceholderSessionId(value: string): boolean {
+  return /^PID-\d+$/u.test(value);
 }
 
 export function mintSessionTrackingKey(): SessionTrackingKey {

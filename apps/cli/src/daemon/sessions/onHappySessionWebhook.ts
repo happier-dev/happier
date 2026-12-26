@@ -28,7 +28,6 @@ import { classifySessionRunnerProcessPresence } from '../sessionRunnerLock';
 import type { DaemonSpawnStartupReadinessFailure, TrackedSession } from '../types';
 import {
   hashProcessCommand,
-  isPidPlaceholderSessionId,
   listSessionMarkers,
   promoteSessionMarkerPid,
   writeSessionMarker,
@@ -48,6 +47,7 @@ import type {
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import {
   isCurrentTrackedSession,
+  isPidPlaceholderSessionId,
   mintSessionTrackingKey,
   trackSession,
   trackedSessionForSingleSessionProcess,

@@ -1,4 +1,3 @@
-import { isPidPlaceholderSessionId } from '../sessionRegistry';
 import { extractResumeIdFromCommand } from '../sessions/extractResumeIdFromCommand';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { BackendTargetRefV2 } from '@happier-dev/protocol';
@@ -20,7 +19,7 @@ import { hashProcessCommand, processIdentityMatches } from '@happier-dev/cli-com
 import { readProcessIdentityByPid } from '../processIdentity';
 import { readProcessRunState } from '../processRunState';
 import { adoptTrackedSessionRunnerIdentity, bindTrackedSessionIdentity, resolveSessionReportTrackedCorrelation } from '../sessions/sessionReportCorrelation';
-import { isCurrentTrackedSession, type ReadonlyTrackedSessionMap, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { isCurrentTrackedSession, isPidPlaceholderSessionId, type ReadonlyTrackedSessionMap, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 type PendingSessionStartup = Readonly<{
   spawnAwaiterByKey: ReadonlyMap<SessionTrackingKey, unknown>;

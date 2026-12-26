@@ -1,4 +1,3 @@
-import { isPidPlaceholderSessionId } from '../sessionRegistry';
 import { logger } from '@/ui/logger';
 import { projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import type { Metadata } from '@/api/types';
@@ -9,7 +8,7 @@ import { readProcessIdentityByPid } from '../processIdentity';
 import { captureExactWindowsTerminalLaunchProcess, readAllWindowsProcessFacts, type ExactWindowsProcessCancellationIdentity } from '../platform/windows/windowsProcessCustody';
 import type { ProcessCensusProcessFact } from '@/processes/census/processFacts';
 import { resolveWindowsHostedIdentity } from '../platform/windows/windowsHostedSessionRuntime';
-import { trackedSessionForSingleSessionProcess, trackedSessionOnProcess, type ReadonlyTrackedSessionMap, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { isPidPlaceholderSessionId, trackedSessionForSingleSessionProcess, trackedSessionOnProcess, type ReadonlyTrackedSessionMap, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 /**
  * Get the parent PID of a process.

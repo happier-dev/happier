@@ -49,7 +49,7 @@ import {
 import { RequesterWorkAttributionStoredReadV1Schema, RequesterWorkAttributionV1Schema,
   type RequesterWorkAttributionV1 } from './lifecycle/requesterWorkAttribution';
 import type { ConnectedServiceMaterializedStateObservationBinding } from './connectedServices/materialization/materializer';
-import { parseSessionTrackingKey, type SessionTrackingKey } from './sessions/sessionTrackingKey';
+import { isPidPlaceholderSessionId, parseSessionTrackingKey, type SessionTrackingKey } from './sessions/sessionTrackingKey';
 
 const ConnectedServiceMaterializedStateObservationBindingSchema = lazyZodSchema(() => z.strictObject({
   agentId: z.string().check(z.minLength(1)),
@@ -495,10 +495,6 @@ function withoutMirroredReplaySeedText(metadata: unknown): unknown {
     ...(metadata as Record<string, unknown>),
     replaySeedV1: { ...(seed as Record<string, unknown>), seedText: '' },
   };
-}
-
-export function isPidPlaceholderSessionId(value: string): boolean {
-  return /^PID-\d+$/u.test(value);
 }
 
 function sessionMarkerProcessOwnershipMatches(

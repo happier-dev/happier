@@ -6,7 +6,7 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import type { TrackedSession } from '../types';
-import { isPidPlaceholderSessionId } from '../sessionRegistry';
+import { isPidPlaceholderSessionId } from '../sessions/sessionTrackingKey';
 import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { createSessionSystemRecordPayloadService } from '@/session/systemRecords/sessionSystemRecordPayloadService';

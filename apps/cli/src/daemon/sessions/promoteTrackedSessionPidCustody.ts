@@ -8,16 +8,13 @@ import {
 import type { TrackedSession } from '../types';
 import {
   isCurrentTrackedSession,
+  isPidPlaceholderSessionId,
   trackedSessionsForProcess,
   type TrackedSessionMap,
 } from '@/daemon/sessions/sessionTrackingKey';
 
 function normalizeSessionId(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
-}
-
-function isPidPlaceholderSessionId(value: string): boolean {
-  return /^PID-\d+$/.test(value);
 }
 
 export async function promoteTrackedSessionPidCustody(
