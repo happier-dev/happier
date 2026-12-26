@@ -319,7 +319,7 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
           }} />
         </Field>
       ) : null}
-      <ConsoleParameters slots={slots} inputs={draftParameters ?? slots.map(slot => slot.defaultInput)}
+      <ConsoleParameters slots={slots} inputs={inputs}
         onChange={(next) => {
           resetResult();
           setColumns([]);
