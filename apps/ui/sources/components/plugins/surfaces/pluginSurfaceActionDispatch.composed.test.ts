@@ -12546,6 +12546,7 @@ describe('plugin-surface action branch selection', () => {
                     code: 'denied',
                     reason: 'plugin_action_current_intent_rejected',
                     actionHandlerInvocation: 'notStarted',
+                    message: expect.stringMatching(/\S/u),
                 });
                 expect(requestCurrentIntent).toHaveBeenCalledTimes(1);
                 expect(handler).not.toHaveBeenCalled();
