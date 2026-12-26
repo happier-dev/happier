@@ -1924,6 +1924,7 @@ async function executeWorkflowHandlers(params: Readonly<{
       await handler();
       return true;
     } catch (error) {
+      if (error instanceof WorkflowFinishNoWorkTermination && (failure || terminalControl !== undefined)) return false;
       const handlerFailure = workflowHandlerFailure(error);
       if (!handlerFailure) throw error;
       if (!failure && terminalControl === undefined) failure = handlerFailure;

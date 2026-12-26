@@ -375,6 +375,37 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
     expect(executed).toEqual(['first', 'run-cleanup']);
   });
 
+  it.each([
+    { body: 'failed', finishIn: 'onRunFailure', code: 'source_unavailable' },
+    { body: 'failed', finishIn: 'alwaysAtEnd', code: 'source_unavailable' },
+    { body: 'cancelled', finishIn: 'alwaysAtEnd', code: 'user_cancelled' },
+  ] as const)('preserves a $body check when $finishIn finishes quietly', async ({ body, finishIn, code }) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const finish = { kind: 'finish', id: 'quiet-handler', outcome: 'no_work' } as const;
+    const workflow = definition([step('check')], {
+      ...(finishIn === 'onRunFailure' ? { onRunFailure: [finish] } : {}),
+      alwaysAtEnd: [step('cleanup'), ...(finishIn === 'alwaysAtEnd' ? [finish] : [])],
+    });
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace,
+      executeStep: async ({ step: current, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        return current.id === 'check' ? { kind: body, code } : { kind: 'completed', result: 'cleaned' };
+      },
+    });
+
+    await expect(coordinator.run({
+      runId: `quiet-handler-${body}-${finishIn}`,
+      definition: workflow,
+      inputs: {},
+      executionTarget,
+      authorization,
+    })).resolves.toEqual({ state: body, reason: code });
+    expect(store.list().find(row => row.blockId === 'cleanup')?.lifecycle).toBe('completed');
+    expect(store.list().find(row => row.blockId === 'quiet-handler')?.lifecycle).toBe('completed');
+  });
+
   it('D1-R3: finish(no_work) inside Group runs Group always and root alwaysAtEnd, settles Group as skipped, and excludes onRunFailure', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];
