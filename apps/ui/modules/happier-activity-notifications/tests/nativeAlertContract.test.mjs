@@ -285,7 +285,7 @@ test('both native consumers re-admit prepared local policy after asynchronous en
     /ActivityPreparedContext\.home\([\s\S]*?serverId:\s*alert\.serverId[\s\S]*?accountId:\s*alert\.accountId[\s\S]*?\)\s*==\s*prepared/,
     'iOS applies an enrichment captured before a local privacy or credential mutation');
   assert.match(kotlinEnricherSource,
-    /ActivityPreparedContext\.home\(context,\s*alert\.serverId,\s*alert\.accountId\)\s*==\s*prepared/,
+    /return enriched\?\.takeIf\s*\{\s*ActivityPreparedContext\.authorizedHome\(context,\s*alert\.serverId,\s*alert\.accountId\)\s*==\s*authority/,
     'Android returns an enrichment captured before a local privacy or credential mutation');
 });
 
@@ -335,12 +335,13 @@ test('the Android wake consumer keys on the canonical Protocol wake discriminato
   assert.equal(native, canonical, 'Android admits a different wake type than the Protocol owner');
   // Strictness is behavioral, not a spelling: the admitted field set must stay
   // exactly the canonical one, so no content field can ride into the app process.
-  const canonicalFields = [...protocolWakeSource
-    .matchAll(/^\s{2}(\w+):/gm)].map((match) => match[1]).sort();
-  assert.deepEqual(canonicalFields, ['alert', 'serverId', 'sessionId', 'type']);
-  assert.deepEqual(
-    [...kotlinWakeSource.matchAll(/setOf\("type", "serverId", "sessionId", "alert"\)/g)].length, 1,
-  );
+  const wakeSchema = protocolWakeSource.match(/SessionChangedWakeV1Schema = z\.strictObject\(\{([\s\S]*?)^\}\);/m)?.[1];
+  assert.ok(wakeSchema, 'canonical wake schema not found');
+  const canonicalFields = [...wakeSchema.matchAll(/^ {2}(\w+):/gm)].map((match) => match[1]).sort();
+  assert.deepEqual(canonicalFields, ['alert', 'finished', 'serverId', 'sessionId', 'type']);
+  const androidKeys = kotlinWakeSource.match(/wakeKeys = setOf\(([^)]+)\)/)?.[1];
+  assert.ok(androidKeys, 'Android wake key set not found');
+  assert.deepEqual([...androidKeys.matchAll(/"([^"]+)"/g)].map((match) => match[1]).sort(), canonicalFields);
 });
 
 test('the app-process wake arm binds to real expo-notifications entry points', () => {
