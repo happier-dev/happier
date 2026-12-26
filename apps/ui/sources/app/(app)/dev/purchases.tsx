@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { BillingCheckoutOpenResultV1Schema, readPlanStoreProductId } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BillingCheckoutOpenResultV1Schema, readPlanStoreProductId, resolveAccountPlanStandingV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { View, TextInput } from 'react-native';
 import { Stack } from 'expo-router';
 import { formatPlanCheckoutActionError } from '@/components/plans/planSurfaceCopy';
@@ -43,6 +43,8 @@ export default function PurchasesDevScreen() {
 function PurchasesDevContent() {
     const { data, status, readAtMs } = useAccountPlan(entry => entry);
     const readFailed = status === 'error' || status === 'unavailable';
+    const standing = resolveAccountPlanStandingV1(data?.plan ?? null);
+    const currentPlan = standing.state === 'current' ? standing.plan : null;
 
     // State for purchase form
     const [productId, setProductId] = React.useState('');
@@ -108,17 +110,17 @@ function PurchasesDevContent() {
             {/* Server Account Plan Truth */}
             <ItemGroup
                 title="Account Plan"
-                description={data ? (data.plan ? `Via ${data.plan.via}` : 'No active paid plan') : undefined}
+                description={data ? (currentPlan ? `Via ${currentPlan.via}` : 'No active paid plan') : undefined}
             >
                 {data ? <>
                     <Item
                         title="Plan"
-                        detail={data.plan?.name ?? "Free"}
+                        detail={currentPlan?.name ?? "Free"}
                         icon={
                             <Icon
-                                name={data.plan ? "check-circle" : "x-circle"}
+                                name={currentPlan ? "check-circle" : "x-circle"}
                                 size={29}
-                                color={data.plan ? "#34C759" : "#8E8E93"}
+                                color={currentPlan ? "#34C759" : "#8E8E93"}
                             />
                         }
                         showChevron={false}
@@ -201,7 +203,7 @@ function PurchasesDevContent() {
                 <ItemGroup title="Offerings" description="Check console logs for full details">
                     <Item
                         title="Current Plan"
-                        detail={data?.plan?.name ?? "None"}
+                        detail={currentPlan?.name ?? "None"}
                         showChevron={false}
                     />
                     <Item

@@ -157,6 +157,27 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
+    it('does not count a history-only Plan as current in Dev Purchases', async () => {
+        const { default: PurchasesDevScreen } = await import('@/app/(app)/dev/purchases');
+        const base = freeOnCloud([]);
+        const paid = { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false } as const;
+        respond = () => Response.json({ ...base, plan: paid });
+        const screen = await renderScreen(<PurchasesDevScreen />);
+        const item = (title: string) => screen.findAllByType(Item).find(node => node.props.title === title);
+        try {
+            await vi.waitFor(() => expect(item('Plan')?.props.detail).toBe('Plus'));
+            await pressTestInstanceAsync(item('Log Offerings'), 'Log Offerings');
+            expect(item('Current Plan')?.props.detail).toBe('Plus');
+            respond = () => Response.json({ ...base, plan: { ...paid, renews: false, graceEndsAt: Date.UTC(2027, 2, 1) } });
+            await pressTestInstanceAsync(item('Refresh Purchases'), 'Refresh Purchases');
+            await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan?.graceEndsAt).toBe(Date.UTC(2027, 2, 1)));
+            expect(item('Plan')?.props.detail).toBe('Free');
+            expect(item('Current Plan')?.props.detail).toBe('None');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([404, 503])('distinguishes a cold Dev Purchases failure (%s) from a ready Free plan and permits retry', async (status) => {
         const { default: PurchasesDevScreen } = await import('@/app/(app)/dev/purchases');
         respond = () => new Response('{}', { status });
