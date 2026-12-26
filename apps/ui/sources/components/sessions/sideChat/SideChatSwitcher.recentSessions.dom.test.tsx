@@ -188,3 +188,82 @@ it('lists recent Sessions and Bots inline from the Session pages, searches them 
     container.remove();
   }
 });
+
+it('says No matches only once something was searched', async () => {
+  const { serveAccountHomes } =
+    await import('@/dev/testkit/harness/actionHomesHttpHarness');
+  const homes = await serveAccountHomes({
+    homes: [
+      {
+        key: 'home',
+        serverUrl: 'https://side-chat-empty.test',
+        accountId: 'side-chat-empty-account',
+      },
+    ],
+    route: (request) =>
+      request.path === '/v2/sessions'
+        ? Response.json({ sessions: [], nextCursor: null, hasNext: false })
+        : undefined,
+  });
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const measure = vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockReturnValue({
+      x: 100,
+      y: 120,
+      width: 200,
+      height: 40,
+      top: 120,
+      left: 100,
+      right: 300,
+      bottom: 160,
+      toJSON: () => ({}),
+    });
+  function Harness() {
+    const anchorRef = React.useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <button ref={anchorRef}>Switcher</button>
+        <SideChatSwitcher
+          anchorRef={anchorRef}
+          active={[]}
+          recents={[]}
+          serverId={homes.homes.home!.id}
+          open={vi.fn(async () => ({ status: 'applied' as const }))}
+          onClose={vi.fn()}
+        />
+      </>
+    );
+  }
+  try {
+    await act(async () => root.render(<Harness />));
+    await vi.waitFor(() =>
+      expect(
+        homes.httpRequests.filter((request) => request.path === '/v2/sessions'),
+      ).toHaveLength(1),
+    );
+    await act(async () => {});
+    const input = document.querySelector<HTMLInputElement>(
+      `input[placeholder="${t('sideChat.findSessionOrBot')}"]`,
+    );
+    expect(input).not.toBeNull();
+    expect(document.body.textContent).not.toContain(t('common.noMatches'));
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'zzz');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(t('common.noMatches')),
+    );
+  } finally {
+    await act(async () => root.unmount());
+    measure.mockRestore();
+    await homes.dispose();
+    container.remove();
+  }
+});

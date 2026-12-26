@@ -227,6 +227,8 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         search
         searchPlaceholder={t('sideChat.findSessionOrBot')}
         searchShortcut={shortcut}
+        // Nothing to list before a search is no failed search; the menu still says No matches once one is typed.
+        emptyLabel=""
         matchTriggerWidth={false}
         maxWidthCap={BOTS_ROSTER_WIDTH_PX}
         placement="bottom"
