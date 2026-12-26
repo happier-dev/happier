@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi, beforeEach } from 'vitest';
 import nacl from 'tweetnacl';
@@ -114,8 +114,10 @@ async ({ mode, checkSessionIsolation }) => {
         const machineId = author.controller.id;
         const installationId = author.controller.installationId;
         if (!installationId) throw new Error('Expected installed watcher');
-        const installationXWingPublicKey = installationXWingPublicKeyFixture(installation.publicKey);
+        const recipient = installationRecipientFixture(installation, installationId);
+        const installationXWingPublicKey = new Uint8Array(recipient.installationXWing.publicKey);
         await db.machine.update({ where: { id: machineId }, data: { installationPublicKey: installation.publicKey, installationXWingPublicKey,
+            installationXWingKeySignature: Uint8Array.from(Buffer.from(recipient.installationXWingKeySignature!, 'base64url')),
             // The author's own daemon confirms its key with the Account's current root.
             ...(authorAccount ? {
                 installationKeySelfBindingV1: new Uint8Array(Buffer.from(sealMachineInstallationKeySelfBindingV1({
