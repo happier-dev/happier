@@ -805,7 +805,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       folderPath: definitionKind === 'folder' ? folderPath : null, typedPath: typedComposePath });
     const composePath = typedComposePath ?? folderCompose.foundPath ?? DEFAULT_COMPOSE_PATH;
     const hasCatalogApp = props.catalogApp != null;
-    const definition = React.useMemo<PublishTargetRecommendationInput['definition']>(() =>
+    const definition = React.useMemo<NonNullable<PublishTargetRecommendationInput['definition']>>(() =>
       copiedDefinition
         ? (copiedDefinition.kind === 'repository' ? copiedDefinition : { kind: 'stored' })
         : (hasCatalogApp ? { from: 'catalogApp' }
