@@ -2151,7 +2151,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
-    it('keeps changed text as the draft and ignores a retired editor submit when the queued row goes away', async () => {
+    it.each(['the queued row goes away', 'somebody presses Send now on the queued row'])('keeps changed text as the draft and ignores a retired editor submit when %s', async (ending) => {
+        const sentNow = ending !== 'the queued row goes away';
         const queuedMessage: PendingMessage = {
             id: 'p-edit',
             localId: 'p-edit',
@@ -2161,6 +2162,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             updatedAt: 0,
             deliveryStatus: 'accepted',
             rawRecord: {},
+            // An earlier Send now on the row doesn't close the edit opened after it.
+            pendingRequestedAction: { v: 1, kind: sentNow ? 'enqueue' : 'send_now' },
         };
         sessionPendingMessagesState.current = [queuedMessage];
         writeSessionAttachmentDrafts(mainAttachmentDraftScope('srv_session_view'), [{
@@ -2228,9 +2231,11 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(readComposerText(agentInput)).toBe('Edited queued text');
             const submitPendingEdit = agentInput.props.onSend;
 
-            sessionPendingMessagesState.current = [];
+            const remaining: PendingMessage[] = sentNow
+                ? [{ ...queuedMessage, pendingRequestedAction: { v: 1, kind: 'send_now' } }] : [];
+            sessionPendingMessagesState.current = remaining;
             await act(async () => {
-                originalStorageModule!.storage.getState().applyPendingMessages('s1', []);
+                originalStorageModule!.storage.getState().applyPendingMessages('s1', remaining);
                 refreshPendingMessages();
                 await Promise.resolve();
             });

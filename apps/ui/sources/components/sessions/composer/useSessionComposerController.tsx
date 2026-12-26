@@ -4172,6 +4172,7 @@ export function useSessionComposerController({
             accountLifetime,
             document,
             admittedDocument: document,
+            admittedActionKind: request.message.pendingRequestedAction?.kind,
         };
         pendingComposerDocumentOwnerRef.current = pendingOwner;
         pendingMessageEditRef.current = nextEdit;
@@ -4200,10 +4201,13 @@ export function useSessionComposerController({
         const edit = pendingMessageEditRef.current;
         // A Save under way settles first: an accepted one clears the editor itself.
         if (!edit || isComposerSending) return;
-        const stillQueued = pendingMessages.some((pending) =>
+        const queued = pendingMessages.find((pending) =>
             pending.id === edit.pendingId || pending.localId === edit.pendingId
         );
-        if (stillQueued) return;
+        const actionKind = queued?.pendingRequestedAction?.kind;
+        // Send now goes ahead of an open edit, whose hold would keep the message waiting.
+        const sentDuringEdit = actionKind !== edit.admittedActionKind && (actionKind === 'send_now' || actionKind === 'steer_now');
+        if (queued && !sentDuringEdit) return;
 
         const editedRef = pendingComposerDocumentOwnerRef.current?.ref;
         pendingMessageEditRef.current = null;
@@ -4211,7 +4215,7 @@ export function useSessionComposerController({
         pendingComposerEditExposedSuccessorRef.current = null;
         setPendingMessageEdit(null);
         clearPendingMessageEditDrainHold(edit);
-        // Somebody else removed the message, or it was sent: changes typed here stay as the Session's draft.
+        // The message was removed or sent: changes typed here stay as the Session's draft.
         const { document, admittedDocument, accountLifetime } = edit;
         if (editedRef?.kind !== 'pendingMessage' || editedRef.sessionId !== sessionId
             || accountLifetime?.isCurrent() !== true || (document.text === admittedDocument.text

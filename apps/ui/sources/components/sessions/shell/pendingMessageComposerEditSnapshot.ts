@@ -1,6 +1,7 @@
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionUserMessageSendMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ComposerAttachmentDraftV1, ComposerAttachmentInputV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
@@ -55,6 +56,8 @@ export type PendingMessageComposerEditState = Readonly<{
     document: PendingMessageComposerDocument;
     /** The durable Pending payload from which this edit scope was opened. */
     admittedDocument: PendingMessageComposerAdmittedDocument;
+    /** What the row was asked to do when this edit opened; a later Send now or Steer now ends the edit. */
+    admittedActionKind?: PendingRequestedActionV1['kind'];
 }>;
 
 type PendingMessageComposerAttachmentHydration =
