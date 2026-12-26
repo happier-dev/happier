@@ -208,6 +208,28 @@ describe('storage physical path protection', () => {
       tier: 'keep', inUse: true, reason: { code: 'contains', detail: { path: join(deniedActualParent, 'dependency') } },
     });
   });
+  it.skipIf(process.platform !== 'linux').each(['parent', 'leaf'] as const)(
+    'confines a process dependency with an overlong %s to its physical branch', async location => {
+      const { root, home } = await fixture();
+      const actualRoot = join(root, 'actual');
+      const aliasRoot = join(root, 'alias');
+      const protectedBranch = join(actualRoot, 'restricted');
+      const overlong = join(aliasRoot, 'restricted', 'x'.repeat(4096));
+      const heldPath = location === 'parent' ? join(overlong, 'dependency') : overlong;
+      const unrelated = join(actualRoot, 'unrelated');
+      await mkdir(protectedBranch, { recursive: true });
+      await mkdir(unrelated);
+      await symlink(actualRoot, aliasRoot, 'junction');
+
+      const facts = { homeDir: home, inUsePaths: [heldPath] };
+      await expect(classifyPaths([{ path: unrelated }, { path: protectedBranch }], facts)).resolves.toEqual([
+        { tier: null },
+        { tier: 'forbidden', inUse: true, reason: { code: 'in_use', detail: { path: protectedBranch } } },
+      ]);
+      await expect(classifyPath(join(overlong, 'dependency'), facts)).rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+      await expect(classifyPath(unrelated, { homeDir: home, userProtectedFolders: [heldPath] }))
+        .rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+    });
   it('resolves a summary inventory parent once per observation, including managed aliases', async () => {
     const { root, home } = await fixture();
     const logs = join(home, 'logs'); await mkdir(logs);

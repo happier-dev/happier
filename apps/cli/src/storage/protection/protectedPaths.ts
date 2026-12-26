@@ -319,13 +319,17 @@ export function createStoragePathClassifier(facts: StorageProtectionFacts) {
   };
 }
 
-async function resolveDeniedDependencyBoundary(deniedParent: string, denial: unknown): Promise<string> {
-  const parent = storagePathDirname(deniedParent);
-  if (parent === deniedParent) throw denial;
+function isOpaqueDependencyPathError(error: unknown): boolean {
+  return isPermissionError(error) || (error as NodeJS.ErrnoException | null)?.code === 'ENAMETOOLONG';
+}
+
+async function resolveOpaqueDependencyBoundary(path: string, failure: unknown): Promise<string> {
+  const parent = storagePathDirname(path);
+  if (parent === path) throw failure;
   try { return await realpathWithAbsentSuffix(parent); }
   catch (error) {
-    if (!isPermissionError(error)) throw error;
-    return resolveDeniedDependencyBoundary(parent, error);
+    if (!isOpaqueDependencyPathError(error)) throw error;
+    return resolveOpaqueDependencyBoundary(parent, error);
   }
 }
 
@@ -341,25 +345,23 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
   const physicalRules = (await timeWebLatencyPhase('storage.classification.rules', () => mapBounded(storageProtectionRules(facts), STORAGE_FS_WALK_CONCURRENCY, async (rule): Promise<Rule[]> => {
     const path = expand(rule.path);
     let leaf: string;
-    try { leaf = await physicalPathWithoutFollowingLeaf(path); }
-    catch (error) {
-      if (rule.code !== 'in_use' || rule.cwd || !isPermissionError(error)) throw error;
-      // Process dependencies can point inside a directory the daemon cannot
-      // traverse. Keep the opaque physical branch out of cleanup and serve the
-      // rest of Storage. Candidate and explicit policy paths still resolve strictly.
-      const boundary = await resolveDeniedDependencyBoundary(storagePathDirname(path), error);
-      return [{ ...rule, path: boundary, tier: 'forbidden' }];
-    }
     let target: string;
-    try { target = await realpathWithAbsentSuffix(path); }
-    catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'EACCES' && code !== 'EPERM' && code !== 'EBUSY') throw error;
-      // Windows denies access to or locks leaves such as System Volume
-      // Information and pagefile.sys, so their full realpath cannot be read.
-      // Their resolved parent + known leaf remains protected. Candidate parents
-      // are still resolved above without this exception and therefore fail closed.
-      target = leaf;
+    try {
+      leaf = await physicalPathWithoutFollowingLeaf(path);
+      try { target = await realpathWithAbsentSuffix(path); }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'EACCES' && code !== 'EPERM' && code !== 'EBUSY') throw error;
+        // Locked Windows leaves such as pagefile.sys remain protected under
+        // their resolved parent even when the target cannot be read.
+        target = leaf;
+      }
+    } catch (error) {
+      if (rule.code !== 'in_use' || rule.cwd || !isOpaqueDependencyPathError(error)) throw error;
+      // Protect the physical branch of an unresolved process dependency while
+      // serving unrelated rows. Candidate and explicit policy paths stay strict.
+      const boundary = await resolveOpaqueDependencyBoundary(path, error);
+      return [{ ...rule, path: boundary, tier: 'forbidden' }];
     }
     const except = rule.except ? await realpathWithAbsentSuffix(expand(rule.except)) : undefined;
     return [...new Set([leaf, target])].map(path => ({ ...rule, path, except }));
