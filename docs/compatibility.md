@@ -4651,8 +4651,10 @@ Session-only access continues to expose its own view list.
 
 Run matching daemon, Native Messaging host, and companion extension builds. The
 daemon returns `x-happier-bridge-connection` on the event stream, and the native
-host echoes it on every reply POST. The daemon accepts incoming messages only
-from the current stream. Replacing a stream retires its daemon view bindings.
+host echoes it on every reply POST. Only the controlling stream can answer CDP
+commands or publish tab lifecycle changes. Capture-only peers can submit captures
+alongside it in either connection order. Replacing the controlling browser retires
+its daemon view bindings and leaves that browser disconnected until Reconnect.
 
 Retained tab groups keep their Browser grouping identity. When a group has no
 admitted Happier Session ID, capture uses the daemon’s existing Session resolver.

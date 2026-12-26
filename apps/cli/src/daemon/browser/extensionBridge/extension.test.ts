@@ -75,6 +75,24 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     await vi.waitFor(() => expect(controller.getAttachedTabs().size).toBe(1));
   });
 
+  it('leaves a replaced browser disconnected until its person reconnects', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    const closePopup = mock.openPopup(() => {});
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    expect(controller.isConnected()).toBe(true);
+    mock.emitNativeMessage({ kind: 'bridge_error', code: 'browser_replaced' });
+    expect(controller.isConnected()).toBe(false);
+    expect(mock.alarms.size).toBe(0);
+    closePopup();
+    const reopen = mock.openPopup(() => {});
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(1);
+    reopen();
+  });
+
   it('connects again after the daemon restarts, once, and after the browser restarts', async () => {
     const mock = createMockChrome();
     const { createExtensionController, RECONNECT_ALARM_NAME } = await import('../../../../../browser-extension/background.js');

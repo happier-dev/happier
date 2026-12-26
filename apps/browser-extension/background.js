@@ -436,6 +436,12 @@ export function createExtensionController(chromeApi) {
     }
   }
 
+  function stopConnecting() {
+    rememberStayConnected(false);
+    void chromeApi.alarms?.clear(RECONNECT_ALARM_NAME);
+    disconnectNativePort();
+  }
+
   /** An Agent can only reach a connected browser, so only a capture-only one lets go when its popup closes. */
   function releaseIdleNativeConnection() {
     if (supportsCdpAutomation || popupPorts.size > 0 || popupOperations > 0 || !nativePort) return;
@@ -761,7 +767,11 @@ export function createExtensionController(chromeApi) {
       return;
     }
     if (message.kind === 'bridge_error') {
-      disconnectNativePort(message.code || 'daemon_unavailable');
+      if (message.code === 'browser_replaced') {
+        stopConnecting();
+      } else {
+        disconnectNativePort(message.code || 'daemon_unavailable');
+      }
       return;
     }
     if (message.kind === 'drag_in_ack' && typeof message.requestId === 'string') {
@@ -1412,9 +1422,7 @@ export function createExtensionController(chromeApi) {
           return true;
         }
         if (msg.kind === 'popup_disconnect') {
-          rememberStayConnected(false);
-          void chromeApi.alarms?.clear(RECONNECT_ALARM_NAME);
-          disconnectNativePort();
+          stopConnecting();
           sendResponse({ ok: true });
           return false;
         }

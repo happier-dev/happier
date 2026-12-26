@@ -68,7 +68,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
         }
         const frame = JSON.parse(buffered.slice(0, end)) as Record<string, unknown>;
         buffered = buffered.slice(end + 1);
-        if (frame.method === method) return frame;
+        if (frame.method === method || (method === 'retired' && frame.kind === 'bridge_error')) return frame;
       }
     }
     return {
@@ -171,6 +171,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     expect((await second.post({ kind: 'hello', capabilities: { cdpAutomation: true }, attachedTabs: [{ ...tab, ...secondView, url: 'https://example.test/' }] })).status).toBe(200);
     expect(broker.ownsView(firstView)).toBe(false);
     await expect(pending).resolves.toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
+    expect(await first.readCommand('retired')).toMatchObject({ kind: 'bridge_error', code: 'browser_replaced' });
     await first.readToEnd();
     expect(broker.ownsView(secondView)).toBe(true);
     expect(broker.listViews(secondView.browserSessionId, scope)).toMatchObject([{
@@ -194,7 +195,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     await expect(command).resolves.toMatchObject({ status: 'dispatched' });
   });
 
-  it('takes a capture from Firefox without interrupting the Chromium tab an Agent is using', async () => {
+  it.each([false, true])('takes a Firefox capture alongside Chromium (Firefox connected first: %s)', async (firefoxFirst) => {
     const server = await startControlServer();
     const { bridge } = server;
     const broker = createBrowserDaemonControlBroker();
@@ -205,15 +206,21 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     const scope = { requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' } };
     const view = { browserSessionId: 'agent-session', viewId: 'agent-view' };
     const tab = { targetId: 'tab-7', sessionId: 'ext-tab-7', ...view };
+    const firstFirefox = firefoxFirst ? await connectBrowser(server) : undefined;
+    if (firstFirefox) {
+      expect((await firstFirefox.post({ kind: 'hello', browser: 'firefox', capabilities: { cdpAutomation: false } })).status).toBe(200);
+    }
     const chromium = await connectBrowser(server);
     await chromium.post({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [tab] });
     const command = broker.dispatchCommand({ ...view, kind: 'navigate', commandId: 'nav', url: 'https://example.test/' }, scope);
     const frame = await chromium.readCommand('Page.navigate');
 
     // The person opens the Firefox toolbar menu twice while the Agent's command is still running.
-    for (const url of ['https://first.test/', 'https://second.test/']) {
-      const firefox = await connectBrowser(server);
-      expect((await firefox.post({ kind: 'hello', browser: 'firefox', capabilities: { cdpAutomation: false } })).status).toBe(200);
+    for (const [index, url] of ['https://first.test/', 'https://second.test/'].entries()) {
+      const firefox = (index === 0 ? firstFirefox : undefined) ?? await connectBrowser(server);
+      if (firefox !== firstFirefox) {
+        expect((await firefox.post({ kind: 'hello', browser: 'firefox', capabilities: { cdpAutomation: false } })).status).toBe(200);
+      }
       const sent = await firefox.post({ kind: 'capture_submit', mode: 'tab', destination: 'active_session', url, payload: {} });
       expect(await sent.json()).toMatchObject({ captured: true });
       // It can only send: it neither speaks for the Agent's tab nor answers for it.
@@ -529,12 +536,15 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
     cleanups.push(() => bridge.dispose());
     bridge.attachBridgeWriter(() => {}, { id: 'original-connection', close: () => {} });
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: true } }, 'original-connection');
     const receive = vi.fn((frame: Record<string, unknown>) => {
       bridge.handleIncomingBridgeMessage({
         kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { targetId: 'tab-10' },
       });
     });
     bridge.attachBridgeWriter(receive, { id: 'replacement-connection', close: () => {} });
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: true } }, 'replacement-connection');
+    receive.mockClear();
     const tab = {
       tabId: 10,
       connectionId: 'original-connection',

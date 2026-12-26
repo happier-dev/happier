@@ -379,7 +379,12 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       if (beside) {
         if (!(isRecord(message.capabilities) && message.capabilities.cdpAutomation === true)) return;
         besideConnections.delete(connectionId!);
-        if (activeConnection) retireConnection(activeConnection);
+        if (activeConnection?.supportsCdpAutomation) {
+          activeConnection.write({ kind: 'bridge_error', code: 'browser_replaced' });
+          retireConnection(activeConnection);
+        } else if (activeConnection?.stream) {
+          besideConnections.set(activeConnection.stream.id, activeConnection);
+        }
         activeConnection = beside;
       }
       if (activeConnection) {
@@ -665,7 +670,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     },
     attachBridgeWriter(write, stream) {
       const connection: BridgeConnection = { write, stream, attachedTabs: new Set(), tabGroups: [] };
-      if (stream && activeConnection?.supportsCdpAutomation) {
+      if (stream && activeConnection) {
         besideConnections.set(stream.id, connection);
       } else {
         if (activeConnection) retireConnection(activeConnection);
