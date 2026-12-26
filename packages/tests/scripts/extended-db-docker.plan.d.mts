@@ -9,7 +9,7 @@ type DbContainerPlan<Db extends ExtendedDbProvider, Env extends Readonly<Record<
   healthCmd: string;
 }>;
 
-export function sanitizeDockerEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+export function sanitizeDockerEnv(env?: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv;
 
 export function buildDbContainerPlan(input: Readonly<{ db: 'postgres'; name?: string }>):
   DbContainerPlan<'postgres', Readonly<{ POSTGRES_DB: string; POSTGRES_USER: string; POSTGRES_PASSWORD: string }>>;

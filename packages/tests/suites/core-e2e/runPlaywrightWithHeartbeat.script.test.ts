@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -21,8 +21,8 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function createCapturingYarnBin(binDir: string, capturePath: string): Promise<void> {
-  const scriptPath = join(binDir, 'capture-yarn.cjs');
+async function createCapturingPnpmBin(binDir: string, capturePath: string): Promise<void> {
+  const scriptPath = join(binDir, 'capture-pnpm.cjs');
   await writeFile(
     scriptPath,
     [
@@ -34,13 +34,13 @@ async function createCapturingYarnBin(binDir: string, capturePath: string): Prom
     'utf8',
   );
 
-  const commandPath = join(binDir, process.platform === 'win32' ? 'yarn.cmd' : 'yarn');
+  const commandPath = join(binDir, process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
   if (process.platform === 'win32') {
     await writeFile(commandPath, ['@echo off', `node "${scriptPath}" %*`, ''].join('\r\n'), 'utf8');
     return;
   }
 
-  await writeFile(commandPath, ['#!/usr/bin/env node', "require('./capture-yarn.cjs');", ''].join('\n'), 'utf8');
+  await writeFile(commandPath, ['#!/usr/bin/env node', "require('./capture-pnpm.cjs');", ''].join('\n'), 'utf8');
   await chmod(commandPath, 0o755);
 }
 
@@ -50,7 +50,7 @@ async function captureVitestHeartbeatInvocation(args: readonly string[]): Promis
     const binDir = join(tempDir, 'bin');
     const capturePath = join(tempDir, 'capture.json');
     await mkdir(binDir, { recursive: true });
-    await createCapturingYarnBin(binDir, capturePath);
+    await createCapturingPnpmBin(binDir, capturePath);
 
     await execFileAsync(
       process.execPath,
@@ -144,40 +144,18 @@ describe('runPlaywrightWithHeartbeat helpers', () => {
     expect(resolveSignalExitCode(null)).toBe(1);
   });
 
-  it('runs the Vitest heartbeat child from the tests workspace when invoked at repo root', async () => {
+  it.each(['', 'packages/tests/'])('starts Vitest in the tests workspace for paths that begin with "%s"', async (prefix) => {
     const capture = await captureVitestHeartbeatInvocation([
       '--config',
-      'vitest.core.slow.config.ts',
-      'suites/core-e2e/voice.agent.daemon.rpc.feat.voice.agent.slow.e2e.test.ts',
+      `${prefix}vitest.core.slow.config.ts`,
+      `${prefix}suites/core-e2e/voice.agent.daemon.rpc.feat.voice.agent.slow.e2e.test.ts`,
       '-t',
       'welcomedEpoch',
     ]);
 
     expect(capture.cwd).toBe(resolve(repoRootDir(), 'packages/tests'));
-    expect(capture.argv).toEqual([
-      '-s',
-      'vitest',
-      'run',
-      '--no-file-parallelism',
-      '-c',
-      'vitest.core.slow.config.ts',
-      'suites/core-e2e/voice.agent.daemon.rpc.feat.voice.agent.slow.e2e.test.ts',
-      '-t',
-      'welcomedEpoch',
-    ]);
-  });
-
-  it('normalizes package-prefixed Vitest heartbeat paths before spawning the child', async () => {
-    const capture = await captureVitestHeartbeatInvocation([
-      '--config',
-      'packages/tests/vitest.core.slow.config.ts',
-      'packages/tests/suites/core-e2e/voice.agent.daemon.rpc.feat.voice.agent.slow.e2e.test.ts',
-      '-t',
-      'welcomedEpoch',
-    ]);
-
-    expect(capture.argv).toEqual([
-      '-s',
+    expect(capture.argv.filter(arg => !arg.startsWith('--reporter='))).toEqual([
+      'exec',
       'vitest',
       'run',
       '--no-file-parallelism',
@@ -222,11 +200,14 @@ describe('runPlaywrightWithHeartbeat helpers', () => {
 
     const { runHeartbeatWrappedCommand } = await import('../../scripts/runPlaywrightWithHeartbeat.shared.mjs');
 
+    const tempDir = await mkdtemp(join(tmpdir(), 'happier-heartbeat-sweep-'));
+    onTestFinished(() => rm(tempDir, { recursive: true, force: true }));
     await expect(runHeartbeatWrappedCommand({
       command: 'yarn',
       args: ['-s', 'playwright', 'test'],
       config: 'playwright.ui.config.mjs',
       toolName: 'playwright',
+      runLogBaseDir: tempDir,
       spawnOptions: createPlaywrightSpawnOptions({ CI: '1' }),
       resolveExitCode: () => 0,
     })).rejects.toThrow('process.exit:0');
@@ -294,6 +275,7 @@ describe('runPlaywrightWithHeartbeat helpers', () => {
         ],
         config: 'config-secret',
         toolName: 'playwright',
+        runLogBaseDir: tempDir,
         spawnOptions: createPlaywrightSpawnOptions({ CI: '1' }),
         resolveExitCode: () => 143,
       })).rejects.toThrow('process.exit:124');
@@ -365,6 +347,7 @@ describe('runPlaywrightWithHeartbeat helpers', () => {
         args: ['-s', 'playwright', 'test'],
         config: 'playwright.ui.config.mjs',
         toolName: 'playwright',
+        runLogBaseDir: tempDir,
         spawnOptions: createPlaywrightSpawnOptions({ CI: '1' }),
         resolveExitCode: () => 0,
       })).rejects.toThrow('process.exit:0');
@@ -378,6 +361,7 @@ describe('runPlaywrightWithHeartbeat helpers', () => {
   it('warns without masking exit code 124 when the timeout artifact cannot be written', async () => {
     vi.resetModules();
     const tempDir = await mkdtemp(join(tmpdir(), 'happier-heartbeat-timeout-write-failure-secret-marker-'));
+    const runLogBaseDir = await mkdtemp(join(tmpdir(), 'happier-heartbeat-timeout-write-failure-logs-'));
     try {
       vi.stubEnv('HAPPIER_TEST_WRAPPER_TIMEOUT_MS', '1500');
       vi.stubEnv('HAPPIER_TEST_TIMEOUT_ARTIFACT_PATH', tempDir);
@@ -408,6 +392,7 @@ describe('runPlaywrightWithHeartbeat helpers', () => {
         args: ['-s', 'playwright', 'test'],
         config: 'playwright.ui.config.mjs',
         toolName: 'playwright',
+        runLogBaseDir,
         spawnOptions: createPlaywrightSpawnOptions({ CI: '1' }),
         resolveExitCode: () => 143,
       })).rejects.toThrow('process.exit:124');
@@ -416,6 +401,7 @@ describe('runPlaywrightWithHeartbeat helpers', () => {
       expect(errorSpy.mock.calls.flat().join(' ')).not.toContain('secret-marker');
     } finally {
       await rm(tempDir, { recursive: true, force: true });
+      await rm(runLogBaseDir, { recursive: true, force: true });
     }
   });
 });

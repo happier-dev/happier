@@ -3,7 +3,7 @@ export function parseHeartbeatArgs(argv: readonly string[]): {
   passThrough: string[];
 };
 
-export function createPlaywrightSpawnOptions(env: NodeJS.ProcessEnv): {
+export function createPlaywrightSpawnOptions(env: Readonly<Record<string, string | undefined>>): {
   stdio: 'inherit';
   env: NodeJS.ProcessEnv;
   detached: boolean;
