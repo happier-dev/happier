@@ -183,6 +183,56 @@ describe('AuthContext archive operation retirement', () => {
         }
     });
 
+    it('preserves the original secure-store failure when offering the recovery key throws', async () => {
+        const { homeA, homeB, credentialsB } = await prepareHomes();
+        await setActiveServerId(homeB.serverId);
+        const { completeHomeCredentialAuthentication } = await import('@/components/account/auth/completeHomeCredentialAuthentication');
+        const { SecretKeyBackupModal } = await import('@/components/account/SecretKeyBackupModal');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { Modal } = await import('@/modal');
+        const screen = await renderScreen(<AuthProvider initialCredentials={credentialsB}><></></AuthProvider>);
+        const auth = getCurrentAuth()!;
+        const recoverySecret = new Uint8Array(32).fill(42);
+        const credentials = { token: buildTokenWithSub('account-new'), secret: encodeBase64(recoverySecret, 'base64url') };
+        const completed = vi.fn();
+        let original: unknown;
+        let keyWasUsable = false;
+        let presentedSecret: Uint8Array | undefined;
+        vi.spyOn(SecureStore, 'setItemAsync').mockRejectedValue(new Error('Native credential write failed'));
+        vi.spyOn(Modal, 'show').mockImplementationOnce((modal) => {
+            if (modal.component === SecretKeyBackupModal && modal.props?.secret instanceof Uint8Array) {
+                presentedSecret = modal.props.secret;
+                keyWasUsable = encodeBase64(presentedSecret, 'base64url') === credentials.secret;
+            }
+            throw new Error('Dialog host unavailable');
+        });
+        try {
+            await act(async () => {
+                const failure = await completeHomeCredentialAuthentication({
+                    target: homeA, signInMethodId: 'mtls',
+                    outcome: { credentials, recoverySecret },
+                    loginWithCredentials: async (...args) => {
+                        try {
+                            return await auth.loginWithCredentials(...args);
+                        } catch (error) {
+                            original = error;
+                            throw error;
+                        }
+                    },
+                    onCompleted: completed,
+                }).catch((error: unknown) => error);
+                expect(original).toMatchObject({ message: 'Failed to save credentials' });
+                expect(failure).toBe(original);
+                expect(keyWasUsable).toBe(true);
+                expect(presentedSecret?.every((byte) => byte === 0)).toBe(true);
+                expect(recoverySecret.every((byte) => byte === 0)).toBe(true);
+                expect(completed).not.toHaveBeenCalled();
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('preserves archive operations when the credential write fails', async () => {
         const { homeA, homeB, credentialsB, archivesA, archivesB } = await prepareHomes();
         await setActiveServerId(homeB.serverId);

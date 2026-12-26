@@ -90,22 +90,17 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
 }>): Promise<HomeCredentialAuthenticationCompletion> {
     const reminderTarget: RecoveryKeyReminderTarget = params.reminderTarget ?? params.target;
     let persistence: AuthCredentialLifecycleResult;
+    let adopted = false;
     try {
         persistence = await params.loginWithCredentials(params.outcome.credentials, {
             target: params.target,
             signInMethodId: params.signInMethodId,
         });
-    } catch (cause) {
-        params.outcome.recoverySecret?.fill(0);
-        throw cause;
-    }
-    if (persistence.kind !== 'completed') {
         if (persistence.kind === 'finish_encryption_setup') {
             // Keep the exact custody handle and let the existing presenter own
             // Finish/Abandon/Keep. Its retry still enters canonical adoption.
             const pending = persistence;
             let initial = true;
-            let adopted = false;
             await presentFirstKeyCredentialLifecycle({
                 run: async () => {
                     if (initial) {
@@ -116,32 +111,25 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
                     return await params.loginWithCredentials(params.outcome.credentials, { target: params.target, signInMethodId: params.signInMethodId });
                 },
                 onCompleted: () => { adopted = true; },
-            }).catch((cause: unknown) => {
-                params.outcome.recoverySecret?.fill(0);
-                throw cause;
-            });
-            if (!adopted) {
-                // A created Account still owns its process-held recovery key,
-                // even when this device keeps its earlier pending migration.
-                if (params.outcome.recoverySecret) {
-                    await TokenStorage.setRecoveryKeyReminderDismissed(false, reminderTarget).catch(() => false);
-                    await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget);
-                }
-                return 'retired';
-            }
-        } else {
-            // A provisioned Account still needs its one process-held recovery
-            // key disclosed when this device's credential adoption fails.
-            if (params.outcome.recoverySecret) {
-                await TokenStorage.setRecoveryKeyReminderDismissed(false, reminderTarget).catch(() => false);
-                await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget);
-            }
-            if (persistence.kind === 'kept') return 'retired';
-            throw new HappyError('Native credentials did not complete their lifecycle on this device', false, {
-                kind: 'auth',
-                code: 'operation_failed',
             });
         }
+    } catch (cause) {
+        // The Account already exists. Offer its key before propagating the adoption failure.
+        if (params.outcome.recoverySecret) {
+            await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget).catch(() => undefined);
+        }
+        throw cause;
+    }
+    if (persistence.kind !== 'completed' && !adopted) {
+        if (params.outcome.recoverySecret) {
+            await TokenStorage.setRecoveryKeyReminderDismissed(false, reminderTarget).catch(() => false);
+            await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget);
+        }
+        if (persistence.kind === 'kept' || persistence.kind === 'finish_encryption_setup') return 'retired';
+        throw new HappyError('Native credentials did not complete their lifecycle on this device', false, {
+            kind: 'auth',
+            code: 'operation_failed',
+        });
     }
 
     if (params.outcome.recoverySecret) {

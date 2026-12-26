@@ -10,6 +10,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installLocalStorageMock, installWebLockManagerMock, type LocalStorageMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
+import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { PendingExternalAuth } from '@/auth/storage/tokenStorage';
 
 installTokenStorageWebPlatformMocks();
@@ -176,13 +177,17 @@ async function seedPending(team = false) {
     if (team) boundary.params.admissionReference = 'mtls-admission-1';
     return pending;
 }
-async function mountRoute() {
+async function mountAuth() {
     screen = await renderScreen(<AuthProvider initialCredentials={null}><></></AuthProvider>);
     const auth = getCurrentAuth();
     if (!auth) throw new Error('Expected the real mounted AuthProvider');
     // Observation only: preserve the actual credential-adoption implementation.
     login = vi.spyOn(auth, 'loginWithCredentials');
-    await screen.update(<AuthProvider initialCredentials={null}><RootLayoutRedirectGate><Route /></RootLayoutRedirectGate></AuthProvider>);
+    return auth;
+}
+async function mountRoute() {
+    await mountAuth();
+    await screen!.update(<AuthProvider initialCredentials={null}><RootLayoutRedirectGate><Route /></RootLayoutRedirectGate></AuthProvider>);
     await act(async () => {});
 }
 function claimCalls() {
@@ -340,6 +345,102 @@ describe('MtlsCallbackScreen', () => {
         expect(login).not.toHaveBeenCalled();
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
+
+    it.each(['direct sign-in', 'browser return'] as const)(
+        'offers the key for an enrolled Account when credential storage fails (%s)',
+        async (host) => {
+            const direct = host !== 'browser return';
+            const target = { serverId: home.id, serverUrl: home.serverUrl };
+            expect(await TokenStorage.setPendingExternalAuth({ ...await seedPending(), intent: 'signup' }, target)).toBe(true);
+            const respond = request.getMockImplementation()!;
+            const registeredKeys: string[] = [];
+            request.mockImplementation(async (input, init) => {
+                const { pathname } = new URL(String(input));
+                if (pathname === '/v1/auth/mtls') return json({ success: true, pending: boundary.params.code });
+                if (pathname === '/v1/auth/challenge') return json({
+                    challengeId: 'enrollment-challenge', nonce: 'nonce', audience: { origin: home.serverUrl, serverIdentityId: 'srv_home_a' },
+                    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                });
+                if (pathname === '/v1/auth/mtls/claim') {
+                    const body = JSON.parse(String(init?.body));
+                    if (!direct && !body.challengeId) return json({ success: true, pending: body.code });
+                    registeredKeys.push(body.publicKey);
+                    return json({ success: true, token });
+                }
+                return await respond(input, init);
+            });
+
+            // Refuse the new Account's device-local credential write. Other browser storage remains available.
+            const write = browser.setItemMock.getMockImplementation()!;
+            browser.setItemMock.mockImplementation((key, raw) => {
+                if (raw.includes(token)) throw new Error('Browser credential write failed');
+                write(key, raw);
+            });
+
+            const { SecretKeyBackupModal } = await import('@/components/account/SecretKeyBackupModal');
+            let keyMatchesAccount = false;
+            let presentedSecret: Uint8Array | undefined;
+            let defer: (() => void | Promise<void>) | undefined;
+            vi.mocked(Modal.show).mockImplementationOnce((modal) => {
+                if (modal.component === SecretKeyBackupModal && modal.props?.secret instanceof Uint8Array) {
+                    presentedSecret = modal.props.secret;
+                    keyMatchesAccount = encodeBase64(deriveAccountSigningPublicKey(presentedSecret)) === registeredKeys[0];
+                    defer = modal.props.onDefer;
+                }
+                return 'enrollment-recovery';
+            });
+
+            const onAuthenticated = vi.fn();
+            const onProvisioned = vi.fn();
+            const directFinished = vi.fn();
+            let finishDirect: Promise<unknown> | undefined;
+            const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+            if (direct) {
+                Object.defineProperty(globalThis, 'location', { configurable: true, value: { origin: home.serverUrl } });
+                const auth = await mountAuth();
+                const { executeHomeAuthentication } = await import('@/auth/flows/executeHomeAuthentication');
+                const saved = { kind: 'saved_profile', profileRef: home.id } as const;
+                const action = { id: 'provision', mode: 'keyed' } as const;
+                const method = {
+                    method: { id: 'mtls', enabledActions: [action] }, action, execution: { kind: 'mtls' },
+                    authority: { purpose: 'home', target: saved }, intendedHome: saved,
+                } satisfies WelcomeAuthenticationMethod;
+                finishDirect = executeHomeAuthentication({
+                    request: method, loginWithCredentials: auth.loginWithCredentials, returnTo: '/setup/wizard',
+                    onAuthenticated, onProvisioned,
+                }).then(directFinished);
+            } else {
+                await mountRoute();
+            }
+            try {
+                await vi.waitFor(() => expect(login).toHaveBeenCalledOnce());
+                await expect(login.mock.results[0]?.value).rejects.toThrow('Failed to save credentials');
+                await vi.waitFor(() => expect(
+                    presentedSecret !== undefined || directFinished.mock.calls.length > 0
+                    || screen?.findByTestId('mtls-callback-problem') != null,
+                ).toBe(true));
+                expect(presentedSecret !== undefined).toBe(true);
+                expect(keyMatchesAccount).toBe(true);
+                expect(directFinished).not.toHaveBeenCalled();
+                expect(screen?.findByTestId('mtls-callback-problem') ?? null).toBeNull();
+            } finally {
+                await act(async () => { await defer?.(); await finishDirect; });
+                if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
+                else Reflect.deleteProperty(globalThis, 'location');
+            }
+
+            if (direct) expect(directFinished).toHaveBeenCalledWith({ kind: 'certificate_failed', reason: 'request_failed' });
+            else await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+            expect(presentedSecret?.every((byte) => byte === 0)).toBe(true);
+            expect(registeredKeys).toHaveLength(1);
+            expect(claimCalls()).toHaveLength(direct ? 1 : 2);
+            expect(onAuthenticated).not.toHaveBeenCalled();
+            expect(onProvisioned).not.toHaveBeenCalled();
+            expect(boundary.replace).not.toHaveBeenCalled();
+            expect(getCurrentAuth()?.credentials).toBeNull();
+            expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, target)).toBeNull();
+        },
+    );
 
     it('checks a lost enrollment answer at the address the person kept without asking about the Home’s own address', async () => {
         const kept = 'https://kept.example.test';
