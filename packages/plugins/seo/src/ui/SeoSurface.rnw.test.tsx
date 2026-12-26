@@ -2120,6 +2120,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList)
         return json({ items: [{ ...SITES[0], environmentId: 'referral-environment' }] });
+      if (call.action === 'action.spec.get') return json({ actionSpec: {} });
       if (searchUnavailable && localId === SEO_ACTION_IDS.gscReport)
         throw new PluginError({ code: 'seo_history_machine_unavailable' });
       if (collector && call.action === 'deployments.environments.get')
@@ -2162,16 +2163,85 @@ describe('the Growth v2 tabs on the mounted site page', () => {
   });
 
   it.each([
+    { placement: 'Home', code: 'hosted_analytics_not_configured' },
+    { placement: 'Home', code: 'unknown_action' },
+    { placement: 'Machine', code: 'plugin_action_unavailable' },
+    { placement: 'Machine', code: 'contributed_action_unavailable' },
+  ])('hides Analytics columns when the $placement query refuses with $code', async ({ placement, code }) => {
+    const boundary = handlers(false, []);
+    const query = placement === 'Machine'
+      ? { pluginId: 'happier.telemetry', localId: 'events/referral-channels' }
+      : 'deployments.environments.analytics.query';
+    const executeAction = vi.fn(async (call: { action: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList)
+        return json({ items: [{ ...SITES[0], environmentId: 'referral-environment' }] });
+      if (placement === 'Machine' && call.action === 'deployments.environments.get')
+        return json({ ok: true, environment: { telemetryPlacement: 'machine', telemetryMachineId: 'referral-computer' } });
+      if (call.action === 'action.spec.get') return json({ actionSpec: {} });
+      if (call.action === query || localId === 'events/referral-channels') throw new PluginError({ code });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await vi.waitFor(() => {
+      expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: query }));
+      expect(mounted!.byTestId('seo-referrals-ai')).toBeNull();
+      expect(mounted!.byTestId('seo-referrals-social')).toBeNull();
+    });
+    expect(mounted.byTestId('seo-referrals-organic')).not.toBeNull();
+    expect(await mounted.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    const queryId = typeof query === 'string' ? query : 'happier.telemetry/actions/events/referral-channels';
+    expect(executeAction).not.toHaveBeenCalledWith(expect.objectContaining({
+      action: 'action.spec.get', input: expect.objectContaining({ id: queryId }),
+    }));
+  });
+
+  it('lets a failed Analytics read retry to a measured zero', async () => {
+    const boundary = handlers(false, []);
+    let reads = 0;
+    const executeAction = vi.fn(async (call: { action: unknown }) => {
+      if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitesList)
+        return json({ items: [{ ...SITES[0], environmentId: 'referral-environment' }] });
+      if (call.action === 'action.spec.get') return json({ actionSpec: {} });
+      if (call.action === 'deployments.environments.analytics.query') {
+        if (++reads === 1) throw new PluginError({ code: 'analytics_store_unavailable', message: 'Analytics history read failed' });
+        return json({ ok: true, result: { rows: [] } });
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await vi.waitFor(() => expect(mounted!.text()).toContain('Analytics history read failed'));
+    expect(mounted.byTestId('seo-referrals-ai')?.textContent).not.toMatch(/0\s*visits/);
+    await mounted.pressByName('Retry');
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-ai')?.textContent).toMatch(/0\s*visits/));
+    expect(reads).toBe(2);
+    expect(executeAction).not.toHaveBeenCalledWith(expect.objectContaining({
+      action: 'action.spec.get', input: expect.objectContaining({ id: 'deployments.environments.analytics.query' }),
+    }));
+  });
+
+  it.each([
     { scenario: 'without a Site goal', goal: null, socialMissing: false },
     { scenario: 'with a Site goal and Social', goal: 'subscription', socialMissing: false },
     { scenario: 'with a Site goal and Social unavailable at navigation', goal: 'subscription', socialMissing: true },
-  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, socialMissing }) => {
+    { scenario: 'with a Site goal and Social unavailable in the catalogue', goal: 'subscription', socialMissing: true, unavailableAtDiscovery: true },
+  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, socialMissing, unavailableAtDiscovery }) => {
     const boundary = handlers(false, []);
     const openSurface = vi.fn(async () => {
       if (socialMissing) throw new PluginError({ code: 'unavailable' });
     });
     const publicationKey = 'post.exact.from.preview';
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      if (call.action === 'action.spec.get') {
+        const { id } = call.input as { id: string };
+        if (unavailableAtDiscovery && id === 'happier.social/actions/scheduled-list')
+          throw new PluginError({ code: 'plugin_action_unavailable' });
+        return json({ actionSpec: {} });
+      }
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList)
         return json({ items: [{ ...SITES[0], environmentId: 'referral-environment', ...(goal ? { conversionGoalEvent: goal } : {}) }] });
@@ -2221,6 +2291,11 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: { publicationKey } }));
     } else {
       expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('3 visits · 0 conversions');
+      if (unavailableAtDiscovery) {
+        expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
+        expect(openSurface).not.toHaveBeenCalled();
+        return;
+      }
       await mounted.pressByName('Open post');
       expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         view: { pluginId: 'happier.social', localId: 'posts' }, input: { publicationKey },
@@ -2280,6 +2355,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
       if (localId === SEO_ACTION_IDS.siteSave) return json({ site: { ...site, conversionGoalEvent: 'subscription' } });
+      if (call.action === 'deployments.environments.analytics.query') return json({ ok: true, result: { rows: [] } });
+      if (call.action === 'action.spec.get') return json({ actionSpec: {} });
       if (call.action === 'deployments.environments.analytics.query') return json({ ok: true, result: { rows: [] } });
       return boundary.executeAction(call);
     });

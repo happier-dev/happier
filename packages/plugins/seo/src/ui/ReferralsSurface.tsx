@@ -17,9 +17,14 @@ import {
   type SeoMeasure,
 } from './sources.js';
 import { errorCode, seoFailure, useSeoRead, type SeoFailure } from './useSeoRead.js';
+import { readSocialAvailability } from './socialAvailability.js';
 
 const DAY = 86_400_000;
 const WINDOW_DAYS = 28;
+const unavailableAnalytics = new Set([
+  'events_disabled', 'action_disabled', 'unknown_action', 'plugin_action_unavailable', 'contributed_action_unavailable',
+  'hosted_analytics_not_configured', 'hosted_analytics_not_included',
+]);
 type DailyClicks = readonly Readonly<{ date: string; clicks: number }>[];
 
 const sumDailyClicks = (daily: DailyClicks) =>
@@ -56,12 +61,12 @@ export function SeoSiteReferrals(
   const endDate = new Date(today).toISOString().slice(0, 10);
   const environmentId = site.environmentId ?? null;
   const goalEvent = site.conversionGoalEvent ?? null;
-  const [socialAvailable, setSocialAvailable] = React.useState(true);
+  const [socialNavigationUnavailable, setSocialNavigationUnavailable] = React.useState(false);
   const [openPostError, setOpenPostError] = React.useState<SeoFailure>();
   const openPost = (publicationKey: string) => {
     setOpenPostError(undefined);
     void host.openSurface(socialPostsView, { publicationKey }).catch((error: unknown) => {
-      if (errorCode(error) === 'unavailable') setSocialAvailable(false);
+      if (errorCode(error) === 'unavailable') setSocialNavigationUnavailable(true);
       else setOpenPostError(seoFailure(error, text));
     });
   };
@@ -77,7 +82,7 @@ export function SeoSiteReferrals(
       : null,
     [host, site.id, site.bingProperty, startDate, endDate, props.syncedAt],
   );
-  const [channelRead] = useSeoRead(
+  const [channelRead, retryChannels] = useSeoRead(
     environmentId
       ? async (signal) => {
           const address = { serverId: site.serverId, environmentId };
@@ -104,6 +109,15 @@ export function SeoSiteReferrals(
     [host, site.serverId, environmentId, since, until, goalEvent],
     true,
   );
+  const analyticsMissing = environmentId === null ||
+    (channelRead.kind === 'failed' && unavailableAnalytics.has(channelRead.code));
+  const hasTaggedPost = channelRead.kind === 'ready' && channelRead.value.posts?.some(post => post.targetKey !== null) === true;
+  const [socialRead] = useSeoRead(
+    hasTaggedPost ? signal => readSocialAvailability(host, signal) : null,
+    [host, hasTaggedPost],
+  );
+  const socialAvailable = socialRead.kind === 'ready' && !socialNavigationUnavailable;
+
   const channels = !environmentId
     ? { kind: 'unavailable' as const, reason: 'notConnected' as const }
     : channelRead.kind === 'failed'
@@ -173,16 +187,16 @@ export function SeoSiteReferrals(
 
   return (
     <SeoReferrals
-      columns={columns}
+      columns={analyticsMissing || channelRead.kind === 'loading' ? columns.slice(0, 1) : columns}
       posts={channels.kind === 'ready' ? channels.value.posts : null}
       hasMorePosts={channels.kind === 'ready' && channels.value.hasMorePosts}
       socialAvailable={socialAvailable}
       openPostError={openPostError}
-      analyticsMissing={
-        channels.kind === 'unavailable' && channels.reason === 'notInstalled'
-      }
+      analyticsMissing={analyticsMissing}
+      analyticsFailure={channelRead.kind === 'failed' && !analyticsMissing ? channelRead.failure : undefined}
+      retryAnalytics={retryChannels}
       goalEvent={goalEvent}
-      onChooseGoal={environmentId ? props.onChooseGoal : undefined}
+      onChooseGoal={channelRead.kind === 'ready' ? props.onChooseGoal : undefined}
       onOpenPost={openPost}
       onAddAnalytics={addAnalytics}
     />

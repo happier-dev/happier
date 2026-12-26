@@ -51,6 +51,8 @@ export type SeoReferralsProps = Readonly<{
   /** False when runtime discovery reports Social unavailable: totals stay, post links go. */
   socialAvailable: boolean;
   analyticsMissing: boolean;
+  analyticsFailure?: SeoFailure;
+  retryAnalytics?: () => void;
   goalEvent?: string | null;
   onChooseGoal?: () => void;
   openPostError?: SeoFailure;
@@ -136,7 +138,9 @@ export function SeoReferrals(props: SeoReferralsProps) {
     <Stack gap="large" testID="seo-referrals">
       <ItemGroup
         title={text('plugins.seo.ui.whereVisitsComeFrom', 'Where visits come from')}
-        description={text('plugins.seo.ui.searchAiAnswersAndSocial', 'Search, AI answers and social, side by side. Each number keeps its source.')}
+        description={props.columns.length > 1
+          ? text('plugins.seo.ui.searchAiAnswersAndSocial', 'Search, AI answers and social, side by side. Each number keeps its source.')
+          : undefined}
       >
         <Row gap="large" wrap align="flex-start">
           {props.columns.map((column) => (
@@ -149,6 +153,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
           ))}
         </Row>
       </ItemGroup>
+      {props.analyticsFailure ? <Action.Failure execution={props.analyticsFailure} onRetry={props.retryAnalytics} /> : null}
       <ItemGroup
         title={text('plugins.seo.ui.socialReferralsByPost', 'Social referrals by post')}
         description={

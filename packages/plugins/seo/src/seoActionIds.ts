@@ -10,6 +10,7 @@ export const bingServiceRef = { pluginId: SEO_PLUGIN_ID, localId: BING_SERVICE }
 export const PRODUCT_CONTEXT_PATH = '.agents/product-marketing.md';
 export const SEO_SITES_RESOURCE_ID = 'site-list';
 export const socialPostsView = { pluginId: 'happier.social', localId: 'posts' } as const;
+export const socialScheduledList = { pluginId: socialPostsView.pluginId, localId: 'scheduled-list' } as const;
 export const SEO_ACTION_IDS = {
     sitesList: seoSitesListRef.localId, siteSave: 'sites/save', siteMove: 'sites/move', sitePlacement: 'sites/placement', siteRemove: 'sites/remove',
     historyExport: 'sites/history-export', historyImportBegin: 'sites/history-import-begin',

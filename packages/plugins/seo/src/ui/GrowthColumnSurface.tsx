@@ -1,8 +1,9 @@
 import { useSeoWords } from './useSeoWords.js';
 import * as React from 'react';
 import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import { readSocialAvailability } from './socialAvailability.js';
 import { defineUiSurface, LoadingState, usePluginHostApi } from '@happier-dev/plugin-ui';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView } from '../seoActionIds.js';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView, socialScheduledList } from '../seoActionIds.js';
 import { SeoGrowthColumn } from './GrowthColumn.js';
 import { siteRows } from './model.js';
 import { SeoSiteForm } from './SiteForm.js';
@@ -11,8 +12,6 @@ import { SeoReadFailure } from './SeoReadFailure.js';
 
 const keywordsList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
-const scheduledList = { pluginId: socialPostsView.pluginId, localId: 'scheduled-list' };
-const SCHEDULED_LIST_ACTION_ID = 'happier.social/actions/scheduled-list';
 /** The Posts page's tabs a person reaches from the column; each opens the page on that tab. */
 const SOCIAL_VIEWS = [
   { id: 'queue', icon: 'list' },
@@ -52,13 +51,13 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
   React.useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void host.executeAction(scheduledList, { summary: true }, { signal }).then(
+    void host.executeAction(socialScheduledList, { summary: true }, { signal }).then(
       (summary) => {
         const count = summary && typeof summary === 'object' && 'needYou' in summary ? summary.needYou : null;
         return { needYou: typeof count === 'number' ? count : null };
       },
       // The history lives on a Machine that can be away; whether Social is installed does not.
-      () => host.executeAction('action.spec.get', { id: SCHEDULED_LIST_ACTION_ID, includeOutputSchema: false }, { signal })
+      () => readSocialAvailability(host, signal)
         .then(() => ({ needYou: null })),
     ).then((next) => {
       if (!signal.aborted) setSocial(next);
