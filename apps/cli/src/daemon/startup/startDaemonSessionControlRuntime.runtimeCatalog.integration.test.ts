@@ -624,8 +624,9 @@ vi.mock('socket.io-client', async (importOriginal) => {
 const qualifiedRequestAuthSwitchAfterClassifiedFailureMock = vi.hoisted(
     () => vi.fn(async () => ({ status: 'switched' })),
 );
-const createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock =
-    vi.hoisted(() => vi.fn((params: unknown) => ({
+type CreateQualifiedAuthGroupCoordinator = typeof import('../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator')['createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator'];
+const createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock = vi.hoisted(() => {
+    const stub = (params: Parameters<CreateQualifiedAuthGroupCoordinator>[0]) => ({
         __testParams: params,
         switchBeforeTurn: vi.fn(async (input: Readonly<{
             serviceId: unknown;
@@ -650,7 +651,10 @@ const createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock =
         })),
         switchAfterClassifiedFailure:
             qualifiedRequestAuthSwitchAfterClassifiedFailureMock,
-    })));
+    });
+    return vi.fn<(...args: Parameters<CreateQualifiedAuthGroupCoordinator>) =>
+        ReturnType<CreateQualifiedAuthGroupCoordinator> | ReturnType<typeof stub>>(stub);
+});
 const CODEX_QUALIFIED_SERVICE = {
     pluginId: 'happier.agent.codex',
     localId: 'openai-codex',

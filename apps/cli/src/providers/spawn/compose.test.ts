@@ -1,3 +1,4 @@
+import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import { logger } from '@/ui/logger';
 import type { AgentProviderBindingAdapter } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -28,6 +29,7 @@ import { GROK_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugin
 import { PI_PROVIDER_BINDING_ADAPTER } from '../../../../../packages/plugins/pi/src/agent/providerBinding';
 import { OH_MY_PI_PROVIDER_BINDING_ADAPTER } from '../../../../../packages/plugins/ohmypi/src/agent/providerBinding';
 import { KIMI_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/kimi/src/agent/providerBinding';
+import { getResolvedContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/snapshot';
 import { createAcpProviderJournalFollower } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import { projectNativeProviderReplacementEnvironment } from '@/agent/runtime/registry/engineRegistry/nativeProviderReplacementEnvironment';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -60,11 +62,20 @@ describe('provider binding host materialization', () => {
       });
       const running = Object.fromEntries(composed.providerEnvironmentOverlay.map(entry => [entry.name, entry.value ?? '']));
       expect(running[key]).not.toBe(ordinary);
-      const left = projectNativeProviderReplacementEnvironment({ source: 'daemon', environmentVariables: running },
-        { v: 1, materialization: composed.launchMaterialization } as Parameters<typeof projectNativeProviderReplacementEnvironment>[1], []);
+      const pluginId = `happier.agent.${descriptor.providerId}`;
+      const agent = getResolvedContributionRegistryForPlugin(pluginId).agents.find(entry => entry.pluginId === pluginId);
+      if (!agent) throw new Error(`Missing Agent contribution from ${pluginId}`);
+      const sessionBindingMetadata = SessionProviderBindingMetadataV1Schema.parse({
+        v: 1, connectionId: 'pc_fixture', contributionKey: null, connectionRevision: 1,
+        protocol: 'openai-responses', materialization: 'configFile',
+        compatibilityFingerprint: 'fixture', bindingSecurityFingerprint: 'fixture',
+        displaySnapshot: { providerName: 'Fixture', connectionName: 'Fixture', connectionRole: 'default', connectionDisplayNameMode: 'automatic' },
+      });
+      const handoff = { v: 1 as const, materialization: composed.launchMaterialization, sessionBindingMetadata };
+      const bootstrap = { source: 'daemon' as const, environmentVariables: running };
+      const left = projectNativeProviderReplacementEnvironment(bootstrap, handoff, agent, []);
       expect(left.environmentVariables?.[key]).toBe(ordinary);
-      const other = projectNativeProviderReplacementEnvironment({ source: 'daemon', environmentVariables: running },
-        { v: 1, materialization: composed.launchMaterialization } as Parameters<typeof projectNativeProviderReplacementEnvironment>[1],
+      const other = projectNativeProviderReplacementEnvironment(bootstrap, handoff, agent,
         [{ name: key, value: '/another/provider', source: 'provider' }]);
       expect(other.environmentVariables?.[key]).toBe('/another/provider');
       composed.cleanup?.();

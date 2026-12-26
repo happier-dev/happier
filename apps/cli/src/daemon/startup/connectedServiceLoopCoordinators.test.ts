@@ -402,7 +402,9 @@ it.each([
     qualifiedConnectedAccountEstablishedRuntimeOwner: qualified.establishedRuntimeOwner,
     resolveQualifiedConnectedAccountPeerClass: () => 'advertised_v4',
     ...(poolConsent ? {
-      resolveConnectedAccountStatusConsent: async () => ({ service, agents: [], consent: { notice: 'Read usage for pool members.' } }),
+      resolveConnectedAccountStatusConsent: async () => ({
+        service, agents: [], consent: { notice: 'Read usage for pool members.', learnMoreUrl: 'https://example.test/usage' },
+      }),
     } : {}),
     listScheduledQualifiedConnectedAccounts: async (_service, signal) =>
       (await listQualifiedConnectedAccountsV4({ token: credentials.token, service, signal })).accounts,

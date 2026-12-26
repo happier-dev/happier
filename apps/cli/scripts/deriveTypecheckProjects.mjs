@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { withFiniteTypecheckProjectInputs } from '../../../scripts/workspaces/workspaceSourceTypecheck.mjs';
-import { deriveTypecheckProjects, prepareDerivedTypecheckProjects } from '../../../scripts/workspaces/deriveTypecheckProjects.mjs';
+import { deriveTypecheckProjects, prepareDerivedTypecheckProjects, readTypecheckProject } from '../../../scripts/workspaces/deriveTypecheckProjects.mjs';
 
 const sourceNames = ['foundation', 'services', 'core', 'source'];
 const testNames = ['test', 'test-ui'];
@@ -12,10 +12,11 @@ const isBrowserHost = owner => owner.ownsForeignPrivateNamespace
   && owner.parsed.options.lib?.includes('lib.dom.d.ts');
 
 export function deriveCliTypecheckProjects(packageDir, options = {}) {
+  const uiTestFiles = new Set(readTypecheckProject(resolve(packageDir, 'tsconfig.test-ui.json')).parsed.fileNames);
   return deriveTypecheckProjects(packageDir, { sourceNames, testNames, resolveSourceOwners: true,
     // DOM types also belong to Protocol and plugins. Only actual UI reachability
     // selects UI composition; every other producer retains its own declarations.
-    testGroup: (_path, context) => context.owners.some(isBrowserHost) ? 1 : 0,
+    testGroup: (_path, context) => uiTestFiles.has(context.file) || context.owners.some(isBrowserHost) ? 1 : 0,
     testCompilerOptions: (contexts, consumer) => {
       const owners = contexts.flatMap(context => context.owners);
       if (!owners.some(isBrowserHost)) return {};

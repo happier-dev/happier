@@ -64,17 +64,6 @@ import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/s
 const HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY =
   'HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_V1_JSON';
 
-type MockEnsureSessionDirectoryResult =
-  | { ok: true; directoryCreated: boolean }
-  | {
-      ok: false;
-      response: {
-        type: string;
-        errorCode: string;
-        errorMessage: string;
-      };
-    };
-
 const hoisted = vi.hoisted(() => {
   const vendorResumeSupport = vi.fn((_: VendorResumeSupportParams) => false);
   const resolveSpawnBackendIdentity = vi.fn();
@@ -86,11 +75,11 @@ const hoisted = vi.hoisted(() => {
   const createRuntimeProviderSpawnAuthorizationAttempt = vi.fn();
   const fetchForkChildSessionOrThrow = vi.fn();
   const updateSessionMetadataWithRetry = vi.fn();
-  const ensureSessionDirectory = vi.fn<(options: Readonly<{ directory: string; approvedNewDirectoryCreation: boolean }>) => Promise<MockEnsureSessionDirectoryResult>>(async () => ({
+  const ensureSessionDirectory = vi.fn<typeof import('./ensureSessionDirectory')['ensureSessionDirectory']>(async () => ({
     ok: false,
     response: {
       type: 'error',
-      errorCode: 'directory_setup_failed',
+      errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
       errorMessage: 'Directory setup failed.',
     },
   }));
@@ -908,7 +897,7 @@ describe('executeSpawnSessionRequest', () => {
       ok: false,
       response: {
         type: 'error',
-        errorCode: 'directory_setup_failed',
+        errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
         errorMessage: 'Directory setup failed.',
       },
     });

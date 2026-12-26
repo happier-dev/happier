@@ -873,7 +873,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     const source = bindModels.mock.calls[0]![0];
     const harness = createHarness({
       initialTarget: { ...authorized(current, 'restart_session'), connectedAccountSelection: ref, connectedAccountBinding },
-      readRuntimeModelId: () => source.read().currentModelId,
+      readRuntimeModelId: () => source.read().currentModelId ?? null,
       subscribeRuntimeModelChanges: handler => {
         const subscription = source.subscribe(snapshot => handler(snapshot.currentModelId));
         return () => subscription.dispose();
