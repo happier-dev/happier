@@ -13,9 +13,9 @@ import { storage } from '@/sync/domains/state/storageStore';
 
 import { buildInboxSessionPresentation, classifyInboxSessionCandidate } from './buildInboxSessionPresentation';
 import { buildInboxWorkGroups } from './buildInboxWorkGroups';
-import { buildInboxItems } from '@/components/inbox/inboxItems';
+import { buildInboxItems, selectInboxItemsForView } from '@/components/inbox/inboxItems';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
-import { readActivitySourceAttentionMessages } from '@/activity/source/buildActivityOverviewFromSource';
+import { readActivitySourceAttentionMessages, readActivitySummaryFacts } from '@/activity/source/buildActivityOverviewFromSource';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 
 function candidate(
@@ -94,9 +94,9 @@ describe('buildInboxSessionPresentation', () => {
     it('does not publish a request type when the candidate has no admitted Inbox section', () => {
         const permission = candidate('quiet-permission', ['permission_required']);
         expect(classifyInboxSessionCandidate({ ...permission, hasAttention: false }))
-            .toEqual({ section: null, type: null });
+            .toEqual({ section: null, type: null, view: null });
         expect(classifyInboxSessionCandidate(candidate('quiet', [])))
-            .toEqual({ section: null, type: null });
+            .toEqual({ section: null, type: null, view: null });
     });
     it.each(['ready', 'cancelled', 'failed'] as const)('retains the accepted original %s completion while a newer turn is working, anchoring only known source context', (event) => {
         for (const transcriptSeq of [18, 0, undefined]) {
@@ -256,17 +256,16 @@ describe('buildInboxSessionPresentation', () => {
         const unread = candidate('unread', ['unread']);
         const readyAfterRead = candidate('ready', ['ready_after_read']);
         const reminder = candidate('reminder', ['reminder_due']);
-        const manual = candidate('manual', ['manual']);
+        // The quota-limited QA Session had failure news before the person kept it in Needs you.
+        const manual = candidate('manual', ['manual', 'failed']);
 
-        // Summary admission and the eventual row consume this one classification.
-        // Manual attention remains an Updates row and is not cleared by session read.
-        expect(classifyInboxSessionCandidate(manual)).toEqual({ section: 'needs_attention', type: 'update' });
-        expect(classifyInboxSessionCandidate(permissionAndUnread)).toEqual({ section: 'needs_attention', type: 'approval' });
+        expect(classifyInboxSessionCandidate(manual)).toMatchObject({ section: 'needs_attention', type: 'update' });
+        expect(classifyInboxSessionCandidate(permissionAndUnread)).toMatchObject({ section: 'needs_attention', type: 'approval' });
         // The Discussion has its own Inbox row; its Session must not count the same message again.
-        expect(classifyInboxSessionCandidate(mentioned)).toEqual({ section: null, type: null });
+        expect(classifyInboxSessionCandidate(mentioned)).toMatchObject({ section: null, type: null });
         expect(classifyInboxSessionCandidate(candidate('both', ['permission_required', 'mentioned'])))
-            .toEqual({ section: 'needs_attention', type: 'approval' });
-        expect(classifyInboxSessionCandidate(readyAfterRead)).toEqual({ section: 'ready', type: 'update' });
+            .toMatchObject({ section: 'needs_attention', type: 'approval' });
+        expect(classifyInboxSessionCandidate(readyAfterRead)).toMatchObject({ section: 'ready', type: 'update' });
 
         const presentation = buildInboxSessionPresentation({
             overview: buildActivityOverviewFromCandidates([
@@ -296,8 +295,17 @@ describe('buildInboxSessionPresentation', () => {
         });
         expect(Object.fromEntries(rows.map(row => [row.source.id, [row.type, row.view]]))).toMatchObject({
             failed: ['update', 'updates'], permission: ['approval', 'needs_you'],
-            reminder: ['update', 'updates'], manual: ['update', 'updates'], ready: ['update', 'updates'],
+            reminder: ['update', 'updates'], manual: ['update', 'needs_you'], ready: ['update', 'updates'],
         });
+        expect(selectInboxItemsForView(rows, 'needs_you').map(row => row.source.id)).toEqual(['permission', 'manual']);
+        for (const [session, counted] of [[manual, true], [failed, false]] as const) {
+            expect(readActivitySummaryFacts({
+                entry: { address: { serverId: 'server-a', sessionId: session.sessionId },
+                    session: session.session, hasHydratedMessages: false },
+                candidate: session,
+                messages: [],
+            }, 1_000).inboxNeedsYou).toBe(counted);
+        }
         expect(presentation.readySessions.map((entry) => entry.sessionId)).toEqual(['ready']);
         // Discussion unread and mentions are Discussion-owned: a session-scoped
         // manual read does not clear them, so Inbox never offers them here.

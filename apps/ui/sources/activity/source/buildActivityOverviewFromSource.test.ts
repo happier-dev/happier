@@ -112,12 +112,12 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
     };
 }
 
-it('keeps manual standing Updates out of the summary of the Inbox Needs you rows', () => {
+it('counts manually kept Sessions in the Inbox Needs you summary', () => {
     const session = createSessionFixture({ id: 'manual', serverId: 'server-a',
         viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['manual'], primary: 'manual', presentation: 'full' } }) });
     const summary = buildActivityOverviewSummaryFromSource({ source: createSource({ sessions: [session] }), nowMs: Date.now() });
     expect(summary.inboxContentCount).toBe(1);
-    expect(summary.inboxNeedsYouCount).toBe(0);
+    expect(summary.inboxNeedsYouCount).toBe(1);
 });
 
 it.each(['opened', 'only listed'])('brings a finished turn of a Session shared with the person to their Inbox (%s)', (held) => {

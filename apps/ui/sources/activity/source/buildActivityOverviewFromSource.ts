@@ -62,7 +62,7 @@ export type ActivityOverviewSummary = Readonly<{
     isDataReady: boolean;
     totalAttentionCount: number;
     inboxContentCount: number;
-    /** The Inbox's "Needs you" sessions (`classifyInboxSessionCandidate` section `needs_attention`). */
+    /** The Sessions placed in the Inbox's "Needs you" view. */
     inboxNeedsYouCount: number;
     nextAttentionBoundaryMs: number | null;
     /** Sessions working right now (the full overview's `thinking`). */
@@ -625,11 +625,11 @@ export function readActivitySummaryCandidateNextBoundaryMs(
 /** The summary's one reading of a candidate; the complete and the changed-address summaries share it. */
 export function readActivitySummaryFacts(visited: ActivitySummaryCandidate, nowMs: number): ActivitySummaryFacts {
     const { candidate } = visited;
-    const { section: inboxSection, type: inboxType } = classifyInboxSessionCandidate(candidate);
+    const { view } = classifyInboxSessionCandidate(candidate);
     return {
         attention: candidate.hasAttention,
-        inbox: inboxSection !== null,
-        inboxNeedsYou: inboxSection === 'needs_attention' && inboxType !== null && resolveInboxItemAttentionV1(inboxType).interrupt,
+        inbox: view !== null,
+        inboxNeedsYou: view === 'needs_you',
         working: candidate.reasons.isThinking,
         needsYou: isActivityCandidateAwaitingPerson(candidate),
         nextAttentionBoundaryMs: readActivitySummaryCandidateNextBoundaryMs(visited, nowMs),

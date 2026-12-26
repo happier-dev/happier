@@ -280,11 +280,11 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const serverId = candidate.address?.serverId ?? candidate.serverId;
             if (!serverId) continue;
             const question = item.entry.pendingUserActions[0];
-            const { type, onceDelivery } = classifyInboxSessionCandidate(candidate, question?.questionV1?.type);
-            if (type === null) continue;
+            const { type, view, onceDelivery } = classifyInboxSessionCandidate(candidate, question?.questionV1?.type);
+            if (type === null || view === null) continue;
             const focus = { kind: 'session', id: candidate.sessionId, serverId,
                 ...(onceDelivery?.transcriptSeq ? { jumpSeq: onceDelivery.transcriptSeq } : {}) } as const;
-            rows.push({ key: item.key, producer: 'live', type, view: inboxItemView(type), title: candidate.title,
+            rows.push({ key: item.key, producer: 'live', type, view, title: candidate.title,
                 appearanceColor: item.entry.appearanceColor ?? null,
                 context: candidate.subtitle || null, createdAt: candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt, read: false, focus,
                 workStatus: candidate.workStatus,

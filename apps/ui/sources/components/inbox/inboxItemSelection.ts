@@ -6,8 +6,9 @@ export const INBOX_NEEDS_YOU_GROUPS = ['approval', 'decision', 'blocked', 'alert
 export type InboxNeedsYouGroup = typeof INBOX_NEEDS_YOU_GROUPS[number];
 const INBOX_ALERT_SOURCES: ReadonlySet<string> = new Set(['account_notice', 'managed_machine']);
 
-export function inboxNeedsYouGroupOf(item: Pick<InboxItem, 'type' | 'source'>): InboxNeedsYouGroup | null {
+export function inboxNeedsYouGroupOf(item: Pick<InboxItem, 'type' | 'source' | 'view'>): InboxNeedsYouGroup | null {
     if (item.type === 'approval' || item.type === 'decision') return item.type;
+    if (item.type === 'update' && item.view === 'needs_you') return 'alert';
     if (item.type !== 'blocked') return null;
     return INBOX_ALERT_SOURCES.has(item.source.kind) ? 'alert' : 'blocked';
 }

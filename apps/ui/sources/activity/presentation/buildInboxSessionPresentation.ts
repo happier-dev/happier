@@ -1,5 +1,6 @@
 import { resolvePersonalFollowOnceAttentionV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveSessionInboxAttentionV1, type SessionInboxAttentionClassificationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { inboxItemViewV1, type InboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
@@ -42,7 +43,9 @@ export type InboxSessionPresentation = Readonly<{
     pendingRequestHydrationTargets: readonly SessionAddress[];
 }>;
 
-export type InboxSessionCandidateClassification = SessionInboxAttentionClassificationV1;
+export type InboxSessionCandidateClassification = SessionInboxAttentionClassificationV1 & Readonly<{
+    view: InboxItemViewV1 | null;
+}>;
 
 function buildInboxSessionRequestDetails(
     entry: Pick<InboxSessionAttentionEntry, 'candidate' | 'appearanceColor' | 'requestSession'>,
@@ -74,7 +77,7 @@ export function classifyInboxSessionCandidate(
     const delivery = candidate.session.viewer?.follow.onceDelivery;
     // A Discussion's news has its own Inbox row, with its own read state; its Session does not repeat it.
     const reasons = candidate.personalAttention.reasons.filter(reason => reason !== 'mentioned' && reason !== 'unread_discussion');
-    return resolveSessionInboxAttentionV1({
+    const classification = resolveSessionInboxAttentionV1({
         personalAttention: { reasons, needsAttention: candidate.hasAttention && reasons.length > 0 },
         hasBlockedPendingDelivery: candidate.reasons.hasBlockedPendingDelivery,
         questionType,
@@ -84,6 +87,9 @@ export function classifyInboxSessionCandidate(
         onceDelivery: delivery,
         onceAttentionReason: resolvePersonalFollowOnceAttentionV1({ delivery }),
     });
+    const view = classification.type === null ? null
+        : reasons.includes('manual') ? 'needs_you' : inboxItemViewV1(classification.type);
+    return { ...classification, view };
 }
 
 /** The request-detail demand shared by Inbox's source and its presentation. */
