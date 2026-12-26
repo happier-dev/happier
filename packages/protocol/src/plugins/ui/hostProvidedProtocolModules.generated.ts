@@ -1706,6 +1706,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/machines/identity/index': () => import('../../machines/identity/index.js'),
     '@happier-dev/protocol/machines/identity/installationIdentity': () => import('../../machines/identity/installationIdentity.js'),
     '@happier-dev/protocol/machines/identity/installationKeySchemas': () => import('../../machines/identity/installationKeySchemas.js'),
+    '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1': () => import('../../machines/identity/installationXWingKeySignatureV1.js'),
     '@happier-dev/protocol/machines/identity/machineInstallationBindingV1': () => import('../../machines/identity/machineInstallationBindingV1.js'),
     '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1': () => import('../../machines/identity/machineInstallationDataKeyV1.js'),
     '@happier-dev/protocol/machines/identity/machineLocality': () => import('../../machines/identity/machineLocality.js'),

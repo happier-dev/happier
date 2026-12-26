@@ -1704,6 +1704,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/machines/identity/index',
     '@happier-dev/protocol/machines/identity/installationIdentity',
     '@happier-dev/protocol/machines/identity/installationKeySchemas',
+    '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1',
     '@happier-dev/protocol/machines/identity/machineInstallationBindingV1',
     '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1',
     '@happier-dev/protocol/machines/identity/machineLocality',

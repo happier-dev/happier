@@ -148,6 +148,7 @@ export type HomeGovernanceActionInputById = {
     readonly "home.billing.plan.cancel": {
         accountId: string;
         target?: 'grant' | 'polar' | undefined;
+        subscriptionId?: string | undefined;
         reason?: string | undefined;
         timing?: 'now' | 'period_end' | undefined;
         refundLastOrder?: boolean | undefined;
@@ -405,6 +406,7 @@ export type HomeGovernanceActionResultById = {
             now: null | string;
             periodEnd?: null | string | undefined;
         };
+        polarSubscriptionId?: string | undefined;
         polarRefundRetrySubscriptionId?: string | undefined;
     };
     readonly "home.economics.overview.read": {
