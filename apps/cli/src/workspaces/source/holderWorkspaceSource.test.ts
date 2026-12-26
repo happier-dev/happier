@@ -116,6 +116,24 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         await expect(source.resolveExecutable('definitely-not-a-command-happier', {})).resolves.toBeNull();
     }, 60_000);
 
+    it('runs Code in the accepted holder folder rather than the controller folder', async () => {
+        const { runWorkflowCodeStep } = await import('@/codeMode/runWorkflowCodeStep');
+        const controllerFolder = '/controller/workspaces/sandbox-check';
+        const workspaceSource = createHolderWorkspaceSource({
+            id: 'target:sandbox-check', rootPath: controllerFolder, guestRootPath: root, holder, helperPath: helperExecutable!,
+        });
+        const result = await runWorkflowCodeStep({
+            code: 'return { cwd: process.cwd() };',
+            placement: 'sandbox',
+            cwd: controllerFolder,
+            workspaceSource,
+            runtimeExecutable: process.execPath,
+            connection: { execute: vi.fn(), close: vi.fn() },
+            timeoutMs: 10_000,
+        });
+        expect(result).toMatchObject({ ok: true, output: { cwd: root } });
+    });
+
     it('preserves the Code worker exit code when a descendant holds its output open in the target', async () => {
         const { runWorkflowCodeStep } = await import('@/codeMode/runWorkflowCodeStep');
         const workspaceSource = createHolderWorkspaceSource({
