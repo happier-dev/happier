@@ -51,7 +51,7 @@ Out of scope for this package:
 
 ### Current managed-Stack Plugin UI QA
 
-On Linux development hosts the Playwright heartbeat runner uses `hstack-exec` to place ordinary headless suites with validation admission. A run with an admission slot uses it. Current-stack, packed-artifact and interactive runs use validation admission on the host that holds their inputs. CI keeps its existing runner.
+On Linux development hosts the Playwright heartbeat runner starts ordinary headless suites on another computer with `hstack-exec --worker`. Current-stack, packed-artifact and interactive runs stay on the host that holds their inputs.
 
 `test:ui:e2e:plugin-current-stack` attaches to the named already-running Stack. It never starts or stops a server, Expo, daemon, publisher, or Stack lifecycle. The default scenario performs no plugin build. It fails unless the canonical publication and web/server/daemon phases are current, loaded and published snapshot IDs agree, exact server-profile credentials match the Stack, live daemon `/ping` matches the state-file runtime ID and closure fingerprint, and the Inspector identity agrees before and after the browser journey. Snapshot mode binds to the consumer's published web snapshot; Expo mode binds to the canonical running `expo.state.json` process and exact current-checkout project, including an explicitly attributed borrowed producer Stack.
 
