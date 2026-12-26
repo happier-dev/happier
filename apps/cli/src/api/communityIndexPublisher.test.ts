@@ -12,6 +12,8 @@ import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAc
 import { reloadConfiguration } from '@/configuration';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { HOME_CARRIER_ADMISSION_HEADER, openHomeCarrierAdmission } from '@/utils/proxy/homeCarrierAdmission';
+import { executeCliConnectedCommunityIndexPublisher } from './communityIndexPublisher';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 
 const roots: string[] = [];
@@ -95,4 +97,54 @@ it('publishes the retained connected-Index edit with the requester-linked Direct
   await session.replaceCredential({ service, credential: { token: accountToken('other-directory-account') } });
   await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
   expect(calls).toEqual([]);
+});
+
+it('uses the requester Home carrier for the Directory link and the ordinary transport for publishing', async () => {
+  const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-index-home-carrier-'));
+  roots.push(happyHomeDir);
+  const homeUrl = 'http://127.0.0.1:49162';
+  const endpoint = 'https://directory.example.test';
+  const homeToken = accountToken('requester');
+  const service = { endpoint, serverIdentityId: 'srv_directory', canonicalServerUrl: endpoint,
+    advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null } };
+  const directoryToken = accountToken('linked-requester');
+  const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+  await session.selectService(service);
+  await session.replaceCredential({ service, credential: { token: directoryToken } });
+
+  const admission = openHomeCarrierAdmission(homeUrl);
+  const linkPath = buildAccountDirectoryLinkHttpPathV1(service.serverIdentityId);
+  let linkReads = 0;
+  let serviceRequests = 0;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (resource, init) => {
+    const request = new Request(resource, init);
+    const header = request.headers.get(HOME_CARRIER_ADMISSION_HEADER);
+    if (request.url === homeUrl + linkPath) {
+      linkReads++;
+      expect(request.headers.get('authorization')).toBe(`Bearer ${homeToken}`);
+      return admission.admits(header ?? undefined) ? Response.json({ v: 1, issuerSubjectId: 'linked-requester' })
+        : Response.json({ error: 'forbidden' }, { status: 403 });
+    }
+    serviceRequests++;
+    expect(new URL(request.url).origin).toBe(endpoint);
+    expect(header).toBeNull();
+    if (request.url === endpoint + COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1) {
+      expect(request.headers.get('authorization')).toBe(`Bearer ${directoryToken}`);
+      return Response.json({ token: 'fixture-publisher-token' });
+    }
+    expect(request.headers.get('authorization')).toBe('Bearer fixture-publisher-token');
+    return Response.json({ listings: [] });
+  });
+  try {
+    await expect(executeCliConnectedCommunityIndexPublisher({
+      happyHomeDir, home: { endpoint: homeUrl, serverIdentityId: 'srv_requester', token: homeToken },
+      requesterAccountId: 'requester',
+      destination: { kind: 'account_service', endpoint, serverIdentityId: service.serverIdentityId, accountId: 'linked-requester' },
+      request: { method: 'GET', path: '/v1/community-index/mine', body: undefined },
+    })).resolves.toEqual({ listings: [] });
+    expect(linkReads).toBe(1);
+    expect(serviceRequests).toBe(2);
+  } finally {
+    admission.close();
+  }
 });

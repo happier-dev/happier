@@ -22,6 +22,9 @@ import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAc
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { resolveAdmittedServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
 const httpError = z.object({ error: z.string() });
 
@@ -37,6 +40,7 @@ async function requestJson<T>(params: Readonly<{
   signal?: AbortSignal;
   body?: unknown;
   allowNotFound?: boolean;
+  fetchImpl?: typeof fetch;
 }>): Promise<T | null> {
   const { endpoint, path, token, schema, signal, body, allowNotFound } = params;
   if (signal?.aborted) throw failure('approval_canceled');
@@ -49,14 +53,15 @@ async function requestJson<T>(params: Readonly<{
     response = await fetchWithCredentialRedirectRefusal(`${endpoint.replace(/\/+$/u, '')}${path}`, {
       headers: mutation ? { ...headers, 'Content-Type': 'application/json' } : headers,
       ...request, signal,
-    });
+    }, params.fetchImpl);
     if (allowNotFound && response.status === 404) return null;
     payload = await response.json().catch((error: unknown) => {
       if (error instanceof SyntaxError) return undefined;
       throw error;
     });
   } catch (error) {
-    if (error instanceof CredentialRequestRedirectError) throw error;
+    if (error instanceof CredentialRequestRedirectError || error instanceof HomeClientCertificateUnavailableError
+      || error instanceof InvalidHomeProxyConfigurationError) throw error;
     const outcome = classifyHomeDomainHttpMutationFailureV1({
       error, issued: mutation, aborted: signal?.aborted === true,
     });
@@ -126,7 +131,7 @@ export async function refreshCliDesignCloudPublication(params: Readonly<{
       custodySubjectId: readAccountIdFromToken(credential.token),
       sameService,
       readLinkedSubject: async () => (await requestJson({
-        endpoint: requester.endpoint, token: requester.token, signal, allowNotFound: true,
+        endpoint: requester.endpoint, token: requester.token, signal, allowNotFound: true, fetchImpl: fetchWithConfiguredHomeTransport,
         path: buildAccountDirectoryLinkHttpPathV1(selected.serverIdentityId), schema: AccountDirectoryLinkReadResponseV1Schema,
       }))?.issuerSubjectId ?? null,
     });

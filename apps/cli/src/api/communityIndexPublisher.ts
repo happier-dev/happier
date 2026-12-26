@@ -7,6 +7,8 @@ import { classifyHomeDomainHttpMutationFailureV1, type HomeDomainHttpRequestV1 }
 import { COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1, CommunityIndexPublisherCredentialV1Schema } from '@happier-dev/protocol/registries';
 import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
 const refusal = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 
@@ -41,7 +43,7 @@ export async function executeCliConnectedCommunityIndexPublisher(input: Readonly
         const path = buildAccountDirectoryLinkHttpPathV1(service.serverIdentityId);
         const response = await fetchWithCredentialRedirectRefusal(`${input.home.endpoint.replace(/\/+$/u, '')}${path}`, {
           headers: { Authorization: `Bearer ${input.home.token}`, Accept: 'application/json' }, signal: input.signal,
-        });
+        }, fetchWithConfiguredHomeTransport);
         if (response.status === 404) return null;
         if (!response.ok) throw readFailure(await response.json().catch(() => undefined), response.status);
         return AccountDirectoryLinkReadResponseV1Schema.parse(await response.json()).issuerSubjectId;
@@ -68,7 +70,7 @@ export async function executeCliConnectedCommunityIndexPublisher(input: Readonly
   } catch (error) {
     const failure = ActionExecuteFailureSchema.safeParse(error);
     if (failure.success) return failure.data;
-    if (error instanceof CredentialRequestRedirectError) return refusal(error.code);
+    if (error instanceof CredentialRequestRedirectError || error instanceof InvalidHomeProxyConfigurationError) return refusal(error.code);
     const cause = classifyHomeDomainHttpMutationFailureV1({ error, issued: listingDispatched, aborted: input.signal?.aborted === true });
     return cause === 'outcome_unknown'
       ? { ...refusal(cause), details: { category: 'transport_error' } }
