@@ -184,6 +184,7 @@ type Fixtures = {
   reviewerFailureCode?: string;
   reviewerUsage?: WorkflowUsageV1;
   reviewerProvisioningRefusal?: 'retained' | 'first';
+  messageRefusal?: string;
   reviewerStartRefusal?: 'agent_isolation_unavailable';
   detachedReviewerStartFailure?: ActionExecuteFailure;
   readExecutionProtocol?: ActionExecutorDeps['executionRunCheckProtocolV2'];
@@ -484,7 +485,8 @@ function harness(fixtures: Fixtures = {}) {
     sessionSendMessage: async ({ sessionId, message, context }) => {
       sentMessages.push({ sessionId, message });
       sentPermissions.push(context?.actionCaller?.kind === 'workflowRun' ? context.actionCaller.authorization.admittedPermissionCeiling : undefined);
-      return { status: 'accepted', localId: `fix-${sentMessages.length}` };
+      return fixtures.messageRefusal ? { status: 'rejected', code: fixtures.messageRefusal }
+        : { status: 'accepted', localId: `fix-${sentMessages.length}` };
     },
     sessionGoalSet: async (input) => {
       goals.push({ sessionId: input.sessionId, status: input.status });
@@ -2160,6 +2162,26 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.commentReads).toEqual([{ actionId: 'reviews.comments.list' }]);
     expect(h.aggregateReads).toEqual(['review']);
     expect(h.events).not.toContain('check');
+  });
+  it('fails the Fix and its Run with the refusal of the Session', async () => {
+    const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'accepted', accountId: 'account', reviewId: 'review',
+      findingIdentity: 'a'.repeat(64),
+      workspace: { machineId: 'machine', path: '/repo' }, body: 'Accepted defect', bodyVersion: 1,
+      edits: [], flags: {}, dispositions: {}, threadId: 'accepted', transitions: [],
+      anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'builtin-run' }, state: 'open', reviewTriageStatus: 'accept',
+      serverRevision: 3, createdAt: 1, updatedAt: 1 });
+    const messageRefusal = 'session_input_permission_ceiling_rejected';
+    const h = harness({ messageRefusal, reviewCounts: { total: 1, needsDecision: 0 }, comments: () => [comment],
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'review.apply': ['agent'], 'session.message.send': ['agent'] } }) });
+    const reviewInput = ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: engine }],
+      sessionId: 'origin', instructions: 'Review once', then: 'fix' });
+    const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, await h.admitReview(reviewInput));
+    expect(await h.run(composed.definition, composed.inputs)).toMatchObject({ state: 'interrupted', reason: messageRefusal });
+    expect(h.sentMessages).toHaveLength(1);
+    expect(h.store.list().find(row => row.blockId === 'fix')).toMatchObject({ lifecycle: 'failed',
+      reason: messageRefusal });
   });
   it.each(['undecided', 'ignored'] as const)('asks before Fix only while a finding is left to fix (%s)', async (decision) => {
     const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'nit', accountId: 'account', reviewId: 'review',

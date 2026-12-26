@@ -107,7 +107,8 @@ export function readWorkflowActionOutputRefusalV1(
   }
   const publication = readReviewPublicationRefusal(record, input);
   if (publication) return publication;
-  if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || record.status !== 'rejected') return null;
+  // A Fix hands its message to the Session and returns that message's own receipt.
+  if ((actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 && actionId !== 'review.apply') || record.status !== 'rejected') return null;
   const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
     record.code,
   );

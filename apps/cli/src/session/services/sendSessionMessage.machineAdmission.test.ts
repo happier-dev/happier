@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildSessionSpawnInitialInputLocalIdV1, deriveSessionCreationTagV1, type SessionInputAdmissionResultV1 } from '@happier-dev/protocol';
+import { buildSessionSpawnInitialInputLocalIdV1, deriveSessionCreationTagV1, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionResultV1 } from '@happier-dev/protocol';
 
 const mocks = vi.hoisted(() => ({
   resolveSessionTransportContext: vi.fn(),
@@ -225,6 +225,26 @@ describe('sendSessionMessage machine admission', () => {
       requestedAction: { v: 1, kind: 'steer_if_active' },
     }), expect.objectContaining({ timeoutMs: 30_000 }));
     expect(mocks.enqueuePendingQueueV2MessageViaHttp).not.toHaveBeenCalled();
+  });
+
+  it.each([['read-only', false], ['default', true]] as const)('refuses a Workflow message before it is sent when its Session allows less (Session %s)', async (permissionMode, sent) => {
+    mocks.tryDecryptSessionOwnerMetadataView.mockReturnValue({ ...mocks.tryDecryptSessionOwnerMetadataView(), permissionMode });
+    const machineAdmissionTransport = vi.fn(async (request: MachineAdmissionRequest) => ({ status: 'accepted' as const, localId: request.localId }));
+    const workflow = { purpose: 'invocation' as const, runId: '018f2c43-8b7f-7f31-a8ee-7c0ac1ef3da2', invocationRecordId: 'fix' };
+
+    const result = await sendSessionMessage({
+      ...protectedHostSendParams('workflow-fix'),
+      targetMachineId: 'target-machine',
+      inputAdmission: { request: { v: 2, producer: 'workflow', caller: { kind: 'host' }, workflow,
+        permission: { requestedPermissionCeiling: 'default' } },
+        provenance: { v: 2, kind: 'workflow_invocation', runId: workflow.runId, invocationRecordId: workflow.invocationRecordId } },
+      localId: deriveWorkflowSessionInputLocalIdV2(workflow),
+      machineAdmissionTransport,
+    });
+
+    expect(result).toMatchObject(sent ? { ok: true, admissionResult: { status: 'accepted' } }
+      : { ok: false, admissionResult: { status: 'rejected', code: 'session_input_permission_ceiling_rejected' } });
+    expect(machineAdmissionTransport).toHaveBeenCalledTimes(sent ? 1 : 0);
   });
 
   it('admits a spawn first turn with its stable local id before E2EE owner metadata is visible', async () => {

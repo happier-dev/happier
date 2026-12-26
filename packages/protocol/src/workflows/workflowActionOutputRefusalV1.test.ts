@@ -47,6 +47,18 @@ describe('a restore that was asked to check its data', () => {
   });
 });
 
+describe('a Session message that was refused', () => {
+  it.each(['session.message.send', 'review.apply'])('fails %s with the refusal of the Session', actionId => {
+    const code = 'session_input_permission_ceiling_rejected';
+    expect(readWorkflowActionOutputRefusalV1(actionId, { status: 'rejected', code })).toEqual({ code });
+    expect(readWorkflowActionOutputRefusalV1(actionId, { status: 'accepted', localId: 'fix' })).toBeNull();
+  });
+
+  it('leaves a Fix without findings alone', () => {
+    expect(readWorkflowActionOutputRefusalV1('review.apply', { status: 'unchanged', commentIds: [] })).toBeNull();
+  });
+});
+
 describe('a source control operation that did not happen', () => {
   it('fails with the reason of the operation, also when it only offers the page to open one by hand', () => {
     const refused = { success: false, errorCode: 'REMOTE_REJECTED', error: 'The push was refused.', nextAction: { kind: 'none' } };

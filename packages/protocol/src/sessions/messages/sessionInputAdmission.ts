@@ -28,7 +28,7 @@ import { SubagentCommandV1Schema } from '../../messages/structured/subagentComma
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../../messages/structured/participantMessageV1.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
-import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.js';
+import { AgentPermissionIntentV1Schema, type AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1, SourceRefSchema, SourceRevisionOrEpochSchema } from './sessionInputCausalPermissionAuthorityV1.js';
 export { SessionInputCausalPermissionAuthorityV1Schema, SessionPermissionSourceAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1 } from './sessionInputCausalPermissionAuthorityV1.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
@@ -978,6 +978,16 @@ export function settleSessionInputRequestV1(params: Readonly<{
   });
 }
 
+/** A Workflow's message is refused, never narrowed, when it asks for more than its Session allows. */
+export function readWorkflowSessionInputPermissionRefusalV2(request: SessionInputRequestV2, currentSessionPermissionCeiling: AgentPermissionIntentV1): string | null {
+  const dominance = assertNonEscalatingPermissionMode({
+    requestedMode: request.permission.requestedPermissionCeiling ?? currentSessionPermissionCeiling,
+    callerMode: currentSessionPermissionCeiling,
+    supportedModes: ['read-only', 'plan', 'default', 'safe-yolo', 'yolo'],
+  });
+  return dominance.ok ? null : dominance.reason;
+}
+
 export function settleSessionInputRequestV2(params: Readonly<{
   request: SessionInputRequestV2;
   currentSessionPermissionCeiling: unknown;
@@ -987,12 +997,8 @@ export function settleSessionInputRequestV2(params: Readonly<{
   const current = AgentPermissionIntentV1Schema.parse(params.currentSessionPermissionCeiling);
   assertSessionInputAdmissionReceiptForRequest({ request, inputAdmissionReceipt: params.inputAdmissionReceipt });
   const requested = request.permission.requestedPermissionCeiling ?? current;
-  const dominance = assertNonEscalatingPermissionMode({
-    requestedMode: requested,
-    callerMode: current,
-    supportedModes: ['read-only', 'plan', 'default', 'safe-yolo', 'yolo'],
-  });
-  if (!dominance.ok) throw new TypeError(`Cannot settle Session input permission: ${dominance.reason}`);
+  const refusal = readWorkflowSessionInputPermissionRefusalV2(request, current);
+  if (refusal) throw new TypeError(`Cannot settle Session input permission: ${refusal}`);
   return SessionInputAuthorityV2Schema.parse({
     ...request,
     permission: {
