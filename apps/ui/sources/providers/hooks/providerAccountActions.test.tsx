@@ -645,7 +645,7 @@ describe('Account Provider UI actions without a machine', () => {
             return useProviderConnectionModelsSection({ declarationContext: { kind: 'account' },
                 enabled: true, connectionId, machineId: null, serverId: scope.serverId,
                 connection: { providerName: 'Account source', displayName: 'Account source', role: 'named',
-                    displayNameMode: 'custom', probeCapability: 'catalog' }, resolveCurrentTarget: () => null,
+                    displayNameMode: 'custom', probeCapability: 'catalog', manualModelPolicy: customTemplate().catalog.manualModelPolicy }, resolveCurrentTarget: () => null,
             });
         });
         await act(async () => { hook.getCurrent().onEditManualModel(connectionId, model.id); });
@@ -682,7 +682,7 @@ describe('Account Provider UI actions without a machine', () => {
         const hook = await renderHook(() => useProviderConnectionModelsSection({ declarationContext: { kind: 'account' },
             enabled: true, connectionId: 'pc_account', machineId: null, serverId,
             connection: { providerName: 'Account source', displayName: 'Account source', role: 'named',
-                displayNameMode: 'custom', probeCapability: 'catalog' },
+                displayNameMode: 'custom', probeCapability: 'catalog', manualModelPolicy: customTemplate().catalog.manualModelPolicy },
             resolveCurrentTarget: () => null,
         }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().manualModelPolicy).toBe('allowed'));
@@ -735,7 +735,7 @@ describe('Account Provider UI actions without a machine', () => {
         const hook = await renderHook(() => useProviderConnectionModelsSection({ declarationContext: { kind: 'account' },
             enabled: true, connectionId: 'pc_account', machineId: null, serverId,
             connection: { providerName: 'Account source', displayName: 'Account source', role: 'named',
-                displayNameMode: 'custom', probeCapability: 'catalog' }, resolveCurrentTarget: () => null,
+                displayNameMode: 'custom', probeCapability: 'catalog', manualModelPolicy: customTemplate().catalog.manualModelPolicy }, resolveCurrentTarget: () => null,
         }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().manualModelPolicy).toBe('allowed'));
         await act(async () => { hook.getCurrent().onManualModelTextChange('my-model'); });

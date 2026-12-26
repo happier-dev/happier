@@ -53,7 +53,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     declarationContext: ProviderDeclarationContext;
     connectionId: string;
     connection: (Pick<DaemonProviderConnectionViewV1, 'providerName' | 'displayName' | 'role' | 'displayNameMode' | 'probeCapability'>
-        & Partial<Pick<DaemonProviderConnectionViewV1, 'runtime'>>) | null;
+        & Partial<Pick<DaemonProviderConnectionViewV1, 'manualModelPolicy' | 'runtime'>>) | null;
     enabled: boolean;
     active?: boolean;
     machineId: string | null;
@@ -90,6 +90,11 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             declaredConnectionId.success
                 ? readOwnRecordValue(snapshot?.data?.manualModelsByConnectionId, declaredConnectionId.data) : undefined,
         ] as const), { enabled: enabled && input.active !== false });
+    // The Account's declaration and saved revision remain available when a vendor catalog cannot be read.
+    const manualModelPolicy = input.declarationContext.kind === 'account' && addressedScope && savedConnection
+        ? connection?.manualModelPolicy ?? catalog.manualModelPolicy : catalog.manualModelPolicy;
+    const connectionRevision = input.declarationContext.kind === 'account' && addressedScope
+        ? savedConnection?.revision ?? catalog.connectionRevision : catalog.connectionRevision;
     const refreshGenerationSettings = React.useCallback(async () => { await catalog.refresh(); }, [catalog.refresh]);
     const generationSettings = useProviderModelGenerationSettings({
         connection: savedConnection,
@@ -362,9 +367,9 @@ export function useProviderConnectionModelsSection(input: Readonly<{
 
     const contextWindowText = manualContextWindowText.trim();
     const addManualModels = React.useCallback(async (contextWindowTokens?: number): Promise<boolean> => {
-        if (!accountStillCurrent() || catalog.connectionRevision === null || savingManualModels) return false;
+        if (!accountStillCurrent() || connectionRevision === null || savingManualModels) return false;
         const parsed = parseProviderManualModelInput(manualModelText, {
-            existingIds: new Set(catalog.models.map((model) => model.id)),
+            existingIds: new Set([...catalog.models.map(model => model.id), ...(declaredManualModels?.map(model => model.id) ?? [])]),
         });
         if (parsed.accepted.length === 0 && parsed.rejected.length === 0) {
             setEditorError(t('settingsProviders.models.noNewModels'));
@@ -382,7 +387,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                 action: 'manualAdd',
                 ...(machineId ? { machineId } : {}),
                 connectionId,
-                expectedConnectionRevision: catalog.connectionRevision,
+                expectedConnectionRevision: connectionRevision,
                 models: parsed.accepted.map((id) => ({
                     id,
                     ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
@@ -404,7 +409,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         } finally {
             if (accountStillCurrent()) setSavingManualModels(false);
         }
-    }, [accountStillCurrent, catalog.connectionRevision, catalog.models, connectionId, machineId, manualEffortLevels, manualModelText, runModelSettingsMutation, savingManualModels]);
+    }, [accountStillCurrent, connectionRevision, catalog.models, connectionId, declaredManualModels, machineId, manualEffortLevels, manualModelText, runModelSettingsMutation, savingManualModels]);
 
     const editingModel = editingModelId === null ? null
         : declaredManualModels?.find((model) => model.id === editingModelId) ?? null;
@@ -412,7 +417,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         && (contextWindowText !== String(editingModel.contextWindowTokens ?? '')
             || manualEffortLevels.join() !== (editingModel.reasoningEffortLevels ?? []).join());
     const updateManualModel = React.useCallback(async (contextWindowTokens?: number): Promise<boolean> => {
-        if (!accountStillCurrent() || catalog.connectionRevision === null || savingManualModels || !editingModel) return false;
+        if (!accountStillCurrent() || connectionRevision === null || savingManualModels || !editingModel) return false;
         setSavingManualModels(true);
         setEditorError(null);
         try {
@@ -420,7 +425,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                 action: 'manualAdd',
                 ...(machineId ? { machineId } : {}),
                 connectionId,
-                expectedConnectionRevision: catalog.connectionRevision,
+                expectedConnectionRevision: connectionRevision,
                 models: [{
                     id: editingModel.id,
                     ...(editingModel.name ? { name: editingModel.name } : {}),
@@ -434,7 +439,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         } finally {
             if (accountStillCurrent()) setSavingManualModels(false);
         }
-    }, [accountStillCurrent, catalog.connectionRevision, connectionId, discardManualModelDraft, editingModel, machineId, manualEffortLevels, runModelSettingsMutation, savingManualModels]);
+    }, [accountStillCurrent, connectionRevision, connectionId, discardManualModelDraft, editingModel, machineId, manualEffortLevels, runModelSettingsMutation, savingManualModels]);
 
     // Generation settings: the output allowance a model may write per reply. The saved value is the
     // connection's own explicit setting (never a default), read from the Account catalog.
@@ -500,12 +505,12 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         : editingModelId === null ? manualModelText.trim().length > 0 || contextWindowText.length > 0 : editingModelDirty;
 
     const removeManualModel = React.useCallback(async (removeConnectionId: string, modelId: string) => {
-        if (!accountStillCurrent() || catalog.connectionRevision === null || removeConnectionId !== connectionId) return;
+        if (!accountStillCurrent() || connectionRevision === null || removeConnectionId !== connectionId) return;
         await runModelSettingsMutation({
             action: 'manualRemove', ...(machineId ? { machineId } : {}), connectionId: removeConnectionId,
-            modelId, expectedConnectionRevision: catalog.connectionRevision,
+            modelId, expectedConnectionRevision: connectionRevision,
         }, () => removeManualModel(removeConnectionId, modelId));
-    }, [accountStillCurrent, catalog.connectionRevision, connectionId, machineId, runModelSettingsMutation]);
+    }, [accountStillCurrent, connectionRevision, connectionId, machineId, runModelSettingsMutation]);
 
     const accountProbe = machineId === null && addressedScope !== null && connection?.probeCapability === 'catalog';
     const refreshCatalog = React.useCallback(async () => {
@@ -564,7 +569,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         initialLoading: catalog.loading,
         modelCount: catalog.models.length,
         catalogCount,
-        manualModelPolicy: catalog.manualModelPolicy,
+        manualModelPolicy,
         error: displayError,
         errorRetry: operationError?.retry ?? generationSettings.retry
             ?? (!operationError && !generationSettings.error && catalog.error ? retryCatalog : undefined),
