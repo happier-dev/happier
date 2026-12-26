@@ -1406,6 +1406,48 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
+    it.each(['final row write', 'trigger activation'] as const)(
+        'keeps the active copy on reopen and time-only edit after failed %s', async failure => {
+            const fixture = harness();
+            const { scheduledPostId, automationId } = await schedulePost(fixture);
+            const host = await fixture.actionHost();
+            const newTime = Date.now() + 60_000;
+            const updateTime = newTime + 60_000;
+            const expected = failure === 'final row write' ? 'Approved edit' : 'Ready to ship';
+            try {
+                if (failure === 'final row write') {
+                    fixture.collection.put.mockImplementationOnce(fixture.store.put)
+                        .mockRejectedValueOnce(new PluginError({ code: 'plugin_collection_conflict' }));
+                } else {
+                    const execute = fixture.trigger.getMockImplementation()!;
+                    fixture.trigger.mockImplementation(async (...args) => {
+                        if (args[0] === 'workflow.trigger.update') {
+                            fixture.trigger.mockImplementation(execute);
+                            throw new PluginError({ code: 'automation_revision_conflict' });
+                        }
+                        return execute(...args);
+                    });
+                }
+                await expect(host.invokeAction('scheduled-update', {
+                    scheduledPostId, account, parts: [{ text: 'Approved edit' }], scheduledAt: newTime,
+                }, fixture.context(3000))).rejects.toMatchObject({
+                    code: failure === 'final row write' ? 'plugin_collection_conflict' : 'automation_revision_conflict',
+                });
+                expect(fixture.automations.get(automationId)?.triggers[0]?.revision).toBe(failure === 'final row write' ? 1 : 0);
+                const reopened = await host.invokeAction('scheduled-list', {}, fixture.context(3001));
+                expect.soft(reopened).toMatchObject({ items: [{ parts: [{ text: expected }],
+                    scheduledAt: failure === 'final row write' ? newTime : 2000 }] });
+                await host.invokeAction('scheduled-update', {
+                    scheduledPostId, account, scheduledAt: updateTime,
+                }, fixture.context(3002));
+                const revision = fixture.automations.get(automationId)!.triggers[0]!.revision;
+                await social.actions['post-scheduled-publish'].run({ scheduledPostId, account },
+                    fixture.context(updateTime + 1, true, revision, updateTime));
+                expect(fixture.calls).toHaveLength(1);
+                expect(JSON.parse(String(fixture.calls[0]?.body))).toMatchObject({ text: expected });
+            } finally { await host.dispose(); }
+        });
+
     it('acknowledges the exact inverse of a mounted copy edit and refuses a stale Undo', async () => {
         const fixture = harness();
         const { scheduledPostId } = await schedulePost(fixture);

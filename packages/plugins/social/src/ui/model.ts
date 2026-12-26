@@ -75,6 +75,7 @@ export type SocialOccurrenceFacts =
 
 export type SocialScheduledPostFacts = Readonly<{
   id: string;
+  revision?: number;
   accountId: string;
   service?: SocialAccountFacts['service'];
   parts: readonly SocialPartFacts[];
@@ -120,6 +121,7 @@ export const SOCIAL_QUEUE_GROUPS: readonly SocialQueueGroupKey[] = [
 
 export type SocialQueuedPost = Readonly<{
   id: string;
+  revision?: number;
   account: SocialAccountFacts;
   parts: readonly SocialPartFacts[];
   scheduledAt: number;
@@ -426,6 +428,7 @@ export function projectSocialQueue(
     const attention = attentionOf(post, account);
     queued.push({
       id: post.id,
+      ...(post.revision === undefined ? {} : { revision: post.revision }),
       account,
       parts: post.parts,
       scheduledAt: post.scheduledAt,

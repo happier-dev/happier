@@ -503,9 +503,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           return false;
         }
         const result = await update.execute({ ...providerOperand(row.account), scheduledPostId: row.id,
+          ...(patch.expectedRevision === undefined ? {} : { expectedRevision: patch.expectedRevision }),
           ...(patch.parts === undefined ? {} : { parts: draftInput(patch.parts) }),
           ...(patch.scheduledAt === undefined ? {} : { scheduledAt: patch.scheduledAt }),
         });
+        if (result.status === 'error' && result.code === 'scheduled_post_revision_conflict') reloadHistory();
         if (result.status !== 'success') return false;
         if (!isPluginActionApprovalRequestCreated(result.result)) reloadHistory();
         return true;

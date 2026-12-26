@@ -542,6 +542,66 @@ describe('Social native surfaces', () => {
     expect(historyReads - beforeSave, 'Only an applied edit can invalidate history').toBe(extraReads);
   });
 
+  it.each(['copy', 'time'] as const)('submits the revision displayed when the scheduled %s editor opened, even after a refresh', async mode => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    type Watch = NonNullable<PluginUiHostApi['watchCurrentUiAction']>;
+    let receive: Parameters<Watch>[0] | undefined;
+    let historyReads = 0;
+    let revision = 1;
+    let text = 'Device A copy';
+    const calls: unknown[] = [];
+    const action = SOCIAL_ACTIONS.scheduledUpdate;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    onTestFinished(() => { clock.mockRestore(); });
+    const scheduledAt = NOW + 86_400_000;
+    const nextSlot = scheduledAt + 86_400_000;
+    const page = await mountNative(context => surface({ ...context, hostApi: {
+      ...context.hostApi, watchCurrentUiAction: async listener => {
+        receive = listener;
+        return { dispose() { receive = undefined; } };
+      },
+    } }), {
+      executeAction: ({ action: requested, input }) => {
+        const id = typeof requested === 'string' ? requested : requested.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info/list') return null;
+        if (id === SOCIAL_ACTIONS.nextSlot) return { scheduledAt: nextSlot };
+        if (id === action) {
+          calls.push(input);
+          if ((input as { expectedRevision?: number }).expectedRevision === 1) {
+            throw new PluginError({ code: 'scheduled_post_revision_conflict' });
+          }
+          return { scheduledPostId: 'draft' };
+        }
+        if (id === SOCIAL_ACTIONS.scheduledList) historyReads += 1;
+        return { items: [{ id: 'draft', account: nativeAccount, revision, scheduledAt,
+          parts: [{ text }], automation: { enabled: true }, outcome: null }], nextCursor: null };
+      },
+    }, { view: mode === 'time' ? 'calendar' : 'queue' });
+    const row = (await page.getAllByRole('button')).find(({ name }) => name?.includes(text));
+    if (!row) throw new Error('Scheduled draft is missing');
+    await page.press(row);
+    if (mode === 'copy') {
+      await page.press(await page.getByRole('button', { name: 'Edit post…' }));
+      await enterText('Text for part 1', 'A wants new copy');
+    } else {
+      await page.press(await page.getByRole('button', { name: 'Reschedule…' }));
+      await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    }
+
+    revision = 2;
+    text = 'Device B copy';
+    await act(async () => receive?.({ action, input: { scheduledPostId: 'draft', parts: [{ text }] },
+      result: { scheduledPostId: 'draft', scheduledAt, contentHash: null, revision, inverseParts: [{ text: 'Device A copy' }] } }));
+    expect(document.body.textContent).toContain('Device B copy');
+    const beforeSave = historyReads;
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(calls).toEqual([{ scheduledPostId: 'draft', account: nativeAccount, expectedRevision: 1,
+      ...(mode === 'copy' ? { parts: [{ text: 'A wants new copy' }] } : { scheduledAt: nextSlot }) }]);
+    expect(historyReads).toBe(beforeSave + 1);
+    expect(document.body.textContent).toContain('Device B copy');
+  });
+
   it.each([
     { approvalPending: false, extraReads: 1 },
     { approvalPending: true, extraReads: 0 },

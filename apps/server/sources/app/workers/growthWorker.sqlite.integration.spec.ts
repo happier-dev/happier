@@ -41,6 +41,12 @@ import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/p
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions';
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import * as social from '@happier-dev/plugins-social/manifest';
+import { scheduledPosts } from '@happier-dev/plugins-social/scheduled-posts';
 import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudScheduledSocialPostRoutes';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
@@ -1352,6 +1358,152 @@ describe('Growth worker SQLite execution', () => {
             await storage.close();
         }
     }, 60_000);
+
+    it.each(['final row write', 'activation'] as const)(
+        'reopens and moves the activated Cloud Social copy after a failed %s', async failure => {
+            const owner = await account('pro');
+            const { siteId, store } = await cloudSite(owner.id);
+            const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' };
+            const id = randomUUID();
+            const resourceId = randomUUID();
+            const credential = { resourceId, revision: 1 };
+            const grant = JSON.stringify({ token: 'test-token', scopes: ['tweet.write'],
+                identity: { id: 'pub-1', handle: 'pub', displayName: 'Pub', profileUrl: 'https://x.com/pub' } });
+            await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+                displayName: 'Social', kind: 'token', encryptionMode: 'plain', revision: 1,
+                storedContent: encodeSensitiveContentForAtRestStorage({
+                    contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                    content: { t: 'plain', v: { v: 1, name: 'Social', kind: 'token', value: grant,
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }] } },
+                    contentSchema: SavedSecretResourceStoredContentV1Schema,
+                }),
+            } });
+            const startingTime = Date.now() + 60_000;
+            const firstEditTime = startingTime + 60_000;
+            const lastEditTime = firstEditTime + 60_000;
+            const automation = await db.automation.create({ data: {
+                accountId: owner.id, name: 'Cloud Social edit', templateVersion: 1,
+                templateCiphertext: JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+                    v: 2, templateVersion: 1, triggerEvidence: null,
+                    workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+                        inlineDefinition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'action', id: 'notice',
+                            actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Social post' } } }] }) } },
+                })),
+                cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: id,
+                triggers: { create: { enabled: true, kind: 'schedule', scheduleKind: 'once',
+                    scheduledAt: new Date(startingTime), nextRunAt: new Date(startingTime) } },
+            }, include: { triggers: true } });
+            expect(await store.createScheduledSocialPost({ id, siteId, account: ref, parts: [{ text: 'Original copy' }],
+                cloudCredential: credential, automationId: automation.id, scheduledAt: startingTime, outcome: null })).toMatchObject({ ok: true });
+
+            let refuseActivation = failure === 'activation';
+            const local = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
+            const readAutomation = () => db.automation.findUniqueOrThrow({ where: { id: automation.id }, include: { triggers: true } });
+            // The requester port connects the real Action host to Home's SQLite owners in-process.
+            const services = {
+                storage: { account: { collection: () => local } },
+                connectedAccounts: { async getBinding() {
+                    return { purpose: 'social', service: ref.service, account: ref, target: { kind: 'account', displayName: 'Pub' } };
+                }, async materialize() { return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: grant } }; } },
+                http: { async request(request: { url: string }) {
+                    expect(new URL(request.url).pathname).toBe('/2/tweets/search/recent');
+                    const body = new TextEncoder().encode(JSON.stringify({ data: [{ id: '102', author_id: 'reader', text: 'Nice post' }] }));
+                    return { status: 200, headers: {}, url: request.url, body };
+                } },
+                actions: { async execute(action: string, raw: unknown, options?: import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions) {
+                    if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.get) {
+                        const post = await store.readScheduledSocialPost(id);
+                        options?.cloudSocialPost?.opened?.(post);
+                        return post ? { found: true, revision: post.revision } : { found: false };
+                    }
+                    if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
+                        const page = await store.listScheduledSocialPosts({ take: 10 });
+                        options?.cloudSocialPost?.openedPage?.(page);
+                        return { count: page.rows.length };
+                    }
+                    if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.put) {
+                        const { expectedRevision } = getActionSpec(SOCIAL_SCHEDULED_POST_ACTION_V1.put).inputSchema.parse(raw);
+                        const value = scheduledPosts.schema.parse(options?.cloudSocialPost?.value);
+                        const result = await store.putAuthoringScheduledSocialPost(value, expectedRevision);
+                        if (!result.ok) throw new PluginError({ code: result.error });
+                        return { scheduledPostId: id, revision: result.revision };
+                    }
+                    const current = await readAutomation();
+                    const trigger = current.triggers[0]!;
+                    if (action === 'workflow.trigger.list') return { sets: [{
+                        automationId: current.id, revision: current.templateVersion, enabled: current.enabled,
+                        triggers: [{ id: trigger.id, revision: trigger.revision, enabled: trigger.enabled, kind: 'schedule',
+                            schedule: { kind: 'once', scheduledAt: trigger.scheduledAt!.getTime() } }],
+                    }] };
+                    if (action === 'workflow.trigger.update') {
+                        const { expectedRevision, patch, triggerId } = getActionSpec('workflow.trigger.update').inputSchema.parse(raw);
+                        const invalidated = refuseActivation;
+                        refuseActivation = false;
+                        try {
+                            const result = await reconcileAutomationDefinition({ accountId: owner.id, automationId: current.id, input: {
+                                expectedTemplateVersion: expectedRevision, name: current.name, description: current.description,
+                                enabled: patch.enabled ?? current.enabled, assignments: [], cloudGrowth: patch.cloudGrowth,
+                                triggers: [{ kind: 'existing', triggerId: AutomationTriggerIdSchema.parse(triggerId),
+                                    expectedRevision: trigger.revision + (invalidated ? 1 : 0), trigger: patch.trigger }],
+                                removedTriggers: [],
+                            } });
+                            return { triggerRevision: result?.triggers[0]?.revision };
+                        } catch (error) {
+                            if (!invalidated) throw error;
+                            throw new PluginError({ code: 'automation_revision_conflict' });
+                        }
+                    }
+                    throw new Error('Unexpected Social Action ' + action);
+                } },
+            } as unknown as PluginInvocationContext['services'];
+            const host = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services });
+            const context = { surface: 'ui' as const, requesterAccount: { accountId: owner.id } };
+            const update = (patch: Record<string, import('@happier-dev/plugin-sdk').JsonValue>) =>
+                host.invokeAction('scheduled-update', { scheduledPostId: id, account: ref, ...patch }, context);
+            try {
+                const before = (await store.readScheduledSocialPost(id))!;
+                const patch = { parts: [{ text: 'Approved edit' }], scheduledAt: firstEditTime };
+                if (failure === 'final row write') {
+                    failSocialHistoryWrite = true;
+                    await expect(update(patch)).rejects.toBeDefined();
+                    failSocialHistoryWrite = false;
+                    expect(socialHistoryWrites).toBe(2);
+                } else {
+                    await expect(update(patch)).rejects.toMatchObject({ code: 'automation_revision_conflict' });
+                }
+                const current = (await readAutomation()).triggers[0]!;
+                expect(current.scheduledAt?.getTime()).toBe(failure === 'activation' ? startingTime : firstEditTime);
+                const expected = failure === 'activation' ? 'Original copy' : 'Approved edit';
+                await expect(update({ parts: [{ text: 'Stale device copy' }], expectedRevision: before.revision }))
+                    .rejects.toMatchObject({ code: 'scheduled_post_revision_conflict' });
+                await expect(update({ scheduledAt: lastEditTime, expectedRevision: before.revision }))
+                    .rejects.toMatchObject({ code: 'scheduled_post_revision_conflict' });
+                expect((await readAutomation()).triggers[0]!.revision).toBe(current.revision);
+
+                const reopened = await host.invokeAction('scheduled-list', { cursor: 'cloud:' }, context);
+                expect.soft(reopened).toMatchObject({ items: [{ parts: [{ text: expected }],
+                    scheduledAt: current.scheduledAt?.getTime() }] });
+                await update({ scheduledAt: lastEditTime });
+                const sent: string[] = [];
+                vi.spyOn(globalThis, 'fetch').mockImplementation(async (_request, init) => {
+                    sent.push(JSON.parse(String(init?.body)).text);
+                    return Response.json({ data: { id: '101' } }, { status: 201 });
+                });
+                vi.useFakeTimers({ toFake: ['Date'] });
+                vi.setSystemTime(lastEditTime + 1);
+                expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                await vi.waitFor(async () => {
+                    const row = await store.readScheduledSocialPost(id);
+                    expect(row?.value.outcome).toMatchObject({ status: 'published' });
+                });
+                expect(sent).toEqual([expected]);
+                await expect(host.invokeAction('scheduled-list', { cursor: 'cloud:' }, context))
+                    .resolves.toMatchObject({ items: [{ parts: [{ text: expected }], outcome: { status: 'published' } }] });
+                await expect(host.invokeAction('replies/inbox', { cursor: 'cloud:', account: ref }, context))
+                    .resolves.toMatchObject({ publications: [{ parts: [{ text: expected }] }],
+                        items: [{ postId: '101', status: 'available', replies: [{ text: 'Nice post' }] }] });
+            } finally { await host.dispose(); }
+        });
 
     it.each(['due', 'due_staged', 'due_history_write_failure', 'due_history_recovery', 'manual', 'manual_partial'] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
         const owner = await account('pro');

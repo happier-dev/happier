@@ -46,6 +46,8 @@ import {
   type SocialTranslate,
 } from './postWords.js';
 
+type ScheduledEdit = { expectedRevision?: number; parts?: readonly SocialPartFacts[]; scheduledAt?: number };
+
 /** What the person can ask for from a post; the page's owner routes each through its Action or host intent. */
 export type SocialPostIntents = Readonly<{
   draftWithAgent: () => void;
@@ -60,7 +62,7 @@ export type SocialPostIntents = Readonly<{
   replyWithAgent: (reply: SocialReply, post: SocialPublishedPost) => void;
   renderPublishedReplies?: (post: SocialPublishedPost) => ReactNode;
   rescheduleAccounts?: (post: SocialQueuedPost) => readonly string[];
-  saveScheduled?: (post: SocialQueuedPost, patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
+  saveScheduled?: (post: SocialQueuedPost, patch: ScheduledEdit) => Promise<boolean>;
   nextSlot?: (post: SocialQueuedPost, localTime: string) => Promise<number | null>;
   reconcile?: (post: SocialQueuedPost, resolution: { status: 'failed' } | { status: 'published'; posts: readonly SocialPublishedPostRef[] }) => Promise<boolean>;
   openSettings: () => void;
@@ -125,12 +127,13 @@ function relinked(media: SocialMediaFacts, path: string): SocialMediaFacts {
 function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, proposedLocalDay }: {
   post: SocialQueuedPost; mode: 'parts' | 'time';
   rescheduleAccounts?: readonly string[];
-  onSave: (patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
+  onSave: (patch: ScheduledEdit) => Promise<boolean>;
   nextSlot?: (localTime: string) => Promise<number | null>;
   proposedLocalDay?: string;
 }) {
   const t = usePluginTranslation();
   const [parts, setParts] = useState(post.parts);
+  const [expectedRevision] = useState(post.revision);
   const when = useSocialScheduleTime(post.scheduledAt, proposedLocalDay);
   const [saving, setSaving] = useState(false);
   const date = mode === 'time' ? when.instant : null;
@@ -164,8 +167,12 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
       disabled={saving || (mode === 'time' ? date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
       onPress={async () => {
         setSaving(true);
-        try { await onSave(date === null ? { parts } : { scheduledAt: date }); }
-        finally { setSaving(false); }
+        try {
+          await onSave({
+            ...(expectedRevision === undefined ? {} : { expectedRevision }),
+            ...(date === null ? { parts } : { scheduledAt: date }),
+          });
+        } finally { setSaving(false); }
       }} /></Row>
     </Stack>
   </ItemGroup>;

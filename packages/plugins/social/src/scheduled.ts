@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { JsonValue, PluginInvocationContext, PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
 import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, isPluginActionApprovalRequestCreated,
-    SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+    SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { input } from '@happier-dev/plugin-sdk/automations';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -712,6 +712,16 @@ async function countScheduledAttention(campaign: string | undefined, context: Pl
     return { needYou };
 }
 
+function oneShotSchedule(set: PluginActionResultById['workflow.trigger.list']['sets'][number] | undefined) {
+    return set?.triggers.filter(trigger => trigger.kind === 'schedule').find(trigger => trigger.schedule.kind === 'once');
+}
+
+function activeScheduledPost(value: SavedPostValue, triggerRevision: number | undefined): SavedPostValue {
+    if (triggerRevision === undefined || !value.approvedDrafts || asObject(value.outcome).status === 'cancelled') return value;
+    const draft = selectedScheduledDraft(value, triggerRevision);
+    return draft ? { ...withScheduledDraft(value, draft), outcome: selectedScheduledOutcome(value, triggerRevision) } : value;
+}
+
 export async function listScheduled({ cursor, campaign, summary, calendar }: {
     cursor?: string; campaign?: string; summary?: true; calendar?: ScheduledCalendarRange;
 }, context: PluginInvocationContext) {
@@ -730,9 +740,11 @@ export async function listScheduled({ cursor, campaign, summary, calendar }: {
         ? await services.actions.execute('workflow.trigger.list', { scope: 'account_inline', automationIds }, { signal }) : { sets: [] };
     if (!('sets' in projection)) return projection;
     const automations = new Map(projection.sets.map(set => [set.automationId, set]));
-    const items = rows.map(({ value, revision }) => ({
-        ...value, revision, parts: draftInput(value.parts), automation: value.automationId === null ? null : automations.get(value.automationId) ?? null,
-    }));
+    const items = rows.map(({ value, revision }) => {
+        const automation = value.automationId === null ? undefined : automations.get(value.automationId);
+        const row = value.approvedDrafts ? activeScheduledPost(value, oneShotSchedule(automation)?.revision) : value;
+        return { ...row, revision, parts: draftInput(row.parts), automation: automation ?? null };
+    });
     return jsonValue.parse({ items, nextCursor });
 }
 
@@ -814,11 +826,14 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
     if ((!editsCopy && scheduledAt === undefined && campaign === undefined && keywordListIds === undefined && publicToken === undefined && selectedCredential === undefined) ||
         (scheduledAt !== undefined && scheduledAt <= invokedAtMs)) throw refusal('invalid_input');
     const saved = await savedPost(scheduledPostId, context);
-    const row = saved.value;
     if (request.expectedRevision !== undefined && request.expectedRevision !== saved.revision) {
         throw refusal('scheduled_post_revision_conflict');
     }
-    if (selectedCredential !== undefined && row.siteId === undefined) throw refusal('invalid_input');
+    if (selectedCredential !== undefined && saved.value.siteId === undefined) throw refusal('invalid_input');
+    const automation = saved.value.automationId ? await readSchedule(saved.value.automationId, context) : undefined;
+    if (isPluginActionApprovalRequestCreated(automation)) return automation;
+    const trigger = oneShotSchedule(automation);
+    const row = activeScheduledPost(saved.value, trigger?.revision);
     const failure = asObject(row.outcome);
     if (failure.code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
     if (row.outcome !== null && !(editsCopy && canEditFailedScheduledPost(row.outcome))) throw refusal('already_settled');
@@ -826,11 +841,6 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
     if (row.publicToken !== undefined && publicToken !== undefined && row.publicToken !== publicToken) {
         throw refusal('invalid_input');
     }
-    if (!row.automationId) throw refusal('scheduled_automation_required');
-    const automation = await readSchedule(row.automationId, context);
-    if (isPluginActionApprovalRequestCreated(automation)) return automation;
-    const trigger = automation?.triggers.filter(trigger => trigger.kind === 'schedule')
-        .find(trigger => trigger.schedule.kind === 'once');
     if (!automation?.enabled || (!row.siteId && !automation.project) || !trigger) throw refusal('scheduled_automation_required');
 
     let updatedParts = row.parts;
