@@ -19,6 +19,7 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
+import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { createEmptyBackendExecutionSurfaces, type EngineAdapterResolution, type ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture,
@@ -679,11 +680,26 @@ export async function startRun(
       throw new Error(`Attached Run could not start: ${JSON.stringify(result)}`);
     }
   }
-  return Object.assign(converse(host, written), { readRun: () => host.getPublic(runId),
+  const conversation = converse(host, written);
+  const app = createExecutionRunRpcActionDeps({
+    manager: host, context: { sessionId: session?.sessionId ?? null, cwd: engine.cwd },
+    isExecutionRunsEnabled: () => true,
+    policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
+      allowIoModes: new Set(['streaming', 'request_response']) },
+  });
+  const appScope = session?.sessionId ?? null;
+  const appOptions = { requesterWorkAttributionV1: attribution };
+  return Object.assign(conversation, { readRun: () => host.getPublic(runId),
+    readAppRun: () => app.executionRunGet(appScope, { runId }, appOptions),
+    sendAppRun: (message: string, resume?: true) =>
+      app.detachedExecutionRunSend!(appScope, { runId, message, localInputId: nextInput(), ...(resume ? { resume } : {}) }, appOptions),
+    stopAppResponse: (input: { runId: string; occurrenceId: string; turnId: string }) =>
+      app.executionRunCancelTurn!(appScope, input, appOptions),
+    stopAppRun: () => app.executionRunStop!(appScope, { runId }, appOptions),
     readUsage: async () => (await projectExecutionRunGetResponse(host.get(runId)!, {}, host)).usage,
     readRunResponse: () => projectExecutionRunGetResponse(host.get(runId)!, {}, host),
     readRunAgentState: readAskState,
-    readRunTranscriptSources: () => ({ rows: written.flatMap(normalizeEngineTranscriptRow), agentState: readAskState() }),
+    readRunTranscriptSources: conversation.readAppTranscriptSources,
     stopRun: () => host.stop(runId),
     releaseCompletedWorkflowRuns: (workflowRunId: string, ownerAccountId: string) =>
       host.releaseCompletedWorkflowRuns(workflowRunId, ownerAccountId),

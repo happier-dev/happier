@@ -15,6 +15,7 @@ type PiVendor = SimulatedVendor & {
   /** The turn ends with the model provider's error, as Pi passes it on. */
   failTurn(errorMessage: string): Promise<void>;
   emitStdout(line: string): void;
+  exitStdout(): void;
 };
 
 type Command = Readonly<{ id?: string; type: string; message?: string; streamingBehavior?: string;
@@ -178,6 +179,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
         if (!emit) throw new Error('Pi fixture was opened without raw stdout');
         emit(line);
       },
+      exitStdout() { readLive().finish(exited({ kind: 'exit', exitCode: 0 })); },
       reportUnreadEvents: unreadEvents.report,
       async replay(frames, onStop) {
         unreadEvents.start();
