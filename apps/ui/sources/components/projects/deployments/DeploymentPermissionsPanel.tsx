@@ -92,6 +92,14 @@ export const DeploymentPermissionsPanel = React.memo(
     const linkShareScope = selectActiveServerAccountScopeForServer(props.lifetime?.scope ?? null, environment.serverId)
       ?? selectActiveServerAccountScopeForServer(settingsScope, environment.serverId);
     const source = useProjectSource(props.lifetime ?? null, environment.projectSourceId).source?.source ?? null;
+    // Others' deploys build from code only on a computer whose owner put this app there.
+    const runtimeLink = props.detail.runtimeTargetLink;
+    const buildMachineId = runtimeLink?.targetKind === 'ownServer' && props.detail.content?.definition.kind === 'repository'
+      ? environment.buildMachineId ?? controllerMachineId : null;
+    const builderOwnerId = useServerScopedMachine(environment.serverId, buildMachineId, machine =>
+      machine?.isShared ? machine.access?.custodian.accountId : machine ? accountScope?.accountId : undefined);
+    const buildsOn = buildMachineId && builderOwnerId && builderOwnerId === runtimeLink?.createdByAccountId
+      ? props.machineName(buildMachineId) : null;
     // Picking "Chosen people" before anyone is chosen opens the list locally; the first pick saves both.
     const [choosing, setChoosing] = React.useState(false);
     const mode: DeployerMode = choosing ? 'chosen' : environment.deployerMode;
@@ -143,6 +151,7 @@ export const DeploymentPermissionsPanel = React.memo(
             source={source}
             owner={environment.owner}
             editable={editing !== null}
+            buildsOn={buildsOn}
             disabled={change.running}
             onModeChange={(deployerMode) => { void chooseMode(deployerMode); }}
             onChangePrincipals={writePrincipals}

@@ -21685,6 +21685,7 @@ settingsSession: {
         deployersManagers: "项目管理员",
         deployersMembers: "项目中的每个人",
         deployersChosen: "选定的人",
+        deployersBuildHere: ({ machine }: { machine: string }) => `他们的部署会在 ${machine} 上构建。`,
         yourAccess: "你",
         roleReader: "可以查看",
         roleDeployer: "可以部署",

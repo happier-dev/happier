@@ -22166,6 +22166,7 @@ settingsSession: {
             deployersManagers: "Projektverwaltung",
             deployersMembers: "Das ganze Projekt",
             deployersChosen: "Ausgewählte Personen",
+            deployersBuildHere: ({ machine }: { machine: string }) => `Ihre Deployments bauen auf ${machine}.`,
             yourAccess: "Du",
             roleReader: "Kann ansehen",
             roleDeployer: "Kann deployen",

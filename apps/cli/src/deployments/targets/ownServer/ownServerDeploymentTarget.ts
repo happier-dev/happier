@@ -166,6 +166,8 @@ export type OwnServerDeploymentRuntime = Readonly<{
         readPreviewDomain?: OwnServerDeploymentTargetHostInput['readPreviewDomain'];
         /** Absent only while reviewing a candidate before receipt acceptance. */
         deployment?: DeploymentReceiptHeaderV1;
+        /** Another Account's build takes only a commit published on the Environment's saved ref. */
+        requirePublishedCommit?: true;
     }>): Promise<OwnServerDeploymentRuntimeAcquisition>;
 }>;
 export type OwnServerDeploymentRuntimeAcquisition = Readonly<{

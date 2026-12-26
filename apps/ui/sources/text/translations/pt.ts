@@ -22156,6 +22156,7 @@ settingsSession: {
         deployersManagers: "Gestores do projeto",
         deployersMembers: "Todo o projeto",
         deployersChosen: "Pessoas escolhidas",
+        deployersBuildHere: ({ machine }: { machine: string }) => `As implantações dessas pessoas são compiladas em ${machine}.`,
         yourAccess: "Você",
         roleReader: "Pode ver",
         roleDeployer: "Pode implantar",

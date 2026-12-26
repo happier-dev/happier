@@ -2749,6 +2749,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           >{whatRunsRows}</ItemGroup>}
           {extraGroups}
     </>;
+    const codeBuilder = !onPlatform && 'kind' in definition && definition.kind === 'repository' ? railpackBuilder ?? chosen : null;
     const whoMayDeployControl = (
       <DeploymentDeployerFields mode={deployerMode} principals={deployerPrincipals}
         scope={props.lifetime?.scope ?? null} lifetime={props.lifetime} source={source}
@@ -2757,6 +2758,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         disabled={saving && !setupReadOnly} readOnly={setupReadOnly}
         label={stepped ? t('projects.deployments.whoMayDeploy') : undefined}
         presentation={stepped ? 'flow' : 'item'}
+        buildsOn={codeBuilder && !codeBuilder.isShared ? machineName(codeBuilder.id) : null}
         onModeChange={setDeployerMode} onChangePrincipals={setDeployerPrincipals} />
     );
     const productionControl = (

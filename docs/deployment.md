@@ -7289,6 +7289,10 @@ A Use grantee qualifies for their own checkout where the owner turned isolation
 off (owner ruling 2026-11-23); the Environment's deployer policy has already
 decided who may deploy. With isolation on, or for an unqualified requester, the
 result is `agent_isolation_unavailable`.
+An own-server build for another Account runs only when the Machine's custodian
+created the target link, and only from the Environment's saved repository, build
+selection and a commit published on its saved ref; everything else is refused
+with `deployment_build_requires_machine_owner` or the source codes.
 Native and upload consumers propagate that refusal without another ownership
 check. Stored definitions and workspace-free provider Git paths do not acquire
 a checkout and are unchanged.

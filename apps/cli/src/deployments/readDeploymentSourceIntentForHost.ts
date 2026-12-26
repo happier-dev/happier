@@ -29,7 +29,7 @@ import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { fetchWorkspaceCommitRef, requireWorkspaceCommitRepository, resolveWorkspaceCommitRef } from '@/scm/workspace/workspaceCommitExport';
-import { readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials, runWithPublicScmRepositoryRead, selectActionRequesterCustody } from '@/scm/accountScope';
+import { isScmRequesterAccountWithheld, readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials, runWithPublicScmRepositoryRead, selectActionRequesterCustody } from '@/scm/accountScope';
 import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runScmCommand, runWithRequesterScmCommandRunner } from '@/scm/runtime';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
@@ -59,6 +59,8 @@ type DeploymentSourceRequest = Readonly<{
     gitRepository?: Readonly<{ access?: DeploymentTargetRepositoryAccessV1 }>;
     /** The selected Git target builds a published commit from a declared forge; local edits stay out of it. */
     publishedGitProviders?: readonly string[];
+    /** Another Account's build on this Machine takes only a commit published on the Environment's saved ref. */
+    requirePublishedCommit?: true;
 }>;
 export type DeploymentSourceIntentForHost = Readonly<{
     sourceIntent: DeploymentSourceIntentV1;
@@ -369,7 +371,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         }
     }
     if (!intent) return refuse('deployment_source_unavailable');
-    if (publishedGitProviders) {
+    if (publishedGitProviders || request.requirePublishedCommit) {
         if (intent.kind !== 'repository' || definition.kind !== 'repository' || !workspace
             || !sourceRepository || !host.resolveRepositoryRef) return refuse('deployment_source_unavailable');
         const reviewedSha = intent.sha;
@@ -386,7 +388,11 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                 const code = error instanceof Error && 'code' in error ? error.code : undefined;
                 if (code === 'github_not_found') return refuse('deployment_source_unpushed');
                 // A signed deploy can prove publication over the existing public-only Git transport without a requester sign-in.
-                const anonymous = code === 'scm_ref_credential_unavailable'
+                // Another person without a hosting account they can use here reads a public repository the same way.
+                const noAccount = code === 'scm_ref_credential_unavailable' || withRepositoryCredentials !== undefined
+                    && (code === 'plugin_connected_account_native_unavailable'
+                        || isScmRequesterAccountWithheld(readRequesterAccountActionContext(authorization) ?? null));
+                const anonymous = noAccount
                     && repository.provider.kind === 'github' && repository.protocol === 'https';
                 if (!cloneUrl || (!anonymous && (code !== 'plugin_connected_account_native_unavailable' || withRepositoryCredentials))) throw error;
                 const runGit = anonymous ? runWithPublicScmRepositoryRead : runRepositoryGit;

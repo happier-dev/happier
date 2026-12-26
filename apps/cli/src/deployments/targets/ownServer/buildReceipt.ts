@@ -143,15 +143,23 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             deploymentRevision: initial.receipt.deployment.revision, state: 'running' };
         if (!isDeepStrictEqual(initial.content.images, initial.basis.images)) refuse('deployment_conflict');
         if (initial.basis.buildServices?.length && initial.content.sourceIntent.kind === 'stored') refuse('needs_repository');
-        // A build runs in this Machine owner's daemon with the owner's Docker credentials and agents, so another
-        // Account's Deploy here uses prebuilt images only.
-        if (initial.basis.buildServices?.length && selectActionRequesterCustody(request.context).kind === 'another_account') {
-            refuse('deployment_build_requires_machine_owner');
+        // A build runs in this Machine owner's daemon with the owner's Docker and agents. An owner who put
+        // this app here agreed to that for the people who may deploy it, with its saved repository, build and ref only.
+        const requester = selectActionRequesterCustody(request.context);
+        const buildsForAnotherAccount = !!initial.basis.buildServices?.length && requester.kind === 'another_account';
+        if (buildsForAnotherAccount) {
+            const machineOwnerId = request.context.machineAdmission?.custodianAccountId ?? requester.authorization?.binding.custodianAccountId;
+            if (initial.link.createdByAccountId !== machineOwnerId || initial.content.sourceIntent.kind !== 'repository') {
+                refuse('deployment_build_requires_machine_owner');
+            }
+            // A promotion carries its source release's build selection; here it must also be the saved one.
+            admitOwnServerDeploymentSource(initial.environment, initial.content.sourceIntent);
         }
         const runtime = await host.runtime.acquire({ ...request, executionRole: 'build',
             materialization: { kind: 'deployment', deploymentId: initial.receipt.deployment.id } }, { ...initial,
                 ...(initial.retainedSourceIntent ? { retainedSourceIntent: initial.retainedSourceIntent } : {}),
                 ...(initial.retainedFolderSource ? { retainedFolderSource: initial.retainedFolderSource } : {}),
+                ...(buildsForAnotherAccount ? { requirePublishedCommit: true as const } : {}),
                 readReferenceEnvironment: host.readEnvironment, readPreviewDomain: host.readPreviewDomain });
         let stageOutput: Awaited<ReturnType<typeof openOwnServerDeploymentStageLog>> | undefined;
         try {

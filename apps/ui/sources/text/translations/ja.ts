@@ -21974,6 +21974,7 @@ settingsSession: {
         deployersManagers: "プロジェクトの管理者",
         deployersMembers: "プロジェクトの全員",
         deployersChosen: "選んだ人",
+        deployersBuildHere: ({ machine }: { machine: string }) => `この人たちのデプロイは、${machine} でビルドされます。`,
         yourAccess: "あなた",
         roleReader: "閲覧可",
         roleDeployer: "デプロイ可",

@@ -21937,6 +21937,7 @@ settingsSession: {
         deployersManagers: "Responsables du projet",
         deployersMembers: "Tout le projet",
         deployersChosen: "Personnes choisies",
+        deployersBuildHere: ({ machine }: { machine: string }) => `Leurs déploiements se construisent sur ${machine}.`,
         yourAccess: "Vous",
         roleReader: "Peut voir",
         roleDeployer: "Peut déployer",

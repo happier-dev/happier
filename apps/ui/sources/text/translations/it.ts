@@ -22060,6 +22060,7 @@ settingsSession: {
         deployersManagers: "Gestori del progetto",
         deployersMembers: "Tutto il progetto",
         deployersChosen: "Persone scelte",
+        deployersBuildHere: ({ machine }: { machine: string }) => `I loro deploy vengono compilati su ${machine}.`,
         yourAccess: "Tu",
         roleReader: "Può vedere",
         roleDeployer: "Può distribuire",

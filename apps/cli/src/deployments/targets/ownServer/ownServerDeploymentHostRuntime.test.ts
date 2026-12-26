@@ -7,7 +7,9 @@ import nacl from 'tweetnacl';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
+import { GITHUB_PLUGIN } from '../../../../../../packages/plugins/scm-github/src/manifest';
 import type { DeploymentEnvironmentDetailV1, EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { readPreviewDomainForHost } from '../../previewDomainForHost';
@@ -1259,6 +1261,81 @@ describe('own-server installed host acquisition', () => {
         } finally { await mounted.dispose(); }
     });
 
+    it.each([
+        { commit: 'head of the saved ref', admitted: true },
+        { commit: 'older commit of the saved ref', admitted: true },
+        { commit: 'unpushed commit', admitted: false },
+        { commit: 'commit of another branch', admitted: false },
+        { commit: 'pull request head', admitted: false },
+    ] as const)('acquires another Account\'s build source only from the saved ref: $commit', async ({ commit, admitted }) => {
+        const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.scm.backend.git', GITHUB_PLUGIN.manifest.id] } });
+        onTestFinished(() => mounted.dispose());
+        const forge = await startGitSmartHttpFixture({});
+        onTestFinished(() => forge.close());
+        const checkout = join(forge.rootDirectory, 'checkout');
+        const git = (args: string[]) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
+        await mkdir(checkout);
+        git(['clone', '--quiet', '--branch', forge.branch, pathToFileURL(forge.bareRepositoryPath).href, '.']);
+        const saved = git(['rev-parse', 'HEAD']);
+        const older = git(['rev-parse', 'HEAD~1']);
+        git(['-c', 'user.name=Host Source Fixture', '-c', 'user.email=host-source@example.test',
+            'commit', '--quiet', '--allow-empty', '-m', 'outside the saved ref']);
+        const outside = git(['rev-parse', 'HEAD']);
+        if (commit === 'commit of another branch') git(['push', '--quiet', 'origin', `${outside}:refs/heads/other`]);
+        if (commit === 'pull request head') git(['push', '--quiet', 'origin', `${outside}:refs/pull/7/head`]);
+        const cloneUrl = 'https://github.com/owner/source.git';
+        git(['remote', 'set-url', 'origin', cloneUrl]);
+        // GitHub's public API and Git transport are the network boundary; the Git server behind them is real.
+        const realFetch = globalThis.fetch;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (resource, init) => {
+            const url = String(resource instanceof Request ? resource.url : resource);
+            if (url === 'https://api.github.com/repos/owner/source') return Response.json({ full_name: 'owner/source',
+                html_url: 'https://github.com/owner/source', clone_url: cloneUrl, visibility: 'public', default_branch: 'main' });
+            if (url.startsWith(`${cloneUrl}/`)) return realFetch(`${forge.url}${url.slice(cloneUrl.length)}`, init);
+            throw new Error('Unexpected fetch in GitHub transport fixture');
+        });
+        const installationKeys = nacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation', createdAt: 1,
+            publicKey: Buffer.from(installationKeys.publicKey).toString('base64url'), privateKey: Buffer.from(installationKeys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+        mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'checkout', serverId: 'home',
+            machineId: 'machine', rootPath: checkout, source: { sourceId: 'source', revision: 1 }, createdAtMs: 1 })]);
+        let secretAdmissions = 0;
+        vi.spyOn(axios, 'request').mockImplementation(async config => {
+            if (config.url?.endsWith('/secret-launch-admission')) { secretAdmissions++; return { status: 200, data: { ok: true, grants: [] } }; }
+            return { status: 200, data: { ok: true, canManage: false,
+                source: { id: 'source', revision: 1, name: 'Source', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
+                    repository: { provider: { id: `${GITHUB_PLUGIN.manifest.id}/github`, kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                        repository: { nameWithOwner: 'owner/source', cloneUrl }, protocol: 'https' } } } };
+        });
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token, encryption: null }, serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test', machineId: 'machine',
+            // Isolation is off here, so the chosen Deployer's own checkout is readable on this Machine.
+            resolveRequesterIdentity: async () => ({ kind: 'owner_person' as const, canExecuteWorkspaceOnDaemon: true,
+                requester: { serverId: 'home', accountId: 'deployer', machineId: 'machine', installationId: 'installation' } }),
+            async acquirePluginRuntimeRegistryLease() { return { ...mounted.lease, async release() {} }; },
+        });
+        const sourceIntent = receipt.content.sourceIntent;
+        const definition = environment.content.definition;
+        if (sourceIntent.kind !== 'repository' || definition.kind !== 'repository') throw new Error('Repository fixture required');
+        const sha = commit === 'head of the saved ref' ? saved : commit === 'older commit of the saved ref' ? older : outside;
+        const acquiring = runtime.acquire({ ...request, executionRole: 'build', context: { ...physicalOwnerSourceRequester().context,
+            machineAdmission: { actorAccountId: 'deployer', custodianAccountId: 'owner', machineId: 'machine',
+                installationId: 'installation', role: 'use', encryptionMode: 'plain' } } },
+        { deployment: receipt.deployment, requirePublishedCommit: true,
+            environment: { ...environment, content: { ...environment.content, definition: { ...definition, ref: forge.branch } } },
+            content: { ...receipt.content, sourceIntent: { ...sourceIntent, sha } } });
+        if (!admitted) {
+            await expect(acquiring).rejects.toMatchObject({ code: 'deployment_source_unpushed' });
+            expect(secretAdmissions).toBe(0);
+            return;
+        }
+        const acquired = await acquiring;
+        try { expect(acquired.source).toMatchObject({ sourcePath: checkout, commitSha: sha }); }
+        finally { await acquired.release(); }
+    });
     it.each([false, true])('resolves the admitted Source checkout and borrows its owner with PR selector %s', async pullRequest => {
         const sourceRequester = physicalOwnerSourceRequester();
         const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,

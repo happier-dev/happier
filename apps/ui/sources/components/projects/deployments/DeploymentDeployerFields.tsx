@@ -47,14 +47,19 @@ export function DeploymentDeployerFields(props: PeopleFields & Readonly<{
   onModeChange: (mode: DeployerMode) => void;
   label?: string;
   presentation?: 'item' | 'flow';
+  /** The computer that builds this app from its code, when its owner put the app there. */
+  buildsOn?: string | null;
 }>) {
   const candidates = useEnvironmentPrincipalCandidates(props);
+  // Only somebody besides the owner makes the builds worth a word.
+  const othersDeploy = props.mode !== 'managers' || (props.source?.owner ?? props.owner)?.kind === 'team';
+  const hint = props.buildsOn && othersDeploy ? t('projects.deployments.deployersBuildHere', { machine: props.buildsOn }) : undefined;
   return <>
-    {props.editable ? <DeployersChoice mode={props.mode}
+    {props.editable ? <DeployersChoice mode={props.mode} hint={hint}
       label={props.label} presentation={props.presentation}
       chosenAvailable={candidates.teams.length > 0 || (props.source?.audience.length ?? 0) > 0 || props.mode === 'chosen'} disabled={props.disabled}
       readOnly={props.readOnly} onChoose={props.onModeChange} /> : <Item title={props.label ?? t('projects.deployments.deployers')}
-      detail={deployersLabel(props.mode)} mode="info" />}
+      subtitle={hint} detail={deployersLabel(props.mode)} mode="info" />}
     {props.mode === 'chosen' ? <EnvironmentPeople {...props} {...candidates} editable={props.editable && !props.disabled && props.readOnly !== true} /> : null}
   </>;
 }
@@ -97,7 +102,7 @@ function EnvironmentPeople(props: PeopleFields & Pick<React.ComponentProps<typeo
  * Chosen people are offered for a shared Source, and stay visible while they are the current setting.
  */
 function DeployersChoice(
-  props: Readonly<{ mode: DeployerMode; label?: string; presentation?: 'item' | 'flow'; chosenAvailable: boolean; disabled: boolean; readOnly?: boolean;
+  props: Readonly<{ mode: DeployerMode; label?: string; hint?: string; presentation?: 'item' | 'flow'; chosenAvailable: boolean; disabled: boolean; readOnly?: boolean;
     onChoose: (mode: DeployerMode) => void }>,
 ) {
   const options = React.useMemo((): SegmentedChoiceOption<DeployerMode>[] => [
@@ -110,6 +115,7 @@ function DeployersChoice(
       testID="project-deployments.environment.permissions.deployers"
       testIDPrefix="project-deployments.environment.permissions.deployers"
       title={props.label ?? t('projects.deployments.deployers')}
+      subtitle={props.hint}
       presentation={props.presentation}
       options={options}
       value={props.mode}

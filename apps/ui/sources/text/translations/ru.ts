@@ -22003,6 +22003,7 @@ settingsSession: {
         deployersManagers: "Менеджеры проекта",
         deployersMembers: "Весь проект",
         deployersChosen: "Выбранные люди",
+        deployersBuildHere: ({ machine }: { machine: string }) => `Их развёртывания собираются на ${machine}.`,
         yourAccess: "Вы",
         roleReader: "Может смотреть",
         roleDeployer: "Может развёртывать",

@@ -9,6 +9,7 @@ import {
   type SecretSettingsTestHarness,
 } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
 
@@ -318,6 +319,29 @@ describe('Environment → Permissions: the owner\'s own record of who may deploy
 });
 
 describe('Environment → Permissions: chosen people', () => {
+  it.each([
+    { what: 'an app built from code', definition: { kind: 'repository', ref: 'main' }, mode: 'chosen', placedBy: 'viewer', shown: true },
+    { what: 'a ready image', definition: { kind: 'stored' }, mode: 'chosen', placedBy: 'viewer', shown: false },
+    { what: 'an app a colleague put on this computer', definition: { kind: 'repository', ref: 'main' }, mode: 'chosen', placedBy: 'colleague', shown: false },
+    { what: 'an app only its owner deploys', definition: { kind: 'repository', ref: 'main' }, mode: 'managers', placedBy: 'viewer', shown: false },
+  ])('says whose computer the deploys build on: $what', async ({ definition, mode, placedBy, shown }) => {
+    const { t } = await import('@/text');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const base = manager({ serverId: account.scope.serverId, deployerMode: mode, deployerPrincipals: [],
+      owner: { kind: 'account', accountId: account.scope.accountId } });
+    storage.getState().applyMachines([createMachineFixture({ id: base.environment.buildMachineId ?? base.environment.controllerMachineId!,
+      installationId: 'installation-a' })], true, { sourceServerId: account.scope.serverId });
+    const detail = { ...base, content: { ...base.content, definition },
+      runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ targetKind: 'ownServer',
+        createdByAccountId: placedBy === 'viewer' ? account.scope.accountId : 'colleague-account' }) };
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={detail as never}
+      machineName={() => 'vps-1'} editing={editing().value as never} />);
+    try {
+      const sentence = t('projects.deployments.deployersBuildHere', { machine: 'vps-1' });
+      expect(screen.getTextContent().includes(sentence)).toBe(shown);
+    } finally { await screen.unmount(); }
+  });
+
   it('offers Chosen people only where there is a Team to choose from', async () => {
     const { SegmentedChoiceItem } =
       await import('@/components/ui/lists/SegmentedChoiceItem');

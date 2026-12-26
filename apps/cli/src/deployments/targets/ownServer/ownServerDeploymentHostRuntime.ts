@@ -27,6 +27,7 @@ import type { StoredCredentials } from '@/persistence';
 import { readDeploymentSourceIntentForHost } from '@/deployments/readDeploymentSourceIntentForHost';
 import { captureRetainedDeploymentFolderForHost } from '@/deployments/captureDeploymentFolderSourceForHost';
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncRootIdentity';
+import { executeScmSourceReadForRequester, resolveScmHostingRefForHost } from '@/scm/hostingProviders/resolveRefForHost';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createDeploymentManagedPostgresqlBackupSourceV1, createDeploymentLogicalBackupSourceChoicesV1, createDeploymentVolumeBackupSourceIdV1,
@@ -132,6 +133,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         retainedSourceIntent?: DeploymentOwnServerContentV1['sourceIntent'] | null;
         retainedFolderSource?: Readonly<{ environmentId: string; sources: NonNullable<NonNullable<DeploymentOwnServerContentV1['ownServer']>['sources']> }>;
         deployment?: DeploymentReceiptHeaderV1;
+        requirePublishedCommit?: true;
         readReferenceEnvironment?: import('./ownServerDeploymentTarget').OwnServerDeploymentTargetHostInput['readEnvironment'];
         readTelemetryCollectorDomain?: import('./ownServerDeploymentTarget').OwnServerDeploymentTargetHostInput['readTelemetryCollectorDomain'];
         readPreviewDomain?: import('./ownServerDeploymentTarget').OwnServerDeploymentTargetHostInput['readPreviewDomain'] }>): Promise<OwnServerDeploymentRuntimeAcquisition & Readonly<{
@@ -223,9 +225,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     || request.actionId === 'deployments.backups.prune');
                 const capturedSource = captured = repoOnlyBackup
                     ? { sourceIntent: content.sourceIntent, folderExport: undefined, assertSourceCurrent: assertAuthority }
-                    : retainedFolder ? await openRetainedFolder(retainedFolder) : await readDeploymentSourceIntentForHost({ host: { ...host, signal, assertAuthority },
+                    : retainedFolder ? await openRetainedFolder(retainedFolder) : await readDeploymentSourceIntentForHost({ host: { ...host, signal, assertAuthority,
+                        ...(snapshot.requirePublishedCommit ? { resolveRepositoryRef: (repository, ref, context) => resolveScmHostingRefForHost({
+                            repository, ref, context, acquireRuntimeRegistryLease: host.acquirePluginRuntimeRegistryLease,
+                            executeSourceReadAction: (action, input, current) => executeScmSourceReadForRequester(undefined, action, input, current) }) } : {}) },
                         request: { environment, retainFolderExport: true, context: request.context, actionId: request.actionId,
                             ...(retainedSourceIntent ? { retainedSourceIntent } : {}),
+                            ...(snapshot.requirePublishedCommit ? { requirePublishedCommit: true as const } : {}),
                             ...(content ? { sourceIntent: content.sourceIntent } : 'sourceIntent' in request && request.sourceIntent
                                 ? { sourceIntent: request.sourceIntent } : {}),
                             ...('sha' in request && request.sha ? { sha: request.sha } : {}) } });

@@ -24478,6 +24478,7 @@ const enProjects = {
       deployersManagers: "Project managers",
       deployersMembers: "Everyone in the project",
       deployersChosen: "Chosen people",
+      deployersBuildHere: ({ machine }: { machine: string }) => `Their deploys build on ${machine}.`,
       yourAccess: "You",
       roleReader: "Can view",
       roleDeployer: "Can deploy",

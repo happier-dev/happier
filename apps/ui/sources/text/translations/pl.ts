@@ -21873,6 +21873,7 @@ settingsSession: {
         deployersManagers: "Menedżerowie projektu",
         deployersMembers: "Cały projekt",
         deployersChosen: "Wybrane osoby",
+        deployersBuildHere: ({ machine }: { machine: string }) => `Ich wdrożenia są kompilowane na ${machine}.`,
         yourAccess: "Ty",
         roleReader: "Może przeglądać",
         roleDeployer: "Może wdrażać",

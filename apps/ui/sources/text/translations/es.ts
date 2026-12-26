@@ -22055,6 +22055,7 @@ settingsSession: {
         deployersManagers: "Administradores del proyecto",
         deployersMembers: "Todo el proyecto",
         deployersChosen: "Personas elegidas",
+        deployersBuildHere: ({ machine }: { machine: string }) => `Sus despliegues se compilan en ${machine}.`,
         yourAccess: "Tú",
         roleReader: "Puede ver",
         roleDeployer: "Puede desplegar",
