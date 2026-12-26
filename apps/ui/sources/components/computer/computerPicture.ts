@@ -18,6 +18,7 @@ export function startComputerRegionWatch(
     watch: Extract<VoiceVisualFeatureRegistration, { available: true }>['regionWatch'],
     binding: VoiceVisualComputerBinding,
     request: ComputerScreenStreamRequest,
+    continuing?: boolean,
 ): void {
     if (request.sourceId !== binding.sourceId || !request.accountLifetime) return;
     const { onStatusChange: _viewerStatus, clipboardShortcut: _viewerClipboard, ...relay } = request;
@@ -27,7 +28,7 @@ export function startComputerRegionWatch(
         // The call owns this relay from outside the viewer's page, where the desktop workspace hides everything.
         readsWhileHidden: true,
     });
-    watch.start(binding, subscribeComputerWatchFrames(stream), stream);
+    watch.start(binding, subscribeComputerWatchFrames(stream), stream, continuing);
 }
 
 /** Decode one frame at a time; the latest waiting frame replaces the previous one. */

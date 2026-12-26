@@ -108,7 +108,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     }));
     for (const actionId of ['browser.automation.setValue', 'browser.automation.select', 'browser.automation.press', 'browser.automation.tap',
         'browser.automation.type', 'browser.automation.drag', 'browser.automation.scroll', 'browser.automation.navigate',
-        'browser.automation.queryElements', 'browser.automation.click', 'browser.automation.semanticSnapshot', 'browser.view.open'] as const) {
+        'browser.automation.queryElements', 'browser.automation.waitFor', 'browser.automation.click', 'browser.automation.semanticSnapshot', 'browser.view.open'] as const) {
         const onMachine = async (input: unknown, request: Readonly<{ requestId?: string; signal?: AbortSignal | null; requestHeaders: Headers }>) => {
             const settled = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_mail', runtimeAccountId: accountId,
                 actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }), actionCaller: { kind: 'host' }, actionRequestId: request.requestId,
@@ -265,6 +265,47 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await home.reset();
     });
     afterAll(() => vi.restoreAllMocks());
+
+    it('says the Browser condition result once after Glance closes', async () => {
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+        expect(draft.shareAgain('see')).toBe(true);
+        const glance = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" />);
+        const selection = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!;
+        const pressWatch = () => act(async () => {
+            const button = glance.findAllByType(RoundButton).find(button => button.props.title === t('voicePresence.browser.watch'));
+            expect(button).toBeDefined();
+            button!.props.onPress();
+        });
+        try {
+            await pressWatch();
+            const inputs = glance.findAllByType(FieldTextInput);
+            await act(async () => {
+                inputs.find(input => input.props.accessibilityLabel === t('voicePresence.browser.selector'))!.props.onChangeText('#ready');
+                inputs.find(input => input.props.accessibilityLabel === t('voicePresence.browser.waitSeconds'))!.props.onChangeText('5');
+            });
+            await pressWatch();
+            await vi.waitFor(() => expect(machineEffect.mock.calls.some(([input]) =>
+                BrowserAutomationActionRequestV1Schema.parse(input).actionKind === 'waitFor')).toBe(true));
+            expect(draft.heard).toEqual([]);
+        } finally {
+            await glance.unmount();
+        }
+        document.body.insertAdjacentHTML('beforeend', '<p id="ready">Ready</p>');
+        const message = t('voicePresence.browser.matched');
+        const spoken = [{ text: expect.stringContaining(message), continues: false }];
+        await vi.waitFor(() => {
+            expect(draft.feature.browserWatch.read(selection)).toMatchObject({ status: 'matched' });
+            expect(draft.heard).toEqual(spoken);
+        });
+        const reopened = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" />);
+        try {
+            expect(reopened.getTextContent()).toContain(message);
+            expect(draft.heard).toEqual(spoken);
+        } finally {
+            await reopened.unmount();
+        }
+    });
 
     it('fills, reviews, asks again after a change, sends on a later yes, keeps a refused draft and reports only a send it saw', async () => {
         allowSpokenApproval(true);

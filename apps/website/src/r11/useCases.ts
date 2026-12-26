@@ -4354,7 +4354,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 q: 'Can it keep an eye on something?',
-                a: 'Yes. Mark an area and say what you are waiting for, such as a deploy finishing. Voice tells you when that part changes, then stops watching.',
+                a: 'Yes. Mark an area and say what you are waiting for, such as a deploy finishing. Voice tells you when that part changes, then stops watching. Ask it to keep telling you, and it goes on until you stop it.',
             },
         ],
     },

@@ -155,7 +155,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
 
     // The same start serves the button and a spoken "tell me when this changes".
     const startRegionWatch = active && regionWatch && input.streamInput
-        ? () => startComputerRegionWatch(regionWatch, active, input.streamInput!) : null;
+        ? (continuing?: boolean) => startComputerRegionWatch(regionWatch, active, input.streamInput!, continuing) : null;
     React.useEffect(() => {
         if (active && startRegionWatch) regionWatch?.offer(active, startRegionWatch);
     });

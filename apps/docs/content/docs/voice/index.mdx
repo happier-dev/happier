@@ -760,16 +760,19 @@ choose another session's draft.
 
 Mark a region on a held Computer picture and choose **Watch region**. In 0.3
 development builds you can also say "tell me when this changes". Voice tells you
-aloud when it does, once you and Voice have finished speaking. The watch
-continues after you close the viewer. Choose **Stop watching region** in Glance
-to end it. Stopping sharing, ending Voice, or losing the source also ends the watch.
+aloud at the next quiet moment after the first change, and Glance shows that the
+watch finished. Say "keep watching and tell me each time it changes" to keep the
+watch going. A watch stays active when you close the viewer. Say "stop watching"
+or choose **Stop watching region** in Glance to end it. Stopping sharing, ending
+Voice, or losing the source also ends the watch.
 
 ### Watch a Browser page, a Run or a Session
 
 For a shared Browser tab, choose **Tell me when something appears**, enter a CSS selector and
-a wait time, and Glance shows whether the element appeared. You can close and
-reopen Glance while the watch runs. **Stop watching**, **Stop sharing**, and ending
-Voice each end the watch.
+a wait time, and Glance shows whether the element appeared. In 0.3 development
+builds, Voice also says the result at the next quiet moment, even if Glance is
+closed. You can reopen Glance to see the result. **Stop watching**, **Stop sharing**,
+and ending Voice each end the watch.
 
 To follow an active Run, open its details and choose **Watch Run with Voice**.
 Voice shows the result in Glance even if you leave Run details and reports a

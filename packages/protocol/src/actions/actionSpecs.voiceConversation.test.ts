@@ -70,10 +70,10 @@ describe('local Voice Action contract', () => {
     const spec = getActionSpec(actionId);
     expect(spec).toMatchObject({ executionPlacement: 'client', sideEffectClass: 'write',
       surfaces: { voice: true, agent: true, mcp: true, plugin: true, cli: false } });
-    for (const target of [{ kind: 'session', sessionId: 'session_1' }, { kind: 'run', runId: 'run_1' }, { kind: 'run', runId: 'run_1', sessionId: 'session_1' }, { kind: 'marked_region' }]) {
+    for (const target of [{ kind: 'session', sessionId: 'session_1' }, { kind: 'run', runId: 'run_1' }, { kind: 'run', runId: 'run_1', sessionId: 'session_1' }, { kind: 'marked_region' }, { kind: 'marked_region', mode: 'once' }, { kind: 'marked_region', mode: 'continuous' }]) {
       expect(spec.inputSchema.safeParse({ target }).success).toBe(true);
     }
-    for (const target of [{ kind: 'session' }, { kind: 'run' }, { kind: 'marked_region', runId: 'run_1' }, undefined]) {
+    for (const target of [{ kind: 'session' }, { kind: 'run' }, { kind: 'marked_region', runId: 'run_1' }, { kind: 'marked_region', mode: 'forever' }, undefined]) {
       expect(spec.inputSchema.safeParse({ target }).success).toBe(false);
     }
     for (const surface of ['voice', 'agent', 'mcp', 'plugin'] as const) {

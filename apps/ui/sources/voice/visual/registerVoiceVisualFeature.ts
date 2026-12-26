@@ -103,6 +103,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     browserWatch: Readonly<{
         read(selection: VoiceVisualSelection): VoiceVisualWatchState | null;
         subscribe(listener: () => void): () => void;
+        readSpoken(): boolean;
         start(selection: VoiceVisualSelection, input: VoiceBrowserAutomationOperandsV1, requestId: string,
             execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>): void;
     }>;
@@ -115,23 +116,20 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>, about?: VoiceWatchedSession): void;
         stop(runKey: string): void;
     }>;
-    /**
-     * Watch the region a person marked on the held Computer picture. Live Watch keeps watching after each change until Stop;
-     * the other observation modes end the watch on its first change.
-     */
+    /** Watch the marked region or the whole picture. The viewer button uses the observation preference. */
     regionWatch: Readonly<{
         read(binding?: VoiceVisualComputerBinding): RegionWatchState | null;
         readStream(binding?: VoiceVisualComputerBinding): ComputerWatchStream | null;
         subscribe(listener: () => void): () => void;
         start(binding: VoiceVisualComputerBinding,
             frames: (receive: (frame: VoiceVisualComputerFrame) => void, signal: AbortSignal) => () => void,
-            stream?: ComputerWatchStream): void;
+            stream?: ComputerWatchStream, continuing?: boolean): void;
         /** Voice says the current result aloud, so a screen reader doesn't repeat it. */
         readSpoken(): boolean;
         /** The viewer of this share is the one that can open its frames; Voice starts the same watch through it. */
-        offer(binding: VoiceVisualComputerBinding, start: () => void): void;
+        offer(binding: VoiceVisualComputerBinding, start: (continuing: boolean) => void): void;
         /** Start watching the current share: what the person marked there, else all of it. A code says why it could not. */
-        startShared(): 'voice_watch_share_required' | 'voice_watch_unavailable' | null;
+        startShared(continuing: boolean): 'voice_watch_share_required' | 'voice_watch_unavailable' | null;
     }>;
     /** What Voice may look at now. It says so too when that is nothing, so a missing window, picture or clip is never a guess. */
     readSharedContext(mode?: 'text_only'): string;
@@ -317,7 +315,7 @@ export async function registerVoiceVisualFeature(
     const [{ isBrowserVoiceViewActionIdV1, readBrowserVoiceActionBindingV1 }, { findVoiceExecutionActionSpec }, { DaemonBrowserViewListResponseV1Schema }, {
         BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema,
         BrowserReviewedClickPayloadV1Schema,
-    }, { actionInputValidationFailure }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage },
+    }, { actionInputValidationFailure }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage }, { resolveVoiceBrowserWatchMessage },
         { readSharedBrowserView }] = await Promise.all([
         import('@happier-dev/protocol/actions/actionIdsBrowser'),
         import('@happier-dev/protocol/actions/actionSpecs'),
@@ -326,6 +324,7 @@ export async function registerVoiceVisualFeature(
         import('@happier-dev/protocol/actions/executor/actionInputValidation'),
         import('./resolveVoiceRunWatchMessage'),
         import('./resolveComputerRegionWatchMessage'),
+        import('./resolveVoiceBrowserWatchMessage'),
         import('./sharedBrowserView'),
     ]);
     // However the watch was started, its result is spoken once in this call. A call that ends reports nothing.
@@ -334,6 +333,7 @@ export async function registerVoiceVisualFeature(
     // Ending a watch replaces its value here, which also takes back a result that still waits to be said.
     let runReports = {};
     let regionReports = {};
+    let browserReports = {};
     const hasConcealedBrowserDraft = (selection: VoiceVisualSelection) => {
         const draft = readRegisteredBrowserContextAnnotationAdapter({ ...selection.target, scope: selection.accountScope })
             ?.readFrozenDraft?.();
@@ -472,8 +472,11 @@ export async function registerVoiceVisualFeature(
     const browserWatchListeners = new Set<() => void>();
     let watchedBrowser: VoiceVisualSelection | null = null;
     let browserWatchState: VoiceVisualWatchState | null = null;
+    let browserWatchSpoken = false;
     const browserWatch = registered.createVoiceWatch(state => {
         browserWatchState = state;
+        const reports = browserReports;
+        browserWatchSpoken = report(resolveVoiceBrowserWatchMessage(state), () => browserReports === reports);
         for (const listener of browserWatchListeners) listener();
     }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceBrowser.watch.cleanup' }));
     const regionWatchListeners = new Set<() => void>();
@@ -485,7 +488,7 @@ export async function registerVoiceVisualFeature(
     } | null = null;
     let regionWatchState: RegionWatchState | null = null;
     let regionWatchSpoken = false;
-    let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: () => void }> | null = null;
+    let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: (continuing: boolean) => void }> | null = null;
     const publishRegion = (state: RegionWatchState) => {
         regionWatchState = state;
         const reports = regionReports;
@@ -582,7 +585,10 @@ export async function registerVoiceVisualFeature(
             }
         },
         stopWatching(selection) {
-            if (!selection || selection === watchedBrowser) browserWatch.stop();
+            if (!selection || selection === watchedBrowser) {
+                browserReports = {};
+                browserWatch.stop();
+            }
             if (!selection || selection === watchedRegion?.binding) {
                 regionReports = {};
                 regionWatch.stop();
@@ -766,12 +772,14 @@ export async function registerVoiceVisualFeature(
         },
         browserWatch: {
             read: selection => selection === watchedBrowser ? browserWatchState : null,
+            readSpoken: () => browserWatchSpoken,
             subscribe(listener) {
                 browserWatchListeners.add(listener);
                 return () => { browserWatchListeners.delete(listener); };
             },
             start(selection, input, requestId, execute) {
                 if (attempt.signal.aborted) return;
+                browserReports = {};
                 watchedBrowser = selection;
                 browserWatch.start(registered.createBrowserWatchSource(selection, async (held, signal) => {
                     const result = await bindMountedBrowserTools(held, execute)('browser.automation.waitFor', input, requestId, signal);
@@ -792,17 +800,16 @@ export async function registerVoiceVisualFeature(
             },
             readSpoken: () => regionWatchSpoken,
             offer(binding, start) { offeredRegionWatch = { binding, start }; },
-            startShared() {
+            startShared(continuing) {
                 const share = registered.readComputerShare();
                 if (!share || share.signal.aborted) return 'voice_watch_share_required';
                 if (offeredRegionWatch?.binding !== share) return 'voice_watch_unavailable';
-                offeredRegionWatch.start();
+                offeredRegionWatch.start(continuing);
                 return null;
             },
-            start(binding, frames, stream) {
+            start(binding, frames, stream, continueOnChange) {
                 if (attempt.signal.aborted || binding !== registered.readComputerShare()) return;
-                // The person's observation preference is read once, when they start this watch.
-                const continuing = readVoiceVisualPreferences(binding.accountScope).observationMode === 'live_watch';
+                const continuing = continueOnChange ?? readVoiceVisualPreferences(binding.accountScope).observationMode === 'live_watch';
                 const source = registered.createComputerRegionWatchSource(binding, frames, continuing);
                 if (source) {
                     watchedRegion = { binding, stream, continuing, changes: 0 };

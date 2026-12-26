@@ -336,7 +336,7 @@ export default {
           eyebrow: 'While you look away',
           title: '“Tell me when this changes”',
           text: 'Draw a box around a release, a queue or a price, or name a session. Go and do something else. Happier tells you when it changes, and then it stops looking.',
-          points: ['<span><b>Only when you ask</b>. Nothing starts watching by itself, and it ends with the call.</span>'],
+          points: ['<span><b>Only when you ask</b>. Nothing starts watching by itself, and it ends with the call.</span>', '<span><b>Once, or until you stop it</b>. Say “keep telling me” to hear about every change.</span>'],
           pic: pic('watch', [780, 220, 1960, 1560], [1160, 340, 1540, 760], 'A deploys page with a red box around Production, step 3 of 4. Happier says: Watching this area. You’ll hear as soon as it changes.'),
         },
       ],

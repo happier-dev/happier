@@ -133,6 +133,10 @@ describe('a watch started by speaking', () => {
     it('says once that the part the person marked changed', async () => {
         const share = new AbortController();
         await withCall(async call => {
+            const { settings } = storage.getState();
+            storage.setState({ settings: { ...settings, voice: {
+                ...settings.voice, visual: { ...settings.voice.visual, observationMode: 'live_watch' },
+            } } });
             // The marked picture itself also goes to Voice with the person's words.
             const reports = () => call.spokenTexts().filter(text => text?.includes(t('voicePresence.heldPicture.changed')));
             const region = { target: { kind: 'marked_region' } };
@@ -157,6 +161,8 @@ describe('a watch started by speaking', () => {
 
                 await viewer.show(viewer.raster.picture('#00ff00'));
                 await vi.waitFor(() => expect(reports()).toHaveLength(1));
+                expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'changed' });
+                expect(viewer.feature.regionWatch.readStream(viewer.binding)).toBeNull();
                 // Voice says it, so the screen reader is not told a second time.
                 expect(viewer.screen.getTextContent()).not.toContain(t('voicePresence.heldPicture.changed'));
                 await viewer.show(viewer.raster.uri);
@@ -175,24 +181,39 @@ describe('a watch started by speaking', () => {
         });
     });
 
-    it('watches the whole shared picture when the person marked nothing', async () => {
+    it.each(['once', 'continuous'] as const)('watches the whole shared picture in %s mode', async mode => {
         const share = new AbortController();
         await withCall(async call => {
             const reports = () => call.spokenTexts().filter(text => text?.includes(t('voicePresence.heldPicture.changed')));
             const viewer = await openSharedViewer(share);
             try {
-                expect(await call.askFor('Tell me when the number of boxes changes', 'startVoiceWatch', { target: { kind: 'marked_region' } }))
+                const words = mode === 'once' ? 'Tell me when the number of boxes changes' : 'Keep telling me what changes';
+                expect(await call.askFor(words, 'startVoiceWatch', { target: { kind: 'marked_region', mode } }))
                     .toMatchObject({ status: 'completed' });
                 call.beginReply('confirmed');
                 call.endReply('confirmed');
                 await vi.waitFor(() => expect(viewer.watching()).toBe(1));
                 const decode = vi.spyOn(globalThis, 'createImageBitmap');
+                const before = call.replyRequests();
                 await viewer.show(viewer.raster.uri);
                 await vi.waitFor(() => expect(decode).toHaveBeenCalled());
                 await settled();
                 expect(reports()).toEqual([]);
+                expect(call.replyRequests()).toBe(before);
                 await viewer.show(viewer.raster.picture('#00ff00'));
                 await vi.waitFor(() => expect(reports()).toHaveLength(1));
+                if (mode === 'continuous') {
+                    expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'watching' });
+                    call.beginReply('first_change');
+                    call.endReply('first_change');
+                    await viewer.show(viewer.raster.uri);
+                    await vi.waitFor(() => expect(reports()).toHaveLength(2));
+                    viewer.feature.stopWatching(viewer.binding);
+                    expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'stopped' });
+                } else {
+                    expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'changed' });
+                }
+                expect(viewer.feature.regionWatch.readStream(viewer.binding)).toBeNull();
             } finally {
                 share.abort();
                 await viewer.screen.unmount();

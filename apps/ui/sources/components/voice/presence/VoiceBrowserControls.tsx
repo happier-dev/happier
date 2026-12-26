@@ -31,6 +31,7 @@ import type { VoiceVisualAccess, VoiceVisualFeatureRegistration, VoiceVisualSele
 import { useSharedBrowserView } from '@/voice/visual/sharedBrowserView';
 import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
 import { resolveComputerRegionWatchMessage } from '@/voice/visual/resolveComputerRegionWatchMessage';
+import { resolveVoiceBrowserWatchMessage } from '@/voice/visual/resolveVoiceBrowserWatchMessage';
 
 type Feature = Extract<VoiceVisualFeatureRegistration, { available: true }>;
 type Choice = Readonly<{ item: DropdownMenuItem; share(): Promise<void> }>;
@@ -305,10 +306,7 @@ function BrowserConditionWatch({ feature, selection }: Readonly<{
     const state = React.useSyncExternalStore(watch.subscribe, read, read);
     const timeoutMs = Number(seconds) * 1000;
     const locatorValue = locator.trim();
-    const message = state?.status === 'matched' ? t('voicePresence.browser.matched')
-        : state?.status === 'unavailable' ? resolveActionExecutionFailureMessage(
-            state.cause ?? { ok: false, errorCode: state.code }, t('voicePresence.browser.watchUnavailable'),
-        ) ?? t('voicePresence.browser.watchUnavailable') : '';
+    const message = resolveVoiceBrowserWatchMessage(state);
     return <View style={styles.column}>
         {state?.status === 'watching' ? <RoundButton size="small" display="secondary"
             title={t('voicePresence.browser.stopWatch')} onPress={() => feature.stopWatching(selection)} />
@@ -327,6 +325,6 @@ function BrowserConditionWatch({ feature, selection }: Readonly<{
                 title={t('voicePresence.browser.watch')} onPress={() => setEditing(true)} /></View>}
         {message ? <Text variant="meta">{message}</Text> : null}
         <PoliteAccessibilityStatus statusTestID="voice-browser-watch-announcement"
-            transitionKey={state?.status ?? 'idle'} announcement={message} />
+            transitionKey={state?.status ?? 'idle'} announcement={watch.readSpoken() ? '' : message} />
     </View>;
 }

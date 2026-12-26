@@ -66,7 +66,7 @@ const WatchInputSchema = lazyZodSchema(() => z.strictObject({ target: z.discrimi
   z.strictObject({ kind: z.literal('session'), sessionId: IdSchema }),
   /** Without a Session, the Run belongs to the Session this call acts in. */
   z.strictObject({ kind: z.literal('run'), runId: IdSchema, sessionId: z.optional(IdSchema) }),
-  z.strictObject({ kind: z.literal('marked_region') }),
+  z.strictObject({ kind: z.literal('marked_region'), mode: z.optional(z.enum(['once', 'continuous'])) }),
 ]) }));
 export const VoiceConversationActionInputSchemas = {
   'ui.voice_global.say.start': z.strictObject({ text: z.string().check(z.trim(), z.minLength(1)) }),
@@ -200,7 +200,7 @@ export const VoiceConversationActionOutputSchemas = {
 } as const;
 
 /** How Voice picks what to watch; every id is one a list gave it. */
-const VOICE_WATCH_DESCRIPTION = 'Tell the person aloud, once, when something ends or changes during this call. Choose target.kind by what they asked about: "session" when a Session finishes its work (its sessionId from listSessions); "run" when one Run ends (its runId and sessionId from listExecutionRuns); "marked_region" when something in the shared Computer picture changes (no id). It watches the part they marked, else the whole picture, and ends at the first change of any kind. No mark is needed, so never draw one for it. Never invent an id. If the answer is ok:false nothing is watched: say so and promise nothing. Once started, Voice speaks by itself, so do not wait or ask again.';
+const VOICE_WATCH_DESCRIPTION = 'Tell the person aloud when something ends or changes during this call. Choose target.kind by what they asked about: "session" when a Session finishes its work (its sessionId from listSessions); "run" when one Run ends (its runId and sessionId from listExecutionRuns); "marked_region" when something in the shared Computer picture changes (no id). For "marked_region", choose target.mode "once" for "tell me when" (ends at the first change) or "continuous" for "keep telling me" (reports each change until stopped). It watches the part they marked, else the whole picture. No mark is needed, so never draw one for it. Never invent an id. If the answer is ok:false nothing is watched: say so and promise nothing. Once started, Voice speaks by itself, so do not wait or ask again.';
 
 /** What a person reads in Settings, approvals and the form. Agents read `description`. */
 const VOICE_CONVERSATION_ACTION_SUMMARIES = {
