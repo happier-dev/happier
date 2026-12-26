@@ -4,6 +4,7 @@ import {
   AgentSessionRealtimeStartRequestV1Schema,
   AgentSessionRealtimeStartResultV1Schema,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { trimUtf8TextHeadToMaxBytes } from '@happier-dev/protocol/bugs/reports/utf8';
 import type {
   AgentSessionRealtimeAvailability,
   AgentSessionRealtimeConversation,
@@ -35,6 +36,19 @@ const NATIVE_APPROVAL_GUIDANCE =
   + 'Ask the person to tap the request in Happier or switch to Local Voice. '
   + 'The Voice approval setting does not grant this native Codex agent decision authority. '
   + 'Do not claim to have approved or denied the request; report an outcome only when canonical request state shows it.';
+
+// Codex rust-v0.177.3 caps V3 initialItems at 8,192 estimated tokens. Its approx_token_count is ceil(UTF-8 bytes / 4).
+const CODEX_REALTIME_INITIAL_ITEMS_MAX_UTF8_BYTES = 8_192 * 4;
+
+function buildRealtimeInitialItemText(blocks: readonly string[]): string {
+  const context = blocks.join('\n\n');
+  const text = blocks.length > 0 ? `${context}\n\n${NATIVE_APPROVAL_GUIDANCE}` : NATIVE_APPROVAL_GUIDANCE;
+  if (Buffer.byteLength(text, 'utf8') <= CODEX_REALTIME_INITIAL_ITEMS_MAX_UTF8_BYTES) return text;
+
+  const suffix = `\n\nThe rest of the Voice prompt was left out.\n\n${NATIVE_APPROVAL_GUIDANCE}`;
+  const contextBytes = CODEX_REALTIME_INITIAL_ITEMS_MAX_UTF8_BYTES - Buffer.byteLength(suffix, 'utf8');
+  return trimUtf8TextHeadToMaxBytes(context, contextBytes) + suffix;
+}
 
 type CodexAppServerRealtimeConversation = AgentSessionRealtimeConversation & Readonly<{
   isActive(): boolean;
@@ -651,25 +665,6 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
       }
       if (attempt) return { status: 'busy' };
 
-      const contextText = [...(input.systemAppendBlocks ?? []), NATIVE_APPROVAL_GUIDANCE].join('\n\n');
-      try {
-        const response = await waitForCodexOperationOrAbort(client.request('thread/realtime/appendText', {
-          threadId, role: 'developer', text: contextText,
-        }, { ...(options?.signal ? { signal: options.signal } : {}), timeoutMs: null }), options?.signal);
-        if (response === CODEX_OPERATION_ABORTED) return { status: 'aborted' };
-        if (!isExactEmptyResponse(response)) throw new Error('Invalid Codex context response');
-      } catch (error) {
-        if (options?.signal?.aborted) return { status: 'aborted' };
-        return { status: 'unavailable', diagnostic: diagnostic('codex_realtime_context_unavailable',
-          'Codex Realtime Voice could not admit current Session instructions.',
-          projectActionFailureCauseV1(error, 'codex.realtime.context', { allowUnknownErrorCode: false })) };
-      }
-      if (options?.signal?.aborted) return { status: 'aborted' };
-      if (params.isDisposed() || params.isRuntimeExited?.() === true || params.getThreadId() !== threadId) {
-        return { status: 'unavailable', diagnostic: diagnostic('codex_realtime_thread_changed',
-          'The selected Codex Agent session changed before Realtime Voice startup.') };
-      }
-
       let settleResult!: (result: AgentSessionRealtimeStartResult) => void;
       const resultPromise = new Promise<AgentSessionRealtimeStartResult>((resolve) => {
         settleResult = resolve;
@@ -835,6 +830,12 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         }
         const eventDiagnostic = authenticationRequiredDiagnostic(record, 'codex.realtime.upstream')
           ?? realtimeUpstreamDiagnostic(record, 'codex.realtime.upstream', target.phase !== 'active');
+        if (target.phase === 'negotiating') {
+          // Codex reports a failed V3 startup before emitting `started`. There is no live call to stop.
+          failNegotiation(target, eventDiagnostic, { requestUpstreamStop: false });
+          cleanupAttempt(target);
+          return;
+        }
         if (target.phase === 'active') {
           target.phase = 'terminal';
           const cleanup = requestStop(target);
@@ -944,6 +945,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
             sdp: input.transport.offerSdp,
           },
           includeStartupContext: true,
+          initialItems: [{ role: 'developer', text: buildRealtimeInitialItemText(input.systemAppendBlocks ?? []) }],
           clientManagedHandoffs: false,
           flushTranscriptTailOnSessionEnd: false,
           codexResponseHandoffMode: 'thinking',
