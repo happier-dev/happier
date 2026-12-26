@@ -399,6 +399,7 @@ async function main() {
   const tgzPath = existingTarball ? path.resolve(existingTarball) : npmPack(absPkgDir, packDir, opts);
   console.log(`[smoke] Packed CLI artifact: ${tgzPath}`);
 
+  const installStartedAt = Date.now();
   run(opts, 'npm', [
     'install',
     '-g',
@@ -409,7 +410,9 @@ async function main() {
     '--userconfig',
     npmUserConfigPath,
     tgzPath,
-  ], { cwd: repoRoot, env: npmEnv });
+    // The caller's own job limit bounds the install. Its real time is what a person waits, so it is reported.
+  ], { cwd: repoRoot, env: npmEnv, timeoutMs: 0 });
+  console.log(`[smoke] npm install took ${Math.round((Date.now() - installStartedAt) / 1000)} s`);
 
   const binPath = opts.dryRun ? path.join(prefixDir, process.platform === 'win32' ? 'happier.cmd' : 'bin/happier') : resolveInstalledBin(prefixDir);
 
