@@ -82,7 +82,13 @@ describe('HubComposerSuggestions', () => {
     it('keeps atmosphere links and pills on one row: only the suggestions that fit the column stay', async () => {
         storage.setState({ isDataReady: true, sessionListRowsByServerId: {} });
         for (const presentation of ['links', 'pills'] as const) {
-            const screen = await renderScreen(<HubComposerSuggestions onFill={vi.fn()} presentation={presentation} />);
+            const onFill = vi.fn();
+            const screen = await renderScreen(<HubComposerSuggestions onFill={onFill} presentation={presentation} />);
+            const explain = screen.findByTestId('hub-composer.suggestion.starter:explain')!;
+            expect(screen.getTextContent(explain)).toBe('homeComposer.chip.explain');
+            expect(explain.props.accessibilityLabel).toBe('homeComposer.starter.explain');
+            await pressTestInstanceAsync(explain, 'explain');
+            expect(onFill).toHaveBeenCalledWith({ prompt: 'homeComposer.starter.explain', placement: null });
             const shown = () => new Set(screen.tree.root.findAll((node) => typeof node.props.testID === 'string'
                 && node.props.testID.startsWith('hub-composer.suggestion.') && typeof node.props.onPress === 'function')
                 .map((node) => node.props.testID as string)).size;

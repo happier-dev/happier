@@ -7919,6 +7919,7 @@ const starterPrompts = Shared_homeComposerTranslations.starterPrompts;
 
 const homeComposerTranslations = { ja: {
         ...starterPrompts,
+        chip: { changes: "プロジェクトの変更点", explain: "プロジェクトの構成", fixTest: "失敗したテスト", automation: "ストレージの確認" },
         suggestionsLabel: '提案',
         draftOpenBelow: '下書きは下に開いています',
         summarizeProjectSince: ({ project, day }) => `${day}以降の ${project} の変更をまとめて`,

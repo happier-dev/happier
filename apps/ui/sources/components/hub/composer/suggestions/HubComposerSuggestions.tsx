@@ -33,6 +33,8 @@ const SUGGESTION_GRID_MIN_WIDTH_PX = 560;
 /** The phone reference leaves a glimpse of the next suggestion instead of consuming the fold. */
 const SUGGESTION_PHONE_TILE_WIDTH_PX = 236;
 
+type SuggestionTile = SelectionTile<string> & Readonly<{ chip: string }>;
+
 export type HomeComposerSuggestionFill = Readonly<{
     prompt: string;
     placement: HomeComposerSuggestion['fill']['placement'] | null;
@@ -103,7 +105,7 @@ export const HubComposerSuggestionList = React.memo(function HubComposerSuggesti
         suggestion,
         ...presentSuggestion(suggestion),
     })), [suggestions]);
-    const tiles = React.useMemo<SelectionTile<string>[]>(() => presented.map((entry) => ({
+    const tiles = React.useMemo<SuggestionTile[]>(() => presented.map((entry) => ({
         id: entry.suggestion.id,
         testID: `hub-composer.suggestion.${entry.suggestion.id}`,
         icon: entry.suggestion.source === 'sessionHistory' ? 'clock-counter-clockwise'
@@ -111,6 +113,8 @@ export const HubComposerSuggestionList = React.memo(function HubComposerSuggesti
             : entry.suggestion.intent === 'explain' ? 'folder'
                 : entry.suggestion.intent === 'fixTest' ? 'bug' : 'timer',
         title: entry.title,
+        chip: entry.suggestion.source === 'machineResources' ? entry.title
+            : t(`homeComposer.chip.${entry.suggestion.source === 'sessionHistory' ? 'changes' : entry.suggestion.intent}`),
         subtitle: entry.detail,
         disabled: !props.onFill,
     })), [presented, props.onFill]);
@@ -185,7 +189,7 @@ export const HubComposerSuggestionList = React.memo(function HubComposerSuggesti
  * row, each ending in an ellipsis when it must. A page section (a machine's Ask, lab b1 `asks`) draws them as chips on
  * the section's text edge that wrap, so every prompt keeps its words.
  */
-function SuggestionLinks(props: Readonly<{ tiles: readonly SelectionTile<string>[]; pills: boolean; page: boolean; onPress: (id: string) => void }>) {
+function SuggestionLinks(props: Readonly<{ tiles: readonly SuggestionTile[]; pills: boolean; page: boolean; onPress: (id: string) => void }>) {
     const { theme } = useUnistyles();
     const [width, setWidth] = React.useState<number | null>(null);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width), []);
@@ -206,7 +210,7 @@ function SuggestionLinks(props: Readonly<{ tiles: readonly SelectionTile<string>
                                 <Text numberOfLines={1} style={[linkStyles.text, {
                                     color: (props.pills && !props.page) || hovered ? theme.colors.text.primary : theme.colors.text.secondary,
                                     textDecorationLine: hovered && !props.pills ? 'underline' : 'none',
-                                }]}>{tile.title}</Text>
+                                }]}>{tile.chip}</Text>
                             </View>
                         );
                         // On a page the chip is drawn in the page's ink (lab b1 `asks`); over an atmosphere it is glass.

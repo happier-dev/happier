@@ -2,6 +2,7 @@
 
 export type HomeComposerTranslation = Readonly<{
     starter: Readonly<{ explain: string; fixTest: string; automation: string }>;
+    chip: Readonly<{ changes: string; explain: string; fixTest: string; automation: string }>;
     goodFirstSession: string;
     suggestionsLabel: string;
     draftOpenBelow: string;
@@ -25,6 +26,7 @@ export const starterPrompts = {
 
 export const homeComposerTranslationsEnglish = { en: {
         ...starterPrompts,
+        chip: { changes: "Project changes", explain: "Project structure", fixTest: "Failing test", automation: "Storage review" },
         suggestionsLabel: 'Suggestions',
         draftOpenBelow: 'Your draft is open below',
         summarizeProjectSince: ({ project, day }) => `Summarize what changed in ${project} since ${day}`,

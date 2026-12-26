@@ -7994,6 +7994,7 @@ const starterPrompts = Shared_homeComposerTranslations.starterPrompts;
 
 const homeComposerTranslations = { ru: {
         ...starterPrompts,
+        chip: { changes: "Изменения в проекте", explain: "Структура проекта", fixTest: "Сбой теста", automation: "Проверка хранилища" },
         suggestionsLabel: 'Подсказки',
         draftOpenBelow: 'Черновик открыт внизу',
         summarizeProjectSince: ({ project, day }) => `Кратко опиши, что изменилось в ${project} с момента: ${day}`,

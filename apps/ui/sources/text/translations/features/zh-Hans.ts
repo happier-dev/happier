@@ -7859,6 +7859,7 @@ const starterPrompts = Shared_homeComposerTranslations.starterPrompts;
 
 const homeComposerTranslations = { 'zh-Hans': {
         ...starterPrompts,
+        chip: { changes: "项目变更", explain: "项目结构", fixTest: "失败的测试", automation: "存储空间检查" },
         suggestionsLabel: '建议',
         draftOpenBelow: '你的草稿已在下方打开',
         summarizeProjectSince: ({ project, day }) => `总结 ${project} 自${day}以来的变更`,

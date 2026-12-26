@@ -7879,6 +7879,7 @@ const starterPrompts = Shared_homeComposerTranslations.starterPrompts;
 
 const homeComposerTranslations = { 'zh-Hant': {
         ...starterPrompts,
+        chip: { changes: "專案變更", explain: "專案結構", fixTest: "失敗的測試", automation: "儲存空間檢查" },
         suggestionsLabel: '建議',
         draftOpenBelow: '你的草稿已在下方開啟',
         summarizeProjectSince: ({ project, day }) => `總結 ${project} 自${day}以來的變更`,
