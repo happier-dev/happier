@@ -19,6 +19,7 @@ import { createPrivateLabelActionOpener, createPrivateLabelActionPreparer } from
 import { openTeamCredentialShareRecord } from '@/sync/ops/teams/teamCredentialShareRecord';
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { openMachinePoolActionOutputV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { createMachinePoolPrivateLabelClientForAccount, openMachinePoolPrivateViewV1 } from '@/sync/ops/machinePoolPrivateLabelProjection';
 import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -1614,6 +1615,12 @@ function deferActionPort<T>(create: () => T): () => T {
     }) : null;
     if (needsInvocation && !invocation) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
     const requestId = context.actionRequestId ?? randomUUID();
+    if (context.surface === 'ui' && isPresentUserHostInvocation(context)
+      && MACHINE_REACHABILITY_ACTION_IDS_V1.some(actionId => actionId === args.actionId)) {
+      const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
+      actionOperationPresentationCoordinator.register({ serverId: accountContext.serverId,
+        accountId: accountContext.accountId, requestId, onStart: 'sudoPrompt' });
+    }
     const issued = await executeOriginalAccountMachineAction({ account: accountContext,
       actionId: args.actionId, input: relayInput, machineId,
       ...(recovery ? { responseRecovery: recovery } : {}),

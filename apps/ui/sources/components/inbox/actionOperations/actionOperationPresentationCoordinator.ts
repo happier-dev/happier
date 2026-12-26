@@ -1,4 +1,5 @@
 import type { ActionOperationDeclarationV1, ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { readActionOperationSudoPrompt } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import {
@@ -34,7 +35,7 @@ export type ActionOperationPresentationRegistration = Readonly<{
     serverId: string | null;
     accountId: string;
     requestId: string;
-    onStart: ActionOperationDeclarationV1['presentation']['onStart'];
+    onStart: ActionOperationDeclarationV1['presentation']['onStart'] | 'sudoPrompt';
     origin?: ActionOperationReentryOrigin;
     readNewSessionRecoverySurface?: () => NewSessionRecoverySurface | null;
 }>;
@@ -142,8 +143,9 @@ export function createActionOperationPresentationCoordinator(deps: Readonly<{
             requestKeyByOperationKey.set(operationKey, requestKey);
             latestOperationByRequestKey.set(requestKey, operation);
             if (presentedRequestKeys.has(requestKey)) acknowledgePresented(operation);
+            if (registration.onStart === 'sudoPrompt' && !readActionOperationSudoPrompt(snapshot)) return;
             presentOnce(address, () => {
-                if (registration.onStart === 'detail') deps.openDetail(address);
+                if (registration.onStart === 'detail' || registration.onStart === 'sudoPrompt') deps.openDetail(address);
                 if (registration.onStart === 'activity') registration.origin?.collapse?.();
             });
         },

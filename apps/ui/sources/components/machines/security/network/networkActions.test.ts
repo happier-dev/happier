@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { MachineReachabilityInspectResultV1Schema, MachineReachabilityPlanV1Schema, MachineServiceRowV1Schema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -83,7 +84,96 @@ const plan = MachineReachabilityPlanV1Schema.parse({ reviewedPlanDigest: 'a'.rep
   currentPostureRevision: 2, change: { kind: 'posture', posture }, occurrences: [], recipePlans: [],
 } });
 
+async function loadNetworkPage() {
+  const [{ MachineSecurityTab }, { MachinePageStateContext }, { RetainedPanelSurface }, { useManagedEnrolledMachine }] = await Promise.all([
+    import('../MachineSecurityTab'), import('../../page/machinePageContext'),
+    import('@/components/ui/panels/RetainedPanelSurface'), import('@/components/settings/machines/managed/ManagedMachineSections'),
+  ]);
+  const machine = createHydratedPlainMachineFixture({ id: observed.machineId, accountId: 'network-owner' });
+  function Page({ presented }: { presented: boolean }) {
+    const managedEnrolled = useManagedEnrolledMachine({ serverId, enrolledMachineId: undefined });
+    return createElement(MachinePageStateContext.Provider, { value: {
+      target: { machine, machineId: machine.id, serverId, requestedServerId: serverId, activeServerId: serverId,
+        machineName: 'Network Machine', machineSentenceName: 'Network Machine',
+        isServerSwitching: false, isHydratingMachine: false, switchReady: true },
+      managedEnrolled, refreshKey: 0, reload: async () => {},
+    } }, createElement(RetainedPanelSurface, { isActive: presented, suspendWhenHidden: true, children:
+      createElement(MachineSecurityTab, { serverId, machineId: machine.id, machineName: 'Network Machine', online: true,
+        params: { id: 'security', page: 'network' }, setParams: () => {} }) }));
+  }
+  return (presented: boolean) => createElement(Page, { presented });
+}
+
 describe('M-P21E Network adapters through the real public Action owner', () => {
+  it('opens the secure administrator question from Network Leave before its response and only once', async () => {
+    const { Modal } = await import('@/modal');
+    const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const { consumeActionOperationSnapshotPush } = await import('@/sync/domains/actionOperations/consumeActionOperationSnapshotPush');
+    const show = vi.mocked(Modal.show);
+    show.mockClear();
+    const provider = { kind: 'builtin', id: 'tailscale' } as const;
+    const joined = MachineReachabilityInspectResultV1Schema.parse({ ...observed, observation: { ...observed.observation,
+      privateNetworks: [{ provider, networkIdentity: 'work', displayName: 'work', dnsName: null, state: 'ready',
+        addresses: ['100.101.7.12'], interfaceName: 'tailscale0', sourceRanges: [], magicDnsEnabled: false }],
+    } });
+    const actionId = 'machines.reachability.configure';
+    const inspect = 'machines.reachability.inspect';
+    homes.answer(serverId, `/v1/actions/${inspect}`, { select: body => {
+      const request = readEnvelope(body);
+      const input = request.input as { change?: unknown };
+      const reviewed = input.change ? MachineReachabilityPlanV1Schema.parse({ ...plan, basis: { ...plan.basis, change: input.change } }) : undefined;
+      return { body: { v: 1, actionId: inspect, requestId: request.requestId, execution: { ok: true, result: { ...joined, plan: reviewed } } } };
+    } });
+    const response = createDeferred<unknown>();
+    execution = response.promise;
+    const page = await loadNetworkPage();
+    const screen = await renderScreen(page(true));
+    const leave = 'machine-network-private-tailscale:work-leave';
+    const applied = { ...observed, status: 'applied' };
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId(leave)).toBeTruthy());
+      await screen.pressByTestIdAsync(leave);
+      await vi.waitFor(() => expect(screen.findHostByTestId('machine-network-apply')).toBeTruthy());
+      await screen.pressByTestIdAsync('machine-network-apply');
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      expect(requests[0]).toMatchObject({ actionId, input: { change: { kind: 'privateNetwork', intent: 'leave', selection: { provider } } } });
+      const running = ActionOperationSnapshotV1Schema.parse({
+        version: 1, operationId: 'network-operation', requestId: requests[0]!.requestId, revision: 1, actionId, state: 'running',
+        scope: { accountId: 'network-owner', machineId: observed.machineId }, title: 'Configure Machine reachability',
+        createdAt: 1_000, startedAt: 1_001, cancellation: 'unsupported',
+      });
+      const push = (operation: ActionOperationSnapshotV1) => act(async () => {
+        await consumeActionOperationSnapshotPush({
+          update: { type: 'action-operation-updated', machineId: observed.machineId, content: { t: 'plain', v: operation } },
+          accountEncryptionMode: 'plain', accountId: 'network-owner', sourceServerId: serverId,
+          readSnapshot: async () => ({ kind: 'found', operation }), onSnapshot: actionOperationPresentationCoordinator.observe,
+        });
+      });
+      await push(running);
+      expect(show).not.toHaveBeenCalled();
+      await push(ActionOperationSnapshotV1Schema.parse({ ...running, revision: 2, cancellation: 'supported',
+        domainRef: { kind: 'machineSetup', serverId: 'srv_network_actions', machineId: observed.machineId,
+          setupTask: { id: 'reachability-task', taskKind: 'machine.setup.apply.v1',
+            prompt: { kind: 'sudo.password', adminUsername: 'ops.admin' } } },
+      }));
+      expect(show).toHaveBeenCalledOnce();
+      const detail = show.mock.calls[0]![0];
+      expect(detail.props).toMatchObject({ operationId: running.operationId });
+      const details = await renderScreen(createElement(detail.component, { ...detail.props, onClose: () => {} }));
+      await vi.waitFor(() => expect(details.findHostByTestId('action-operation-sudo-password')?.props.secureTextEntry).toBe(true));
+      await act(async () => { response.resolve({ ok: true, result: applied }); });
+      await push(ActionOperationSnapshotV1Schema.parse({ ...running, revision: 3, state: 'succeeded', settledAt: 1_002, result: applied }));
+      await vi.waitFor(() => expect(screen.findHostByTestId('machine-network-settled')).toBeTruthy());
+      expect(show).toHaveBeenCalledOnce();
+    } finally {
+      response.resolve({ ok: true, result: applied });
+      await screen.unmount();
+      actionOperationStore.reset();
+      actionOperationPresentationCoordinator.reset();
+    }
+  });
+
   it('consumes effective service bindings only while visible and follows a real binding change without another native inspect', async () => {
     const row = MachineServiceRowV1Schema.parse({ serviceId: 'web', name: 'Web', authority: 'project', lifecyclePurpose: 'deployment',
       environmentId: 'shop-production',
@@ -245,37 +335,16 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
   });
 
   it('cancels the retained Security Network inspect on hide and reads once on return', async () => {
-    const [{ MachineSecurityTab }, { MachineNetworkSection }, { MachinePageStateContext }, { RetainedPanelSurface },
-      { useManagedEnrolledMachine }] = await Promise.all([
-      import('../MachineSecurityTab'),
-      import('./MachineNetworkSection'),
-      import('../../page/machinePageContext'),
-      import('@/components/ui/panels/RetainedPanelSurface'),
-      import('@/components/settings/machines/managed/ManagedMachineSections'),
-    ]);
+    const { MachineNetworkSection } = await import('./MachineNetworkSection');
     const actionId = 'machines.reachability.inspect';
     const signals: AbortSignal[] = [];
     homes.answer(serverId, `/v1/actions/${actionId}`, { select: async (body, request) => {
       signals.push(request.signal!);
       return { body: { v: 1, actionId, requestId: readEnvelope(body).requestId, execution: await execution } };
     } });
-    const machine = createHydratedPlainMachineFixture({ id: observed.machineId, accountId: 'network-owner' });
     const held = createDeferred<unknown>();
     const fresh = createDeferred<unknown>();
-    function Page({ presented }: { presented: boolean }) {
-      const managedEnrolled = useManagedEnrolledMachine({ serverId, enrolledMachineId: undefined });
-      return createElement(MachinePageStateContext.Provider, { value: {
-        target: { machine, machineId: machine.id, serverId, requestedServerId: serverId, activeServerId: serverId,
-          machineName: 'Network Machine', machineSentenceName: 'Network Machine',
-          isServerSwitching: false, isHydratingMachine: false, switchReady: true },
-        managedEnrolled,
-        refreshKey: 0,
-        reload: async () => {},
-      } }, createElement(RetainedPanelSurface, { isActive: presented, suspendWhenHidden: true, children:
-        createElement(MachineSecurityTab, { serverId, machineId: machine.id, machineName: 'Network Machine', online: true,
-          params: { id: 'security', page: 'network' }, setParams: () => {} }) }));
-    }
-    const page = (presented: boolean) => createElement(Page, { presented });
+    const page = await loadNetworkPage();
     execution = { ok: true, result: observed };
     const screen = await renderScreen(page(true));
     const network = (): MachineNetworkModel => screen.root.findByType(MachineNetworkSection).props.network;
