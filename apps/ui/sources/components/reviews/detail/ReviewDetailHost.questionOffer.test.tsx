@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { act, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, standardCleanup } from '@/dev/testkit';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit }
@@ -33,7 +33,7 @@ it('answers a pending structured question on the exact Review Run before finding
             choices: [{ id: 'choice-1', label: 'Direct' }, { id: 'choice-2', label: 'Scenic' }] }] }],
     });
     let pending = true;
-    const offerDelivery = Promise.withResolvers<void>();
+    const offerDelivery = createDeferred<void>();
     fixture = await createSessionFilesViewFixture({
         serverUrl: 'https://review-native-question.test', machineId,
         settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'execution.run.permission.respond': ['ui'] } } },

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
+import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import {
   createSessionFilesViewFixture,
@@ -74,7 +75,7 @@ async function createHomes() {
 }
 
 async function renderEmbeddedReview(review: Home, current: Home) {
-  const host = createPluginUiPrivatePresentationHost(undefined, { markdownWorkspace: {
+  const host: PluginUiPresentationHost = createPluginUiPrivatePresentationHost(undefined, { markdownWorkspace: {
     target: { kind: 'session', sessionId: 'pull-request-page' }, serverId: review.fixture.scope.serverId } });
   return await current.fixture.render(<PluginUiPresentationHostProviderInternal host={host}>
     {host.renderReviewRoundFindings!({ reviewId: REVIEW_ID, roundOrdinal: 1 })}

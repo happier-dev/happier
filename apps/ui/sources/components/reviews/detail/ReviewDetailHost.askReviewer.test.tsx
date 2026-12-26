@@ -65,7 +65,7 @@ async function openBackgroundReview(name: string, input: Readonly<{ access?: 'ow
     },
     request: async (url, init) => {
       const path = new URL(String(url)).pathname;
-      if (path.startsWith('/v1/actions/execution.run.action')) return await home.handle(new URL(String(url)), init) ?? undefined;
+      if (path.startsWith('/v1/actions/execution.run.action')) return await home.handle(new URL(String(url)), init) ?? null;
       if (path === '/v1/reviews/comments') return Response.json({ items: stored, cursor: null });
       if (path.endsWith('/mutations/prepare')) {
         const request = ReviewCommentPrepareMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));

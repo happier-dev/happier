@@ -114,7 +114,7 @@ describe('Review page people', () => {
   });
 
   it('leads a running round\'s verdict with the live mark and how many reviewers are done (J5 N3)', () => {
-    const round = { ordinal: 1, state: 'running' as const, startedAt: 1, reviewerIds: ['a', 'b'], runs: [] };
+    const round = { ordinal: 1, state: 'running' as const, startedAt: 1, finishedAt: null, reviewerIds: ['a', 'b'], runs: [] };
     const glance = projectReviewGlance(round, null, { reviewersDone: { done: 1, total: 2 } });
     expect(glance).toMatchObject({ live: true, sentence: 'reviewWalkthrough.detail.glanceRunningProgress(done=1,total=2)' });
     // One reviewer has no progress to count: the plain running sentence.

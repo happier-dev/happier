@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
+import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import {
   createSessionFilesViewFixture,
@@ -148,7 +149,7 @@ async function setupBoundRound(namedReviewer = false, card?: Readonly<{
   };
   storedRow = createPlainArtifactHttpFixture(artifact, 'alice');
   fixture.artifacts.replaceStoredRow(storedRow);
-  const host = createPluginUiPrivatePresentationHost(undefined, { markdownWorkspace: {
+  const host: PluginUiPresentationHost = createPluginUiPrivatePresentationHost(undefined, { markdownWorkspace: {
     target: { kind: 'session', sessionId: 'pull-request-page' }, serverId: fixture.scope.serverId } });
   const embedded = (
     <PluginUiPresentationHostProviderInternal host={host}>

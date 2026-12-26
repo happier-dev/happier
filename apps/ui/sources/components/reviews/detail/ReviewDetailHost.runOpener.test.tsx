@@ -56,7 +56,7 @@ it.each([
       return !running && input.includeStructured ? { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' } : { run: deniedRun };
     },
   });
-  const { scope } = fixture;
+  const { scope, requests } = fixture;
   const artifact: DecryptedArtifact = {
     id: reviewId, sourceServerId: scope.serverId, title: reviewTitle, isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: reviewTitle },
@@ -84,14 +84,14 @@ it.each([
   try {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:panel:findings')).not.toBeNull());
     if (running) {
-      await vi.waitFor(() => expect(fixture.requests).toContainEqual(expect.objectContaining({
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
         method: SESSION_RPC_METHODS.EXECUTION_RUN_GET, targetId: scope.machineId,
         payload: expect.objectContaining({ runId }),
       })), { timeout: 5000 });
       await act(async () => {});
       expect(screen.findHostByTestId('review-detail:stop'), 'the selected running execution offers Stop').not.toBeNull();
       await screen.pressByTestIdAsync('review-detail:stop');
-      await vi.waitFor(() => expect(fixture.requests).toContainEqual(expect.objectContaining({
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
         method: SESSION_RPC_METHODS.EXECUTION_RUN_STOP, targetId: scope.machineId,
         payload: expect.objectContaining({ runId }),
       })));

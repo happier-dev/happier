@@ -28,6 +28,7 @@ import type { RightSidebarPluginTabDefinition } from '@/components/appShell/righ
 import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
+import { readPluginProjectTarget } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import {
     createPluginSurfacePaneLaunchStore,
     stagePluginSurfacePaneLaunch,
@@ -420,7 +421,7 @@ export function ProjectRightSidebarRail(): React.ReactElement | null {
                     accountLifetime: model.pluginProjection.accountLifetime,
                     interactionEnabled: model.pluginProjection.phase === 'current' && model.pluginProjection.interactionEnabled === true,
                 }, projectId: model.projectId, ...(tab.placement.binding.targetKind === 'project' && model.projectContext.target
-                    ? { target: model.projectContext.target } : {}),
+                    ? { target: readPluginProjectTarget(model.projectContext.target) } : {}),
                     mountInstanceKey: model.activeTab === tab.id ? model.activeInstanceKey : undefined,
                     launchInput: model.activeTab === tab.id && tab.placement.binding.targetKind !== 'app' ? model.activePaneLaunch?.input : undefined,
                 } : undefined,
