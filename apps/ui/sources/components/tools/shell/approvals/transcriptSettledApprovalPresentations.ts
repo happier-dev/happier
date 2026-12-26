@@ -1,4 +1,5 @@
-import type { ApprovalSettledPresentation } from '@/sync/domains/artifacts/approvalArtifacts';
+import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import type { ApprovalSettledPresentation, OpenApprovalArtifactForSession, OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { presentsSettledResourceProposal } from '@/components/approvals/resourceProposal/readResourceProposalApproval';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { readCapabilityEnableApproval } from '@/components/sessions/capabilities/capabilityEnableApprovalModel';
@@ -13,6 +14,11 @@ import { isApprovalResultUndelivered, readApprovalResultDelivery } from '@/compo
 
 export const presentsSettledPetImportApproval: ApprovalSettledPresentation =
     (approval) => readPetImportConfirmationV1(approval)?.outcome?.kind === 'added';
+
+/** A host result without a tool origin carries the approval's exact Artifact id. */
+export const presentsDeliveredApprovalReceipt: ApprovalSettledPresentation =
+    (approval) => presentsSettledPetImportApproval(approval)
+        || (approval.status === 'failed' && presentsSettledBrowserToolApproval(approval));
 
 /**
  * Approval bodies that keep rendering in the transcript after a decision (plan 60 AGW-8: a resource
@@ -47,3 +53,25 @@ export const COMPOSER_SETTLED_APPROVAL_PRESENTATIONS: readonly ApprovalSettledPr
     (approval) => readApprovalExecutionFailure(approval) !== null,
     isLeftBehindWithoutCall,
 ];
+
+/** Both projections are scoped to this Session. Only retire failures retained in its transcript. */
+export function selectComposerApprovalAttention(
+    attention: readonly OpenApprovalAttentionArtifactForSession[],
+    transcript: readonly OpenApprovalArtifactForSession[],
+): readonly OpenApprovalAttentionArtifactForSession[] {
+    if (!attention.some(({ approval }) => approval.status === 'failed')) return attention;
+    const retained = new Set<string>();
+    const latestSuccess = new Map<string, number>();
+    for (const { artifact, approval } of transcript) {
+        if (!presentsSettledBrowserToolApproval(approval)) continue;
+        if (approval.status === 'failed') retained.add(artifact.id);
+        // An approved click can still be interrupted or waiting for the page.
+        if (approval.status !== 'executed' || !approval.execution?.ok
+            || (approval.v === 2 && approval.execution.effectAttempted === false)
+            || BrowserAutomationActionResultV1Schema.safeParse(approval.execution.result).data?.status !== 'succeeded') continue;
+        latestSuccess.set(approval.actionId, Math.max(latestSuccess.get(approval.actionId) ?? -Infinity, approval.createdAtMs));
+    }
+    if (!latestSuccess.size) return attention;
+    return attention.filter(({ artifact, approval }) => 'kind' in approval || !retained.has(artifact.id)
+        || (latestSuccess.get(approval.actionId) ?? -Infinity) <= approval.createdAtMs);
+}

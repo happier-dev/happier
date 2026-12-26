@@ -137,6 +137,47 @@ describe('MessageView Account attribution', () => {
         expect(navigate).toHaveBeenCalledWith(createWorkflowRunRoute(run.runId, serverId));
     });
 
+    it('keeps the failed Browser call and its technical details at the delivered result without a tool origin', async () => {
+        const { buildApprovalDecisionResult } = await import('@happier-dev/protocol/actions/executor/approvalResults');
+        const sessionId = 'garden';
+        const serverId = 'home';
+        const artifactId = 'changed-form';
+        const actionId = 'browser.automation.click';
+        const localId = `approval-result:${artifactId}`;
+        const approval = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'failed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent', sessionId },
+            requestedSurface: 'agent', actionId, summary: 'Click',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', actionId,
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, serverId, requestId: 'click' },
+            actionArgs: {}, decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: { ok: false, executedAtMs: 3, effectAttempted: false,
+                errorCode: 'reviewed_form_changed', error: 'reviewed_form_changed' },
+            delivery: { status: 'accepted', localId },
+        });
+        const observed = buildApprovalDecisionResult(approval);
+        if (!observed.ok) throw new Error('Expected a delivered decision result');
+        const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp');
+        const message: UserTextMessage = {
+            kind: 'user-text', id: 'browser-result', localId, createdAt: 4,
+            text: JSON.stringify({ artifactId, actionId, ...observed.result as object }),
+            meta: {
+                ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'read-only' } }),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+            },
+        };
+        const requests = listTranscriptApprovalArtifactsForSession([{
+            id: artifactId, isDecrypted: true, header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval),
+            title: approval.summary, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 3,
+        }], { serverId, sessionId }, { settledPresentations: TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS });
+        const source = createReadOnlySessionTranscriptSource({ sessionId, serverId, messages: [message],
+            reducerState: null, metadata: null, agentState: null });
+        const screen = await renderBareScreen(<SessionTranscriptSourceProvider source={source}>
+            <MessageView sessionId={sessionId} serverId={serverId} metadata={null} message={message} approvalRequests={requests} />
+        </SessionTranscriptSourceProvider>);
+        expect(screen.findByTestId('approval-prompt-execution-failure')).toBeTruthy();
+        expect(screen.findByTestId('approvals.technical-details')).toBeTruthy();
+    });
+
     it.each(['host result', 'another approval', 'person message', 'originating tool'] as const)(
         'shows the originless Machine pet receipt only at its retained host result (%s)', async (carrier) => {
             const sessionId = 'pet-session';

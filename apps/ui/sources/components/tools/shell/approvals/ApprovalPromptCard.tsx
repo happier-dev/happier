@@ -110,7 +110,7 @@ type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApp
      * `line`: a settled failure that is not the tray's first reads as its head line alone (what failed, Open, Dismiss);
      * Open keeps its full cause and recovery one press away. Without a place to open it reads in full.
      */
-    settledPresentation?: 'full' | 'line';
+    settledPresentation?: 'full' | 'line' | 'receipt';
     confidentialTray?: Readonly<{
         serverId?: string;
         onSendStarted?: () => void;
@@ -656,7 +656,9 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             // The page's description line: what the stored request says beyond its title.
             : presentedTitle.detail;
     const waiting = props.approval.status === 'open' && !failureOutcome;
-    const failureHeaderAccessory = (failureOutcome || isLeftBehindWithoutCall(props.approval)) && props.approval.status !== 'open'
+    // A retained receipt is history. Dismiss belongs to the notice above the composer.
+    const failureHeaderAccessory = props.settledPresentation !== 'receipt'
+        && (failureOutcome || isLeftBehindWithoutCall(props.approval)) && props.approval.status !== 'open'
         ? <ApprovalDecisionFooter isDeciding={false} onDismiss={onDismissFailure} /> : null;
     if (settledFailure && props.settledPresentation === 'line' && viewToolButton) {
         return (

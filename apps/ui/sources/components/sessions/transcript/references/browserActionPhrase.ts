@@ -49,8 +49,11 @@ function readApprovalRequestCreated(candidate: unknown): Record<string, unknown>
 
 /** Browser tool receipts remain available to the originating row after their execution settles. */
 export function presentsSettledBrowserToolApproval(approval: ApprovalRequest): boolean {
-    return approval.origin?.kind === 'transcript_tool_call' && approval.execution !== undefined
-        && isBrowserActionId(approval.actionId);
+    if (!approval.execution || !isBrowserActionId(approval.actionId)) return false;
+    if (approval.origin?.kind === 'transcript_tool_call' || approval.status === 'executed') return true;
+    // Without a tool origin only the delivered host result can retain the failure.
+    return approval.status === 'failed' && approval.v === 2
+        && (approval.delivery?.status === 'accepted' || approval.delivery?.status === 'alreadyAccepted');
 }
 
 /**

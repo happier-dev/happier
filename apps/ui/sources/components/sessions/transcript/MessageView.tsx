@@ -25,7 +25,7 @@ import { ToolView } from '@/components/tools/shell/views/ToolView';
 import { ToolTimelineRow } from '@/components/tools/shell/views/ToolTimelineRow';
 import { selectDeliveredTranscriptApprovalRequest, selectToolApprovalRequestsForMessages } from '@/components/tools/shell/views/toolApprovalPromptMatching';
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
-import { presentsSettledPetImportApproval } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
+import { presentsDeliveredApprovalReceipt } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
 import { readApprovalResultReceipt } from './references/approvalResultInput';
 import { presentAutomaticCheckReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readSessionReactionWakeMetaV1, type SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
@@ -829,7 +829,7 @@ function RenderBlock(props: {
         return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId}
           displayText={receipt?.text}
           declinedCheckRunId={receipt?.status === 'rejected' && request ? readDeclinedApprovalCheckRunId(request.approval) : null}
-          approvalReceipt={request && presentsSettledPetImportApproval(request.approval) ? request : undefined} />;
+          approvalReceipt={request && presentsDeliveredApprovalReceipt(request.approval) ? request : undefined} />;
       }
       return (
         <UserTextBlock
@@ -1020,7 +1020,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
       style={styles.eventHighlightSurface}
     >
       {props.approvalReceipt ? (
-        <ApprovalPromptCard chrome="inline" artifact={props.approvalReceipt.artifact} approval={props.approvalReceipt.approval}
+        <ApprovalPromptCard chrome="inline" settledPresentation="receipt" artifact={props.approvalReceipt.artifact} approval={props.approvalReceipt.approval}
           sessionId={props.sessionId} />
       ) : props.tone === 'failure' ? (
         // Every typed failure keeps its raw cause one press away (Details), under any recovery it offers.
