@@ -466,16 +466,21 @@ export async function tests({ entry, sha, tell }) {
       const unassigned = strays.filter(stray => !group.some(file => belongsTo(stray, file)));
       if (unassigned.length) entry.notRun.push(`tests of ${folder}: ${unassigned.map(({ text }) => cause(text)).join(' | ')}`);
       const healthy = code === 0 || suites.some(suite => suite.status === 'failed') || strays.length > 0;
+      // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
+      const lost = code === 137 ? `a part of the run was killed: ${reason}` : healthy ? '' : `no test failed, but the run did: ${reason}`;
       for (const file of group) {
         const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
-        if (!healthy) { leave([file], `no test failed, but the run did: ${reason}`, 'revision'); continue; }
+        const red = (suite?.assertionResults ?? []).filter(({ status }) => status === 'failed');
+        if (lost) leave([file], lost, 'revision');
+        if (lost && !red.length) continue;
         if (!suite) { leftOut.push(file); continue; }
-        const red = suite.assertionResults.filter(({ status }) => status === 'failed');
         for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
         if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'passed')) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
-        seen.add(file);
-        delete open[file];
-        if (suite.assertionResults.some(({ status }) => !['passed', 'failed'].includes(status))) leave([file], 'ran in part, some of its cases did not run', 'part');
+        if (!lost) {
+          seen.add(file);
+          delete open[file];
+          if (suite.assertionResults.some(({ status }) => !['passed', 'failed'].includes(status))) leave([file], 'ran in part, some of its cases did not run', 'part');
+        }
         const outside = [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
         if (outside.length || !red.length && suite.status === 'failed') red.push({ fullName: suite.assertionResults.length ? 'outside its tests' : 'does not load', failureMessages: [outside.map(cause).join(' | ')] });
         for (const { fullName, failureMessages } of red) {

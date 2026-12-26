@@ -493,6 +493,28 @@ test('what goes wrong outside a test is named at its file, and hides neither a f
   assert.ok(ran['packages/a/src/end.test.ts']);
 });
 
+test('a run that lost a part to memory keeps what was known, adds what failed, and says so', async t => {
+  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  file('was', "it('was red', () => expect(value).toBe(2));");
+  file('good', "it('is good', () => expect(value).toBe(1));");
+  commit('test: add two', 'TWO');
+  await tests();
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('apps/stack/bin/hstack-exec', launcher.replace('exec node', 'node').replace(`"$@"\\n'`, `"$@"; echo OUT OF MEMORY; exit 137\\n'`));
+  file('was', "it('was red', () => expect(value).toBe(1));");
+  file('good', "it('is good', () => expect(value).toBe(3));");
+  file('other', "it('is other', () => expect(value).toBe(1));");
+  commit('test: change three', 'THREE');
+  const lost = await tests();
+  assert.deepEqual(Object.keys(lost.failures).sort(), ['packages/a/src/good.test.ts is good', 'packages/a/src/was.test.ts was red'], lost.page);
+  assert.equal(lost.ran['packages/a/src/other.test.ts'], undefined);
+  assert.match(lost.page, /not run: tests of packages\/a: a part of the run was killed: [^\n]*OUT OF MEMORY/u);
+
+  write('apps/stack/bin/hstack-exec', launcher);
+  commit('test: more memory', 'THREE');
+  assert.deepEqual(Object.keys((await tests()).failures), ['packages/a/src/good.test.ts is good']);
+});
+
 for (const failing of [false, true]) {
   test(`a runner error ${failing ? 'named outside the group' : 'without a file'} leaves file results intact`, async t => {
     const { write, commit, file, tests } = await repositoryWithTests(t);
