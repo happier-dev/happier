@@ -7,6 +7,10 @@ import { promisify } from 'node:util';
 import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { resolveMachineRegistrationPath, type MachineRegistration } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { ManagedAcquireInputV1Schema, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -17,14 +21,15 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { seedCliDataKeyAuthForServer } from '../../../../../packages/tests/src/testkit/cliAuth';
 import { startInterruptibleTcpProxy } from '../../../../../packages/tests/src/testkit/network/interruptibleTcpProxy';
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
-import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
-import { prepareE2eePrivateLabelForAccount } from '../../../../server/sources/testkit/privateLabelFixture';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '../../../../server/sources/testkit/accountEncryption';
+import { prepareCurrentE2eePrivateLabelForAccount } from '../../../../server/sources/testkit/privateLabelFixture';
 import { decodeMachineStoredContent } from '../../../../server/sources/storage/sessionMachineStoredContent';
 import { db } from '../../../../server/sources/storage/db';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { createMachinePreset, readMachinePresetRecipientCensus } from '../../../../server/sources/app/machines/managed/machinePresetService';
 import { createMachinePool } from '../../../../server/sources/app/machines/pools/machinePoolService';
 import type { MachineDaemonPresenceSocketServer } from '../../../../server/sources/app/machines/machineDaemonPresence';
+import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import { decodeStoredCredentials, encodeStoredCredentials } from '@/persistence';
@@ -33,7 +38,9 @@ import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } from '@/api/apiMachine';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import * as installationStore from '@/daemon/identity/store';
-import { createS0DeploymentDaemonIngress, installationBoundary, readS0Installation } from '@/deployments/deploymentDaemonIngress.composed.testkit';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createS0DeploymentDaemonIngress, installationBoundary } from '@/deployments/deploymentDaemonIngress.composed.testkit';
 import { fixture as nativeFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { acquireEnrollmentJourneyGuest } from './enrollmentJourney.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
@@ -52,10 +59,10 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
     const homeDirectory = await createTempDir('member-container-journey-');
     onTestFinished(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); reloadConfiguration(); await removeTempDir(homeDirectory); });
     vi.stubEnv('HAPPIER_HOME_DIR', homeDirectory);
-    vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
+    vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
     reloadConfiguration();
     let presence: MachineDaemonPresenceSocketServer;
-    const home = await createDeploymentSocketHome({ encryptionMode: 'e2ee',
+    const home = await createDeploymentSocketHome({ encryptionMode: 'e2ee', enrollPqAccount: true,
         prepareMachineContent: (key, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key,
             encryptionVariant: 'dataKey' }).encodeStored(metadata),
         configureApp: app => {
@@ -64,30 +71,74 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
         },
     });
     onTestFinished(() => home.close());
-    // Each daemon has its own physical installation file in the real system.
-    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
-    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
-        () => installationBoundary.getStore() ?? readS0Installation(home));
-    const memberKeys = nacl.box.keyPair();
-    const member = await db.account.create({ data: { encryptionMode: 'e2ee',
-        ...createSignedAccountContentBinding(memberKeys.publicKey) } });
+    const recoverySecret = nacl.randomBytes(32);
+    const content = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret));
+    const signing = nacl.sign.keyPair.fromSeed(recoverySecret);
+    const member = await db.account.create({ data: {
+        ...createSignedAccountContentBinding(content.publicKey, signing), encryptionMode: 'e2ee',
+    } });
+    signing.secretKey.fill(0);
+    const enrollment = await enrollE2eeFixtureAccount(member.id, recoverySecret);
     const requester = { accountId: member.id,
-        token: await auth.createToken(member.id, undefined, { kind: 'account', authority: 'present_user',
+        token: await auth.createToken(member.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] }),
-        encryption: { type: 'dataKey' as const, machineKey: memberKeys.secretKey, publicKey: memberKeys.publicKey } };
-    const runRequesterAction = unprepared ? await (async () => {
-        const cliHome = await mkdtemp(join(home.baseDir, 'requester-cli-'));
-        const token = await auth.createToken(member.id, undefined, { kind: 'terminal', authority: 'account_automation' });
-        const { serverId } = await seedCliDataKeyAuthForServer({
-            cliHome, serverUrl: home.baseUrl, token, machineKey: memberKeys.secretKey,
-        });
+        encryption: { type: 'dataKey' as const, publicKey: content.publicKey, machineKey: content.secretKey,
+            contentRoot: deriveAccountContentRootV2(recoverySecret) } };
+    const memberTerminalToken = await auth.createToken(member.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+    const signInId = (await auth.verifyToken(memberTerminalToken))?.signIn?.id;
+    if (!signInId) throw new Error('Expected the member computer sign-in');
+
+    // Seed the member's existing paired computer. The guest still pairs through public enrollment.
+    const cliHome = unprepared ? await mkdtemp(join(home.baseDir, 'requester-cli-')) : homeDirectory;
+    const seededCli = unprepared ? await seedCliDataKeyAuthForServer({
+        cliHome, serverUrl: home.baseUrl, token: memberTerminalToken, ...requester.encryption,
+    }) : undefined;
+    const memberMachineId = seededCli?.machineId ?? randomUUID();
+    const identityPath = join(cliHome, 'installation-identity.json');
+    const memberInstallation = await installationStore.readOrCreateInstallationIdentity(identityPath);
+    const memberXWing = await readInstallationXWingPublicKey(memberInstallation, identityPath);
+    const binding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes: nacl.randomBytes,
+        accountMlDsa65Pk: enrollment.binding.mlDsa65Pk,
+        payload: { v: 1, homeId: home.serverId, accountId: member.id, machineId: memberMachineId,
+            installationId: memberInstallation.installationId, installationEd25519Pk: memberInstallation.publicKey,
+            installationXWingPk: memberXWing },
+    });
+    recoverySecret.fill(0);
+    if (!binding) throw new Error('Expected the member computer pairing');
+    const memberMachineKey = nacl.randomBytes(32);
+    await db.machine.create({ data: {
+        id: memberMachineId, accountId: member.id, signInId, accessClass: 'full', active: true,
+        installationId: memberInstallation.installationId, installationBinding: binding,
+        installationPublicKey: Buffer.from(memberInstallation.publicKey, 'base64url'),
+        installationXWingPublicKey: Buffer.from(memberXWing, 'base64url'),
+        metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: memberMachineKey,
+            encryptionVariant: 'dataKey' }).encodeStored({ host: 'Team member computer' }),
+    } });
+    const memberRegistration = { accountId: member.id, machineId: memberMachineId, confirmedByServer: true,
+        installationBindingByMachineId: { [memberMachineId]: binding } } satisfies MachineRegistration;
+    if (seededCli) {
+        const path = resolveMachineRegistrationPath(join(cliHome, 'servers'), seededCli.serverId);
+        await writeFile(path, JSON.stringify(memberRegistration), { mode: 0o600 });
+    } else {
+        await updateMachineRegistration(() => memberRegistration);
+    }
+    // Each daemon has its own physical installation file in the real system.
+    const readLocalXWingSeed = installationStore.readOrCreateInstallationXWingSeed;
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(identity =>
+        identity.installationId === memberInstallation.installationId
+            ? readLocalXWingSeed(identity, identityPath) : readMachineSecretGrantTestSeedForIdentity(identity));
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
+        () => installationBoundary.getStore() ?? memberInstallation);
+
+    const runRequesterAction = seededCli ? await (async () => {
+        const { serverId } = seededCli;
         // Model a still-reachable former HTTPS ingress. Home has moved its
         // approval route, while the requester's saved descriptor is one revision behind.
         const retiredIngress = await startInterruptibleTcpProxy(home.baseUrl);
         onTestFinished(() => retiredIngress.close());
         const readDescriptor = async () => {
             const response = await fetch(`${home.baseUrl}/v1/features/authenticated`, {
-                headers: { Authorization: `Bearer ${token}` },
+                headers: { Authorization: `Bearer ${memberTerminalToken}` },
             });
             expect(response.ok).toBe(true);
             return HomeConnectionDescriptorV1Schema.parse((await response.json()).homeConnectionDescriptor);
@@ -142,7 +193,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
     const controllerHome = { ...home, async prepareControllerProvisioner(raw: unknown) {
         if (installed) return;
         await home.prepareControllerProvisioner(raw);
-        const poolName = await prepareE2eePrivateLabelForAccount(home.accountId,
+        const poolName = await prepareCurrentE2eePrivateLabelForAccount(home.accountId,
             { entity: 'machine_pool', field: 'name', id: poolId }, 'Team container controllers', { teamIds: [team.id] });
         const pool = await createMachinePool({ accountId: home.accountId,
             authentication: { authenticationAuthority: 'present_user' }, io: presence,
@@ -155,7 +206,8 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                 authentication: { authenticationAuthority: 'present_user' },
                 input: { homeId: home.serverId, owner: { kind: 'team', teamId: team.id }, ...target } });
             if (census.kind !== 'ready') throw new Error(`Preset census refused: ${census.code}`);
-            const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+            const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId: home.serverId, teamId: team.id,
+                actor: { accountId: home.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(home) },
                 content: { v: 1, name: 'Team container', launch: { provider, schemaVersion: 1, name: 'Member container', choices: {} },
                     ...(id === exactId ? { credentialBroker: true } : {}) },
                 recipientCensus: census.recipients, randomBytes: nacl.randomBytes });
@@ -201,11 +253,22 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
         const sealed = sealedPresets.get(presetId)!;
         const recipientEnvelope = sealed.recipients.find(recipient => recipient.accountId === owner.accountId)?.envelope;
         if (!recipientEnvelope || !owner.encryption) throw new Error('Expected preset recipient');
-        const presetContentOverride = createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'e2ee',
-            projection: { content: sealed.content, recipientEnvelope }, accountId: owner.accountId, accountKey: owner.encryption.machineKey,
-            enrollmentIdentity: { kind: 'existingUser', role: 'adopted' }, randomBytes: nacl.randomBytes });
-        if (!presetContentOverride) throw new Error('Expected sealed acquisition choices');
-        const input = ManagedAcquireInputV1Schema.parse({ ...(unprepared ? {} : { presetContentOverride }),
+        const presetContentOverride = unprepared ? undefined : await (async () => {
+            const dataKey = await openResourceDataKeyEnvelope({
+                credentials: owner, dataEncryptionKey: recipientEnvelope.encryptedDataKey, purpose: 'machine-preset',
+            });
+            if (!dataKey) throw new Error('Expected the requester to open the preset key');
+            try {
+                const override = createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'e2ee',
+                    projection: { content: sealed.content, recipientEnvelope }, dataKey,
+                    enrollmentIdentity: { kind: 'existingUser', role: 'adopted' }, randomBytes: nacl.randomBytes });
+                if (!override) throw new Error('Expected sealed acquisition choices');
+                return override;
+            } finally {
+                dataKey.fill(0);
+            }
+        })();
+        const input = ManagedAcquireInputV1Schema.parse({ ...(presetContentOverride ? { presetContentOverride } : {}),
             selection: { kind: 'preset', homeId: home.serverId,
                 id: presetId, revision: 0 },
             ...(unprepared ? {} : {
@@ -282,7 +345,10 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
             }
             ingress = undefined; // The failed journey has retired its own controller.
         } else {
-            const guest = await journey.catch(error => { throw new Error(`${scenario} journey failed`, { cause: error }); });
+            const guest = await journey.catch(error => {
+                const cause = error instanceof Error ? error.message : String(error);
+                throw new Error(`${scenario} journey failed: ${cause}`, { cause: error });
+            });
             expect(guest.accountId).toBe(owner.accountId);
             expect(guest.token === owner.token).toBe(true);
             const registered = await db.machine.findUniqueOrThrow({ where: { id: guest.machineId } }).then(decodeMachineStoredContent);
