@@ -391,7 +391,10 @@ resources. Home gives the full recipient list only to people who manage sharing.
 Until a key arrives, Home lists the item for that reader with `availability`
 `locked` and reason `encryption_material_unavailable`, without its title or
 content. Opening it answers 409 `artifact_content_unavailable`. Someone without
-access gets 404 and no list row.
+access gets 404 and no list row. When a reader replaces their recovery key, Home
+keeps their existing copy for ordinary reads so the client can open it with
+verified recovery history. The recipient census still owes that reader a copy
+sealed to their current key.
 
 **Last managing keyholder.** `readTeamArtifactCustodyLossInTx` decides whether a
 change would leave an encrypted item with no active Team manager who holds a

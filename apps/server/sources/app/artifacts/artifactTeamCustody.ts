@@ -138,9 +138,13 @@ export class TeamArtifactKeyHandoffRequiredError extends Error {
     }
 }
 
-/** Withdraw only the transitioning Account's wraps in the admitted Account mutation. */
-export async function withdrawAccountTeamArtifactRecipientsInTx(tx: Tx, accountId: string): Promise<void> {
+export async function requireTeamArtifactCustodyHandoffInTx(tx: Tx, accountId: string): Promise<void> {
     const refusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence: 'account-mutation' });
     if (refusal) throw new TeamArtifactKeyHandoffRequiredError(refusal.items);
+}
+
+/** Withdraw only the transitioning Account's wraps in the admitted Account mutation. */
+export async function withdrawAccountTeamArtifactRecipientsInTx(tx: Tx, accountId: string): Promise<void> {
+    await requireTeamArtifactCustodyHandoffInTx(tx, accountId);
     await tx.artifactKeyEnvelope.deleteMany({ where: { recipientAccountId: accountId, artifact: { ownerTeamId: { not: null } } } });
 }
