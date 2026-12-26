@@ -15,6 +15,8 @@ import { getMcpServerCatalogSnapshot, projectMcpServerCatalogSnapshot, subscribe
 import { McpServerCatalogOperationError } from '@/sync/api/account/apiMcpServerCatalog';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SESSION_SETTINGS } from '@/components/settings/session/sessionSettings';
@@ -31,6 +33,14 @@ function parseMcpCatalogMutationResult<A extends McpCatalogAuthoringActionId>(ac
     value: unknown): z.output<(typeof MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1)[A]>;
 function parseMcpCatalogMutationResult(actionId: McpCatalogAuthoringActionId, value: unknown) {
     return MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(value);
+}
+
+/** What the person reads when an MCP server couldn't be saved, copied or removed. */
+export function mcpCatalogFailureMessage(error: unknown): string {
+    const fallback = t('errors.unknownError');
+    if (!(error instanceof McpServerCatalogOperationError)) return error instanceof Error ? error.message : fallback;
+    return resolveActionExecutionFailureMessage({ ok: false, error: error.code, errorCode: error.code,
+        ...(typeof error.cause === 'object' ? error.cause : {}) }, fallback) ?? fallback;
 }
 
 /** Read the selected Home's Account, rather than borrowing the focused Account's projection. */
@@ -96,7 +106,7 @@ export function useMcpServersSettings(): Readonly<{
         input: z.input<(typeof MCP_SERVER_ACTION_INPUT_SCHEMAS_V1)[A]>, operation?: UiActionOperation) => {
         if (!scope || !writable) throw new McpServerCatalogOperationError('authority-not-confirmed');
         const result = await execution.execute(actionId, input, operation);
-        if (!result.ok) throw new McpServerCatalogOperationError(result.errorCode ?? 'mcp_catalog_operation_failed');
+        if (!result.ok) throw new McpServerCatalogOperationError(result.errorCode ?? 'mcp_catalog_operation_failed', result);
         return parseMcpCatalogMutationResult(actionId, result.result);
     }, [execution.execute, scope, writable]);
     const reload = React.useCallback(() => scope ? refreshMcpServerCatalog(scope) : Promise.resolve(), [scope]);

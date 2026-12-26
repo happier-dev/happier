@@ -18,7 +18,7 @@ import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert'
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 
 import { MCP_COLLECTION_ROUTE, mcpServerRoute } from './collection/mcpServerCollectionModel';
-import { useMcpServersSettings } from './useMcpServersSettings';
+import { mcpCatalogFailureMessage, useMcpServersSettings } from './useMcpServersSettings';
 import { McpServerCatalogOperationError, requireUpdatedMcpServerCatalogMutation } from '@/sync/api/account/apiMcpServerCatalog';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -245,7 +245,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                 detectCatalogConflict();
                 return false;
             }
-            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.unknownError'));
+            Modal.alert(t('common.error'), mcpCatalogFailureMessage(error));
             return false;
         } finally {
             if (submittedServerRef.current === parsedServer.data) submittedServerRef.current = null;
@@ -311,7 +311,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                 detectCatalogConflict();
                 return;
             }
-            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.unknownError'));
+            Modal.alert(t('common.error'), mcpCatalogFailureMessage(error));
         }
     }, [closeToMcpServersSettings, configurationConflict, detectCatalogConflict, serverId, mutateMcpCatalog, writableMcpSettings]);
 
@@ -329,7 +329,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
             if (!areAccountSettingsScopesEqual(base.scope, liveScopeRef.current)) return;
             router.push(mcpServerRoute(receipt.serverId) as never);
         } catch (error) {
-            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.unknownError'));
+            Modal.alert(t('common.error'), mcpCatalogFailureMessage(error));
         }
     }, [existingServer, mutateMcpCatalog, router, serverId, writableMcpSettings]);
 

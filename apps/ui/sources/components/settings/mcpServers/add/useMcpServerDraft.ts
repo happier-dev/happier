@@ -13,7 +13,7 @@ import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync
 import { usePinnedServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { withMcpServerTransport } from '../McpServerConfigurationSection';
-import type { useMcpServersSettings } from '../useMcpServersSettings';
+import { mcpCatalogFailureMessage, type useMcpServersSettings } from '../useMcpServersSettings';
 
 type Catalog = Pick<ReturnType<typeof useMcpServersSettings>, 'settings' | 'snapshot' | 'scope' | 'writable' | 'mutate'>;
 type DraftState = Readonly<{
@@ -149,7 +149,7 @@ export function useMcpServerDraft(catalog: Catalog, binding: McpAddBinding): Mcp
                 store.setState({ addedId: receipt.serverId, dirty: false });
                 return isCurrent() ? receipt.serverId : null;
             } catch (error) {
-                if (isCurrent()) store.setState({ error: error instanceof Error ? error.message : t('errors.unknownError') });
+                if (isCurrent()) store.setState({ error: mcpCatalogFailureMessage(error) });
                 return null;
             } finally {
                 store.setState({ busy: false });

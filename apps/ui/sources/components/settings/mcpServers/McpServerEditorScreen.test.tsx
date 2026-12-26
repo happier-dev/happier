@@ -2772,9 +2772,10 @@ describe('McpServerEditorScreen', () => {
       ).toBeGreaterThan(0),
     );
     expect(rowMutationRequests).toHaveLength(0);
+    // The person reads a sentence, never the code of the refusal.
     expect(modalAlertSpy).toHaveBeenCalledWith(
       'common.error',
-      'action_disabled',
+      expect.not.stringMatching(/^action_disabled$/),
     );
     expect(routerReplaceSpy).not.toHaveBeenCalled();
     expect(configField(screen, 'mcp.server.editor.command').props.value).toBe(
