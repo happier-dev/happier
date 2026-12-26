@@ -406,14 +406,8 @@ describe('retained Zen links', () => {
         ['/zen/task-1', taskPage],
         ['/zen/view?id=task-1', taskPage],
     ])('resolves %s to the Tasks destination it redirects to', (legacy, canonical) => {
-        const scope = { serverId: 'zen-home', accountId: 'zen-account' };
-        const previousScope = storage.getState().profileScope;
-        const previousRuntime = getAppliedActiveServerSnapshot();
-        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
-        storage.setState({ profileScope: scope });
-        publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://zen.test', generation: 1 });
-        const dispose = publishCommittedAppShellPluginUiProjection(input => input?.declarationsOnly
-            && input.scope.serverId === scope.serverId && input.scope.accountId === scope.accountId ? projection : null);
+        const dispose = publishCommittedAppShellPluginUiProjection(() => null, undefined, undefined, undefined, undefined,
+            undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => ({ projection, pending: false }));
         try {
             expect(catalog.some(destination => destination.id === 'plugin:happier.triage:tasks')).toBe(true);
             const expected = resolveDestinationRefFromHref(catalog, canonical);
@@ -421,8 +415,6 @@ describe('retained Zen links', () => {
             expect(resolveDestinationRefFromHref(catalog, legacy)).toEqual(expected);
         } finally {
             dispose();
-            storage.setState({ profileScope: previousScope });
-            publishAppliedActiveServerSnapshot(previousRuntime, previousAvailability);
         }
     });
 

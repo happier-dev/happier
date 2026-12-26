@@ -35,12 +35,15 @@ beforeEach(() => {
     const scope = { serverId: 'zen-home', accountId: 'zen-account' };
     storage.setState({ profileScope: scope });
     publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://zen.example', generation: 1 });
-    const dispose = publishCommittedAppShellPluginUiProjection(input => input?.declarationsOnly
-        && input.scope.serverId === scope.serverId && input.scope.accountId === scope.accountId ? projection : null);
+    const dispose = publishCommittedAppShellPluginUiProjection(() => null, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => ({ projection, pending: false }));
     let disposePending: (() => void) | undefined;
     publishTasksPage = (settled, subscribe) => {
-        disposePending = publishCommittedAppShellPluginUiProjection(input => settled() && input?.declarationsOnly ? projection : null,
-            undefined, subscribe, undefined, undefined, undefined, undefined, undefined, () => !settled());
+        disposePending = publishCommittedAppShellPluginUiProjection(() => null, undefined, subscribe, undefined, undefined,
+            undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => {
+                const pending = !settled();
+                return { projection: pending ? null : projection, pending };
+            });
     };
     disposeProjection = () => {
         disposePending?.();
