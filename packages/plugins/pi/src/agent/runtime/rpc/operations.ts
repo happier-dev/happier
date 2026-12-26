@@ -605,6 +605,7 @@ function createRuntimeOperations(params: Readonly<{
   let activeTurnCheckpoint: PiTurnEntryCheckpoint | null = null;
   let activeTurnStartObserved = false;
   let activeTurnAssistantMessageObserved = false;
+  const terminatingToolCallIds = new Set<string>();
   let turnStartedAtMs: number | undefined;
   let lastNonModelItemCompletedAtMs: number | undefined;
   type ProviderFailureObservation = Readonly<{
@@ -701,6 +702,7 @@ function createRuntimeOperations(params: Readonly<{
     activeTurnJoinedInProgress = false;
     activeTurnStartObserved = false;
     activeTurnAssistantMessageObserved = false;
+    terminatingToolCallIds.clear();
     turnStartedAtMs = undefined;
     lastNonModelItemCompletedAtMs = undefined;
     activeTurnProviderFailure = null;
@@ -736,14 +738,24 @@ function createRuntimeOperations(params: Readonly<{
     return activeTurn;
   }
 
+  function hasTerminatingToolBatch(messages: unknown): boolean {
+    if (terminatingToolCallIds.size === 0 || !Array.isArray(messages)) return false;
+    const assistantIndex = messages.findLastIndex(message => isRecord(message) && message.role === 'assistant');
+    if (assistantIndex < 0 || messages[assistantIndex].stopReason !== 'toolUse') return false;
+    const results = messages.slice(assistantIndex + 1);
+    return results.length > 0 && results.every(result => isRecord(result) && result.role === 'toolResult'
+      && result.isError === false && typeof result.toolCallId === 'string' && terminatingToolCallIds.has(result.toolCallId));
+  }
+
   function settleTurnFailedForEmptyResponse(
     turn: ActiveTurnState,
     agentTurnId: string | null,
     completion: PendingCompletion | null,
+    terminatedAfterTools: boolean,
   ): boolean {
     const providerFailure = activeTurnProviderFailure;
     // A joined turn's earlier answer went to the runner that started it.
-    if (!providerFailure && (activeTurnAssistantMessageObserved || activeTurnJoinedInProgress
+    if (!providerFailure && (terminatedAfterTools || activeTurnAssistantMessageObserved || activeTurnJoinedInProgress
       || admissionOutput.hasIncompleteOutput(turn.turnId))) return false;
     const emittedAtMs = Date.now();
     settledTurnFailure = new Error(providerFailure?.diagnostic.sanitizedPreview
@@ -781,12 +793,12 @@ function createRuntimeOperations(params: Readonly<{
     return true;
   }
 
-  function settleTurnComplete(agentTurnId: string | null = null): void {
+  function settleTurnComplete(agentTurnId: string | null = null, terminatedAfterTools = false): void {
     const turn = activeTurn;
     if (!turn) return;
     const terminalProviderTurnId = agentTurnId ?? turn.agentTurnId;
     const completion = pendingCompletion;
-    if (settleTurnFailedForEmptyResponse(turn, terminalProviderTurnId, completion)) {
+    if (settleTurnFailedForEmptyResponse(turn, terminalProviderTurnId, completion, terminatedAfterTools)) {
       return;
     }
     if (nativeMcpInventory !== null || nativeMcpCalls.size > 0) {
@@ -932,6 +944,7 @@ function createRuntimeOperations(params: Readonly<{
     if (turn && type === 'message_start' && record.message && typeof record.message === 'object'
       && 'role' in record.message && record.message.role === 'assistant') {
       turnStartedAtMs ??= observedAtMs;
+      terminatingToolCallIds.clear();
     }
     if (turn && type === 'tool_execution_start' && typeof record.toolCallId === 'string'
       && record.toolCallId && typeof record.toolName === 'string' && !nativeMcpCalls.has(record.toolCallId)) {
@@ -943,6 +956,10 @@ function createRuntimeOperations(params: Readonly<{
     }
     if (turn && type === 'tool_execution_end') {
       lastNonModelItemCompletedAtMs = observedAtMs;
+      if (typeof record.toolCallId === 'string' && record.isError === false
+        && isRecord(record.result) && record.result.terminate === true) {
+        terminatingToolCallIds.add(record.toolCallId);
+      }
     }
     const providerFailure = providerFailureDiagnostic
       ? {
@@ -1008,7 +1025,7 @@ function createRuntimeOperations(params: Readonly<{
         pendingCancellation.finalBoundaryAgentTurnId = agentTurnId ?? turn.agentTurnId;
         return;
       }
-      settleTurnComplete(activeTurn?.agentTurnId ?? null);
+      settleTurnComplete(activeTurn?.agentTurnId ?? null, hasTerminatingToolBatch(record.messages));
       return;
     }
     const projectedEvents = runtimeEventProjector.project(record, {

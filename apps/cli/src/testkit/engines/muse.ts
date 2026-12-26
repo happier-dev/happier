@@ -127,6 +127,12 @@ export const withMuseEngine = (run: (engine: SimulatedEngine & {
           notify('item/completed', { item: { ...item, revision: 2, status: 'completed', text } });
         },
         async finishTurn() { endTurn({ terminal: 'completed' }); },
+        async replay(frames) {
+          for (const frame of frames as readonly { method: string; params: { item?: object; terminal?: string } }[]) {
+            if (frame.method === 'turn/completed') endTurn(frame.params);
+            else notify(frame.method, { item: { ...frame.params.item, turnId: readLive().turnId } });
+          }
+        },
         finishAcrossGap(text) {
           const { sessionId, turnId } = readLive();
           recoveredHistory.set(sessionId, {

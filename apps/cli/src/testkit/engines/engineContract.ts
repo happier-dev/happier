@@ -11,6 +11,7 @@ import { canSteer, openCloudSession, openSession, startRun, withFailingClose, ty
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 import type { ConversationRecording, VendorRecording } from './recordings/fill';
 import type { CloudEnd, CloudEngine, CloudSituation, SimulatedEngine, WithSimulatedEngine } from './types';
+import { playMissingAnswerControl, playToolThenNoLastWord } from './toolThenNoLastWord';
 
 let home: string;
 /** Windows can need over a second to save a turn's end and start the next Agent; Vitest's own wait is one second. */
@@ -293,7 +294,41 @@ const readTemporaryFolders = () => {
 };
 
 /** Every scenario against one engine, as a Session and as a background Run. */
-export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, recording?: VendorRecording) => describe(agent, () => {
+export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, recording?: VendorRecording,
+  withToolOnlyEngine = withEngine) => describe(agent, () => {
+  it.each(['Session', 'kept Run', 'one-time Run'] as const)('tool, then no last word as a %s', surface => withToolOnlyEngine(async engine => {
+    const conversation = surface === 'Session'
+      ? await openSession(engine, 'Run true using a tool.')
+      : await startRun(engine, 'Run true using a tool.', surface === 'one-time Run' ? { bounded: true } : undefined);
+    try {
+      await waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await playToolThenNoLastWord(agent, engine.vendor);
+      const outcome = await conversation.outcome();
+      if (agent === 'Cursor') expect(outcome).toMatchObject({ status: 'failed' });
+      else expect(outcome).toEqual(COMPLETED);
+      if (surface === 'one-time Run' && (agent === 'OpenCode' || agent === 'Pi') && 'waitForRunTerminal' in conversation) {
+        await conversation.waitForRunTerminal();
+        const run = conversation.readRun();
+        expect(run?.status).toBe('succeeded');
+        expect(run?.inputTurns?.last?.result).toEqual({ kind: 'text', value: '' });
+        expect(observeAppRows(conversation).live().filter(row => row.kind === 'assistant')).toEqual([]);
+      }
+    } finally {
+      await conversation.dispose();
+    }
+  }));
+  if (agent === 'OpenCode' || agent === 'Pi') {
+    it('tool, then no last word rejects an ordinary missing answer', () => withEngine(async engine => {
+      const session = await openSession(engine, 'Check the empty answer.');
+      try {
+        await waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        await playMissingAnswerControl(agent, engine.vendor);
+        expect((await session.outcome()).status).toBe('failed');
+      } finally {
+        await session.dispose();
+      }
+    }));
+  }
   describe.each([['Session', openSession], ['background Run', startRun]] as const)('as a %s', (surface, start) => {
     /** `notApplicable` reports a scenario as skipped with its reason, never as passed. */
     const check = (name: string, act: (engine: SimulatedEngine, notApplicable: (why: string) => never) => Promise<void>) => {

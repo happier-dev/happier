@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import { withCursorEngine, withCopilotEngine, withGrokEngine, withDroidEngine } from './acp';
+import { withCursorEngine, withQuietCursorEngine, withCopilotEngine, withGrokEngine, withDroidEngine } from './acp';
 import { describeEngine } from './engineContract';
 import { openSession } from './host';
 
-describeEngine('Cursor', withCursorEngine);
+describeEngine('Cursor', withCursorEngine, undefined, withQuietCursorEngine);
 describeEngine('Copilot', withCopilotEngine);
 describeEngine('Grok', withGrokEngine);
 describeEngine('Droid', withDroidEngine);
