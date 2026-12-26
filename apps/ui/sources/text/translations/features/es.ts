@@ -8937,9 +8937,7 @@ const es: typeof en = {
     roleAdminDescription: 'Puede administrar cuentas y equipos, pero no cambiar propietarios.',
     roleMemberDescription: 'Sin autoridad de administración del Home.',
 
-    disableTitle: ({ account }: { account: string }) => `¿Deshabilitar a ${account}?`,
     disableBody: 'Se cerrará su sesión en todos los dispositivos y sus máquinas se desconectarán. Los tokens de acceso personal se revocan permanentemente, se elimina la responsabilidad de las sesiones y, en cada sesión a la que pierda acceso, se descartan sus borradores sin enviar y se elimina su seguimiento. Al volver a habilitar la cuenta se recupera el acceso, pero no esos borradores, el seguimiento ni la responsabilidad. Se conservan la pertenencia a equipos y las claves de cifrado.',
-    disableConfirm: 'Deshabilitar',
     enableTitle: ({ account }: { account: string }) => `¿Volver a habilitar a ${account}?`,
     enableBody: 'Podrá iniciar sesión de nuevo en sus dispositivos. Los tokens de acceso revocados siguen revocados.',
     enableConfirm: 'Volver a habilitar',

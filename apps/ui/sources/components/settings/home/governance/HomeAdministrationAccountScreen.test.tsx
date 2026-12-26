@@ -499,11 +499,19 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(screen.findHostByTestId('home-account-machines')?.findAll((node) => node.children.includes('7')).length).toBeGreaterThan(0);
     });
 
-    it('disables an account through the exact Home with no default confirmation', async () => {
+    it('says what disabling ends for good, and disables through the exact Home only after a yes', async () => {
         const home = await addAdministeredHome();
         harness.answer(home, DISABLE_PATH, { body: disabledAccountRow() });
 
         const screen = await renderAccount(home);
+        modalState.confirms = [];
+        modalState.confirmResult = false;
+        await screen.pressByTestIdAsync('home-account-disable');
+        await waitForHomeGovernance(() => expect(modalState.confirms).toHaveLength(1));
+        expect(modalState.confirms[0]?.body).toContain('homeGovernance.disableBody');
+        expect(harness.requestsFor(DISABLE_PATH)).toHaveLength(0);
+
+        modalState.confirmResult = true;
         await screen.pressByTestIdAsync('home-account-disable');
 
         await waitForHomeGovernance(() => expect(harness.requestsFor(DISABLE_PATH)).toHaveLength(1));
@@ -819,8 +827,9 @@ describe('HomeAdministrationAccountScreen', () => {
 
         await waitForHomeGovernance(() => {
             expect(modalState.alerts).toHaveLength(1);
-            // The refusal reads the person again. The read of what disabling would lock is separate.
-            expect(harness.requestsFor(GET_PATH).filter(({ input }) => !(input as { includeDisableImpact?: boolean }).includeDisableImpact)).toHaveLength(2);
+            // The page, the question naming the person, and the refusal each read the person once. The read of what
+            // disabling would lock is separate.
+            expect(harness.requestsFor(GET_PATH).filter(({ input }) => !(input as { includeDisableImpact?: boolean }).includeDisableImpact)).toHaveLength(3);
         });
         expect(modalState.alerts[0]?.body).toContain('errorOwnerTransferRequired');
     });

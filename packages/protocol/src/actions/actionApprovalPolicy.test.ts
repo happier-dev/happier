@@ -1529,7 +1529,6 @@ describe('isApprovalRequiredByActionsSettings', () => {
     'teams.directory.sources.create',
     'teams.directory.sources.pause',
     'home.accounts.role.set',
-    'home.accounts.disable',
     'home.accounts.enable',
     'identity.githubApps.remove',
     'teams.policy.set',
@@ -5254,7 +5253,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
     (actionId) => {
       const spec = getActionSpec(actionId);
       expect(spec.approval).toEqual({ result: 'required' });
-      const uiConfirmationRequired = actionId === 'home.accounts.delete' || actionId === 'home.policy.set';
+      const uiConfirmationRequired = ['home.accounts.delete', 'home.accounts.disable', 'home.policy.set'].includes(actionId);
       expect(
         resolveActionApprovalRouting({
           actionId,

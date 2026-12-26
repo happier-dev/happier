@@ -9066,9 +9066,7 @@ const pl: typeof en = {
     roleAdminDescription: 'Może administrować kontami i zespołami, ale nie zmieniać właścicieli.',
     roleMemberDescription: 'Brak uprawnień administracyjnych w Home.',
 
-    disableTitle: ({ account }: { account: string }) => `Wyłączyć konto ${account}?`,
     disableBody: 'Ta osoba zostanie wylogowana na wszystkich urządzeniach, a jej maszyny się rozłączą. Osobiste tokeny dostępu są trwale unieważniane, odpowiedzialność za sesje zostaje wyczyszczona, a w każdej sesji, do której traci dostęp, jej niewysłane wersje robocze są usuwane, a obserwowanie wyłączane. Ponowne włączenie przywraca dostęp, ale nie te wersje robocze, obserwowanie ani odpowiedzialność. Członkostwo w zespołach i klucze szyfrowania zostaną zachowane.',
-    disableConfirm: 'Wyłącz',
     enableTitle: ({ account }: { account: string }) => `Włączyć ponownie konto ${account}?`,
     enableBody: 'Ta osoba będzie mogła zalogować się ponownie na swoich urządzeniach. Wcześniej odebrane tokeny dostępu pozostają odebrane.',
     enableConfirm: 'Włącz ponownie',

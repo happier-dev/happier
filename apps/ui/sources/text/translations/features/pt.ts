@@ -9036,9 +9036,7 @@ const pt: typeof en = {
     roleAdminDescription: 'Pode administrar contas e equipas, mas não alterar proprietários.',
     roleMemberDescription: 'Sem autoridade de administração do Home.',
 
-    disableTitle: ({ account }: { account: string }) => `Desativar ${account}?`,
     disableBody: 'A sessão será terminada em todos os dispositivos e as máquinas serão desligadas. Os tokens de acesso pessoal são revogados permanentemente, a responsabilidade pelas sessões é removida e, em cada sessão a que perca acesso, os rascunhos por enviar são descartados e o seguimento é removido. Reativar devolve o acesso, mas não esses rascunhos, o seguimento ou a responsabilidade. A pertença a equipas e as chaves de cifra são mantidas.',
-    disableConfirm: 'Desativar',
     enableTitle: ({ account }: { account: string }) => `Reativar ${account}?`,
     enableBody: 'Poderá iniciar sessão novamente nos seus dispositivos. Os tokens de acesso revogados continuam revogados.',
     enableConfirm: 'Reativar',

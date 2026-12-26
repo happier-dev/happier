@@ -9051,9 +9051,7 @@ const de: typeof en = {
     roleAdminDescription: 'Kann Konten und Teams verwalten, aber keine Eigentümer ändern.',
     roleMemberDescription: 'Keine Berechtigung zur Home-Verwaltung.',
 
-    disableTitle: ({ account }: { account: string }) => `${account} deaktivieren?`,
     disableBody: 'Die Person wird auf allen Geräten abgemeldet und ihre Rechner trennen die Verbindung. Persönliche Zugriffstoken werden dauerhaft widerrufen, die Session-Verantwortung wird aufgehoben, und in jeder Session, auf die sie den Zugriff verliert, werden ihre ungesendeten Entwürfe verworfen und ihr Folgen entfernt. Beim Wiederaktivieren kehrt der Zugriff zurück, nicht aber diese Entwürfe, das Folgen oder die Verantwortung. Team-Mitgliedschaft und Schlüssel bleiben erhalten.',
-    disableConfirm: 'Deaktivieren',
     enableTitle: ({ account }: { account: string }) => `${account} wieder aktivieren?`,
     enableBody: 'Die Person kann sich auf ihren Geräten wieder anmelden. Zuvor entzogene Zugriffstoken bleiben entzogen.',
     enableConfirm: 'Wieder aktivieren',

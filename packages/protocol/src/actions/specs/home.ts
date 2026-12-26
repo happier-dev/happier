@@ -589,7 +589,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.accounts.disable', approval: {result: 'required'},
     approvalPresentation: HOME_ACCOUNT_APPROVAL,
-    approvalPolicy: { uiConfirmation: 'direct' },
+    approvalPolicy: { uiConfirmation: 'policy' },
     title: 'Disable Home Account',
     description: 'Place one Account on a reversible hold, ending its access to this Home.',
     safety: 'danger',

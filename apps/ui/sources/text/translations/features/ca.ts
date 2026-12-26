@@ -9042,9 +9042,7 @@ const ca: typeof en = {
     roleAdminDescription: 'Pot administrar comptes i equips, però no canviar propietaris.',
     roleMemberDescription: 'Sense autoritat d’administració del Home.',
 
-    disableTitle: ({ account }: { account: string }) => `Vols desactivar ${account}?`,
     disableBody: 'Se li tancarà la sessió a tots els dispositius i les seves màquines es desconnectaran. Els tokens d’accés personal es revoquen permanentment, s’elimina la responsabilitat de les sessions i, a cada sessió a la qual perdi l’accés, els seus esborranys sense enviar es descarten i el seu seguiment s’elimina. Tornar a activar-lo recupera l’accés, però no aquests esborranys, el seguiment ni la responsabilitat. La pertinença als equips i les claus de xifratge es mantenen.',
-    disableConfirm: 'Desactiva',
     enableTitle: ({ account }: { account: string }) => `Vols tornar a activar ${account}?`,
     enableBody: 'Podrà iniciar la sessió de nou als seus dispositius. Els testimonis d’accés revocats continuen revocats.',
     enableConfirm: 'Torna a activar',

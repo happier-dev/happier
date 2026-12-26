@@ -9075,9 +9075,7 @@ const fr: typeof en = {
     roleAdminDescription: 'Peut administrer les comptes et les équipes, mais pas changer les propriétaires.',
     roleMemberDescription: 'Aucune autorité d’administration sur le Home.',
 
-    disableTitle: ({ account }: { account: string }) => `Désactiver ${account} ?`,
     disableBody: 'La personne sera déconnectée sur tous ses appareils et ses machines se déconnecteront. Les jetons d’accès personnels sont révoqués définitivement, la responsabilité des sessions est supprimée et, dans chaque session dont elle perd l’accès, ses brouillons non envoyés sont supprimés et son suivi est retiré. La réactivation rétablit l’accès, mais pas ces brouillons, ce suivi ni cette responsabilité. L’appartenance aux équipes et les clés de chiffrement sont conservées.',
-    disableConfirm: 'Désactiver',
     enableTitle: ({ account }: { account: string }) => `Réactiver ${account} ?`,
     enableBody: 'La personne pourra se reconnecter sur ses appareils. Les jetons d’accès révoqués restent révoqués.',
     enableConfirm: 'Réactiver',

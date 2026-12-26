@@ -8939,9 +8939,7 @@ const zhHans: typeof en = {
     roleAdminDescription: '可以管理账户和团队，但不能更改所有者。',
     roleMemberDescription: '没有 Home 管理权限。',
 
-    disableTitle: ({ account }: { account: string }) => `要停用 ${account} 吗？`,
     disableBody: '该成员将在所有设备上退出登录，其机器也会断开连接。个人访问令牌将被永久吊销，会话负责人身份将被清除；在其失去访问权限的每个会话中，未发送的草稿会被丢弃，关注也会被移除。重新启用会恢复访问权限，但不会恢复这些草稿、关注或负责人身份。团队成员身份和加密密钥会保留。',
-    disableConfirm: '停用',
     enableTitle: ({ account }: { account: string }) => `要重新启用 ${account} 吗？`,
     enableBody: '该成员可以在自己的设备上重新登录。此前撤销的访问令牌仍然无效。',
     enableConfirm: '重新启用',

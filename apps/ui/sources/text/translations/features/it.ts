@@ -9050,9 +9050,7 @@ const it: typeof en = {
     roleAdminDescription: 'Può amministrare account e team, ma non cambiare i proprietari.',
     roleMemberDescription: 'Nessuna autorità di amministrazione dell’Home.',
 
-    disableTitle: ({ account }: { account: string }) => `Disattivare ${account}?`,
     disableBody: 'Verrà disconnesso su tutti i dispositivi e le sue macchine si scollegheranno. I token di accesso personali vengono revocati definitivamente, la responsabilità delle sessioni viene rimossa e, in ogni sessione a cui perde l’accesso, le sue bozze non inviate vengono eliminate e il suo Segui viene rimosso. Riattivandolo torna l’accesso, ma non quelle bozze, il Segui o la responsabilità. L’appartenenza ai team e le chiavi di cifratura vengono mantenute.',
-    disableConfirm: 'Disattiva',
     enableTitle: ({ account }: { account: string }) => `Riattivare ${account}?`,
     enableBody: 'Potrà accedere di nuovo dai suoi dispositivi. I token di accesso revocati restano revocati.',
     enableConfirm: 'Riattiva',

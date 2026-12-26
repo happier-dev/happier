@@ -8999,9 +8999,7 @@ const ja: typeof en = {
     roleAdminDescription: 'アカウントとチームを管理できますが、オーナーは変更できません。',
     roleMemberDescription: 'Home の管理権限はありません。',
 
-    disableTitle: ({ account }: { account: string }) => `${account} を無効にしますか？`,
     disableBody: 'すべての端末でサインアウトされ、マシンの接続も切断されます。個人用アクセストークンは完全に失効し、セッションの担当も解除され、アクセスを失う各セッションでは未送信の下書きが破棄されフォローも解除されます。再度有効にするとアクセスは戻りますが、下書き・フォロー・担当は戻りません。チームのメンバーシップと暗号鍵は保持されます。',
-    disableConfirm: '無効にする',
     enableTitle: ({ account }: { account: string }) => `${account} を再度有効にしますか？`,
     enableBody: '本人は自分の端末で再びサインインできます。取り消し済みのアクセストークンは取り消されたままです。',
     enableConfirm: '再度有効にする',

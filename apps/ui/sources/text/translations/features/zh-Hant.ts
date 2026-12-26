@@ -8959,9 +8959,7 @@ const zhHant: typeof en = {
     roleAdminDescription: '可以管理帳戶與團隊，但不能變更擁有者。',
     roleMemberDescription: '沒有 Home 管理權限。',
 
-    disableTitle: ({ account }: { account: string }) => `要停用 ${account} 嗎？`,
     disableBody: '該成員會在所有裝置登出，其機器也會中斷連線。個人存取權杖將永久撤銷，工作階段負責人身分會被清除；在其失去存取權的每個工作階段中，未傳送的草稿會被捨棄，追蹤也會移除。重新啟用會恢復存取權，但不會恢復這些草稿、追蹤或負責人身分。團隊成員資格與加密金鑰會保留。',
-    disableConfirm: '停用',
     enableTitle: ({ account }: { account: string }) => `要重新啟用 ${account} 嗎？`,
     enableBody: '該成員可以在自己的裝置重新登入。先前撤銷的存取權杖仍然無效。',
     enableConfirm: '重新啟用',
