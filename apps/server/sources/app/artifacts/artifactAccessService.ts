@@ -20,7 +20,7 @@ import type { AccountAdmissionIntent } from '@/app/encryption/accountSessionOwne
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPredicate, artifactVisibleWhere } from "./artifactClassification";
 import { homeMaySetArtifactAccountLimit, readArtifactStoredSizesInTx, storageSql } from "./artifactStorageService";
-import { openArtifactStoredContentBytes, openArtifactProvenanceBytes, artifactStoredProvenanceMatchesAccountMode } from "./artifactStoredContent";
+import { readArtifactStoredContentBytes, openArtifactProvenanceBytes, artifactStoredProvenanceMatchesAccountMode } from "./artifactStoredContent";
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { resolveResourceGrantAudienceFromFacts, resolveResourceGrantTeamIdsFromFacts,
@@ -502,6 +502,7 @@ export interface ArtifactForCaller {
 
 type ArtifactReadFailure = Readonly<{
     ok: false; error: "artifact_not_found" | "artifact_content_unavailable"; ownerAccountId?: string | null;
+    storageKeyUnavailable?: true;
     reason?: typeof PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 | 'plain_account';
     /** The caller's own Team that owns or shares the Artifact and only asks for its sign-in. */
     signInTeamId?: string;
@@ -594,9 +595,10 @@ function projectArtifactHeader(row: StoredArtifactHeader, access: ArtifactAccess
     if (!access.encryptionMode || !key) return { ok: false, error: "artifact_content_unavailable", ownerAccountId: access.ownerAccountId };
     if (!artifactStoredProvenanceMatchesAccountMode({ mode: access.encryptionMode, artifactId: row.id, bodyVersion: 0,
         provenance: null, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey })) return { ok: false, error: 'artifact_content_unavailable', ownerAccountId: access.ownerAccountId };
-    const header = openArtifactStoredContentBytes({ owner: access.owner, artifactId: row.id,
+    const header = readArtifactStoredContentBytes({ owner: access.owner, artifactId: row.id,
         mode: access.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, content: row.header, field: "header" });
-    if (!header) return { ok: false, error: "artifact_content_unavailable", ownerAccountId: access.ownerAccountId };
+    if (!header || header === 'storage_key_unavailable') return { ok: false, error: "artifact_content_unavailable", ownerAccountId: access.ownerAccountId,
+        ...(header === 'storage_key_unavailable' ? { storageKeyUnavailable: true } : {}) };
     const kind = decodeArtifactKindV1(row.kind);
     return { ok: true, artifact: { id: row.id, kind: kind.kind, ...(kind.classified ? { kindHint: kind.kindHint } : {}), ...projectArtifactCallerAuthority(access),
         encryptionMode: access.encryptionMode, header,
@@ -634,10 +636,11 @@ export function projectArtifactBody(header: ArtifactHeaderForCaller,
 function projectArtifactBodyFromMetadata<T extends Omit<ArtifactListItemForCaller, 'publicAudience'>>(
     metadata: T, row: Readonly<{ body: Uint8Array; dataEncryptionKey: Uint8Array }>,
 ): Readonly<{ ok: true; artifact: T & { body: Uint8Array<ArrayBuffer> } }> | ArtifactReadFailure {
-    const body = openArtifactStoredContentBytes({ owner: metadata.owner, artifactId: metadata.id,
+    const body = readArtifactStoredContentBytes({ owner: metadata.owner, artifactId: metadata.id,
         mode: metadata.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, content: row.body, field: "body" });
-    return body ? { ok: true, artifact: { ...metadata, body } }
-        : { ok: false, error: "artifact_content_unavailable", ownerAccountId: metadata.ownerAccountId };
+    return body && body !== 'storage_key_unavailable' ? { ok: true, artifact: { ...metadata, body } }
+        : { ok: false, error: "artifact_content_unavailable", ownerAccountId: metadata.ownerAccountId,
+            ...(body === 'storage_key_unavailable' ? { storageKeyUnavailable: true } : {}) };
 }
 
 /** Finish a finite page's openable header admission inside that same read snapshot. */

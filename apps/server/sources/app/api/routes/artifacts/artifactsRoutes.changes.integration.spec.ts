@@ -27,6 +27,8 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { inReadSnapshot } from '@/storage/inTx';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { buildEncryptedArtifactCreateRequestForCliAccessKey } from '../../../../../../../packages/tests/src/testkit/artifactApi';
+import { initEncrypt } from '@/modules/encrypt';
+import { randomUUID } from 'node:crypto';
 
 
 const { emitUpdate, randomKeyNaked } =
@@ -1026,6 +1028,38 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         });
         expect(Buffer.from(stored.header).toString("base64")).toBe(header);
         expect(Buffer.from(stored.body).toString("base64")).toBe(body);
+    });
+
+    it('serves a non-retryable refusal to the owner after a sealed Document loses its storage key', async () => {
+        process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST = 'server_sealed';
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = randomUUID();
+        const master = randomUUID();
+        const headers = { 'x-test-user-id': account.id, ...currentStoredContentHeaders };
+        try {
+            await initEncrypt(master, { active: { id: 'before', secret: randomUUID() }, previous: [] });
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                const url = `/v1/artifacts/${artifactId}`;
+                const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: {
+                    id: artifactId,
+                    header: encodePlainArtifactStoredContent({ v: 1, title: 'Family document', kind: 'document.v1' }),
+                    body: encodePlainArtifactStoredContent({ body: 'Family notes' }),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                } });
+                expect(created.statusCode).toBe(200);
+                expect((await app.inject({ method: 'GET', url, headers })).statusCode).toBe(200);
+                await initEncrypt(master, { active: { id: 'after', secret: randomUUID() }, previous: [] });
+
+                const exact = await app.inject({ method: 'GET', url, headers });
+                expect(exact.statusCode).toBe(409);
+                expect(exact.json()).toEqual({ error: 'artifact_content_unavailable' });
+                const batch = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers, payload: { artifactIds: [artifactId] } });
+                expect(batch.json().items).toEqual([{ artifactId, ok: false, error: 'artifact_content_unavailable',
+                    status: 409, retryable: false }]);
+            });
+        } finally {
+            await initEncrypt();
+        }
     });
 
     it("fails closed instead of exposing malformed sealed plain Artifact bytes", async () => {

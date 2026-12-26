@@ -65,11 +65,17 @@ function wrap(ciphertext: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
     return wrapped;
 }
 
+export class ServerSealingKeyUnavailableError extends Error {
+    constructor() {
+        super('Server sealing key ID unavailable');
+    }
+}
+
 function opener(encrypted: Uint8Array<ArrayBuffer>): Readonly<{ tree: KeyTree; ciphertext: Uint8Array<ArrayBuffer> }> {
     const sealed = sealedPayload(encrypted);
     if (!sealed) return { tree: legacyTree!, ciphertext: encrypted };
     const tree = sealed.id === activeKey?.id ? activeKey.tree : previousKeys.get(sealed.id);
-    if (!tree) throw new Error('Server sealing key ID unavailable');
+    if (!tree) throw new ServerSealingKeyUnavailableError();
     return { tree, ciphertext: sealed.ciphertext };
 }
 

@@ -231,9 +231,12 @@ function projectArtifactListItem(artifact: ArtifactInventoryItemForCaller & { st
 /** Retain the exact read's owner recovery versus granted-caller refusal semantics. */
 function projectArtifactHttpReadFailure(read: Readonly<{
     error: 'artifact_not_found' | 'artifact_content_unavailable'; ownerAccountId?: string | null;
+    storageKeyUnavailable?: true;
 }>, actorAccountId: string) {
     if (read.error === 'artifact_not_found') return { status: 404 as const, error: 'Artifact not found' as const, retryable: false };
-    if (read.ownerAccountId === actorAccountId) return { status: 500 as const, error: 'Failed to get artifact' as const, retryable: true };
+    if (read.ownerAccountId === actorAccountId && !read.storageKeyUnavailable) {
+        return { status: 500 as const, error: 'Failed to get artifact' as const, retryable: true };
+    }
     return { status: 409 as const, error: 'artifact_content_unavailable' as const, retryable: false };
 }
 

@@ -14,7 +14,7 @@ import { z } from "zod/mini";
 
 import type { EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { decryptString, encryptString } from "@/modules/encrypt";
+import { decryptString, encryptString, ServerSealingKeyUnavailableError } from "@/modules/encrypt";
 
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
@@ -162,13 +162,13 @@ export function storePlainArtifactDbBytes(params: ArtifactStorageOwner & Readonl
     return UTF8_ENCODER.encode(wrapper);
 }
 
-export function openArtifactStoredContentBytes(params: ArtifactStorageOwner & Readonly<{
+export function readArtifactStoredContentBytes(params: ArtifactStorageOwner & Readonly<{
     artifactId: string;
     mode: EffectiveAccountEncryptionMode;
     field: ArtifactContentField;
     dataEncryptionKey: Uint8Array;
     content: Uint8Array;
-}>): Uint8Array<ArrayBuffer> | null {
+}>): Uint8Array<ArrayBuffer> | 'storage_key_unavailable' | null {
     const plain = isPlainArtifactDataKeyBytes(params.dataEncryptionKey);
     if ((params.mode === "plain") !== plain) return null;
     if (!plain) {
@@ -192,9 +192,16 @@ export function openArtifactStoredContentBytes(params: ArtifactStorageOwner & Re
         );
         const opened = UTF8_ENCODER.encode(plaintext);
         return isPlainStoredContent(opened) ? opened : null;
-    } catch {
-        return null;
+    } catch (error) {
+        return error instanceof ServerSealingKeyUnavailableError ? 'storage_key_unavailable' : null;
     }
+}
+
+export function openArtifactStoredContentBytes(
+    params: Parameters<typeof readArtifactStoredContentBytes>[0],
+): Uint8Array<ArrayBuffer> | null {
+    const read = readArtifactStoredContentBytes(params);
+    return read === 'storage_key_unavailable' ? null : read;
 }
 
 export function openArtifactStoredContentPair(params: ArtifactStorageOwner & Readonly<{
