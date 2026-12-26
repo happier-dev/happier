@@ -1149,6 +1149,7 @@ describe('workflow library page anatomy', () => {
             wrapper: Wrapper,
             createNodeMock: element => ({
                 focus: () => { if (typeof element.props.testID === 'string') focused.push(element.props.testID); },
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(40, 40, 120, 40),
                 scrollTo: () => {},
             }),
         });

@@ -48,7 +48,18 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     const { ScrollView } = await vi.importActual<typeof import('react-native')>('react-native-web');
 
-    const View = React.forwardRef<HTMLDivElement, Record<string, any>>(function View(props, ref) {
+    type WebView = HTMLDivElement & Pick<import('react-native').View, 'measureInWindow'>;
+    const View = React.forwardRef<WebView, Record<string, any>>(function View(props, ref) {
+        const node = React.useRef<HTMLDivElement>(null);
+        React.useImperativeHandle(ref, () => {
+            const element = node.current!;
+            return Object.assign(element, {
+                measureInWindow(receive: Parameters<WebView['measureInWindow']>[0]) {
+                    const { x, y, width, height } = element.getBoundingClientRect();
+                    receive(x, y, width, height);
+                },
+            });
+        }, []);
         const {
             children,
             style,
@@ -68,7 +79,7 @@ vi.mock('react-native', async () => {
         } = props;
         return React.createElement('div', {
             ...rest,
-            ref,
+            ref: node,
             id: nativeID,
             role: rest.role ?? accessibilityRole,
             'aria-label': accessibilityLabel,

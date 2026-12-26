@@ -1,8 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+
+vi.mock('@/sync/sync', async () => ({
+  sync: (await import('@/dev/testkit/mocks/sync')).createSessionListHydrationSyncBoundary(),
+}));
 
 const { CoordinationStatesSpecimen } =
   await import('./CoordinationStatesSpecimen');

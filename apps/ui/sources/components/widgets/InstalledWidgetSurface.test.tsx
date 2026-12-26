@@ -54,6 +54,7 @@ vi.mock('@/components/plugins/surfaces', () => ({
 // whether the Session-widget lifecycle test can run on a remote executor.
 vi.mock('@/sync/store/hooks', () => ({
     useSession: () => state.legacyIdOnlySession,
+    useSessionOpenApproval: () => null,
     useSessionServerId: () => state.legacyIdOnlySession?.serverId ?? 'home-a',
     useSettings: () => ({}),
     // Local settings answer with their registry defaults where a rendered row reads one (row density).

@@ -7,7 +7,7 @@ import { installHostedHtmlSandbox } from '@/dev/testkit/harness/hostedHtmlSandbo
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 
 vi.mock('@/text', async () => {
-  const { createTextModuleMock } = await import('@/dev/testkit');
+  const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
   return createTextModuleMock();
 });
 

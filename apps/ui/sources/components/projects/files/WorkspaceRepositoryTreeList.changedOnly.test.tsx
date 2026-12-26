@@ -3,7 +3,6 @@ import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createThemeFixture, renderScreen } from '@/dev/testkit';
-import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { selectScmChangedFiles } from '@/scm/scmStatusFiles';
 import { HappierTreeRow } from '@happier-dev/plugin-ui/presentation';
@@ -29,8 +28,7 @@ vi.mock('react-native', async () => {
     });
 });
 
-const textMock = createTextModuleMock({ translate: (key: string) => key });
-vi.mock('@/text', () => textMock);
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
 
 // Virtualization is a platform list; render every row so the test reads the tree itself.
 vi.mock('@/components/ui/filesystemBrowser/FilesystemBrowserList', () => ({
