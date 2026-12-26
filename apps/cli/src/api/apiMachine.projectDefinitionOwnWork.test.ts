@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { ProjectDefinitionInspectRead } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { addProjectExecutionSettingsV1, readsProjectRequestRowsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
@@ -164,7 +165,7 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
 
 const refusalCode = (result: unknown) => {
   const thrown: unknown = result && typeof result === 'object' ? Reflect.get(result, 'thrown') : undefined;
-  return thrown && typeof thrown === 'object' ? Reflect.get(thrown, 'code') : undefined;
+  return readRpcErrorCode(thrown) ?? (thrown && typeof thrown === 'object' ? Reflect.get(thrown, 'code') : undefined);
 };
 
 describe("a Use guest's signed Project definition Action on an installed Machine", () => {
@@ -227,8 +228,8 @@ describe("a Use guest's signed Project definition Action on an installed Machine
     const g = await guestOnInstalledMachine(off);
     for (const project of ['own', 'owner'] as const) {
       for (const actionId of PROJECT_DEFINITION_ACTION_IDS) {
-        expect(refusalCode(await g.call(actionId, project, actionId === 'projects.manifest.update' ? 'present' : undefined, 'raw')))
-          .toBe('project_requester_credentials_unavailable');
+        const result = await g.call(actionId, project, actionId === 'projects.manifest.update' ? 'present' : undefined, 'raw');
+        expect(refusalCode(result), JSON.stringify({ actionId, project, result })).toBe('project_requester_credentials_unavailable');
       }
     }
     expect(g.rowReaders).toEqual([]);

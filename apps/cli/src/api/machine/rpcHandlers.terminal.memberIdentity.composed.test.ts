@@ -19,7 +19,6 @@ import type { HostActionOperationRuntime } from '@/daemon/actionOperations/creat
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { WorkspaceExecutionConfigReadResponseV1Schema, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
@@ -969,11 +968,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
 
   it('refuses foreign requester custody before producing a finite Project native frame', async () => {
     const f = await fixture({ finite: true });
-    const refused = await f.invokeFinite('member-b');
-    const errorCode = refused && typeof refused === 'object' && 'errorCode' in refused ? refused.errorCode : undefined;
-    expect(refused).not.toMatchObject({ ok: true });
-    expect([RPC_ERROR_CODES.FORBIDDEN, 'project_finite_execution_unavailable', 'project_requester_credentials_unavailable',
-      'project_requester_authorization_unavailable']).toContain(errorCode);
+    await expect(f.invokeFinite('member-b')).rejects.toMatchObject({ rpcErrorCode: 'project_requester_credentials_unavailable' });
     expect(f.processes).toEqual([]);
     expect(f.preparation.launches).toEqual([]);
     await expect(readFile(join(f.workspaceBacking, 'finite-result.txt'))).rejects.toMatchObject({ code: 'ENOENT' });

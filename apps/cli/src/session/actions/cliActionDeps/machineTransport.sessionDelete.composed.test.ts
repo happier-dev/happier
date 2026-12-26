@@ -156,7 +156,7 @@ it('refuses the legacy raw CLI Delete at the native owner for a guest own manage
   if (!accepted.ok) throw new Error('Operation not admitted');
   const operation = operations.store.list(scope).items[0]!;
   await operations.runner.waitForTerminal(scope, operation.operationId);
-  expect(result).toMatchObject({ ok: false, errorCode: 'project_setup_operation_unavailable' });
+  expect(result).toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
   expect(homeDeleted).toBe(false);
   expect(await readFile(join(allocation.directory, 'guest-work'), 'utf8')).toBe('guest bytes');
   expect(post.mock.calls.some(([url]) => String(url).includes('/project-rows/'))).toBe(false);
