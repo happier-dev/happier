@@ -12,8 +12,9 @@ import { ShareRowAction, ShareSheet, type SelectionListSectionDescriptor } from 
 import type { ShareSheetActions, ShareSheetModel, ShareSheetPresentation } from '../shareSheetTypes';
 import { createDocumentShareAdapter, type DocumentShareKind } from './documentShareAdapter';
 import { useDocumentShareController } from './useDocumentShareController';
-import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
-import { designRepoPreviewShareSource, designWorkPreviewShareSource, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
+import { Item } from '@/components/ui/lists/Item';
+import { useDocumentPublicLinkController, type DocumentPublicLinkSubject } from './useDocumentPublicLinkController';
+import { designRepoPreviewShareSource, designWorkPreviewShareSource, prepareDesignStorePreview, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
 import { useDocumentSharedFolderSections } from './DocumentSharedFolderSection';
 import { DocumentSignedInLinkDetails, useSignedInLinkOperation } from './DocumentSignedInLinkSection';
@@ -54,6 +55,66 @@ export type DocumentShareSheetProps = Readonly<{
     publishHeaderActions?: (actions: React.ReactNode) => void;
 }>;
 
+function useDocumentStorePublication({ scope, name, artifactId, preview, enabled }: Readonly<{
+    scope: ServerAccountScope;
+    name?: string;
+    artifactId?: string;
+    preview?: DocumentPublicLinkSubject;
+    enabled: boolean;
+}>) {
+    const { destinations: publishDestinations, loading: publishDestinationsLoading } = useStorePublishDestinations(scope, enabled);
+    const canPublishToStore = enabled && !publishDestinationsLoading;
+    const freezeRequest = React.useRef<AbortController | null>(null);
+    React.useEffect(() => () => freezeRequest.current?.abort(),
+        [canPublishToStore, artifactId, preview, scope.accountId, scope.serverId]);
+    return canPublishToStore ? {
+        ...(publishDestinations.length > 0
+            ? { label: t('capabilities.store.community.publish.entry'), description: t('shareSheet.documents.publishDescription') }
+            : { label: t('capabilities.store.community.publish.destinationFile'),
+                description: t('capabilities.store.community.publish.destinationFileHint') }),
+        onOpen: async () => {
+            if (freezeRequest.current) return;
+            const request = new AbortController();
+            freezeRequest.current = request;
+            const { signal } = request;
+            const fallback = t('capabilities.store.community.publish.errors.invalid_payload');
+            try {
+                const [{ freezeArtifactForStore, recordArtifactPublishedAs }, { showStorePublishSheet }] = await Promise.all([
+                    import('@/components/store/publish/freezeArtifactForStore'),
+                    import('@/components/store/publish/showStorePublishSheet'),
+                ]);
+                const targetId = preview ? await prepareDesignStorePreview(scope, preview, signal) : artifactId;
+                if (!targetId || signal.aborted) return;
+                const frozen = await freezeArtifactForStore(scope, targetId, signal);
+                if (signal.aborted) return;
+                if (!frozen) {
+                    Modal.alert(t('common.error'), fallback);
+                    return;
+                }
+                showStorePublishSheet({
+                    scope,
+                    name: name ?? frozen.name,
+                    publication: frozen.publication,
+                    destinations: publishDestinations,
+                    ...(frozen.publishedAs ? { publishedAs: frozen.publishedAs } : {}),
+                    onPublished: frozen.publishedAs
+                        ? undefined
+                        : (receipt) => recordArtifactPublishedAs(scope, targetId, {
+                            indexUrl: receipt.indexUrl,
+                            listingId: receipt.slug,
+                        }),
+                });
+            } catch (error) {
+                if (!signal.aborted) Modal.alert(t('common.error'),
+                    resolveActionExecutionErrorMessage(parseActionExecuteFailure(error), fallback));
+            } finally {
+                freezeRequest.current = null;
+            }
+        },
+        hasIndex: publishDestinations.length > 0,
+    } : undefined;
+}
+
 const DEFAULT_TEST_ID = 'document-share-editor';
 function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ scope: ServerAccountScope }>): React.ReactElement {
     const controller = useDocumentShareController({ artifactId: props.artifactId, kind: props.kind, scope: props.scope,
@@ -62,59 +123,9 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         grants: controller.model.grants });
     const publicLinkEnabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: props.scope.serverId });
     const sharingPolicy = getArtifactKindPolicyV1(props.kind);
-    const { destinations: publishDestinations, loading: publishDestinationsLoading } = useStorePublishDestinations(props.scope, sharingPolicy.storePublishAllowed);
-    const freezeRequest = React.useRef<AbortController | null>(null);
     const suggestCloudPublish = useHappierCloudSuggestion(props.scope, 'happierCloud.publishToCommunity');
-    const canPublishToStore = sharingPolicy.storePublishAllowed && !publishDestinationsLoading
-        && controller.model.owner !== null && !controller.loading && !controller.issue && !controller.model.stale;
-    const showCloudPublishSuggestion = canPublishToStore && publishDestinations.length === 0 && suggestCloudPublish;
-    React.useEffect(() => () => freezeRequest.current?.abort(),
-        [canPublishToStore, props.artifactId, props.kind, props.scope.accountId, props.scope.serverId]);
     const suggestCloudLinks = useHappierCloudSuggestion(props.scope, 'happierCloud.hostLinks');
     const connectCloud = useConnectHappierCloud(props.onRequestClose);
-    const publishToStore = canPublishToStore ? {
-            ...(publishDestinations.length > 0
-                ? { label: t('capabilities.store.community.publish.entry'), description: t('shareSheet.documents.publishDescription') }
-                : { label: t('capabilities.store.community.publish.destinationFile'),
-                    description: t('capabilities.store.community.publish.destinationFileHint') }),
-            onOpen: async () => {
-                if (freezeRequest.current) return;
-                const request = new AbortController();
-                freezeRequest.current = request;
-                const { signal } = request;
-                const fallback = t('capabilities.store.community.publish.errors.invalid_payload');
-                try {
-                    const [{ freezeArtifactForStore, recordArtifactPublishedAs }, { showStorePublishSheet }] = await Promise.all([
-                        import('@/components/store/publish/freezeArtifactForStore'),
-                        import('@/components/store/publish/showStorePublishSheet'),
-                    ]);
-                    const frozen = await freezeArtifactForStore(props.scope, props.artifactId, signal);
-                    if (signal.aborted) return;
-                    if (!frozen) {
-                        Modal.alert(t('common.error'), fallback);
-                        return;
-                    }
-                    showStorePublishSheet({
-                        scope: props.scope,
-                        name: props.name ?? frozen.name,
-                        publication: frozen.publication,
-                        destinations: publishDestinations,
-                        ...(frozen.publishedAs ? { publishedAs: frozen.publishedAs } : {}),
-                        onPublished: frozen.publishedAs
-                            ? undefined
-                            : (receipt) => recordArtifactPublishedAs(props.scope, props.artifactId, {
-                                indexUrl: receipt.indexUrl,
-                                listingId: receipt.slug,
-                            }),
-                    });
-                } catch (error) {
-                    if (!signal.aborted) Modal.alert(t('common.error'),
-                        resolveActionExecutionErrorMessage(parseActionExecuteFailure(error), fallback));
-                } finally {
-                    freezeRequest.current = null;
-                }
-            },
-        } : undefined;
     const workPreview = props.kind === DESIGN_WORK_ARTIFACT_KIND_V1;
     const anonymousKind = workPreview ? DESIGN_PREVIEW_ARTIFACT_KIND_V1 : props.kind;
     const publicLinkAllowed = publicLinkEnabled && getArtifactKindPolicyV1(anonymousKind).publicLinkAllowed;
@@ -127,6 +138,13 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const workSource = React.useMemo(() => workPreview ? designWorkPreviewShareSource(scope, artifactId, props.revision) : undefined,
         [workPreview, scope.serverId, scope.accountId, artifactId, props.revision]);
     const workSubject = React.useMemo(() => workSource?.(), [workSource]);
+    const publishToStore = useDocumentStorePublication({
+        scope, name: props.name, artifactId, preview: workSubject,
+        enabled: getArtifactKindPolicyV1(anonymousKind).storePublishAllowed
+            && controller.model.owner !== null && (!workPreview || controller.model.editable)
+            && !controller.loading && !controller.issue && !controller.model.stale,
+    });
+    const showCloudPublishSuggestion = publishToStore && !publishToStore.hasIndex && suggestCloudPublish;
     const linkDestination = useDesignCloudLinkDestination(scope, workPreview && canManagePublicLink);
     const cloud = linkDestination.cloud;
     const cloudSubject = React.useMemo(() => cloud ? workSource?.(cloud.destination) : undefined, [cloud, workSource]);
@@ -271,6 +289,7 @@ function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareShee
     const source = React.useMemo(() => designRepoPreviewShareSource(scope, repo), [scope, repo]);
     const subject = React.useMemo(() => source(), [source]);
     const kind = DESIGN_PREVIEW_ARTIFACT_KIND_V1;
+    const publishToStore = useDocumentStorePublication({ scope, name: repo.name, preview: subject, enabled: true });
     const linkDestination = useDesignCloudLinkDestination(scope, enabled);
     const suggestCloudLinks = useHappierCloudSuggestion(scope, 'happierCloud.hostLinks');
     const connectCloud = useConnectHappierCloud(onRequestClose);
@@ -286,10 +305,14 @@ function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareShee
     const updatePreview = previewId && existingPreviewShareId
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, previewId, isCurrent, photoDelivery,
             cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
-    if (!enabled) return <Text>{t('shareSheet.documents.errors.unavailable')}</Text>;
-    return <DocumentPublicLinkSection key={`${link.scopeKey}:${link.publication?.id ?? 'off'}:${link.publication?.updatedAt ?? ''}`}
+    return <>
+        {publishToStore ? <Item testID="document-share-publish-to-store" title={publishToStore.label}
+            subtitle={publishToStore.description} onPress={publishToStore.onOpen} /> : null}
+        {enabled ? <DocumentPublicLinkSection key={`${link.scopeKey}:${link.publication?.id ?? 'off'}:${link.publication?.updatedAt ?? ''}`}
         link={link} kind={kind} idPrefix="" updatePreview={updatePreview}
-        destination={cloud ? linkDestination : undefined} onConnectCloud={suggestCloudLinks && !cloud ? connectCloud : undefined} />;
+        destination={cloud ? linkDestination : undefined} onConnectCloud={suggestCloudLinks && !cloud ? connectCloud : undefined} />
+            : <Text>{t('shareSheet.documents.errors.unavailable')}</Text>}
+    </>;
 }
 
 function ArtifactDocumentShareSheet(props: DocumentShareSheetProps): React.ReactElement {

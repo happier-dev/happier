@@ -10,6 +10,7 @@ import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/su
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DocumentPublicLinkSubject } from './useDocumentPublicLinkController';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { runDesignPreviewAction } from './runDesignPreviewAction';
 
 const publishedPreviewSchema = z.object({ ref: z.object({ serverId: z.string().min(1), artifactId: z.string().min(1) }) });
@@ -99,4 +100,14 @@ export function designWorkPreviewShareSource(scope: ServerAccountScope, artifact
             }, isCurrent, artifactId);
         },
     });
+}
+
+/** Freeze the saved Work through the same Action as guest links, without issuing a link. */
+export function prepareDesignStorePreview(scope: ServerAccountScope, subject: DocumentPublicLinkSubject, signal: AbortSignal) {
+    return subject.prepare(async (id, input) => {
+        signal.throwIfAborted();
+        const result = await scopedHomeActionExecutor(scope)(id, input, { surface: 'ui', authority: 'present_user', signal });
+        if (!result.ok) throw createActionExecuteFailureError(result);
+        return result.result;
+    }, () => !signal.aborted, 'embedded');
 }

@@ -1642,6 +1642,28 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('document-share-publish-to-store')).toBeNull();
     });
 
+    it.each(['account', 'checkout'] as const)('offers Store publication for a %s Design with guest links disabled', async source => {
+        vi.useRealTimers();
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'sharing.public', false)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
+        primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features } });
+        const screen = await renderScreen(source === 'account'
+            ? <DocumentShareSheet artifactId="wf-1" kind="design_work.v1" scope={scope} />
+            : <DocumentShareSheet scope={scope} repo={{ kind: 'design_repo_work', presentation: 'share', name: 'Checkout pricing',
+                ref: { kind: 'repo', workspaceId: 'pricing', machineId: 'desktop', path: '.happier/designs/pricing/work.json' },
+                repoSaveBasis: { files: {}, manifestHash: 'a'.repeat(64) } }} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            expect(screen.findByTestId('document-share-public-link-controls')).toBeNull();
+            expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('stages a signed-in template link until the reviewed Share is submitted', async () => {
         const submit = vi.fn(async () => {});
         const screen = await renderScreen(<DocumentShareSheet artifactId="released-template" kind="bot_template.v1"
