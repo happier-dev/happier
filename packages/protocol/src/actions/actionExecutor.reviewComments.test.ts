@@ -618,6 +618,40 @@ describe('createActionExecutor (review comments)', () => {
     expect(await approve()).toMatchObject({ ok: true, result: { status: 'prepared', commentIds: ['nit'] } });
   });
 
+  it('asks inside a Run the person started only while its findings wait for a decision', async () => {
+    const undecided = ReviewCommentV1Schema.parse({
+      v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },
+      findingIdentity: 'a'.repeat(64),
+      body: 'Rename the helper', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'nit', transitions: [],
+      anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'run' }, state: 'open', serverRevision: 1, createdAt: 1, updatedAt: 1,
+    });
+    let comments = [undecided];
+    const asked: string[] = [];
+    const executor = createActionExecutor(createDeps({
+      resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
+      approvalsCreate: async ({ request }) => { asked.push(request.actionId); return { artifactId: 'apply-approval' }; },
+      reviewCommentAction: async () => ({ items: comments, cursor: null }),
+    }));
+    const apply = (settings = {}) => executor.execute('review.apply', { reviewId: 'review', destination: 'prompt' }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account',
+      defaultSessionId: 'origin', actionRequestId: 'fix', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, ...settings }),
+      actionCaller: { kind: 'workflowRun', runId: 'run', stepSavedByOwner: true, authenticatedStarterPolicySurface: 'ui',
+        authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'srv_home', accountId: 'account' } },
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } } });
+
+    // Starting the Run is a yes to fixing. It doesn't say which findings are right.
+    const waiting = await apply();
+    expect(waiting, JSON.stringify(waiting)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(asked.splice(0)).toEqual(['review.apply']);
+    expect(await apply({ approvalWaivedSurfaces: { 'review.apply': ['agent'] } })).toMatchObject({ ok: true, result: { status: 'unchanged' } });
+    comments = [undecided, { ...undecided, id: 'bug', threadId: 'bug', findingIdentity: 'b'.repeat(64), reviewTriageStatus: 'accept' }];
+    expect(await apply()).toMatchObject({ ok: true, result: { status: 'prepared', commentIds: ['bug'] } });
+    comments = [{ ...undecided, reviewTriageStatus: 'reject' }];
+    expect(await apply()).toMatchObject({ ok: true, result: { status: 'unchanged' } });
+    expect(asked).toEqual([]);
+  });
+
   it('returns claimed correlations to the awaiting plugin after human approval', async () => {
     const actionId = 'reviews.comments.claimPublicationDispatch';
     const controller = new AbortController();

@@ -639,7 +639,9 @@ prompt, commentIds }`; no currently accepted findings returns `unchanged`.
 Where applying a Review would ask first, that selection is read before the
 question. Nobody is asked when no finding is accepted or undecided. Undecided
 findings keep the question, and approving applies what is accepted at that
-moment; it never accepts a finding itself.
+moment; it never accepts a finding itself. A Run the person started needs no
+other yes to fix accepted findings; it asks only while none is accepted and some
+are undecided, unless their settings never ask for this Action.
 Clients copy the returned prompt through their existing clipboard owner or open
 an editable draft with `session.authoring.open({ seed: { prompt } })` and the
 ordinary authoring placement fields. Neither consumer formats findings again.
