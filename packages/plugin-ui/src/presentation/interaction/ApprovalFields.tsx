@@ -373,7 +373,7 @@ export function HappierApprovalFieldEntries<TSource = never>(
                   {text(
                     'entryLabel',
                     resolved.label,
-                    page ? styles.pageEntryLabel : styles.entryLabel,
+                    { ...(page ? styles.pageEntryLabel : styles.entryLabel), flexShrink: 1, minWidth: 0, maxWidth: '60%' },
                   )}
                   <View style={{ flex: 1, minWidth: 0 }}>
                     {text(

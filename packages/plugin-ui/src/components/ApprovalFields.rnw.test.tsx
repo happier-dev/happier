@@ -153,6 +153,44 @@ describe('public ApprovalFields', () => {
 });
 
 describe('HappierApprovalFields grouped facts', () => {
+  it.each(['card', 'page'] as const)('%s gives nested values the space left by their labels', (density) => {
+    const recoveryLabel = 'Bei fehlgeschlagener Aktualisierung des Kontos';
+    const longPath = '/home/agent/projects/connected-services/pool-configuration/archive.json';
+    const mounted = mount(
+      <HappierApprovalFields density={density} rows={[{
+        kind: 'entries', key: 'policy', label: 'Richtlinie', entries: [
+          { label: 'Wechseln', value: null, depth: 0 },
+          { label: recoveryLabel, value: 'Nein', depth: 1 },
+          { label: 'Pfad', value: longPath, depth: 1 },
+        ],
+      }]} />,
+    );
+    try {
+      function field(labelText: string) {
+        const label = Array.from(mounted.container.querySelectorAll('div')).find(
+          element => element.firstChild?.nodeType === Node.TEXT_NODE && element.textContent === labelText,
+        );
+        const value = label?.nextElementSibling;
+        if (!label || !value) throw new Error(`Expected a nested field for ${labelText}`);
+        return { label: getComputedStyle(label), value: getComputedStyle(value), text: value.textContent };
+      }
+
+      const recovery = field(recoveryLabel);
+      expect(recovery.text).toBe('Nein');
+      expect(recovery.label.flexShrink).toBe('1');
+      expect(recovery.label.minWidth).toBe('0px');
+      expect(recovery.label.maxWidth).toBe('60%');
+
+      const path = field('Pfad');
+      expect(path.text).toBe(longPath);
+      expect(path.value.flexGrow).toBe('1');
+      expect(path.value.minWidth).toBe('0px');
+      expect(path.value.maxWidth).toMatch(/^(?:none)?$/);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it.each(['card', 'page'] as const)('%s table: reads a grouped fact beneath its label, never in a narrow column beside it (VC 64)', (density) => {
     const mounted = mount(<HappierApprovalFields testID="fields" density={density} rows={[rows[0], rows[1]]} />);
     try {
