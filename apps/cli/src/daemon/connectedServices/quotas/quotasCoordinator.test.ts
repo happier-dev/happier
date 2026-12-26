@@ -1579,7 +1579,7 @@ it('moves a pool on after a used-up limit when its service has no usage reader',
   });
   onTestFinished(() => quotas.disposeInBandQuotaPersistence());
   const serviceId = buildQualifiedPluginContributionKey(service);
-  const current: ConnectedServiceAuthGroupSwitchState = {
+  let current: ConnectedServiceAuthGroupSwitchState = {
     serviceId, groupId: 'team', activeProfileId: 'spent', generation: 1,
     policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
     members: ['spent', 'spare'].map((profileId, priority) => ({ profileId, priority, createdAtMs: priority, enabled: true })),
@@ -1588,11 +1588,21 @@ it('moves a pool on after a used-up limit when its service has no usage reader',
   const switcher = new ConnectedServiceAuthGroupSwitchCoordinator({
     leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => now, loadState: async () => current,
     probeQuotaSnapshotsForGroup: input => quotas.probeGroupQuotaSnapshots(input),
-    commitSwitch: async ({ toProfileId }) => ({ ...current, activeProfileId: toProfileId, generation: 2 }),
+    commitSwitch: async ({ toProfileId }) => (current = { ...current, activeProfileId: toProfileId, generation: 2 }),
     applyGeneration: async () => ({ ok: true as const }),
   });
   await expect(switcher.switchAfterClassifiedFailure({ serviceId, groupId: 'team', reason: 'usage_limit', observedProfileId: 'spent' }))
     .resolves.toMatchObject({ status: 'switched', activeProfileId: 'spare', generation: 2 });
+  // A fresh coordinator reads the committed pool and the original refusal.
+  const recovery = new ConnectedServiceAuthGroupSwitchCoordinator({
+    leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => now, loadState: async () => current,
+    probeQuotaSnapshotsForGroup: input => quotas.probeGroupQuotaSnapshots(input),
+    commitSwitch: async () => { throw new Error('Recovery of an observed generation must preserve the pool selection'); },
+    applyGeneration: async () => { throw new Error('Observation alone must preserve the applied selection'); },
+  });
+  await expect(recovery.observeCurrentGenerationForRecovery({ serviceId, groupId: 'team', observedProfileId: 'spent',
+    failure: { reason: 'usage_limit', quotaScope: 'account' } }))
+    .resolves.toMatchObject({ status: 'observed_generation', activeProfileId: 'spare', generation: 2 });
 });
 
 it.each([

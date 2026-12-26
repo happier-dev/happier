@@ -1684,16 +1684,20 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         const wait = resolveConnectedServiceAuthGroupQuotaProbeWait({ probeResult: quotaRecovery ? undefined : currentProbeResult,
             hasSelectedProfile: Boolean(selected.selected), nowMs: this.deps.nowMs() });
         const diagnostics = buildSwitchDecisionDiagnostics({ decisionTrace: selected.decisionTrace });
-        // A refused sign-in says nothing about usage, and an account without a usage reading can still
-        // finish the person's message. Only the refused account itself has to prove that it works again.
-        const replacedRefusedSignIn = Boolean(selected.selected && input.observedProfileId)
-            && loaded.activeProfileId !== input.observedProfileId
-            && (request.reason === 'auth_expired' || request.reason === 'refresh_failed');
+        const movedToEligibleAccount = Boolean(selected.selected && input.observedProfileId)
+            && loaded.activeProfileId !== input.observedProfileId;
+        // The refused account owns the wait. An eligible replacement with no quota reader
+        // can prove its readiness by serving a turn.
+        const replacementCanProceed = movedToEligibleAccount
+            && (request.reason === 'auth_expired' || request.reason === 'refresh_failed'
+                || (request.reason === 'usage_limit' && input.failure?.quotaScope === 'account'
+                    && selected.selected != null
+                    && currentProbeResult?.profilesWithoutQuotaReader?.includes(selected.selected.profileId) === true));
         let result: ConnectedServiceAuthGroupSwitchResult;
-        if (!replacedRefusedSignIn && (wait || (selected.selected && !quotaRecovery))) {
+        if (!replacementCanProceed && (wait || (selected.selected && !quotaRecovery))) {
             result = { status: 'quota_proof_unavailable', activeProfileId: loaded.activeProfileId, generation: loaded.generation,
                 ...wait, diagnostics };
-        } else if (!loaded.activeProfileId || !(quotaRecovery || replacedRefusedSignIn)) {
+        } else if (!loaded.activeProfileId || !(quotaRecovery || replacementCanProceed)) {
             result = { status: 'no_eligible_member', generation: loaded.generation, groupExhausted: true,
                 activeProfileId: loaded.activeProfileId, retryAtMs: resolveEarliestRetryAtMs(selected.excluded), excluded: selected.excluded, diagnostics };
         } else {

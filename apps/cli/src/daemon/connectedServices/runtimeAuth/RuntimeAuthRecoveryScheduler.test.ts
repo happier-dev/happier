@@ -1,6 +1,10 @@
 import '@/testkit/async/mockNodeTimers';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { mergeUsageLimitRecoveryIntent } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
+import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from './projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import { handleConnectedServiceRuntimeAuthFailure } from './handleConnectedServiceRuntimeAuthFailure';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from './handleConnectedServiceRuntimeAuthFailureForSession';
@@ -329,17 +333,21 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     { remainingPercent: 60, incomplete: false },
     { remainingPercent: 0, incomplete: false },
     { remainingPercent: 60, incomplete: true },
+    { remainingPercent: null, incomplete: false },
   ])('rechecks unknown current-member quota before the failed member reset ($remainingPercent percent, incomplete=$incomplete)', async ({ remainingPercent, incomplete }) => {
-    const { RuntimeAuthRecoveryScheduler } = await loadModule();
+    const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     const serviceId = 'happier.agent.codex/openai-codex';
+    const withoutReader = remainingPercent === null;
+    const durableStore = createSerializedRecoveryStore();
     let nowMs = 1_000;
     let publishFreshEvidence = false;
     const probes: ReadonlyArray<string>[] = [];
     const failureObservationTimes: Array<number | undefined> = [];
-    const classification = usageLimitClassification({ groupId: 'team', profileId: 'primary', groupGeneration: 1,
-      expectedCredentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', resetsAtMs: 604_800_000 });
+    const classification = usageLimitClassification({ serviceId, groupId: 'team', profileId: 'primary', groupGeneration: 1,
+      expectedCredentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', resetsAtMs: withoutReader ? null : 604_800_000,
+      ...(withoutReader ? { quotaScope: 'account' as const } : {}) });
     let current: ConnectedServiceAuthGroupSwitchState = {
       serviceId, groupId: 'team', activeProfileId: 'backup', generation: 2,
       runtimeStateRevision: 0, credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
@@ -353,6 +361,8 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       // Provider quota reads and remote group storage are genuine system boundaries.
       probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
         probes.push(profileIds);
+        if (withoutReader) return { status: 'complete' as const, profilesWithoutQuotaReader: profileIds,
+          requestedProfileCount: 1, completedProfileCount: 1 };
         if (!publishFreshEvidence && incomplete) return { status: 'incomplete' as const,
           requestedProfileCount: 1, completedProfileCount: 0, reason: 'probe_unavailable' as const };
         if (publishFreshEvidence) current = { ...current, memberStatesByProfileId: new Map([['backup', {
@@ -372,7 +382,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     });
     let continuations = 0;
     let recovered: unknown;
-    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => nowMs,
+    const makeScheduler = () => new RuntimeAuthRecoveryScheduler({ durableStore, nowMs: () => nowMs,
       recover: async input => {
         recovered = await handleConnectedServiceRuntimeAuthFailureForSession({ ...input,
           recoveryInvocationSource: 'scheduler_retry',
@@ -385,9 +395,51 @@ describe('RuntimeAuthRecoveryScheduler', () => {
         return recovered;
       },
     });
+    let home: SessionUsageLimitRecoveryV1 | null = null;
+    const publishWait: Parameters<InstanceType<typeof RuntimeAuthRecoveryScheduler>['drainPendingVisibleEvents']>[0] =
+      async ({ recoveryIntent }) => {
+        home = mergeUsageLimitRecoveryIntent(home, buildRuntimeAuthUsageLimitRecoveryProjection(recoveryIntent));
+      };
+    let scheduler = makeScheduler();
     try {
-      await scheduler.enqueueHandlerFailure({ sessionId: 'quota-recheck', classification,
-        error: Object.assign(new Error('network unavailable'), { code: 'ECONNRESET' }) });
+      if (withoutReader) {
+        const sessionId = 'quota-recheck';
+        const attempt = await scheduler.beginClassifiedFailure({
+          reportId: 'runtime-auth-report:held-before-restart', sessionId, classification,
+        });
+        if (attempt.status !== 'scheduled') throw new Error('Expected the previous daemon to admit a recovery');
+        // Restore a wait already reported by a daemon that required proof from the replacement.
+        await scheduler.settleResultByKey({ sessionId, serviceId, groupId: 'team', profileId: 'primary',
+          expectedAttemptId: attempt.attemptId, classificationResetsAtMs: null, classificationFailureKind: 'usage_limit',
+          result: { status: 'switch_attempted',
+            result: { status: 'quota_proof_unavailable', activeProfileId: 'backup', generation: 2 } },
+        });
+        await scheduler.drainPendingVisibleEvents(publishWait, sessionId);
+      } else {
+        await scheduler.enqueueHandlerFailure({ sessionId: 'quota-recheck', classification,
+          error: Object.assign(new Error('network unavailable'), { code: 'ECONNRESET' }) });
+      }
+      scheduler.dispose();
+      scheduler = makeScheduler();
+      const [restored] = scheduler.hydratePassive();
+      expect(restored).toMatchObject({ status: 'waiting', profileId: 'primary' });
+      if (withoutReader) {
+        const deadline = restored?.nextRetryAtMs;
+        if (deadline == null) throw new Error('Expected the previous daemon to have saved a wait');
+        expect(projectUsageLimitWait(home)).toEqual({ status: 'armed', dueAtMs: deadline });
+        scheduler.hydrate();
+        nowMs = deadline;
+        await vi.advanceTimersByTimeAsync(deadline - Date.now());
+        await scheduler.drainPendingVisibleEvents(publishWait, 'quota-recheck');
+        expect(projectUsageLimitWait(home)).toEqual({ status: 'armed', dueAtMs: null });
+        expect(recovered).toMatchObject({ status: 'switch_attempted', result: { status: 'observed_generation', activeProfileId: 'backup' } });
+        expect(continuations).toBe(1);
+        expect(scheduler.read('quota-recheck')).toMatchObject({
+          status: 'resumed_awaiting_proof', profileId: 'primary', pendingTargetProfileId: 'backup', nextRetryAtMs: null,
+        });
+        expect(probes).toEqual([['backup']]);
+        return;
+      }
       nowMs = 3_000;
       vi.setSystemTime(nowMs);
       await scheduler.wake({ sessionId: 'quota-recheck', reason: 'manual' });

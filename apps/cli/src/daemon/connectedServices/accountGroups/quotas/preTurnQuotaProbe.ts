@@ -5,6 +5,7 @@ export type ConnectedServiceAuthGroupQuotaProbeIncompleteReason =
 export type ConnectedServiceAuthGroupQuotaProbeResult = Readonly<{
   /** Provider-owned backoff is known per-member evidence, not an incomplete group probe. */
   deferredProfiles?: ReadonlyArray<Readonly<{ profileId: string; retryAtMs: number }>>;
+  profilesWithoutQuotaReader?: ReadonlyArray<string>;
 }> & Readonly<
   | {
       status: 'complete';

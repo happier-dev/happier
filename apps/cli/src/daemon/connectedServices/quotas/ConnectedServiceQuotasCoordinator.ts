@@ -3596,6 +3596,7 @@ export class ConnectedServiceQuotasCoordinator {
       .filter((profileId) => profileId.length > 0)));
     let retryAtMs: number | undefined;
     const deferredProfiles = new Map<string, number>();
+    const profilesWithoutQuotaReader: string[] = [];
     const retainRetryBoundary = (profile: QualifiedConnectedAccountProfileV4): void => {
       const failure = this.failureStateByBindingKey.get(`qualified:${qualifiedAccountQuotaKey(profile.ref)}`);
       const boundary = failure?.nextAllowedAt;
@@ -3604,6 +3605,7 @@ export class ConnectedServiceQuotasCoordinator {
         retryAtMs = retryAtMs === undefined ? boundary : Math.min(retryAtMs, boundary);
       }
     };
+    const quotaReaderAvailability = () => profilesWithoutQuotaReader.length > 0 ? { profilesWithoutQuotaReader } : {};
     const incomplete = (
       completedProfileCount: number,
       reason: 'deadline_exceeded' | 'probe_unavailable',
@@ -3612,6 +3614,7 @@ export class ConnectedServiceQuotasCoordinator {
       requestedProfileCount: profileIds.length,
       completedProfileCount,
       reason,
+      ...quotaReaderAvailability(),
       ...(retryAtMs === undefined ? {} : { retryAtMs }),
       ...(deferredProfiles.size ? { deferredProfiles: Array.from(deferredProfiles, ([profileId, retryAtMs]) => ({ profileId, retryAtMs })) } : {}),
     });
@@ -3677,6 +3680,7 @@ export class ConnectedServiceQuotasCoordinator {
             signal.throwIfAborted();
             // A null result says the service has no usage reader: nothing to probe, as with reads off.
             if (invocation?.result === null && invocation.basis.isCurrent()) {
+              profilesWithoutQuotaReader.push(profileId);
               completedProfileIds.add(profileId);
               continue;
             }
@@ -3714,6 +3718,7 @@ export class ConnectedServiceQuotasCoordinator {
       if (signal.aborted) return incomplete(completedProfileIds.size, 'deadline_exceeded');
       if (completedProfileIds.size + deferredProfiles.size !== profileIds.length) return incomplete(completedProfileIds.size, 'probe_unavailable');
       return { status: 'complete', requestedProfileCount: profileIds.length, completedProfileCount: completedProfileIds.size,
+        ...quotaReaderAvailability(),
         ...(deferredProfiles.size ? { deferredProfiles: Array.from(deferredProfiles, ([profileId, retryAtMs]) => ({ profileId, retryAtMs })) } : {}) };
     }
     return incomplete(0, 'probe_unavailable');
