@@ -2623,6 +2623,7 @@ jobs:
           fi
 
       - name: Install what the integration tests start
+        id: cli-test-chromium
         if: ${{ !cancelled() }}
         working-directory: apps/cli
         env:
@@ -2631,7 +2632,27 @@ jobs:
           sudo apt-get install -y acl
           # Ubuntu's AppArmor stops the managed browser's own sandbox; this machine is thrown away afterwards.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs -e "const { installChromiumForTesting } = await import('./src/packagedRuntime/installables/sourceAdapters/chromiumForTesting.ts'); const r = await installChromiumForTesting(); if (!r.ok) { console.error(JSON.stringify(r)); process.exit(1); } process.exit(0)"
+          node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { installChromiumForTesting } from './src/packagedRuntime/installables/sourceAdapters/chromiumForTesting.ts';
+          const result = await installChromiumForTesting();
+          if (!result.ok) {
+            console.error(JSON.stringify(result));
+            process.exit(1);
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, `executable=${result.executablePath}\n`);
+          process.exit(0);
+          JS
+
+      - name: Exercise the installed Chromium from CLI unit tests
+        if: ${{ !cancelled() && matrix.part == 1 && steps.cli-test-chromium.outcome == 'success' }}
+        env:
+          HAPPIER_BROWSER_TEST_EXECUTABLE: ${{ steps.cli-test-chromium.outputs.executable }}
+          HAPPIER_TEST_CHROMIUM_EXECUTABLE: ${{ steps.cli-test-chromium.outputs.executable }}
+        run: >-
+          pnpm --dir apps/cli exec vitest run --config vitest.config.ts
+          src/daemon/browser/sidecar/productSource.stop.test.ts
+          src/daemon/browser/automation/adapters/controlBridge.native.composed.test.ts
 
       - name: Run integration tests
         if: ${{ !cancelled() }}
