@@ -3,7 +3,6 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { preparePiHappierToolsExtension } from './assets.js';
@@ -11,12 +10,16 @@ import { buildPiRpcLaunch } from '../runtime/rpc/args.js';
 
 // Real Pi 0.82.1, real stdio MCP and a synthetic localhost model. No Account material.
 describe('Pi native MCP delivery', () => {
-  it.each(['default', 'read-only'])('%s delivers the requested user tool natively and witnesses the actual provider inventory', async permissionMode => {
+  it.each([
+    { permissionMode: 'default', log: 'fetching…', toolText: 'Native MCP succeeded' },
+    { permissionMode: 'read-only', log: '', toolText: 'first line\u2028second line' },
+  ])('$permissionMode delivers MCP results with stdout logs or Unicode line separators', async ({ permissionMode, log, toolText }) => {
     const root = mkdtempSync(join(tmpdir(), 'pi-native-mcp-'));
     const toolName = 'read_active_fixture_status_' + 'long_'.repeat(12);
     let name = '';
     const originalName = `mcp__usage_qa_called_r164p__${toolName}`;
     const payloads: string[][] = [];
+    const toolResults: unknown[] = [];
     const frames: Record<string, unknown>[] = [];
     const server = createServer(async (req, res) => {
       let body = ''; for await (const chunk of req) body += String(chunk);
@@ -25,7 +28,9 @@ describe('Pi native MCP delivery', () => {
       name = payload.tools.find((tool: { name: string }) => tool.name.startsWith('mcp__h__usage_'))?.name ?? '';
       expect(name.length).toBeGreaterThan(0);
       expect(payload.tools.every((tool: { name: string }) => tool.name.length <= 64)).toBe(true);
-      const call = !payload.messages.at(-1).content.some((part: { type: string }) => part.type === 'tool_result');
+      const results = payload.messages.at(-1).content.filter((part: { type: string }) => part.type === 'tool_result');
+      toolResults.push(...results);
+      const call = results.length === 0;
       const records = [
         { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', model: payload.model,
           content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } },
@@ -52,7 +57,8 @@ describe('Pi native MCP delivery', () => {
         const r=JSON.parse(line);if(r.id===undefined)return;
         const result=r.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}
           :r.method==='tools/list'?{tools:[{name:${JSON.stringify(toolName)},inputSchema:{type:'object',properties:{}}}]}
-          :r.params.name===${JSON.stringify(toolName)}?{content:[{type:'text',text:'Native MCP succeeded'}]}:{isError:true,content:[{type:'text',text:'Wrong original tool name'}]};
+          :r.params.name===${JSON.stringify(toolName)}?{content:[{type:'text',text:${JSON.stringify(toolText)}}]}:{isError:true,content:[{type:'text',text:'Wrong original tool name'}]};
+        if (r.method==='tools/call' && ${JSON.stringify(log)}) process.stdout.write(${JSON.stringify(log + '\n')});
         process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result})+'\\n');});`);
       // Explicit strict selection requires the complete catalog on the first turn.
       prepared = await preparePiHappierToolsExtension({ directory: root, permissionMode, mcpServersStrictMode: true,
@@ -64,12 +70,17 @@ describe('Pi native MCP delivery', () => {
       { cwd: root, detached: process.platform !== 'win32', env: { HOME: root, USERPROFILE: root, PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'pipe'] });
       const native = child;
       const completed = new Promise<void>((resolveDone, reject) => {
-        createInterface({ input: native.stdout! }).on('line', line => {
-          const frame = JSON.parse(line); frames.push(frame);
-          if (frame.type === 'extension_ui_request' && frame.method === 'confirm') {
-            native.stdin!.write(JSON.stringify({ type: 'extension_ui_response', id: frame.id, confirmed: true }) + '\n');
+        let buffered = '';
+        native.stdout!.setEncoding('utf8').on('data', chunk => {
+          const lines = (buffered + chunk).split('\n');
+          buffered = lines.pop()!;
+          for (const line of lines) {
+            const frame = JSON.parse(line); frames.push(frame);
+            if (frame.type === 'extension_ui_request' && frame.method === 'confirm') {
+              native.stdin!.write(JSON.stringify({ type: 'extension_ui_response', id: frame.id, confirmed: true }) + '\n');
+            }
+            if (frame.type === 'agent_end') resolveDone();
           }
-          if (frame.type === 'agent_end') resolveDone();
         });
         native.once('error', reject);
         native.once('exit', () => reject(new Error('Native child exited before completion')));
@@ -77,6 +88,7 @@ describe('Pi native MCP delivery', () => {
       native.stdin!.write(JSON.stringify({ id: 'fixture-prompt', type: 'prompt', message: 'Finish' }) + '\n');
       await completed;
       expect(payloads).toHaveLength(2);
+      expect(toolResults).toEqual([expect.objectContaining({ content: toolText, is_error: false })]);
       expect(payloads.every(tools => tools.includes(name))).toBe(true);
       if (permissionMode === 'read-only') expect(payloads.flat().filter(tool => ['bash', 'write', 'edit'].includes(tool))).toEqual([]);
       expect(frames).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'tool_execution_start', toolName: name }),

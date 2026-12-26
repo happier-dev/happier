@@ -36,11 +36,10 @@ function openMcpServer(server, cwd) {
   };
   child.once("error", fail);
   child.once("close", () => fail(new Error("MCP server closed")));
-  const lines = createInterface({ input: child.stdout });
-  lines.on("line", (line) => {
+  const receiveLine = (line) => {
     let message;
     try { message = JSON.parse(line); }
-    catch { fail(new Error("MCP server returned invalid JSON")); return; }
+    catch { return; }
     if (message.method) {
       if (message.id !== undefined) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: message.id,
         ...(message.method === "ping" ? { result: {} }
@@ -52,7 +51,15 @@ function openMcpServer(server, cwd) {
     pending.delete(message.id);
     if (message.error) request.reject(new Error(String(message.error.message || "MCP request failed")));
     else request.resolve(message.result);
-  });
+  };
+  // MCP stdout frames are delimited by LF. Unicode separators can be tool content.
+  let buffered = "";
+  const receiveData = (chunk) => {
+    const lines = (buffered + chunk).split("\\n");
+    buffered = lines.pop();
+    for (const line of lines) receiveLine(line);
+  };
+  child.stdout.setEncoding("utf8").on("data", receiveData);
   child.stdin.on("error", fail);
   const notify = (method, params) => {
     if (!failure) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\\n");
@@ -81,7 +88,7 @@ function openMcpServer(server, cwd) {
     spawned, request, notify,
     async close() {
       fail(new Error("MCP session closed"));
-      lines.close();
+      child.stdout.off("data", receiveData);
       child.stdin.end();
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
       await closed;

@@ -68,11 +68,9 @@ describe('W20-L perf contract: Pi strict-mode MCP server discovery concurrency',
       return child;
     };
 
-    const { createInterface } = await import('node:readline');
     const { createHash } = await import('node:crypto');
     const factory = new Function(
       'spawn',
-      'createInterface',
       'createHash',
       'fs',
       'assertToolParameters',
@@ -89,7 +87,6 @@ describe('W20-L perf contract: Pi strict-mode MCP server discovery concurrency',
 
     const { createMcpServers } = factory(
       fakeSpawn,
-      createInterface,
       createHash,
       { writeSync: () => 0 },
       () => {},
