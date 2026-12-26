@@ -2503,7 +2503,7 @@ async function runHostedSessionRuntime(
     readMetadata: () => currentLifecycleSession.getMetadataSnapshot?.() ?? runtimeMetadata,
     readRetainedSessionCrewRowsAsRuns: () =>
       protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
-        ? currentLifecycleSession.getProtectedSessionSettings?.()?.settingsWithheld : undefined,
+        ? protectedRequesterLaunch.projection.settingsWithheld : undefined,
     readRoleSources,
     readAccountRoleOverrides: () => {
       if (runtimeAuthority.scope !== 'account') return { status: 'ready', overrides: {} };

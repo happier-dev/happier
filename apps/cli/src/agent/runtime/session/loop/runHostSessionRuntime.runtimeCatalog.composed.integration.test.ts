@@ -14999,6 +14999,75 @@ describe('runHostSessionRuntime', () => {
     ]);
   });
 
+  it.each([
+    { launch: 'encrypted Full guest', protectedLaunch: true, settingsWithheld: true },
+    { launch: 'plain Full guest', protectedLaunch: true, settingsWithheld: undefined },
+    { launch: 'own Machine', protectedLaunch: true, settingsWithheld: undefined },
+    { launch: 'Restricted', protectedLaunch: false, settingsWithheld: undefined },
+  ] as const)('keeps Crew launch instructions through settings convergence for $launch', async ({
+    protectedLaunch, settingsWithheld,
+  }) => {
+    const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const { projectProtectedSessionLiveSettings, projectSessionHostRequesterSettings, readSessionHostRequesterSettingsContext } =
+      await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+    const { renderSessionRoleBlockV1 } = await import('@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1');
+    const harness = createHarness('crew-launch-settings', { accountId: 'installation' });
+    const serverId = configuration.activeServerId;
+    const homeServerIdentityId = 'srv_runtime_catalog_fixture';
+    const accountId = 'crew-requester';
+    const sessionId = harness.session.sessionId;
+    const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] };
+    const projection = projectSessionHostRequesterSettings({
+      serverId, homeServerIdentityId, sessionId, accountId, versionFloor: 1,
+    }, snapshot, { kind: 'builtInAgent', agentId: 'claude' }, settingsWithheld);
+    harness.opts.startedBy = 'daemon';
+    if (protectedLaunch) {
+      harness.opts.credentials = bindRequesterSessionCredentialScope({
+        token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null,
+      }, { serverId, serverHttpBaseUrl: configuration.apiServerUrl,
+        requesterSession: { sessionId, homeServerIdentityId, attribution: {
+          serverId, accountId, machineId: 'machine-1', installationId: 'installation',
+        } } });
+      harness.opts.accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
+    }
+    await harness.session.updateMetadata((metadata: Metadata) => ({ ...metadata, work: { sessionRolesV1: {
+      overrides: {}, sessionRoles: {}, notes: '', crew: {
+        source: { kind: 'session_edit', sessionId },
+        rows: [{ rowId: 'builder', as: 'session', label: 'Builder', job: 'Build the release' }],
+      },
+    } } }));
+    let live: ReturnType<typeof projectProtectedSessionLiveSettings> | null = null;
+    harness.session.getProtectedSessionSettings = () => live;
+    harness.deps.sessionLoopLifecycleDeps = { daemonTurnContributionsBridge: {
+      readAdmittedFacts: async (demand: { kind: string }) => demand.kind === 'session_home'
+        ? { kind: demand.kind, homeServerIdentityId } : null,
+    } };
+    let getSessionRoleContext: import('@/mcp/startHappyServer').HappyMcpSessionClient['getSessionRoleContext'];
+    harness.deps.resolveRunnerMcpServersFn = async (params: Parameters<typeof import('@/mcp/runtime/resolveRunnerMcpServers').resolveRunnerMcpServers>[0]) => {
+      getSessionRoleContext = params.session.getSessionRoleContext;
+      return { happierMcpServer: { stop: () => undefined }, mcpServers: {} };
+    };
+    const observed: string[] = [];
+    harness.deps.runSessionLoopLifecycleFn = async () => {
+      const roleContext = getSessionRoleContext?.();
+      if (!roleContext) throw new Error('The native MCP client has no Session role context');
+      const converged = { ...projectProtectedSessionLiveSettings(snapshot), settingsWithheld };
+      for (const settings of [null, converged, null, converged]) {
+        live = settings;
+        const prompt = await roleContext.resolvePromptContext();
+        if (!prompt) throw new Error('The Crew roster did not reach the prompt');
+        observed.push(renderSessionRoleBlockV1(prompt));
+      }
+    };
+    await runInHostedSessionScope({}, async () => {
+      if (protectedLaunch) readHostedSessionScope()!.protectedRequesterLaunch = { projection };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    });
+    const action = settingsWithheld ? 'subagents.delegate.start' : 'session.spawn_new';
+    expect(observed.map(prompt => prompt.includes(`${action} {"crewRowId":"builder"}`))).toEqual([true, true, true, true]);
+  });
+
   it('names whose Account pays for a guest Session\'s Run with a connected sign-in, without holding their Settings', async () => {
     const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
     const { prepareExecutionRunRuntimeProviderLaunch } = await import('@/agent/runtime/bridges/executionRun/runtime/providerPreparation');

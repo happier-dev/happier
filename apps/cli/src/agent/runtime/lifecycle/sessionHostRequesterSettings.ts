@@ -106,6 +106,8 @@ export const SessionHostRequesterSettingsSchema = lazyZodSchema(() => {
     sessionId: id,
     launchPlacement: z.optional(z.strictObject({ projectKey: id, workspaceId: id })),
     versionFloor: revision,
+    /** The daemon withheld Account Settings at admission. Live convergence does not change this. */
+    settingsWithheld: z.optional(z.literal(true)),
     admitted: z.optional(z.strictObject({
       version: revision,
       loadedAtMs: revision,
@@ -128,12 +130,13 @@ export type SessionHostRequesterSettings = z.infer<typeof SessionHostRequesterSe
 
 /** Project only startup preferences consumed by this runner and its selected backend. */
 export function projectSessionHostRequesterSettings(
-  scope: Omit<SessionHostRequesterSettings, 'admitted'>,
+  scope: Omit<SessionHostRequesterSettings, 'admitted' | 'settingsWithheld'>,
   snapshot: ActiveAccountSettingsSnapshot | null | undefined,
   target: BackendTargetRefV2Input,
   settingsWithheld?: true,
 ): SessionHostRequesterSettings {
-  if (snapshot?.source !== 'network') return scope;
+  const launch = settingsWithheld ? { ...scope, settingsWithheld } : scope;
+  if (snapshot?.source !== 'network') return launch;
   const targetKey = readBackendTargetKeyV2(target);
   const backendEnabled = readAccountSettingValueForBackendTarget(snapshot.settings, 'backendEnabledByTargetKey', target);
   const permissionMode = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionDefaultPermissionModeByTargetKey', target);
@@ -143,7 +146,7 @@ export function projectSessionHostRequesterSettings(
   const { settingsVersion, sessionPendingQueueDeliveryTiming, readyIncludeMessageText, coordinationAutonomousCheckIn, actionsSettingsV1 } =
     projectProtectedSessionLiveSettings({ ...snapshot, settingsWithheld });
   return SessionHostRequesterSettingsSchema.parse({
-    ...scope,
+    ...launch,
     admitted: { version: settingsVersion, loadedAtMs: snapshot.loadedAtMs, values: {
       ...(targetKey && backendEnabled !== undefined ? { backendEnabledByTargetKey: { [targetKey]: backendEnabled } } : {}),
       ...(targetKey && permissionMode !== undefined ? { sessionDefaultPermissionModeByTargetKey: { [targetKey]: permissionMode } } : {}),

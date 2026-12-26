@@ -27,6 +27,7 @@ import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-cl
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
+import { readDaemonState } from '../../src/testkit/daemon/daemon';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
@@ -402,6 +403,18 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     expect(await readFakeClaudeLogEvents(nativeLog)).toContainEqual(expect.objectContaining({
       type: 'startup_instructions', text: expect.stringContaining('subagents.delegate.start {"crewRowId":"builder"}'),
     }));
+
+    const daemonPid = machine.daemon.state.pid;
+    fixture.requestProxy!.dropConnections();
+    let lostControl = false;
+    await waitFor(async () => {
+      const state = await readDaemonState(machine.homeDir);
+      if (state?.pid !== daemonPid) return false;
+      if (state.machineControlReady === false) lostControl = true;
+      return lostControl && state.machineControlReady === true;
+    }, { context: 'the Crew machine reconnects to Home', timeoutMs: turnWaitMs });
+    expect(await nativeAction(leadId, 'session.spawn_new', { crewRowId: builder.rowId }, requester))
+      .toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', error: expect.stringContaining('subagents.delegate.start') });
 
     const actionId = 'subagents.delegate.start';
     const instructions = 'Work Loop delegate: describe the file change and its check outcome.';
