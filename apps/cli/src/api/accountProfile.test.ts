@@ -64,9 +64,12 @@ it('retains a signed profile purpose refusal through the public Action failure p
     expect(JSON.stringify(result)).not.toMatch(/never-record/u);
 });
 
-it.each([401, 403])('keeps ordinary bearer profile authentication recovery (%s)', async status => {
-    vi.spyOn(axios, 'get').mockResolvedValue({ status,
-        data: { error: 'invalid_token', authorizationRefusal: 'verification_purpose' } });
+it.each([
+    { status: 401, data: { error: 'invalid_token' }, code: 'not_authenticated' },
+    { status: 403, data: {}, code: 'not_authenticated' },
+    { status: 403, data: { error: 'verification_purpose' }, code: 'verification_purpose' },
+])('reports $code for an ordinary bearer profile response ($status)', async ({ status, data, code }) => {
+    vi.spyOn(axios, 'get').mockResolvedValue({ status, data });
     await expect(fetchAccountProfile({ token: 'never-record-bearer' }))
-        .rejects.toMatchObject({ code: 'not_authenticated', response: { status } });
+        .rejects.toMatchObject({ code, response: { status } });
 });

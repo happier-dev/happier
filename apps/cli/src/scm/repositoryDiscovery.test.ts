@@ -102,7 +102,7 @@ describe('discoverScmRepositories on the real filesystem and Git boundary', () =
       .map(line => JSON.parse(line) as { event: string; argv?: string[] });
     const commands = events.filter(event => event.event === 'start').map(event => event.argv?.slice(1));
     // One read per immediate-child repository; neither a recursive scan nor a Git writer is admitted.
-    expect(commands).toEqual(Array.from({ length: 4 }, () => ['config', '--local', '--get', 'remote.origin.url']));
+    expect(commands).toEqual(Array.from({ length: 4 }, () => ['--no-optional-locks', 'config', '--local', '--get', 'remote.origin.url']));
     expect(await readFile(join(matching, 'tracked.bin'))).toEqual(dirtyBytes);
     expect(await readFile(join(matching, 'untracked.bin'))).toEqual(untrackedBytes);
     expect(await readFile(join(matching, '.git', 'config'))).toEqual(configBefore);

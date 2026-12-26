@@ -36,7 +36,7 @@ function request(
 }
 
 describe('browser automation action runtime', () => {
-  it('returns complete page results while persisting a compact timeline projection', async () => {
+  it('returns complete page results and keeps executable selectors out of the timeline', async () => {
     const visibleText = 'Readable page content '.repeat(100);
     const selector = `[data-testid="${'long-id'.repeat(100)}"]`;
     const details = { visibleText, visibleTextTruncated: false, interactiveElements: Array.from({ length: 40 }, () => ({ role: 'button', selector })), interactiveElementsTruncated: false };
@@ -45,8 +45,10 @@ describe('browser automation action runtime', () => {
       controlEpoch: 1, navigationGenerationBefore: 0, generateTimelineEntryId: () => 'timeline_full',
     });
     expect(result.resultSummary).toEqual(details);
-    expect(timelineEntry.resultSummary.visibleText).not.toBe(visibleText);
-    expect(timelineEntry.resultSummary.interactiveElements).toHaveLength(25);
+    expect(timelineEntry.resultSummary).toEqual({
+      ...details,
+      interactiveElements: details.interactiveElements.map(({ role }) => ({ role, selectorAvailable: true })),
+    });
   });
   it('produces a schema-valid result and timeline entry for a succeeded read-only action', async () => {
     let clock = 1_000;

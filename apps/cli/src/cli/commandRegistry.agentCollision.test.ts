@@ -5,6 +5,7 @@ const { firstHandler, secondHandler, resolveMergedContributionRegistryMock } = v
   secondHandler: vi.fn(async () => {}),
   resolveMergedContributionRegistryMock: vi.fn(async () => ({
     commands: [],
+    actions: [],
     catalogEntriesById: {
       first: {
         id: 'first',

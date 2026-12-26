@@ -110,7 +110,7 @@ describe('Muse managed source to native configurations', () => {
       } else if (agent.id === 'ohmypi') {
         const registerProvider = vi.fn();
         const extension = await import(/* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(config).toString('base64')}`);
-        extension.default({ registerProvider });
+        extension.default({ registerProvider, on: vi.fn() });
         expect(registerProvider).toHaveBeenCalledWith('happier-provider', expect.objectContaining({ api: endpoint.protocol, baseUrl: normalizedUrl, models: [expect.objectContaining({ id: model.id })] }));
       } else {
         const native = JSON.parse(config);

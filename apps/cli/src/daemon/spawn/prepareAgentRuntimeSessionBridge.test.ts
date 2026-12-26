@@ -81,9 +81,7 @@ describe('prepareRunnerAgentSessionBootstrapForLease', () => {
                     activateContributionsOnDemand,
                 },
             },
-        } as never)).rejects.toThrow(
-            "Runner Agent backend 'pi' is unavailable in the admitted plugin registry",
-        );
+        } as never)).rejects.toMatchObject({ code: 'target_unavailable' });
         expect(activateContributionsOnDemand).not.toHaveBeenCalled();
         expect(createBootstrapAuthorizationMock).not.toHaveBeenCalled();
     });
