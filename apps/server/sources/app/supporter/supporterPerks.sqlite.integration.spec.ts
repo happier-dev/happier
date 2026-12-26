@@ -325,7 +325,7 @@ describe("Cloud supporter perks on SQLite", () => {
                     accountId: null, number: 7, publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
                 });
                 expect((await app.inject({ url: "/v1/supporters/public" })).json()).toEqual({
-                    total: 1, entries: [], githubLabels: [],
+                    total: 1, entries: [{ number: 7, name: null }], githubLabels: [],
                 });
             }, realAuth);
         } finally {

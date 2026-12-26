@@ -9,6 +9,11 @@ it('lights a named supporter whose number is above the active count, and still l
     expect(lit.size).toBe(8);
 });
 
+it('leaves a refunded number dark when the supporters around it show no name', () => {
+    const active = [1, 2, 3, 4, 5, 6, 8, 9].map((number) => ({ number, name: null, since: null }));
+    expect([...litSupporterNumbers({ total: 8, entries: active }, 100)].sort()).toEqual([1, 2, 3, 4, 5, 6, 8, 9]);
+});
+
 it('never lights more dots than the planet has', () => {
     const lit = litSupporterNumbers({ total: 50, entries: [{ number: 60, name: 'Far', since: null }] }, 20);
     expect(lit.size).toBe(20);

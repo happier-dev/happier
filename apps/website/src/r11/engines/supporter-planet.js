@@ -13,13 +13,13 @@ const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 /**
  * The numbers to light, of the first `capacity`. `total` counts active supporters, and numbers are permanent, so a refund
- * leaves a gap: a named supporter can hold a number above `total`. Their dot is lit first; the remaining lit dots are the
- * lowest numbers, so `total` dots are lit (unnamed holders aren't published, so which of them is active is unknown).
+ * leaves a gap and a supporter can hold a number above `total`. The listed numbers are lit first; a file that lists
+ * fewer supporters than it counts fills up with the lowest numbers, so `total` dots are lit.
  */
 export function litSupporterNumbers(file, capacity) {
   const want = Math.min(file.total, capacity);
   const lit = new Set();
-  for (const e of file.entries) if (e.name && e.number <= capacity && lit.size < want) lit.add(e.number);
+  for (const e of file.entries) if (e.number <= capacity && lit.size < want) lit.add(e.number);
   for (let n = 1; lit.size < want; n++) lit.add(n);
   return lit;
 }

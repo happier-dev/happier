@@ -63,8 +63,8 @@ const profilePatchSchema = z.safeExtend(supporterProofSchema, {
 
 const publicEntrySchema = z.strictObject({
     number: z.int().check(z.positive()),
-    name: z.string(),
-    since: z.int(),
+    name: z.nullable(z.string()),
+    since: z.optional(z.int()),
 });
 
 /** Cloud owns consented supporter display fields and the public snapshot used by the wall publisher. */
@@ -106,23 +106,21 @@ export function registerSupporterPerkRoutes(app: Fastify, env: NodeJS.ProcessEnv
             githubLabels: z.array(z.string()),
         }), 304: z.undefined() } },
     }, async (_request, reply) => {
-        const active = { number: { not: null }, revokedAt: null } as const;
-        const [total, rows] = await Promise.all([
-            db.supporterRecord.count({ where: active }),
-            db.supporterRecord.findMany({
-                where: { ...active, OR: [{ publicName: { not: null } }, { githubLogin: { not: null } }] },
-                orderBy: { number: "asc" },
-                select: { number: true, grantedAt: true, publicName: true, githubLogin: true },
-            }),
-        ]);
+        const rows = await db.supporterRecord.findMany({
+            where: { number: { not: null }, revokedAt: null },
+            orderBy: { number: "asc" },
+            select: { number: true, grantedAt: true, publicName: true, githubLogin: true },
+        });
+        // Without a public name only the number is listed: the page behind a pass's code finds its holder by it.
+        const entries = rows.flatMap(({ number, publicName, grantedAt }) => number === null ? [] : [{
+            number,
+            name: publicName,
+            ...(publicName && grantedAt ? { since: grantedAt.getUTCFullYear() } : {}),
+        }]);
         reply.header("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
         return reply.send({
-            total,
-            entries: rows.flatMap((row) => row.number && row.publicName && row.grantedAt ? [{
-                number: row.number,
-                name: row.publicName,
-                since: row.grantedAt.getUTCFullYear(),
-            }] : []),
+            total: entries.length,
+            entries,
             githubLabels: [...new Set(rows.flatMap(({ githubLogin }) => githubLogin ? [githubLogin] : []))].sort(),
         });
     });
