@@ -3,9 +3,8 @@ import {
     ACCOUNT_IDENTITY_PROVIDER_USER_ID_MAX_CODE_UNITS,
 } from "@/app/auth/providers/accountIdentityBounds";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
-import { readHomeConfigEnvOrigin } from "@/app/home/settings/homeConfigOverlay";
+import { readHomeConfigEnvOrigin, readRecordedHomeCertificateMapping } from "@/app/home/settings/homeConfigOverlay";
 import { readAuthMtlsFeatureEnv, type AuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { resolveKeylessAccountsEnabled } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import type { IncomingMessage } from 'node:http';
 import { isCertificateGatewayRequest } from '@/app/net/requestIngress';
 import { hasDedicatedCertificateGateways } from '@/app/api/utils/apiProxyTrust';
@@ -21,10 +20,6 @@ export function isMtlsForwardedAuthenticationEnabled(env: NodeJS.ProcessEnv): bo
     if (!mtlsEnv.trustForwardedHeaders) return false;
     if (mtlsEnv.identitySource === "ad_sid" && mtlsEnv.forwardedFormat === "legacy_headers") return false;
     return hasDedicatedCertificateGateways(env);
-}
-
-export function isMtlsLoginEnabled(env: NodeJS.ProcessEnv): boolean {
-    return isMtlsForwardedAuthenticationEnabled(env) && resolveKeylessAccountsEnabled(env);
 }
 
 function readSingleHeader(
@@ -102,9 +97,8 @@ export function projectMtlsIdentity(profile: MtlsIdentityProfile, settings: Auth
  */
 export function readMtlsMappingAdmission(env: NodeJS.ProcessEnv, settings = readAuthMtlsFeatureEnv(env)):
     "compatible" | "changed" | "unrecorded" {
+    const { source, format } = readRecordedHomeCertificateMapping(env);
     const origin = readHomeConfigEnvOrigin(env);
-    const source = origin?.settingsValues[FEATURE_ENV_KEYS.authMtlsIdentitySource];
-    const format = origin?.settingsValues[FEATURE_ENV_KEYS.authMtlsForwardedFormat];
     if ((typeof source === "string" && source !== settings.identitySource)
         || (typeof format === "string" && format !== settings.forwardedFormat)) return "changed";
     if ((source === undefined && settings.identitySource !== "san_email"

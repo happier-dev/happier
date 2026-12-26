@@ -34,6 +34,7 @@ import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTea
 import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
 import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
 import { setHomeGovernancePolicy } from "@/app/home/governance/governancePolicy";
+import { readHomeGovernanceProjectionInTx } from "@/app/home/governance/homeGovernanceService";
 import { applyStartupHomeEnvToProcess, buildStartupHomeEnv } from "@/app/home/settings/startupHomeEnv";
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 import { readStoredHomeSettingsForStartup } from "@/app/home/settings/startupHomeSettingsRead";
@@ -150,6 +151,68 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(changed.statusCode).toBe(403);
         expect(changed.json()).toEqual({ error: "not-eligible" });
         expect(await db.accountIdentity.count({ where: { provider: "mtls" } })).toBe(1);
+    });
+
+    it("protects the member password when the deployed certificate mapping disagrees with the saved mapping", async () => {
+        const { app, enter } = useDeploymentCertificateMapping("keyless");
+        process.env.HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED = "1";
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), homeRole: "owner" } });
+        const mappingKey = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        process.env[mappingKey] = "san_email";
+        expect(await setHomeSettings({
+            actorAccountId: owner.id,
+            write: { expectedRevision: 0, values: { [mappingKey]: "san_email" } },
+        })).toMatchObject({ status: "applied" });
+        registerAuthEntryRoute(app, { isEmailDeliveryReady: () => false });
+        await app.ready();
+        expect((await enter("member@example.com")).statusCode).toBe(200);
+        const binding = await db.accountIdentity.findFirstOrThrow({ where: { provider: "mtls" } });
+        await db.accountIdentity.create({ data: {
+            accountId: binding.accountId, provider: "email", providerUserId: "member@example.com",
+        } });
+        await db.accountPasswordCredential.create({ data: {
+            accountId: binding.accountId,
+            credential: {
+                v: 1, kind: "plain_password_hash", hash: "test-only",
+            },
+        } });
+        const certificateIsOffered = async () => {
+            const response = await app.inject({
+                method: "POST",
+                url: "/v1/auth/entry",
+                payload: { v: 1, scope: { kind: "home" } },
+            });
+            expect(response.statusCode).toBe(200);
+            const projection = AuthEntryProjectionV1Schema.parse(response.json());
+            if (projection.state !== "ready") throw new Error("expected ready Home entry");
+            return projection.actions.some((action) => action.kind === "authenticate" && action.methodId === "mtls");
+        };
+        expect(await certificateIsOffered()).toBe(true);
+        const removePassword = async () => setHomeGovernancePolicy({
+            actorAccountId: owner.id,
+            env: await readHomeConfigEnv(),
+            patch: { expectedRevision: 0, authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "mtls"] } },
+        });
+        process.env[mappingKey] = "san_upn";
+        const refusedLogin = await enter("member@example.com");
+        expect(refusedLogin.json()).toEqual({ error: "not-eligible" });
+        expect(await certificateIsOffered()).toBe(false);
+        // An unset enable flag lets the operator choose a method when its prerequisites are met.
+        delete process.env.HAPPIER_FEATURE_AUTH_MTLS__ENABLED;
+        const env = await readHomeConfigEnv();
+        const choices = await inTx(tx => readHomeGovernanceProjectionInTx(tx, {
+            viewerAccountId: owner.id, env, teamsEnabled: false, emailDeliveryReady: false,
+        }));
+        expect(choices).toMatchObject({ status: "ok", result: { authenticationOptions: { methods: expect.arrayContaining([
+            expect.objectContaining({ id: "mtls", unavailable: { requires: expect.any(Array) } }),
+        ]) } } });
+        process.env.HAPPIER_FEATURE_AUTH_MTLS__ENABLED = "1";
+        expect(await removePassword()).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+        await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
+        process.env[mappingKey] = "san_email";
+        expect(await certificateIsOffered()).toBe(true);
+        expect((await enter("member@example.com")).statusCode).toBe(200);
+        expect(await removePassword()).toMatchObject({ status: "applied" });
     });
 
     it("accepts live certificate sign-in after the initial gateway restart", async () => {

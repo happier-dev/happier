@@ -29,6 +29,17 @@ const hasOwn = (record: object, key: PropertyKey): boolean => Object.prototype.h
 
 const EMPTY_STRING_RECORD: Readonly<Record<string, string>> = Object.freeze({});
 
+const RECORDED_CERTIFICATE_SOURCE = Symbol('recorded certificate identity source');
+const RECORDED_CERTIFICATE_FORMAT = Symbol('recorded certificate forwarding format');
+
+/** Retain the recorded values in tracked env reads even when deployment locks hide them. */
+export function readRecordedHomeCertificateMapping(env: ServerConfigEnv): Readonly<{
+    source: unknown;
+    format: unknown;
+}> {
+    return { source: Reflect.get(env, RECORDED_CERTIFICATE_SOURCE), format: Reflect.get(env, RECORDED_CERTIFICATE_FORMAT) };
+}
+
 function hasAnyOwnKey(record: object): boolean {
     for (const key in record) {
         if (hasOwn(record, key)) return true;
@@ -167,8 +178,8 @@ export function resolveHomeSetting(
 /**
  * The env overlay a request or job hands to the unchanged `(env)` readers: `apply: 'live'` keys
  * only, over the startup env (restart keys keep the value this process started with until the next
- * start, see `startupHomeEnv.ts`). Returns `env` itself when no persisted value applies, so a Home
- * with no settings pays nothing.
+ * start, see `startupHomeEnv.ts`). Returns `env` itself when neither overrides nor recorded
+ * certificate mapping values need to be carried.
  */
 export function buildHomeConfigEnv(
     env: ServerConfigEnv,
@@ -182,6 +193,7 @@ export function buildHomeConfigEnv(
      * are stamped `inferred`, so an inferred value never reads as the owner's or the operator's.
      */
     inferred: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
+    recordedSettings?: PersistedHomeSettingValues,
 ): ServerConfigEnv {
     let filled: Map<string, Readonly<{ text: string; source: 'home' | 'inferred' }>> | null = null;
     for (const key in openedSecrets) {
@@ -206,7 +218,9 @@ export function buildHomeConfigEnv(
         if (!entry || entry.apply !== 'live' || !text.trim() || filled?.has(key) || readServerConfigRaw(env, entry)) continue;
         (filled ??= new Map()).set(entry.key, { text, source: 'inferred' });
     }
-    if (!filled || filled.size === 0) return env;
+    const recordedSource = recordedSettings?.[HOME_CERTIFICATE_SETTING_KEYS.identitySource];
+    const recordedFormat = recordedSettings?.[HOME_CERTIFICATE_SETTING_KEYS.forwardedFormat];
+    if (!filled && recordedSource === undefined && recordedFormat === undefined) return env;
     const overrides: Record<PropertyKey, unknown> = {};
     if (env !== process.env) {
         for (const sym of Object.getOwnPropertySymbols(env)) {
@@ -214,10 +228,14 @@ export function buildHomeConfigEnv(
         }
     }
     const sources: Record<string, 'home' | 'inferred'> = {};
-    for (const [key, { text, source }] of filled) {
-        overrides[key] = text;
-        sources[key] = source;
+    if (filled) {
+        for (const [key, { text, source }] of filled) {
+            overrides[key] = text;
+            sources[key] = source;
+        }
     }
+    if (typeof recordedSource === 'string') overrides[RECORDED_CERTIFICATE_SOURCE] = recordedSource;
+    if (typeof recordedFormat === 'string') overrides[RECORDED_CERTIFICATE_FORMAT] = recordedFormat;
     stampHomeConfigValues(overrides as Record<string, string | undefined>, sources);
     return createReadOnlyEnvOverlay(env, Object.freeze(overrides));
 }
@@ -243,7 +261,7 @@ const overlayOrigins = new WeakMap<object, HomeConfigEnvOrigin>();
  * Builds the overlay from its origin and remembers the origin for that overlay object. An overlay
  * identical to its base is not registered unless a resolved request/job snapshot was requested.
  * That snapshot keeps the deployment origin even when no Home value applies. `register: false`
- * builds an env the decision owner must treat as a plain deployment env (the console's ceiling).
+ * builds the console's ceiling without rebuild provenance while retaining the recorded mapping.
  */
 export function composeHomeConfigEnv(
     origin: HomeConfigEnvOrigin,
@@ -260,6 +278,7 @@ export function composeHomeConfigEnv(
         options.registry ?? SERVER_CONFIG_REGISTRY,
         origin.openedSecrets,
         origin.inferred ?? EMPTY_STRING_RECORD,
+        origin.settingsValues,
     );
     if (env === origin.base) {
         if (!options.snapshot) return env;
