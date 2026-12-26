@@ -188,7 +188,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
     });
   }
   const subscriptions: Array<Readonly<{ dispose(): void }>> = [];
-  let invalidated = false;
+  const changedPurposes = new Set<OpenCodeNativeConnectedAccountPurposeId>();
   let disposed = false;
   let requestAuthAssets: SecureTempDirectory | undefined;
   const initialObservations = new Map<OpenCodeConnectedAccountPurposeId, Promise<void>>();
@@ -217,9 +217,6 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
       } catch { /* Diagnostic delivery cannot replace the primary failure. */ }
     }
   };
-  const invalidate = async (): Promise<void> => {
-    invalidated = true;
-  };
 
   try {
     for (const purpose of OPEN_CODE_NATIVE_CONNECTED_ACCOUNT_PURPOSE_IDS) {
@@ -234,8 +231,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
           resolveInitial.delete(purpose);
           return;
         }
-        if (!event.authorityChanged) return;
-        return invalidate();
+        if (event.authorityChanged) changedPurposes.add(purpose);
       }));
     }
     await waitForInitialPurposeObservations(initialObservations.values(), context.signal);
@@ -426,7 +422,10 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
     return Object.freeze({
       request: preparedRequest,
       ...(hasSelectedAccount ? { catalogConfidence: 'account_unverified' as const } : {}),
-      isInvalidated: () => invalidated || context.signal?.aborted === true,
+      // Inventory resyncs also notify unbound purposes. Only a binding admitted
+      // for this launch can invalidate the launch's credential snapshot.
+      isInvalidated: () => context.signal?.aborted === true
+        || bindingEntries.some(([purpose, binding]) => binding !== null && changedPurposes.has(purpose)),
       bindSession(session) {
         let sessionDisposed = false;
         const watch: AgentSessionRuntime['watch'] = listener => session.watch(event => listener(projectNativeAccountFailure(event)));

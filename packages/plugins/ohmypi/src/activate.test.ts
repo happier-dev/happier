@@ -477,7 +477,10 @@ describe('OhMyPi plugin activation', () => {
     await fixture.dispose();
   });
 
-  it('does not open Oh My Pi after a qualified account invalidates between materialization and ACP open', async () => {
+  it.each([
+    { changedPurpose: 'openai', invalidates: true },
+    { changedPurpose: 'openai-codex', invalidates: false },
+  ])('checks Oh My Pi launch admission after $changedPurpose changes between materialization and ACP open', async ({ changedPurpose, invalidates }) => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const factory = fixture.registration('agents', 'ohmypi')?.factory;
     if (!factory) throw new Error('Expected OhMyPi Agent factory');
@@ -502,13 +505,19 @@ describe('OhMyPi plugin activation', () => {
         }
       : null);
     const materialize = vi.fn(async () => {
-      listeners.get('openai')?.({ kind: 'resync', authorityChanged: true });
+      const listener = listeners.get(changedPurpose);
+      if (!listener) throw new Error(`Missing watch for ${changedPurpose}`);
+      listener({ kind: 'resync', authorityChanged: true });
       return { kind: 'environment' as const, env: { OPENAI_API_KEY: 'qualified-key' } };
     });
-    const open = vi.fn();
+    const open = vi.fn(async () => ({
+      send: vi.fn(async () => ({ status: 'admitted' as const })),
+      watch: () => ({ dispose() {} }),
+      dispose: vi.fn(),
+    } satisfies AgentSessionRuntime));
     const signal = new AbortController().signal;
 
-    await expect(runtime.sessions.open({
+    const opening = runtime.sessions.open({
       kind: 'create',
       sessionId: 'qualified-ohmypi-invalidated-before-open',
       cwd: '/workspace',
@@ -518,15 +527,26 @@ describe('OhMyPi plugin activation', () => {
       protocols: { acp: { open } },
       services: { connectedAccounts: { getBinding, requestSelection: vi.fn(), materialize, watch } },
       signal,
-    } as unknown as AgentSessionRuntimeContext)).rejects.toMatchObject({ code: 'credential_unavailable' });
+    } as unknown as AgentSessionRuntimeContext);
+
+    try {
+      if (invalidates) {
+        await expect(opening).rejects.toMatchObject({ code: 'credential_unavailable' });
+        expect(open).not.toHaveBeenCalled();
+      } else {
+        const session = await opening;
+        await session.dispose();
+        expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          launchEnvironment: expect.objectContaining({ values: expect.objectContaining({ OPENAI_API_KEY: 'qualified-key' }) }),
+        }), expect.any(Object));
+      }
+    } finally { await fixture.dispose(); }
 
     expect(materialize).toHaveBeenCalledWith(
       'openai',
       { kind: 'environment', keys: ['OPENAI_API_KEY'] },
       { signal, expectedAccount: { service, accountId: 'account-a' } },
     );
-    expect(open).not.toHaveBeenCalled();
-    await fixture.dispose();
   });
 
   it.each([

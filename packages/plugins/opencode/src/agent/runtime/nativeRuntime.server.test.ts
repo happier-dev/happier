@@ -481,7 +481,10 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     );
   });
 
-  it('does not open ACP after a qualified account invalidates after materialization', async () => {
+  it.each([
+    { changedPurpose: 'openai-api-key', invalidates: true },
+    { changedPurpose: 'anthropic-api-key', invalidates: false },
+  ] as const)('checks OpenCode launch admission after $changedPurpose changes between materialization and ACP open', async ({ changedPurpose, invalidates }) => {
     const session = createSession();
     const openAcp = vi.fn(async () => session);
     let harness!: ReturnType<typeof createConnectedAccountsHarness>;
@@ -490,7 +493,9 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         'openai-api-key': { pluginId: 'happier.voice.openai', localId: 'openai' },
       },
       materialize: async () => {
-        await harness.listeners.get('openai-api-key')?.({ kind: 'resync', authorityChanged: true });
+        const listener = harness.listeners.get(changedPurpose);
+        if (!listener) throw new Error(`Missing watch for ${changedPurpose}`);
+        await listener({ kind: 'resync', authorityChanged: true });
         return { kind: 'environment', env: { OPENAI_API_KEY: 'sk-openai-public' } };
       },
     });
@@ -500,7 +505,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       signal: new AbortController().signal,
     });
 
-    await expect(runtime.sessions.open({
+    const opening = runtime.sessions.open({
       kind: 'create',
       sessionId: 'happier-invalidated-before-open',
       cwd: '/repo',
@@ -512,7 +517,20 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     }, {
       protocols: { acp: { open: openAcp } },
       services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
-    } as unknown as AgentSessionRuntimeContext)).rejects.toMatchObject({ code: 'credential_unavailable' });
+    } as unknown as AgentSessionRuntimeContext);
+
+    if (invalidates) {
+      await expect(opening).rejects.toMatchObject({ code: 'credential_unavailable' });
+      expect(openAcp).not.toHaveBeenCalled();
+    } else {
+      const bound = await opening;
+      await bound.dispose();
+      expect(openAcp).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        launchEnvironment: expect.objectContaining({
+          values: expect.objectContaining({ OPENCODE_AUTH_CONTENT: JSON.stringify({ openai: { type: 'api', key: 'sk-openai-public' } }) }),
+        }),
+      }), expect.any(Object));
+    }
 
     expect(harness.connectedAccounts.materialize).toHaveBeenCalledWith(
       'openai-api-key',
@@ -524,7 +542,6 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         },
       }),
     );
-    expect(openAcp).not.toHaveBeenCalled();
   });
 
   it('preserves admitted ACP when a qualified account changes while the opener settles', async () => {

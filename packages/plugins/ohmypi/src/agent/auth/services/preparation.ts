@@ -59,15 +59,12 @@ export async function prepareOhMyPiQualifiedAccounts<Request extends OhMyPiAccou
 ): Promise<PreparedOhMyPiConnectedAccounts<Request>> {
   const subscriptions: Array<Readonly<{ dispose(): void }>> = [];
   const initialObservations: Promise<void>[] = [];
-  let invalidated = false;
+  const changedPurposes = new Set<string>();
   let cleaned = false;
   const cleanup = (): void => {
     if (cleaned) return;
     cleaned = true;
     for (const subscription of subscriptions) subscription.dispose();
-  };
-  const invalidate = (): void => {
-    invalidated = true;
   };
 
   try {
@@ -85,8 +82,7 @@ export async function prepareOhMyPiQualifiedAccounts<Request extends OhMyPiAccou
             resolveInitial();
             return;
           }
-          if (!event.authorityChanged) return;
-          return invalidate();
+          if (event.authorityChanged) changedPurposes.add(declaration.purpose);
         },
       ));
     }
@@ -198,7 +194,9 @@ export async function prepareOhMyPiQualifiedAccounts<Request extends OhMyPiAccou
       nativeModelProvider: materializedEnvironment.find(entry => entry.declaration.unqualifiedModelIds)?.route?.nativeProvider,
       servicesByNativeProvider: new Map(materializedEnvironment.flatMap(entry => entry.route
         ? [[entry.route.nativeProvider, entry.declaration.service] as const] : [])),
-      isInvalidated: () => invalidated,
+      // Inventory resyncs also notify unbound purposes. Only a binding admitted
+      // for this launch can invalidate the launch's credential snapshot.
+      isInvalidated: () => bound.some(({ declaration }) => changedPurposes.has(declaration.purpose)),
       cleanup,
     };
   } catch (error) {

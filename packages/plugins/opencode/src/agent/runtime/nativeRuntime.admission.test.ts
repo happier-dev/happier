@@ -8,6 +8,8 @@ import { unsetAccountSettings } from './server/assembly.managedServices.testkit.
 describe('OpenCode finite-run admission lifetime', () => {
   it('keeps an admitted run alive through account changes and refuses invalidation before the next open', async () => {
     const listeners = new Set<(event: ConnectedAccountBindingEvent) => unknown>();
+    const purpose = 'openai-api-key';
+    const service = { pluginId: 'happier.voice.openai', localId: 'openai' };
     const notify = () => { for (const listener of listeners) listener({ kind: 'resync', authorityChanged: true }); };
     let invalidateBeforeOpen = false;
     const dispose = vi.fn(async () => {});
@@ -19,10 +21,17 @@ describe('OpenCode finite-run admission lifetime', () => {
     const context = { signal: new AbortController().signal,
       scope: { kind: 'execution_run', executionRunId: 'admitted-run' },
       executionRun: { id: 'admitted-run', services: {} }, services: { settings: unsetAccountSettings, connectedAccounts: {
-      async getBinding() { if (invalidateBeforeOpen) notify(); return null; },
-      async materialize() { throw new Error('No selected account'); },
-      watch(_purpose: string, listener: (event: ConnectedAccountBindingEvent) => unknown) {
-        listeners.add(listener);
+      async getBinding(requestedPurpose: string) {
+        return requestedPurpose === purpose
+          ? { purpose, service, account: { service, accountId: 'selected' }, target: { kind: 'account', displayName: 'Selected' } }
+          : null;
+      },
+      async materialize() {
+        if (invalidateBeforeOpen) notify();
+        return { kind: 'environment', env: { OPENAI_API_KEY: 'selected-key' } };
+      },
+      watch(watchedPurpose: string, listener: (event: ConnectedAccountBindingEvent) => unknown) {
+        if (watchedPurpose === purpose) listeners.add(listener);
         queueMicrotask(() => listener({ kind: 'resync', authorityChanged: false }));
         return { dispose() { listeners.delete(listener); } };
       },
@@ -31,6 +40,10 @@ describe('OpenCode finite-run admission lifetime', () => {
       agent: { id: 'opencode' }, signal: context.signal });
     const request = { kind: 'create' as const, runId: 'admitted-run', cwd: '/workspace',
       profile: { pluginId: 'happier.agent.opencode', localId: 'default' }, input: { text: 'Work.' },
+      configuration: {
+        model: { value: 'openai/gpt-5.2', updatedAtMs: 1 },
+        mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+      },
       runtimeDescriptorV1: { v: 1 as const, agentId: 'opencode', agent: { backendMode: 'acp' } } };
     const run = await (runtime.sessions?.open as AgentConversationOpener)(request, context);
     try {
