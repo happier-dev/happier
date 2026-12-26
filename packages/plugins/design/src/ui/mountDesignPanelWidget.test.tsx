@@ -147,16 +147,20 @@ beforeAll(() => {
 });
 afterEach(() => act(async () => { for (const dispose of disposers.splice(0)) dispose(); }));
 
-it('starts a new round from the accepted preceding request and uses explicit overrides', async () => {
+it('starts a new round from the accepted preceding request and uses explicit counts and engines', async () => {
     const target = { ref: { serverId: session.serverId, artifactId: 'seed' },
         revision: { headerVersion: 1, bodyVersion: 2 }, frames: [{ frameId: 'f1', frameRevision: 1 }] };
     const system = { ref: { serverId: session.serverId, artifactId: 'brand' }, revision: target.revision };
-    const engines = [{ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }];
+    const engines = ['codex', 'claude', 'opencode'].map(localId => ({
+        agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${localId}`, localId } },
+    }));
+    const sessionEngine = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.gemini', localId: 'gemini' } } };
     let accepted: Record<string, unknown> | undefined;
     const actions = vi.fn(async (id: string, value: { inputs?: Record<string, unknown> }) => {
         if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
             return get({ finished: true, inputs: accepted, output: { variants: [candidate(0, centered)] } });
         }
+        if (id === 'session.status.get') return { ok: true, session: { id: session.sessionId }, ...sessionEngine };
         if (id === 'session.board.get') return { layout: null };
         expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
         accepted = value.inputs;
@@ -178,11 +182,14 @@ it('starts a new round from the accepted preceding request and uses explicit ove
     accepted = original;
     await designPanelStartAction.run({ ...next, brief: 'Make the comparison easier to scan' }, context);
     expect(accepted).toMatchObject({ request: { brief: 'Make the comparison easier to scan' }, target, system, engines: original?.engines });
-    expect(actions.mock.calls.map(([id]) => id)).toEqual([
-        'session.board.get', WORKFLOW_RUN_START_ACTION_ID_V1,
-        WORKFLOW_RUN_GET_ACTION_ID_V1, 'session.board.get', WORKFLOW_RUN_START_ACTION_ID_V1,
-        WORKFLOW_RUN_GET_ACTION_ID_V1, 'session.board.get', WORKFLOW_RUN_START_ACTION_ID_V1,
-    ]);
+    for (const designs of [1, 5]) {
+        accepted = original;
+        await designPanelStartAction.run({ ...next, designs }, context);
+        expect(accepted?.engines).toEqual(Array.from({ length: designs }, (_, index) => engines[index % engines.length]));
+    }
+    accepted = original;
+    await designPanelStartAction.run({ ...next, designs: 5, engines: [engines[0]!], judgeEngine: null }, context);
+    expect(accepted).toMatchObject({ engines: [engines[0]], judgeSelection: [] });
 });
 
 it('explores again from an improved design, with the note in what the engines and the Judge read', async () => {

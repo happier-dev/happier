@@ -133,7 +133,7 @@ async function saveNewDesignTarget(context: PluginAccountActionContext, { title,
 
 export const designPanelStartAction = {
     ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelStart, { key: 'plugins.design.actions.panel.start', fallback: 'Start a Design panel' }, input, true,
-        async ({ runId = globalThis.crypto.randomUUID(), sessionId, previous, note, improve, engineLabels, designs = 3, ...explicit }, context) => {
+        async ({ runId = globalThis.crypto.randomUUID(), sessionId, previous, note, improve, engineLabels, designs, ...explicit }, context) => {
             const targets = context.sessionTargetsV1?.targets;
             const session = sessionId && targets?.length === 1 ? targets[0] : undefined;
             if ((sessionId || previous || improve) && !session) {
@@ -183,9 +183,12 @@ export const designPanelStartAction = {
                 const observation = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
                 const improved = DesignPanelImproveInputSchema.safeParse(observation.acceptedContext.inputs.improve).data;
                 const { previous: _priorRound, keep: _keptParts, note: _priorNote, ...defaults } = improved
-                    ? await readImprovedDesignInput(context, observation.acceptedContext.inputs, improved, designs)
+                    ? await readImprovedDesignInput(context, observation.acceptedContext.inputs, improved, designs ?? 3)
                     : readDesignPanelAcceptedInput(observation.acceptedContext.inputs);
-                fields = { ...defaults, ...explicit };
+                const inherited = Array.isArray(defaults.engines) && defaults.engines.length ? defaults.engines : undefined;
+                const engines = explicit.engines ?? (inherited && designs !== undefined
+                    ? Array.from({ length: designs }, (_, index) => inherited[index % inherited.length]) : inherited);
+                fields = { ...defaults, ...explicit, engines };
                 const publication = observation.acceptedContext.inputs.publication;
                 if (isRecord(publication) && publication.runId === previous.runId) {
                     previousBoardItemId = previous.runId;
@@ -195,7 +198,7 @@ export const designPanelStartAction = {
                 const status = await context.services.actions.execute('session.status.get', { sessionId: session.sessionId },
                     { sessionAddress: session, signal: context.signal });
                 const { agentTarget, modelSelection }: Record<string, unknown> = isRecord(status) ? status : {};
-                if (agentTarget) fields = { ...fields, engines: Array.from({ length: designs }, () => ({ agentTarget, ...(modelSelection ? { modelSelection } : {}) })) };
+                if (agentTarget) fields = { ...fields, engines: Array.from({ length: designs ?? 3 }, () => ({ agentTarget, ...(modelSelection ? { modelSelection } : {}) })) };
             }
             const parsed = panelInputs.safeParse(fields);
             const brief = readDesignPanelSentBrief(parsed.data?.brief ?? '');
