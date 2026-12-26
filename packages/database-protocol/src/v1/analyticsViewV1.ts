@@ -152,6 +152,11 @@ export type SavedAnalyticsViewV1 = Readonly<AnalyticsViewDefinitionV1 & Artifact
     hostedDataViewId?: string | undefined;
 }>;
 
+/** Whether the effective Artifact access opens the saved chart editor. */
+export function canEditAnalyticsViewChartV1(access: unknown): boolean {
+    return access === 'owner' || access === 'edit';
+}
+
 export function isDatabaseQueryAnalyticsViewV1<View extends AnalyticsViewDefinitionV1>(view: View): view is Extract<View, {
     source: { kind: 'database-query' };
 }> {

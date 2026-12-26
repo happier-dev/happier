@@ -1,5 +1,5 @@
 import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, AnalyticsViewSourceEstimateV1Schema,
-    DataViewRefV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
+    canEditAnalyticsViewChartV1, DataViewRefV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionDefinition, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
@@ -43,7 +43,10 @@ const viewResult = { title: text, source: DataViewRefV1Schema };
 const observedView = { ...viewResult, observedAtMs: defineProtocolNumber() };
 const preserve = { policy: 'additive-open/preserve' } as const;
 
-const statementFields = { ...observedView, result: DatabaseOperationResultV1Schema };
+const statementFields = {
+    ...observedView, result: DatabaseOperationResultV1Schema,
+    canEditChart: defineProtocolLiteral(true).optional(),
+};
 const chartFields = { ...observedView, chart: AnalyticsViewReadChartV1Schema };
 const unavailableFields = { ...viewResult, unavailable: defineProtocolLiteral(collectorViewUnavailable) };
 const failureFields = { ok: defineProtocolLiteral(false), code: text, status: text };
@@ -151,7 +154,10 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
             }
             return projectReadResult({
                 ...data, result,
-                ...(view.presentation.kind === 'chart' ? { chartSeries: view.presentation.series } : {}),
+                ...(view.presentation.kind === 'chart' ? {
+                    chartSeries: view.presentation.series,
+                    ...('access' in view && canEditAnalyticsViewChartV1(view.access) ? { canEditChart: true } : {}),
+                } : {}),
             });
         },
     };

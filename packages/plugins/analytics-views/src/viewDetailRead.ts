@@ -23,7 +23,11 @@ const detailProjection = {
             || !('version' in document) || document.version !== 1) {
             throw new TypeError('Invalid saved view document');
         }
-        return { root: document.root, detail: AnalyticsViewDetailSchema.parse(contentValue.detail) };
+        return {
+            root: document.root,
+            detail: AnalyticsViewDetailSchema.parse(contentValue.detail),
+            canEditChart: 'canEditChart' in contentValue && contentValue.canEditChart === true,
+        };
     },
 };
 

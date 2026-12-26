@@ -4,6 +4,7 @@ import {
   analyticsViewDetailLocationV1,
   AnalyticsViewChartPreviewV1Schema,
   isDatabaseQueryAnalyticsViewV1,
+  canEditAnalyticsViewChartV1,
   openAnalyticsViewArtifact,
   SAVED_DATABASE_QUERY_READ_ACTION_V1,
   SavedDatabaseQueryReadResultV1Schema,
@@ -84,7 +85,7 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
         throw new PluginError({ code: 'analytics_view_artifact_approval_required', details: execution.result });
       }
       const view = openAnalyticsViewArtifact(execution.result.artifact);
-      if (view.access !== 'owner' && view.access !== 'edit') throw new PluginError({ code: 'permission_denied' });
+      if (!canEditAnalyticsViewChartV1(view.access)) throw new PluginError({ code: 'permission_denied' });
       if (view.artifactId !== artifactId || !isDatabaseQueryAnalyticsViewV1(view) || view.presentation.kind !== 'chart') {
         throw new PluginError({ code: 'analytics_view_invalid' });
       }

@@ -1,3 +1,4 @@
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseCellV1, DatabaseFailureV1, DatabaseOperationResultV1, DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -120,8 +121,8 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             kind: 'action', action: ANALYTICS_VIEW_OPEN_ACTION_ID, label: 'Open Data View', variant: 'secondary',
             input: { ...viewBinding, ...(parameters === undefined ? {} : { parameters: [...parameters] }) },
         }];
-        function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, detail: AnalyticsViewDetail) {
-            return JSON.stringify(detailPage ? { document, detail } : document);
+        function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, detail: AnalyticsViewDetail, canEditChart = false) {
+            return JSON.stringify(detailPage ? { document, detail, ...(canEditChart ? { canEditChart } : {}) } : document);
         }
         const outcome = await read(readAction, { ...viewBinding, ...(parameters === undefined ? {} : { parameters }),
             ...(pricing === undefined ? {} : { pricing }), includeTrust: true }, { signal });
@@ -135,6 +136,9 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             });
         }
         const value = outcome.result;
+        if (isPluginActionApprovalRequestCreated(value)) {
+            throw new PluginError({ code: 'analytics_view_source_approval_required', details: value });
+        }
         if (pricing?.kind === 'estimate' && value !== null && typeof value === 'object'
             && 'kind' in value && value.kind === 'source-estimate') return JSON.stringify(value);
         if (value !== null && typeof value === 'object' && 'ok' in value && value.ok === false) {
@@ -197,7 +201,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             return resourceContent(document, {
                 sourceKind: 'database-query', dimensions: ['period'], period: input.range,
                 chartSelection: { style: chart.style, measure: mapping.measureColumn }, ...observation,
-            });
+            }, 'canEditChart' in value && value.canEditChart === true);
         }
         const displayed: Array<{ table: Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>; rows: Array<Record<string, string>>; statement: typeof result.results[number] }> = [];
         for (const statement of result.results) {

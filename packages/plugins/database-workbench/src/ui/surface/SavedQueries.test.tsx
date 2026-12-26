@@ -8,7 +8,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import {
   computeSha256HexDigest,
   PluginError,
@@ -1194,6 +1194,80 @@ describe('saved queries in the Console', () => {
       input: { artifactId },
     })));
     expect(writes).toHaveLength(2);
+  });
+
+  it.each([
+    { title: 'read-only', access: 'view', approval: false, edit: false },
+    { title: 'editable', access: 'edit', approval: false, edit: true },
+    { title: 'pending source approval', access: 'owner', approval: true, edit: false },
+  ] as const)('opens a saved chart with $title', async ({ access, approval, edit }) => {
+    const kit = await createPluginTestkit({ manifest: analyticsViews.manifest, module: analyticsViews });
+    cleanups.push(() => kit.dispose());
+    const artifactId = 'c55aa117-d21e-4d93-b7db-0171d8f6cd64';
+    const artifact = ArtifactActionOutputSchemasV1['artifact.get'].parse({
+      artifact: {
+        ...encodeAnalyticsViewArtifact({
+          title: 'Daily orders', source: { kind: 'database-query', savedQuery: { ownerAccountId: owner, rowId: 'orders', revision: 1 } },
+          presentation: { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'orders', granularity: 'day' } },
+        }),
+        artifactId, ownerAccountId: owner, revision: { headerVersion: 1, bodyVersion: 1 }, access,
+        publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+      },
+    });
+    const execute: ActionsService['execute'] = (async (action: string | { localId: string }) => {
+      if (action === 'artifact.get') return artifact;
+      if (typeof action === 'object' && action.localId === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1)) {
+        return approval ? { kind: 'approval_request_created', artifactId: 'source-approval', actionId: 'action.invoke' }
+          : { ok: true, operation: 'statement.run', results: [{
+              columns: [
+                { name: 'period', nativeType: 'DATE', semanticType: 'temporal' },
+                { name: 'orders', nativeType: 'INTEGER', semanticType: 'integer' },
+              ],
+              rows: [{ cells: [
+                { type: 'temporal', nativeType: 'DATE', value: '2026-12-09' },
+                { type: 'integer', value: '4' },
+              ] }],
+              completeness: { complete: true },
+          }] };
+      }
+      throw new Error('Unexpected Action in saved View read');
+    }) as ActionsService['execute'];
+    const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
+    const resource = kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
+    if (!resource) throw new Error('The saved-view detail is unavailable');
+    const readResource = async () => {
+      const bytes = new TextEncoder().encode(String(await resource.read(createTestResourceInvocationContext({
+        context: { kind: 'surface', mountInstanceKey: 'saved-chart-access', launchInput: { artifactId } },
+        readAction: async (ref, input) => ({ ok: true, result: projectNativeJsonValueForTransport(await kit.invokeAction(ref.localId, input ?? null, {
+          ...ownerCall, requesterAccount: { accountId: access === 'owner' ? owner : 'another-account' }, surface: 'ui',
+          services: { actions: { execute, observe: unavailable,
+            executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+            executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable } },
+        })) }),
+      }))));
+      return { digest: `sha256:${computeSha256HexDigest(bytes)}`, contentType: 'application/json', bytes };
+    };
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'saved-chart-access', mountNonce: 'saved-chart-access' },
+      authorPlugin: { id: ANALYTICS_VIEWS_PLUGIN_ID, version: '0.0.0' },
+      surface: renderSavedView,
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: {
+          pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID,
+        }, container: 'appPage' },
+        target: { kind: 'app' },
+      }),
+      launchInput: { artifactId },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {
+        readResource,
+        watchResource: async () => ({ digest: `sha256:${'0'.repeat(64)}` }),
+        publishCurrentUiContext: () => {},
+      },
+    });
+    cleanups.push(() => page.dispose());
+    await vi.waitFor(async () => expect(await page.queryByText(approval ? 'Waiting for approval' : 'Daily orders')).toBeDefined());
+    expect(Boolean(await page.queryByRole('button', { name: 'Edit chart' }))).toBe(edit);
   });
 
   it('reads the addressed Data View and its dates after a browser reload dropped the launch input', async () => {
