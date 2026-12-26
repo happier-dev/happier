@@ -358,7 +358,8 @@ export function nameApprovalReferenceLabel(label: string, reference: ApprovalRef
     if (reference?.kind === 'machinePreset' && reference.makesMachine) return t('newSession.managedMachine.title');
     if (reference?.kind === 'launchProfile') return t('artifacts.browser.kindOne.launchProfile');
     // The slot shows a name, a loading word or an em dash, never the handle itself, so the key is the thing's.
-    if (!reference || reference.kind === 'setting') return label;
+    if (!reference) return label;
+    if (reference.kind === 'setting') return localizeBuiltinInputFieldTitle(label);
     if (!handle.test(label)) return localizeBuiltinInputFieldTitle(label);
     const stem = label.replace(handle, '');
     if (!stem) return label;
