@@ -25,7 +25,10 @@ import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecyc
 import { buildConnectedServiceAuthGroupObservedFailureMemberState } from '@/daemon/connectedServices/accountGroups/runtimeState/buildConnectedServiceAuthGroupObservedFailureMemberState';
 import { createBorrowedPoolWorkerApplication } from './borrowedPoolWorkerApplication';
 import { createSessionBrokerApplicationEvidence } from './sessionBrokerApplicationEvidence';
-import { CONNECTED_ACCOUNT_EXHAUSTED_HEADER } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
+import { CONNECTED_ACCOUNT_EXHAUSTED_HEADER, createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
+import { applyConnectedAccountRequestAuthRecovery } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthRecovery';
+import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '@/daemon/connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
+import { readProviderLimitFailure } from './providerLimitFailure';
 import { ConnectedAccountSourceReconnectRequiredError } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 import { once } from 'node:events';
 import axios, { AxiosError } from 'axios';
@@ -91,7 +94,7 @@ import {
   createConnectedServicesBrokerSourceMemberSelect,
   createConnectedServicesBrokerSourceOpen,
 } from './connectedServicesSource';
-import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createConnectedAccountPurposeBindingOwner, scopeConnectedAccountPurposeBindingLease } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
 import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { createTeamCredentialBrokerWatcherRead } from './teamCredentialBrokerWatcherRead';
@@ -2702,6 +2705,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       readCatalog?: (request?: ProviderSourceModelCatalogRequest) => ProviderSourceModelCatalogResult | Promise<ProviderSourceModelCatalogResult>;
       /** A Connected Pool source; the selector reads the Pool's current member. */
       pool?: Readonly<{ source: typeof connectedPoolSource; currentMember: () => string }>;
+      acquireProvider?: ManagedProviderExplicitStartCustody['acquire'];
       /** The whole pool, read through the real resolver instead of one named member. */
       poolAccounts?: () => PoolFixture;
       leaveSignedOutAccount?: () => Promise<void>;
@@ -2747,8 +2751,9 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     // The managed Provider process host is the system boundary: starting or
     // joining it is the effect under test; retiring it ends the claim.
     const custody: ManagedProviderExplicitStartCustody = Object.freeze({
-      acquire: vi.fn(async () => {
+      acquire: vi.fn(async request => {
         order.push('source-custody');
+        if (options.acquireProvider) return await options.acquireProvider(request);
         if (options.sourceCustodyUnavailable) return null;
         return { access, isCurrent: () => true, cleanup: async () => {} };
       }),
@@ -3251,10 +3256,10 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       if (fallback === 'pool_exhausted') {
         expect(response).toContain('team_credential_usage_limit');
         expect(inferenceCalls).toBe(1);
-        expect(quotaReads).toEqual([]);
+        expect(quotaReads).toEqual(['second']);
         toppedUp = true;
         expect(await target.infer()).toContain('200 OK');
-        expect([...quotaReads].sort()).toEqual(['first', 'second']);
+        expect([...quotaReads].sort()).toEqual(['first', 'second', 'second']);
         expect(inferenceCalls).toBe(2);
         expect(response).toContain(new Date(poolReset).toISOString());
       } else {
@@ -3444,32 +3449,22 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       expect(active).toBe('added-later');
     });
 
-    it.each(['confirmed_reset', 'retry_only'] as const)('saves the member’s pool refusal from the owner’s observed %s', async scenario => {
-      const observedAtMs = Date.now();
-      const earliestReset = observedAtMs + 3_600_000;
-      const observedState = (deadlineMs: number) => {
-        const observation = scenario === 'confirmed_reset'
-          ? { resetsAtMs: deadlineMs } : { retryAfterMs: deadlineMs - observedAtMs };
-        return buildConnectedServiceAuthGroupObservedFailureMemberState({
-          existing: {}, reason: 'usage_limit', ...observation, cooldownMs: 60_000, planType: null, observedAtMs,
-        });
-      };
-      const target = await startSharedPool(() => ({ active: 'private-active',
-        members: { 'private-active': { state: observedState(earliestReset + 60_000) },
-          'private-alternate': { state: observedState(earliestReset) },
-          'unshared-account': { state: observedState(earliestReset - 60_000) } } }), ['private-active', 'private-alternate']);
-      const grant = signedAuthority({ ...authority.payload, connectedPool: true });
-      const { statusCode, port, localCapability } = await target.admitPoolStream(grant);
-      expect(statusCode).toBe(204);
+    const startMember = async (
+      admitPoolStream: Awaited<ReturnType<typeof startTarget>>['admitPoolStream'],
+      grant: SignedProviderBrokerModelRouteGrantV1,
+    ) => {
       // Stand in for the native carrier's TCP hop. The owner writes the real
       // HTTP refusal, and the member worker reads it from the stream.
       const carrier = createTcpServer(socket => {
-        const owner = connect({ port, host: '127.0.0.1' });
-        owner.on('error', () => socket.destroy());
-        socket.on('error', () => owner.destroy());
-        socket.on('close', () => owner.destroy());
-        owner.write(localCapability, 'ascii');
-        socket.pipe(owner).pipe(socket);
+        void admitPoolStream(grant).then(({ statusCode, port, localCapability }) => {
+          expect(statusCode).toBe(204);
+          const owner = connect({ port, host: '127.0.0.1' });
+          owner.on('error', () => socket.destroy());
+          socket.on('error', () => owner.destroy());
+          socket.on('close', () => owner.destroy());
+          owner.write(localCapability, 'ascii');
+          socket.pipe(owner).pipe(socket);
+        }).catch(() => socket.destroy());
       });
       carrier.listen(0, '127.0.0.1');
       await once(carrier, 'listening');
@@ -3478,9 +3473,9 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       if (!localAddress || typeof localAddress === 'string') throw new Error('Missing local carrier address');
       const { application, consumer, initiator, sourceRevision, resourceId, target: brokerTarget } = grant.payload;
       const sessionId = 'session-1';
-      const turnId = 'refused-turn';
+      let activeTurnId: string | null = null;
       const evidence = createSessionBrokerApplicationEvidence({ sessionId, pid: process.pid,
-        readActiveTurnId: () => turnId, isCurrent: () => true });
+        readActiveTurnId: () => activeTurnId, isCurrent: () => true });
       const unexpected = () => { throw new Error('Unexpected borrowed account open'); };
       const worker = createBorrowedPoolWorkerApplication({
         pool: { ok: true, authority: grant, target: { ...brokerTarget, brokerMachineId: brokerTarget.machineId,
@@ -3497,18 +3492,197 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         session: { sessionId, enqueueSessionTurnMutation: async mutation => { mutations.push(mutation); } },
         readTeamCredentialFailureEvidence: evidence.readFailureEvidence });
       closeTasks.push(async () => lifecycle.dispose());
-      lifecycle.observeRuntimeEvent({ sequence: 0, sessionId, emittedAtMs: observedAtMs,
-        kind: 'turn-start', turnId, startedBy: 'host' });
-      await expect(worker.request({ method: 'POST', pathAndQuery: '/v1/responses', headers: { 'content-type': 'application/json' },
-        body: Buffer.from(JSON.stringify({ model: 'gpt-5', input: 'hello' })), signal: new AbortController().signal }))
-        .resolves.toMatchObject({ ok: false, reasonCode: 'team_credential_usage_limit' });
-      lifecycle.observeRuntimeEvent({ sequence: 1, sessionId, emittedAtMs: observedAtMs + 1,
-        kind: 'turn-failed', turnId, diagnostic: { code: 'agent_session_error', severity: 'error' } });
-      await lifecycle.drainAcceptedLifecycle();
-      const failure = mutations.find(mutation => mutation.action === 'fail');
-      if (failure?.action !== 'fail') throw new Error('Missing failed Session turn');
-      const saved = projectRuntimeIssueForServer(failure.issue);
-      expect(saved.teamCredential).toEqual({ v: 1, resourceId, reasonCode: 'team_credential_usage_limit',
+      let sequence = 0;
+      const send = async (turnId: string) => {
+        activeTurnId = turnId;
+        lifecycle.observeRuntimeEvent({ sequence: sequence++, sessionId, emittedAtMs: Date.now(),
+          kind: 'turn-start', turnId, startedBy: 'host' });
+        const result = await worker.request({ method: 'POST', pathAndQuery: '/v1/responses',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ model: 'gpt-5', input: 'hello' })), signal: new AbortController().signal });
+        if (result.ok) await result.response.body?.cancel();
+        lifecycle.observeRuntimeEvent(result.ok && result.response.ok
+          ? { sequence: sequence++, sessionId, emittedAtMs: Date.now(), kind: 'turn-complete', turnId }
+          : { sequence: sequence++, sessionId, emittedAtMs: Date.now(), kind: 'turn-failed', turnId,
+            diagnostic: { code: 'agent_session_error', severity: 'error' } });
+        await lifecycle.drainAcceptedLifecycle();
+        return result;
+      };
+      return { send, savedRefusal() {
+        const failure = mutations.find(mutation => mutation.action === 'fail');
+        if (failure?.action !== 'fail') throw new Error('Missing failed Session turn');
+        return projectRuntimeIssueForServer(failure.issue);
+      } };
+    };
+
+    it.each(['spent', 'credited'] as const)('handles a vendor refusal from the shared alternate while the active account is %s', async activeCredit => {
+      const now = Date.now();
+      const activeReset = now + 3_600_000;
+      const alternateReset = activeReset + 60_000;
+      const active = 'private-active';
+      const alternate = 'private-alternate';
+      const states: Record<string, ConnectedServiceAuthGroupMemberStateV1> = {
+        [active]: buildConnectedServiceAuthGroupObservedFailureMemberState({
+          existing: {}, reason: 'usage_limit', resetsAtMs: activeReset, cooldownMs: 60_000, planType: null, observedAtMs: now,
+        }),
+        [alternate]: {},
+      };
+      let activeCredited = false;
+      let alternateSpent = false;
+      let runtimeStateRevision = 0;
+      const vendorRequests: string[] = [];
+      const quotaReads: string[] = [];
+      const readPool = () => ({ active, members: { [active]: { state: states[active] }, [alternate]: { state: states[alternate] } } });
+      const resolveTarget = resolvePoolFixture(readPool);
+      const service = connectedPoolSource.target.service;
+      const unused = (): never => { throw new Error('Unexpected shared pool side effect'); };
+      const bindings = createConnectedAccountPurposeBindingOwner({
+        store: { read: unused, update: unused, subscribe: () => ({ dispose() {} }) },
+        resolveTarget, selectTarget: unused, materializeAccount: unused,
+        projectTargetAccounts: unused, assertTargetAccountMaterializable: unused,
+        probeIdlePoolQuota: async ({ profileIds }) => {
+          quotaReads.push(...profileIds);
+          if (!activeCredited || !profileIds.includes(active)) return false;
+          states[active] = {};
+          return true;
+        },
+      });
+      const readPoolObservation = async () => {
+        const { observation } = (await resolveTarget(connectedPoolSource.target, new AbortController().signal))!;
+        return { profiles: observation.profiles, group: { ...observation.group!, runtimeStateRevision } };
+      };
+      const switcher = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
+        token: 'test-owner', nowMs: Date.now, applyGeneration: unused,
+        api: {
+          readGroup: async () => (await readPoolObservation()).group,
+          listAccounts: async () => ({ service, accounts: [...(await readPoolObservation()).profiles] }),
+          setActiveAccount: unused,
+          updateRuntimeState: async ({ patch }) => {
+            for (const member of patch.runtimeState.memberStates ?? []) {
+              if (!('connectedAccountId' in member)) throw new Error('Expected an owned account state update');
+              states[member.connectedAccountId] = member.state;
+            }
+            runtimeStateRevision += 1;
+            return (await readPoolObservation()).group;
+          },
+        },
+      });
+      const auth = createConnectedAccountRequestAuthService({
+        resolveCurrentBinding: async ({ binding }) => binding.target.kind === 'account'
+          ? { account: binding.target.account, credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' } : null,
+        materializeHeaders: async () => ({ headers: { authorization: 'Bearer test-credential' }, facts: {} }),
+        refreshAfterAuthFailure: unused,
+        reportQuotaFailure: async ({ resolved, failure, signal }) => {
+          const recovery = await applyConnectedAccountRequestAuthRecovery({
+            resolved, failure, signal, refreshCredential: unused, recordTemporaryRetry: async () => ({ status: 'recorded' }),
+            switchAfterClassifiedFailure: request => switcher.switchAfterClassifiedFailure(request),
+          });
+          return recovery.effect === 'stale_context' ? { status: 'stale_context' } : { status: 'current_unchanged',
+            ...('accountExhausted' in recovery && recovery.accountExhausted ? { accountExhausted: true } : {}) };
+        },
+      });
+      // Stand in for the CPX process and vendor. Use the actual purpose lease,
+      // request-auth report, and pool writer before stamping CPX's response.
+      const acquireProvider: ManagedProviderExplicitStartCustody['acquire'] = async input => {
+        const [binding] = input.purposeBindings.bindings;
+        if (!binding || binding.target.kind !== 'account') throw new Error('Expected admitted account');
+        const { purpose, target: { account } } = binding;
+        const lease = bindings.activatePurposeBindings({
+          subject: { kind: 'operation', operationId: account.accountId, consumer: purpose.consumer, isCurrent: () => !input.signal.aborted },
+          purposes: [purpose], bindings: [binding], memberPools: input.memberPools,
+        });
+        closeTasks.push(async () => lease.dispose());
+        const subject = scopeConnectedAccountPurposeBindingLease({
+          lease, subjectId: lease.subjectId, registerRedaction() {},
+          uses: [{ purpose, materialization: { kind: 'httpHeaders', origin: 'https://example.test', headerNames: ['authorization'] } }],
+        });
+        return { isCurrent: lease.isCurrent, cleanup: async () => lease.dispose(), access: {
+          endpointUrl: () => 'http://127.0.0.1/v1',
+          request: async request => {
+            const signal = request.signal ?? input.signal;
+            const material = await auth.lookupRequestAuth({ subject, purpose, signal });
+            vendorRequests.push(account.accountId);
+            if (account.accountId !== alternate || !alternateSpent) return reply(200, { ok: true });
+            const body = { error: { metadata: { limit_source: 'openrouter_key_limit', resets_at: new Date(alternateReset).toISOString() },
+              message: 'private-alternate has no credit' } };
+            const response = reply(402, body);
+            const failure = await readProviderLimitFailure({ ...response, readBody: async () => JSON.stringify(body) });
+            if (!failure) throw new Error('Expected named vendor limit');
+            const outcome = await auth.reportQuotaFailure({ subject, signal,
+              request: { credentialContext: material.credentialContext, normalizedFailure: failure } });
+            return outcome.accountExhausted
+              ? { ...response, headers: { ...response.headers, [CONNECTED_ACCOUNT_EXHAUSTED_HEADER]: account.accountId } } : response;
+          },
+        } };
+      };
+      const readCatalog = async (request?: ProviderSourceModelCatalogRequest) => {
+        const { groups } = await readConnectedAccountModelCatalog({
+          ...request,
+          request: { machineId: 'broker-machine', connectedAccountTarget: connectedPoolSource.target,
+            application: authority.payload.application, agentTargetKey: authority.payload.application.agentTargetKey,
+            refreshPolicy: request?.refreshPolicy },
+          registry: createBrokerProviderRegistry(), resolveSelection: bindings.resolveBindingIntentSelection,
+          readBrokerSelection: resolveTarget.readBrokerSelection,
+          observeModels: async () => ({ source: 'dynamic', models: [gpt5], stale: false }),
+        });
+        return projectCurrentConnectedAccountSourceCatalogs(groups, Boolean(request?.pickPoolAccount));
+      };
+      const shareAdmission = recordedShareAdmission([shareEntry({ teamId: 'team-1', resourceId: 'resource-1',
+        source: connectedPoolSource, poolAccountIds: [active, alternate] })]);
+      const share = await shareAdmission.admit({ teamId: 'team-1', resourceId: 'resource-1', source: connectedPoolSource, route: 'brokered' });
+      const admittedCatalog = await readCatalog({ machineId: 'broker-machine', source: connectedPoolSource,
+        application: authority.payload.application, pickPoolAccount: pickSharedPoolAccount(share, { modelId: 'gpt-5' }),
+        poolModel: { modelId: 'gpt-5' } });
+      const catalog = admittedCatalog.status === 'success' ? admittedCatalog.catalogs[0] : undefined;
+      if (!catalog) throw new Error('Expected a catalog for the shared model');
+      const target = await startTarget(async request => ({
+        ok: true, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source: connectedPoolSource,
+        operation: request.authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true,
+      }), { poolAccounts: readPool, sourceRevision: () => catalog.sourceRevision, readCatalog, acquireProvider, shareAdmission });
+      const grant = signedAuthority({ ...authority.payload, connectedPool: true, sourceRevision: catalog.sourceRevision });
+      const member = await startMember(target.admitPoolStream, grant);
+      const first = await member.send('answered-turn');
+      expect(first, JSON.stringify({ first, order: target.order })).toMatchObject({ ok: true, response: { status: 200 } });
+      expect(vendorRequests).toEqual([alternate]);
+      expect((await readPoolObservation()).group.activeConnectedAccountId).toBe(active);
+
+      alternateSpent = true;
+      activeCredited = activeCredit === 'credited';
+      const result = await member.send('next-turn');
+      if (activeCredited) {
+        expect(result, JSON.stringify({ result, vendorRequests })).toMatchObject({ ok: true, response: { status: 200 } });
+        expect(vendorRequests).toEqual([alternate, alternate, active]);
+      } else {
+        expect(member.savedRefusal().teamCredential).toEqual({ v: 1, resourceId: grant.payload.resourceId,
+          reasonCode: 'team_credential_usage_limit', usageLimit: { resetsAtUtc: new Date(activeReset).toISOString() } });
+        expect(JSON.stringify(member.savedRefusal())).not.toMatch(/private-active|private-alternate/);
+        expect(result).toMatchObject({ ok: false, reasonCode: 'team_credential_usage_limit' });
+        expect(vendorRequests).toEqual([alternate, alternate]);
+      }
+      expect(quotaReads).toEqual([active]);
+      expect(states[alternate]).toMatchObject({ quotaExhaustedUntilMs: alternateReset, providerResetsAtMs: alternateReset });
+      expect((await readPoolObservation()).group.activeConnectedAccountId).toBe(active);
+    });
+
+    it.each(['confirmed_reset', 'retry_only'] as const)('saves the member’s pool refusal from the owner’s observed %s', async scenario => {
+      const observedAtMs = Date.now();
+      const earliestReset = observedAtMs + 3_600_000;
+      const observedState = (deadlineMs: number) => {
+        const observation = scenario === 'confirmed_reset'
+          ? { resetsAtMs: deadlineMs } : { retryAfterMs: deadlineMs - observedAtMs };
+        return buildConnectedServiceAuthGroupObservedFailureMemberState({
+          existing: {}, reason: 'usage_limit', ...observation, cooldownMs: 60_000, planType: null, observedAtMs,
+        });
+      };
+      const target = await startSharedPool(() => ({ active: 'private-active',
+        members: { 'private-active': { state: observedState(earliestReset + 60_000) },
+          'private-alternate': { state: observedState(earliestReset) },
+          'unshared-account': { state: observedState(earliestReset - 60_000) } } }), ['private-active', 'private-alternate']);
+      const grant = signedAuthority({ ...authority.payload, connectedPool: true });
+      const member = await startMember(target.admitPoolStream, grant);
+      expect(await member.send('refused-turn')).toMatchObject({ ok: false, reasonCode: 'team_credential_usage_limit' });
+      const saved = member.savedRefusal();
+      expect(saved.teamCredential).toEqual({ v: 1, resourceId: grant.payload.resourceId, reasonCode: 'team_credential_usage_limit',
         ...(scenario === 'confirmed_reset' ? { usageLimit: { resetsAtUtc: new Date(earliestReset).toISOString() } } : {}) });
       expect(JSON.stringify(saved)).not.toMatch(/private-active|private-alternate|unshared-account/);
       expect(target.used).toEqual([]);

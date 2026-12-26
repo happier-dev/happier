@@ -37,6 +37,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { createCliConnectedAccountCatalogStore } from '@/settings/connectedAccounts/connectedAccountCatalogStore';
 import { readActiveConnectedAccountCatalog, refreshActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import { prepareIdlePoolQuotaProbe, type ProbeIdlePoolQuota } from '../accountGroups/selection/pickConnectedPoolAccount';
+import { groupHasEnabledMember } from '../sessionAuthSwitch/groupHasEnabledMember';
 import {
   commitActiveConnectedAccountCatalog,
   getActiveAccountSettingsSnapshot,
@@ -1250,9 +1251,17 @@ export function createConnectedAccountPurposeBindingOwner(
         },
         resolveMemberPool: async ({ purpose, account, signal }: Parameters<NonNullable<ConnectedAccountRequestAuthBindingAuthority['resolveMemberPool']>>[0]) => {
           const pool = isCurrent() ? state.memberPoolByPurposeKey.get(qualifiedPurposeKey(purpose)) : undefined;
-          const current = pool ? await dependencies.resolveTarget(pool, signal) : null;
-          // A pool that already moved on has nothing left to learn from this Account.
-          return current?.group && sameQualifiedConnectedAccountRef(current.account, account) ? current.group : null;
+          if (!pool) return null;
+          // Observe the exact serving member, even if the pool's active account is different.
+          const pickMember = Object.assign<PickPoolAccount, { ownedOnly: true }>(({ group, accounts }) =>
+            groupHasEnabledMember({ group, profileId: account.accountId })
+              && accounts.some(profile => sameQualifiedConnectedAccountRef(profile.ref, account)) ? account : null,
+          { ownedOnly: true });
+          const resolved = await dependencies.resolveTarget(pool, signal, true, undefined, pickMember);
+          const group = resolved?.observation?.group;
+          if (!isCurrent() || !resolved?.group || !group) return null;
+          return { group: resolved.group,
+            ...(account.accountId !== group.activeConnectedAccountId ? { modelSelectedAlternate: true as const } : {}) };
         },
       }),
       isCurrent,

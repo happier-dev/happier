@@ -33,8 +33,7 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
     acquireIfMissing: observation.source.kind === 'connected_pool' ? true : undefined,
     readSourceModelCatalogs: input.readSourceModelCatalogs, signal: input.signal,
     pickPoolAccount: pickSharedPoolAccount(share, input.poolRetry
-      ? { ...input.poolRetry, ownedOnly: true, reportQuotaExhaustion: true,
-        recoverIdleQuota: input.poolRetry.refusedMemberKeys ? undefined : true }
+      ? { ...input.poolRetry, ownedOnly: true, reportQuotaExhaustion: true, recoverIdleQuota: true }
       : { sourceRevision: input.authority.sourceRevision, reportQuotaExhaustion: true, recoverIdleQuota: true }),
     poolModel: input.poolRetry ? { modelId: input.poolRetry.modelId } : { sourceRevision: input.authority.sourceRevision },
   }).catch(preserveBrokerSourceHealthFailure);

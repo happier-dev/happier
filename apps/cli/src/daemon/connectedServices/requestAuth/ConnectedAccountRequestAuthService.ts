@@ -63,9 +63,12 @@ export type ConnectedAccountRequestAuthBindingAuthority = Readonly<{
     resolveCurrentBinding(input: Readonly<{ binding: QualifiedConnectedAccountPurposeBindingV1; signal: AbortSignal }>): Promise<ConnectedAccountRequestAuthResolvedBinding | null>;
     materializeHeaders(input: Readonly<{ binding: QualifiedConnectedAccountPurposeBindingV1; resolved: ConnectedAccountRequestAuthResolvedBinding;
         materialization: QualifiedConnectedAccountRequestAuthUseV1['materialization']; signal: AbortSignal }>): Promise<HeadersMaterial>;
-    /** The pool this exact Account was chosen from, while the Account is still its current one. */
+    /** The pool this exact Account was chosen from, while it remains an enabled member. */
     resolveMemberPool?(input: Readonly<{ purpose: QualifiedConnectedAccountPurposeV1; account: QualifiedConnectedAccountRef;
-        signal: AbortSignal }>): Promise<NonNullable<ConnectedAccountRequestAuthResolvedBinding['group']> | null>;
+        signal: AbortSignal }>): Promise<Readonly<{
+        group: NonNullable<ConnectedAccountRequestAuthResolvedBinding['group']>;
+        modelSelectedAlternate?: true;
+    }> | null>;
 }>;
 
 export type ConnectedAccountRequestAuthSubject = Readonly<{
@@ -107,7 +110,7 @@ export type ConnectedAccountRequestAuthResolvedBinding = Readonly<{
     account: QualifiedConnectedAccountRef;
     credentialRevision: string;
     modelId?: string;
-    /** A model pick that did not select the pool's active account. */
+    /** The account was selected for this use without moving the pool. */
     modelSelectedAlternate?: true;
     /** Keeps an adapter-issued lease out of the qualified materialization/recovery path. */
     legacyServiceKeyedCompatibility?: true;
@@ -1046,11 +1049,11 @@ export function createConnectedAccountRequestAuthService(
                 lifetime.signal,
                 async () => {
                     const { account, group } = context.resolved;
-                    const pool = group ?? await input.subject.bindingAuthority?.resolveMemberPool?.({
+                    const pool = group ? null : await input.subject.bindingAuthority?.resolveMemberPool?.({
                         purpose: context.purpose, account, signal: lifetime.signal });
                     return await dependencies.reportQuotaFailure({
                         subject: input.subject,
-                        resolved: pool ? { ...context.resolved, group: pool } : context.resolved,
+                        resolved: pool ? { ...context.resolved, ...pool } : context.resolved,
                         failure: request.normalizedFailure,
                         signal: lifetime.signal,
                     });

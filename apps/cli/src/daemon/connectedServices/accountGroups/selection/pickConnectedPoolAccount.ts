@@ -62,7 +62,8 @@ export function pickConnectedPoolAccount(use: Readonly<{
     });
     if (!selection.selected) {
       if (use.recoverIdleQuota && probeIdlePoolQuota) {
-        const profileIds = selection.excluded.filter(member => member.reason === 'quota_exhausted').map(member => member.profileId);
+        const profileIds = selection.excluded.filter(member => member.reason === 'quota_exhausted'
+          && !exhaustedForRequestProfileIds?.has(member.profileId)).map(member => member.profileId);
         if (profileIds.length && await probeIdlePoolQuota({ group: group.ref, profileIds, signal })) return null;
         signal.throwIfAborted();
       }
