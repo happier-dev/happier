@@ -5,17 +5,26 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+// @ts-expect-error TS7016 -- The repository's JavaScript compiler selector has no declarations.
+import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
+
 import { runBoundedChildProcess } from '../test/boundedChildProcess.js';
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const typeScriptCliPath = join(repositoryRoot, 'scripts', 'workspaces', 'runTypeScriptCli.mjs');
 
-async function runTypeScript(cwd: string, args: readonly string[]): Promise<void> {
+async function runTypeScript(
+    cwd: string,
+    args: readonly string[],
+    invocation: Readonly<{ command: string; argsPrefix: readonly string[] }> = {
+        command: process.execPath, argsPrefix: [typeScriptCliPath],
+    },
+): Promise<void> {
     await runBoundedChildProcess({
         label: 'Channels SDK schema closure TypeScript compiler',
-        command: process.execPath,
-        args: [typeScriptCliPath, ...args],
+        command: invocation.command,
+        args: [...invocation.argsPrefix, ...args],
         cwd,
         timeoutMs: 30_000,
         maxOutputBytes: 1_000_000,
@@ -83,7 +92,7 @@ async function writeSourceDeclarationConfig(declarationDirectory: string): Promi
 }
 
 async function emitPackageDeclarations(declarationDirectory: string): Promise<void> {
-    await runTypeScript(packageRoot, [
+    const args = [
         '-p',
         'tsconfig.json',
         '--outDir',
@@ -95,7 +104,16 @@ async function emitPackageDeclarations(declarationDirectory: string): Promise<vo
         '--declarationMap',
         'false',
         '--emitDeclarationOnly',
-    ]);
+    ];
+    // The test lane already builds the dependencies. Emit fresh Channels declarations
+    // without running workspace preparation inside the compiler's timeout.
+    const invocation = resolveTypeScriptCliInvocation({
+        repoRoot: repositoryRoot,
+        workspaceDir: packageRoot,
+        invocationKind: 'build',
+        args,
+    });
+    await runTypeScript(packageRoot, args, invocation);
 }
 
 async function installPublicSdkBoundary(consumerRoot: string): Promise<void> {
