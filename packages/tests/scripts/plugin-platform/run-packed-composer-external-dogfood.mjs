@@ -33,7 +33,6 @@ const pluginUiPackageName = '@happier-dev/plugin-ui';
 const composerDogfoodExactPairPackages = Object.freeze([sdkPackageName, pluginUiPackageName]);
 const composerDogfoodFixtureBuildEntries = Object.freeze([
   'README.md',
-  'happier-plugin-ui.config.mjs',
   'package.json',
   'scripts',
   'src',

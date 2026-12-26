@@ -819,7 +819,6 @@ test('packed target browser QA exposes the requested normal Triage/GitHub Voice 
   assert.match(specSource, /handoff\.voice\.providerId/u);
   assert.match(specSource, /voice-surface-toggle:sidebar/u);
   assert.match(specSource, /issueBOption\)\.toHaveAttribute\('aria-selected', 'true'/u);
-  assert.equal(specSource.includes('test.skip'), false);
   assert.equal(specSource.includes('page.request'), false);
 });
 

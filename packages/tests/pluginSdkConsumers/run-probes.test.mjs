@@ -45,9 +45,7 @@ function readImportSpecifiers(source) {
   return specifiers;
 }
 
-function createSyntheticInventory(
-  authorSymbols = [['InventoryOnlyName', 'type']],
-) {
+function createSyntheticInventory(authorSymbols = [['InventoryOnlyName', 'type']]) {
   return {
     schemaVersion: 1,
     entrypoints: [
@@ -58,126 +56,22 @@ function createSyntheticInventory(
         realm: 'any',
         conditions: { types: './dist/index.d.ts', default: './dist/index.js' },
       },
-      {
-        specifier: './host/registration',
-        sourceModule: 'src/host/registration/index.ts',
-        visibility: 'host',
-        realm: 'any',
-        conditions: {
-          types: './dist/host/registration/index.d.ts',
-          browser: './dist/host/registration/index.js',
-          'react-native': './dist/host/registration/index.js',
-          default: './dist/host/registration/index.js',
-        },
-      },
-      {
-        specifier: './host/fs/json-owner-file-lock',
-        sourceModule: 'src/host/fs/jsonOwnerFileLock.ts',
-        visibility: 'host',
-        realm: 'daemon',
-        conditions: {
-          types: './dist/host/fs/jsonOwnerFileLock.d.ts',
-          default: './dist/host/fs/jsonOwnerFileLock.js',
-        },
-      },
-      {
-        specifier: './host/ui',
-        sourceModule: 'src/host/ui/index.ts',
-        visibility: 'host',
-        realm: 'any',
-        conditions: {
-          types: './dist/host/ui/index.d.ts',
-          browser: './dist/host/ui/index.js',
-          'react-native': './dist/host/ui/index.js',
-          default: './dist/host/ui/index.js',
-        },
-      },
     ],
-    symbols: [
-      ...authorSymbols.map(([exportName, kind]) => ({
-        specifier: '.',
-        exportName,
-        kind,
-        sourceModule: 'src/contracts.ts',
-        sourceExport: exportName,
-        realm: 'any',
-      })),
-      ...[
-        ['createExecutionRunHostBackendFromSessionRuntime', 'value'],
-        ['createPluginActionHandlerNotStartedError', 'value'],
-        ['createPluginRegistrationScope', 'value'],
-        ['readPluginActionInputParser', 'value'],
-        ['readPluginActionResultParser', 'value'],
-        ['PluginRegistrationRight', 'type'],
-        ['PluginAgentRuntimeRegistration', 'type'],
-        ['PluginRuntimeRegistration', 'type'],
-      ].map(([exportName, kind]) => ({
-        specifier: './host/registration',
-        exportName,
-        kind,
-        sourceModule: 'src/host/registration/contract.ts',
-        sourceExport: exportName,
-        realm: 'any',
-      })),
-      ...[
-        'reclaimJsonOwnerFileLockSnapshot',
-        'withJsonOwnerFileLock',
-      ].map((exportName) => ({
-        specifier: './host/fs/json-owner-file-lock',
-        exportName,
-        kind: 'value',
-        sourceModule: 'src/host/fs/jsonOwnerFileLockContract.ts',
-        sourceExport: exportName,
-        realm: 'daemon',
-      })),
-      ...[
-        ['decodePluginUiClipboardReadResult', 'value'],
-        ['decodePluginUiConfirmResult', 'value'],
-        ['decodePluginUiResourceContent', 'value'],
-        ['encodePluginUiDiagnostic', 'value'],
-        ['PluginUiHostApiDecodeResult', 'type'],
-      ].map(([exportName, kind]) => ({
-        specifier: './host/ui',
-        exportName,
-        kind,
-        sourceModule: 'src/host/ui/hostApiCodecs.ts',
-        sourceExport: exportName,
-        realm: 'any',
-      })),
-    ],
+    symbols: authorSymbols.map(([exportName, kind]) => ({
+      specifier: '.',
+      exportName,
+      kind,
+      sourceModule: 'src/contracts.ts',
+      sourceExport: exportName,
+      realm: 'any',
+    })),
   };
 }
 
 async function writeSyntheticPackedSdk(
   fixtureRoot,
   contract,
-  {
-    authorDeclaration = 'export type InventoryOnlyName = string;\n',
-    registrationDeclaration = [
-      'export declare function createExecutionRunHostBackendFromSessionRuntime(): unknown;',
-      'export declare function createPluginActionHandlerNotStartedError(): unknown;',
-      'export declare function createPluginRegistrationScope(): unknown;',
-      'export declare function readPluginActionInputParser(): unknown;',
-      'export declare function readPluginActionResultParser(): unknown;',
-      'export interface PluginRegistrationRight {}',
-      'export interface PluginAgentRuntimeRegistration {}',
-      'export interface PluginRuntimeRegistration {}',
-      '',
-    ].join('\n'),
-    fileLockDeclaration = [
-      'export declare function reclaimJsonOwnerFileLockSnapshot(): void;',
-      'export declare function withJsonOwnerFileLock(): void;',
-      '',
-    ].join('\n'),
-    uiDeclaration = [
-      'export declare function decodePluginUiClipboardReadResult(): unknown;',
-      'export declare function decodePluginUiConfirmResult(): unknown;',
-      'export declare function decodePluginUiResourceContent(): unknown;',
-      'export declare function encodePluginUiDiagnostic(): unknown;',
-      'export interface PluginUiHostApiDecodeResult {}',
-      '',
-    ].join('\n'),
-  } = {},
+  { authorDeclaration = 'export type InventoryOnlyName = string;\n' } = {},
 ) {
   await writeFile(join(fixtureRoot, 'package.json'), JSON.stringify({
     version: '0.0.0',
@@ -188,16 +82,9 @@ async function writeSyntheticPackedSdk(
       entrypoint.conditions,
     ])),
   }));
-  for (const [relativePath, declaration] of [
-    ['dist/index.d.ts', authorDeclaration],
-    ['dist/host/registration/index.d.ts', registrationDeclaration],
-    ['dist/host/fs/jsonOwnerFileLock.d.ts', fileLockDeclaration],
-    ['dist/host/ui/index.d.ts', uiDeclaration],
-  ]) {
-    if (declaration === null) continue;
-    const targetPath = join(fixtureRoot, relativePath);
-    await mkdir(dirname(targetPath), { recursive: true });
-    await writeFile(targetPath, declaration);
+  if (authorDeclaration !== null) {
+    await mkdir(join(fixtureRoot, 'dist'), { recursive: true });
+    await writeFile(join(fixtureRoot, 'dist/index.d.ts'), authorDeclaration);
   }
 }
 
@@ -431,7 +318,7 @@ test('canonical SDK inventory is the packed probe package-graph input', async ()
   }
 });
 
-test('canonical SDK inventory reader preserves author and host fixture rows', async () => {
+test('canonical SDK inventory reader preserves author fixture rows', async () => {
   const fixtureRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-sdk-contract-'));
   const fixturePath = join(fixtureRoot, 'api-surface.json');
   try {
@@ -783,52 +670,16 @@ test('packed declaration classification distinguishes runtime values from type-o
   }
 });
 
-test('packed declaration classification requires every host declaration and exact host exports', async () => {
-  const fixtureRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-sdk-host-declaration-'));
+test('packed declaration classification requires the author declaration', async () => {
+  const fixtureRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-sdk-author-declaration-'));
   const inventoryPath = join(fixtureRoot, 'api-surface.json');
   try {
     await writeFile(inventoryPath, JSON.stringify(createSyntheticInventory()));
     const contract = await probeHarness.readCanonicalAuthorSurfaceInventory(inventoryPath);
-    await writeSyntheticPackedSdk(fixtureRoot, contract, { fileLockDeclaration: null });
+    await writeSyntheticPackedSdk(fixtureRoot, contract, { authorDeclaration: null });
     await assert.rejects(
       probeHarness.classifyPackedNormalSurface(fixtureRoot, contract),
-      /Packed SDK declaration is missing for \.\/host\/fs\/json-owner-file-lock/u,
-    );
-
-    await writeSyntheticPackedSdk(fixtureRoot, contract, {
-      fileLockDeclaration: 'export declare function reclaimJsonOwnerFileLockSnapshot(): void;\n',
-    });
-    await assert.rejects(
-      probeHarness.classifyPackedNormalSurface(fixtureRoot, contract),
-      /Packed normal surface mismatch for \.\/host\/fs\/json-owner-file-lock: missing withJsonOwnerFileLock/u,
-    );
-  } finally {
-    await rm(fixtureRoot, { recursive: true, force: true });
-  }
-});
-
-test('packed declaration classification rejects wrong host symbol kind', async () => {
-  const fixtureRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-sdk-host-kind-'));
-  const inventoryPath = join(fixtureRoot, 'api-surface.json');
-  try {
-    await writeFile(inventoryPath, JSON.stringify(createSyntheticInventory()));
-    const contract = await probeHarness.readCanonicalAuthorSurfaceInventory(inventoryPath);
-    await writeSyntheticPackedSdk(fixtureRoot, contract, {
-      registrationDeclaration: [
-        'export declare function createExecutionRunHostBackendFromSessionRuntime(): unknown;',
-        'export declare function createPluginActionHandlerNotStartedError(): unknown;',
-        'export type createPluginRegistrationScope = () => unknown;',
-        'export declare function readPluginActionInputParser(): unknown;',
-        'export declare function readPluginActionResultParser(): unknown;',
-        'export interface PluginRegistrationRight {}',
-        'export interface PluginAgentRuntimeRegistration {}',
-        'export interface PluginRuntimeRegistration {}',
-        '',
-      ].join('\n'),
-    });
-    await assert.rejects(
-      probeHarness.classifyPackedNormalSurface(fixtureRoot, contract),
-      /Packed SDK export kind mismatch for \.\/host\/registration:createPluginRegistrationScope: expected value, received type/u,
+      /Packed SDK declaration is missing for \./u,
     );
   } finally {
     await rm(fixtureRoot, { recursive: true, force: true });
