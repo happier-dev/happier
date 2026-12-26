@@ -101,7 +101,7 @@ export async function createPrivateGscOAuth(
 
     async function sync(scope: z.output<typeof PrivateBrokerCredentialBindingV1Schema>,
         property: string, latestFinalDate: string | undefined, signal: AbortSignal,
-        envelope: NonNullable<Awaited<ReturnType<typeof store.consume>>>['envelope']) {
+        envelope: NonNullable<Awaited<ReturnType<typeof store.consume>>>['envelope'], deployDays?: readonly string[]) {
         const value = await readCredential(scope, envelope);
         if (!value || !envelope) return brokerFailure('reconnect_required');
         const { refreshToken } = value;
@@ -114,7 +114,7 @@ export async function createPrivateGscOAuth(
                     JSON.stringify({ ...value, refreshToken: refreshed.refreshToken }), randomBytes);
                 await store.replaceGscRefreshToken(scope, envelope, replacement);
             }
-            const snapshot = await fetchHostedGscSync({ gscProperty: property, latestFinalDate,
+            const snapshot = await fetchHostedGscSync({ gscProperty: property, latestFinalDate, deployDays,
                 accessToken: refreshed.accessToken, http: createFetchPluginHttpRuntime(fetcher), signal });
             return { ok: true as const, snapshot };
         } catch (error) {
@@ -135,7 +135,7 @@ export async function createPrivateGscOAuth(
             if (stored === null) return reply.code(503).send(brokerUncertain());
             const consent = PrivateGscArmConsentSchema.safeParse(stored?.arm);
             if (!stored || !consent.success) return reply.code(409).send(brokerFailure('gsc_rearm_required'));
-            const { scheduledFor, leaseExpiresAt, latestFinalDate, ...scope } = input;
+            const { scheduledFor, leaseExpiresAt, latestFinalDate, deployDays, ...scope } = input;
             const arm = consent.data;
             const approvedScope = Object.fromEntries(Object.keys(privateGscScheduledScope).map(key => [key, Reflect.get(arm, key)]));
             const now = Date.now();
@@ -151,7 +151,7 @@ export async function createPrivateGscOAuth(
                 const result = await runPrivateBrokerOperation({ store, success: PrivateGscSyncResultSchema, signal: controller.signal,
                     request: { ...scope, operationId: derivePrivateBrokerOccurrenceIdV1('private-gsc-occurrence-v1', arm.homeId, arm.accountId, arm.triggerId, scheduledFor) },
                     digest: stored.digest, standing: { ...scope, digest: stored.digest, needsCredential: true },
-                    run: envelope => sync(arm, arm.property, latestFinalDate, controller.signal, envelope),
+                    run: envelope => sync(arm, arm.property, latestFinalDate, controller.signal, envelope, deployDays),
                 });
                 return reply.code(result.ok ? 200 : 409).send(result);
             } finally {

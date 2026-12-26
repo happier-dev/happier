@@ -39,7 +39,7 @@ import {
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import {
     growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
-    previousGrowthGscWindow, type GrowthGscRowV1, type GrowthGscWindow,
+    growthGscWindowV1Schema, previousGrowthGscWindow, type GrowthGscRowV1, type GrowthGscWindow,
 } from '@happier-dev/protocol/growth/gscRowsV1';
 
 export { growthPlacementDestinationSchema, growthPlacementRecordSchema, growthPlacementResultSchema,
@@ -66,6 +66,10 @@ export type GscSnapshot = Readonly<{
     syncedAt: number;
     daily: readonly Omit<GscDayValue, 'property' | 'syncedAt'>[];
     dimensions: readonly Omit<GscDimensionValue, 'property' | 'syncedAt' | keyof GrowthGscWindow>[];
+    deployPages?: readonly Readonly<{
+        window: GrowthGscWindow;
+        pages: readonly Omit<GscDimensionValue, 'dimension' | 'property' | 'syncedAt' | keyof GrowthGscWindow>[];
+    }>[];
 }>;
 type MoveSitePlacementInput = Readonly<{
     siteId: string;
@@ -628,7 +632,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return true;
         },
         readSiteRow: (siteId, kind, id) => readSiteRowIn(db, siteId, kind, id),
-        writeGscSnapshotInTx: async (tx, siteId, revision, { property, window, latestFinalDate, syncedAt, daily, dimensions }) => {
+        writeGscSnapshotInTx: async (tx, siteId, revision, { property, window, latestFinalDate, syncedAt, daily, dimensions, deployPages = [] }) => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
             const stateRowId = growthGscSyncStateRowId(property);
@@ -649,16 +653,19 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                     select: { key: true, value: true } });
                 for (const stored of found) existing.set(stored.key, decodeHistoryRow(stored));
             });
-            const previousState = existing.get(state.key)?.value;
-            const previousStart = previousState && typeof previousState === 'object' && 'windowStart' in previousState
-                && typeof previousState.windowStart === 'string' ? previousState.windowStart : null;
+            const previousWindow = growthGscWindowV1Schema.safeParse(existing.get(state.key)?.value);
             const dimensionKey = (prefix: string) => `${historyPrefix(siteId)}gscDimension/${encodeId(prefix)}`;
-            const queryPrefix = growthGscDimensionRowPrefix(property, 'query');
-            const prefixes = previousStart === null ? [growthGscLegacyDimensionRowPrefix(property)] : [
-                observationPrefixes.query, growthGscDimensionRowPrefix(property, 'page'),
-            ];
+            const deployWindows = deployPages.map(observation => ({
+                ...observation, prefix: growthGscDimensionRowPrefix(property, 'page', observation.window),
+            }));
+            const prefixes = new Set([observationPrefixes.query, observationPrefixes.page,
+                ...deployWindows.map(observation => observation.prefix),
+                previousWindow.success
+                    ? growthGscDimensionRowPrefix(property, 'page', previousWindow.data)
+                    : growthGscLegacyDimensionRowPrefix(property),
+            ]);
             const previousDimensions = await tx.userKVStore.findMany({ where: { accountId,
-                OR: prefixes.map(prefix => ({ key: { startsWith: dimensionKey(prefix) } })),
+                OR: [...prefixes].map(prefix => ({ key: { startsWith: dimensionKey(prefix) } })),
             }, select: { key: true, value: true } });
             const retainedFrom = previousGrowthGscWindow(window).windowStart;
             const removedDimensions = new Set<string>();
@@ -667,7 +674,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 const row = decodeHistoryRow(stored);
                 existing.set(key, row);
                 removedDimensions.add(key);
-                if (previousStart !== null) continue;
+                if (previousWindow.success || !key.startsWith(dimensionKey(growthGscLegacyDimensionRowPrefix(property)))) continue;
                 // The old property snapshot stores one observation under undated keys.
                 const legacy = growthGscRowV1Schema.safeParse(row);
                 if (!legacy.success || legacy.data.kind !== 'gscDimension' || legacy.data.value.dimension !== 'query') continue;
@@ -680,6 +687,10 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             prepared.push(...dimensions.map(value => prepareDimension(
                 observationPrefixes[value.dimension], { ...value, property, syncedAt, ...window },
             )));
+            for (const { prefix, window: period, pages } of deployWindows) {
+                for (const value of pages) prepared.push(prepareDimension(prefix,
+                    { ...value, dimension: 'page', property, syncedAt, ...period }));
+            }
             const withoutSyncTime = (row: GrowthRow) => {
                 const value = row.value;
                 if (!value || typeof value !== 'object' || Array.isArray(value) || !('syncedAt' in value)) return row;
@@ -696,10 +707,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             await runBatches(portableQueryChunks({ values: [...removedDimensions], bindingsPerValue: 1, fixedBindings: 1 }),
                 keys => tx.userKVStore.deleteMany({ where: { accountId, key: { in: [...keys] } } }));
             // Only observations that can serve the current window or its immediate predecessor remain.
-            if (previousStart !== null && previousStart < window.windowStart) {
-                await tx.userKVStore.deleteMany({ where: { accountId, key: {
-                    startsWith: dimensionKey(queryPrefix), lt: dimensionKey(queryPrefix + JSON.stringify(retainedFrom)),
-                } } });
+            if (previousWindow.success && previousWindow.data.windowStart < window.windowStart) {
+                await tx.userKVStore.deleteMany({ where: { accountId, OR: (['query', 'page'] as const).map(dimension => {
+                    const prefix = growthGscDimensionRowPrefix(property, dimension);
+                    return { key: { startsWith: dimensionKey(prefix), lt: dimensionKey(prefix + JSON.stringify(retainedFrom)) } };
+                }) } });
             }
             await upsertRows(tx, changed.map(encryptRow));
             const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };

@@ -569,14 +569,19 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
     if (!reservation.ok) return reservation;
     try {
         signal.throwIfAborted();
-        const previous = await store.readSiteRow(siteId, 'site', growthGscSyncStateRowId(gscProperty));
+        const { readHostedGscDeployDays } = await import('@happier-dev/plugins-seo/hosted');
+        const [previous, deployDays] = await Promise.all([
+            store.readSiteRow(siteId, 'site', growthGscSyncStateRowId(gscProperty)),
+            readHostedGscDeployDays({ listSiteRows: (id, kind, page) => store.listSiteRows(id, kind, page) },
+                siteId, Date.now(), signal),
+        ]);
         const previousValue = previous?.value;
         const latestFinalDate = previousValue && typeof previousValue === 'object' && !Array.isArray(previousValue)
             && 'latestFinalDate' in previousValue && typeof previousValue.latestFinalDate === 'string'
             ? previousValue.latestFinalDate : undefined;
         const result = grant
-            ? await runHomeGscSync(entry, parsed.data, target.connectedAccountId, grant.value, attempt.runId, env, signal, latestFinalDate)
-            : await runBrokerGscSync(claim, target, env, signal, latestFinalDate);
+            ? await runHomeGscSync(entry, parsed.data, target.connectedAccountId, grant.value, attempt.runId, env, signal, latestFinalDate, deployDays)
+            : await runBrokerGscSync(claim, target, env, signal, latestFinalDate, deployDays);
         if (!result.ok) return result;
         const { value } = result;
         signal.throwIfAborted();
@@ -589,6 +594,9 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
                 ...value.queries.map(({ keys, ...metrics }) => ({ dimension: 'query' as const, key: keys[0]!, ...metrics })),
                 ...value.pages.map(({ keys, ...metrics }) => ({ dimension: 'page' as const, key: keys[0]!, ...metrics })),
             ],
+            deployPages: value.deployPages?.map(({ windowStart, windowEnd, pages }) => ({
+                window: { windowStart, windowEnd }, pages: pages.map(({ keys, ...metrics }) => ({ key: keys[0]!, ...metrics })),
+            })),
         };
         return { ok: true, placementRevision: placement.revision, snapshot, decay: value.decay };
     } catch (error) {
@@ -616,7 +624,7 @@ type HomeGscMaterial = Extract<Awaited<ReturnType<typeof readHomeGscCredential>>
 
 async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry['execute']>[0],
     connectedAccountId: string, material: HomeGscMaterial, runId: string, env: NodeJS.ProcessEnv,
-    signal: AbortSignal, latestFinalDate: string | undefined): Promise<GscSyncResult> {
+    signal: AbortSignal, latestFinalDate: string | undefined, deployDays: readonly string[]): Promise<GscSyncResult> {
     const [{ exchangeGscServiceAccountToken, parseHostedGscCredential }, { createFetchPluginHttpRuntime }] = await Promise.all([
         import('@happier-dev/plugins-seo/hosted'),
         import('@happier-dev/cli-common/plugins/http'),
@@ -664,11 +672,11 @@ async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry[
         accessToken = await exchangeGscServiceAccountToken({ ...credential,
             http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
     }
-    return { ok: true, value: await entry.execute(job, accessToken, signal, latestFinalDate) };
+    return { ok: true, value: await entry.execute(job, accessToken, signal, latestFinalDate, deployDays) };
 }
 
 async function runBrokerGscSync(claim: GscSyncClaim, target: GscTarget, env: NodeJS.ProcessEnv,
-    signal: AbortSignal, latestFinalDate: string | undefined): Promise<GscSyncResult> {
+    signal: AbortSignal, latestFinalDate: string | undefined, deployDays: readonly string[]): Promise<GscSyncResult> {
     const [{ readCurrentServerIdentityId }, { submitPrivateBrokerRequest },
         { PRIVATE_BROKER_GSC_RUN_PATH, PrivateGscScheduledRunSchema, PrivateGscSyncResultSchema }] = await Promise.all([
         import('@/app/serverIdentity/serverIdentity'),
@@ -681,6 +689,7 @@ async function runBrokerGscSync(claim: GscSyncClaim, target: GscTarget, env: Nod
         siteId: claim.siteId, automationId: claim.automationId, triggerId: claim.triggerId,
         triggerRevision: claim.causeTriggerRevision, property: target.gscProperty, connectedAccountId: target.connectedAccountId,
         scheduledFor: claim.causeScheduledFor, leaseExpiresAt: claim.leaseExpiresAt.getTime(), latestFinalDate,
+        ...(deployDays.length ? { deployDays } : {}),
     });
     if (!input.success) return { ok: false, error: 'gsc_rearm_required' };
     const answer = await submitPrivateBrokerRequest(PRIVATE_BROKER_GSC_RUN_PATH, input.data, PrivateGscSyncResultSchema, signal);

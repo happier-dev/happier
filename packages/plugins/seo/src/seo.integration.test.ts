@@ -1470,13 +1470,18 @@ it('writes measured Search Console changes for an eligible deployment and expose
     const web = await siteFixture();
     const now = new Date('2026-11-25T18:00:00Z').valueOf();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const pageWindows: Array<{ startDate: string; endDate: string }> = [];
     const vendorRequest: HttpService['request'] = async ({ url, body }) => {
         const request = JSON.parse(new TextDecoder().decode(body));
         const row = (key: string, clicks: number, position: number) => ({
             keys: [key], clicks, position, impressions: 100, ctr: clicks / 100,
         });
+        if (request.dimensions[0] === 'page') {
+            pageWindows.push({ startDate: request.startDate, endDate: request.endDate });
+        }
+        const beforeDeploy = request.startDate === '2026-10-28';
         const rows = request.dimensions[0] === 'date' ? [row('2026-11-22', 1, 5)]
-            : request.dimensions[0] === 'page' ? [row(web.baseUrl + '/', request.startDate === '2026-10-28' ? 0 : 4, 5),
+            : request.dimensions[0] === 'page' ? [row(web.baseUrl + '/', beforeDeploy ? 0 : 4, beforeDeploy ? 11 : 4),
                 row(web.baseUrl + '/article', 1, 5), row(web.baseUrl + '/gone', 1, 5)]
                 : [];
         return webResponse(url, JSON.stringify({ rows }));
@@ -1498,7 +1503,11 @@ it('writes measured Search Console changes for an eligible deployment and expose
         await expect(action(SEO_ACTION_IDS.deployLearning, { siteId: site.id, connectedAccount })).resolves.toMatchObject({
             status: 'written', artifactId: 'learning-artifact', insufficientSample: false,
         });
-        expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('Clicks 0 → 4') });
+        expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('Clicks 0 → 4, average position 11 → 4') });
+        expect(pageWindows.slice(1)).toEqual([
+            { startDate: '2026-10-28', endDate: '2026-11-03' },
+            { startDate: '2026-11-04', endDate: '2026-11-10' },
+        ]);
         await expect(action(SEO_ACTION_IDS.sitesList)).resolves.toMatchObject({
             items: [expect.objectContaining({ id: site.id, latestLearningArtifactId: 'learning-artifact' })],
         });

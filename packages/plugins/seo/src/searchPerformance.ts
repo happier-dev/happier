@@ -149,6 +149,11 @@ async function readNativeQueryDimensions(service: CloudHistoryReader, siteId: st
     return rows.flat();
 }
 
+export function readNativeGscPageWindow(service: CloudHistoryReader, siteId: string, property: string,
+    window: GrowthGscWindow, signal: AbortSignal) {
+    return listNativeGscRows(service, siteId, 'gscDimension', signal, growthGscDimensionRowPrefix(property, 'page', window));
+}
+
 async function readNativeReportDimensions(service: CloudHistoryReader, site: Pick<Site, 'id' | 'gscProperty'>, signal: AbortSignal) {
     const property = site.gscProperty;
     const window = property ? await readNativeGscWindow(service, site.id, property, signal) : null;
@@ -157,7 +162,7 @@ async function readNativeReportDimensions(service: CloudHistoryReader, site: Pic
     }
     const [queries, pages] = await Promise.all([
         readNativeQueryDimensions(service, site.id, property, window, signal),
-        listNativeGscRows(service, site.id, 'gscDimension', signal, growthGscDimensionRowPrefix(property, 'page', window)),
+        readNativeGscPageWindow(service, site.id, property, window, signal),
     ]);
     return { window, rows: [...queries, ...pages] };
 }
@@ -194,7 +199,7 @@ function transferredDimension(item: Awaited<ReturnType<typeof listCloudHistory>>
         dimension: { ...row, windowStart: window_start || null, windowEnd: window_end || null, incomplete: incomplete === 1 } };
 }
 
-async function readTransferredSearchDimensions(
+export async function readTransferredSearchDimensions(
     service: CloudHistoryReader, siteId: string, source: Source, property: string, signal: AbortSignal,
 ): Promise<SearchDimension[]> {
     async function read(storageProperty: string) {

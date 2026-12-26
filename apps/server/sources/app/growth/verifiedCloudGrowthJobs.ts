@@ -136,10 +136,11 @@ const verifiedCloud = {
     gsc_sync: {
         input: gscSyncInput,
         metric: 'growth_gsc_syncs',
-        async execute(job: z.infer<typeof gscSyncInput>, accessToken: string, signal: AbortSignal, latestFinalDate?: string) {
+        async execute(job: z.infer<typeof gscSyncInput>, accessToken: string, signal: AbortSignal,
+            latestFinalDate: string | undefined, deployDays: readonly string[]) {
             const { fetchHostedGscSync } = await import('@happier-dev/plugins-seo/hosted');
             const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
-            return fetchHostedGscSync({ gscProperty: job.gscProperty, latestFinalDate, accessToken,
+            return fetchHostedGscSync({ gscProperty: job.gscProperty, latestFinalDate, accessToken, deployDays,
                 http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
         },
     },

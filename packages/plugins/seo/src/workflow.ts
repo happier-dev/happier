@@ -37,6 +37,7 @@ export const crawlAfterDeploy: Omit<PluginWorkflowContributionV1, 'id'> = {
     },
 };
 
+export const DEPLOY_REVIEW_MAX_AGE_MS = 28 * 86_400_000;
 export const SEO_DEPLOY_IMPACT_LEARNING = 'seo-deploy-impact-learning';
 export const deployImpactLearning: Omit<PluginWorkflowContributionV1, 'id'> = {
     title: { key: 'bundledPlugins.seo.workflows.seoDeployImpactLearning.title', fallback: 'Learn from recent SEO deployments' },

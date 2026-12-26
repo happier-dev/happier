@@ -9,6 +9,7 @@ import { countCloudCrawlPages, openCloudDiff, readDeployChanges } from './histor
 import { readCloudLabHistory } from './cwvHistory.js';
 import { cloudCrawlHeaders, previousSuccessfulCloudCrawl } from './crawlRepository.js';
 import { readSite, saveSiteLearningArtifact, text, type Site } from './sites.js';
+import { DEPLOY_REVIEW_MAX_AGE_MS } from './workflow.js';
 
 export const deployLearningInput = defineProtocolObject({
     siteId: text, connectedAccount: gscAccountRef.nullable().optional(),
@@ -85,7 +86,7 @@ export async function learnDeployImpact(
     const { signal } = context;
     const db = await openSeoDatabase(context);
     const now = context.invokedAtMs;
-    const since = now - 28 * day;
+    const since = now - DEPLOY_REVIEW_MAX_AGE_MS;
     const deploys = await collectPages<Deploy>(last => readJsonPage(db, `
         SELECT deployment_observed_at,id,json_object('id',id,'deploymentId',deployment_id,'observedAt',deployment_observed_at) AS value
         FROM crawls WHERE site_id=? AND state='succeeded' AND deployment_id IS NOT NULL
@@ -213,7 +214,7 @@ export async function readCloudDeployLearningDocument(input: Readonly<{
     const crawls = await cloudCrawlHeaders(history, siteId, signal);
     const eligible = crawls.filter(({ row }) =>
         row.state === 'succeeded' && Boolean(row.deployment_id) && row.deployment_observed_at !== null
-        && row.deployment_observed_at >= invokedAtMs - 28 * day && row.deployment_observed_at <= invokedAtMs - 14 * day,
+        && row.deployment_observed_at >= invokedAtMs - DEPLOY_REVIEW_MAX_AGE_MS && row.deployment_observed_at <= invokedAtMs - 14 * day,
     );
     if (!eligible.length) return null;
     const crawlById = new Map(crawls.map(item => [item.row.id, item]));

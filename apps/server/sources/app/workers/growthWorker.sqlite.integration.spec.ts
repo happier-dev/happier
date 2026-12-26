@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -17,7 +18,6 @@ import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessio
 import { openSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 import { SOCIAL_SCHEDULED_POST_BODY_PATH_V1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
@@ -444,6 +444,9 @@ describe('Growth worker SQLite execution', () => {
         });
         // Use the ordinary publisher to produce two Accounts' distinct retained receipts.
         // The due learning run may use only the requester's publication.
+        const hasSearchEvidence = site !== null && template.mode === 'plain';
+        const dayMs = 86_400_000;
+        const deployedAt = now.getTime() + 60_000 - (hasSearchEvidence ? 9 : 21) * dayMs;
         const hasProviderEvidence = template.mode === 'plain' && !template.needsSite;
         const metricsReads: Array<{ post: string | null; authorization: string | null }> = [];
         if (hasProviderEvidence) {
@@ -508,9 +511,9 @@ describe('Growth worker SQLite execution', () => {
         }
         if (site) {
             const origin = 'https://synthetic.example';
-            const observedAt = now.getTime() - 21 * 86_400_000;
+            const observedAt = deployedAt;
             const evidence = ['synthetic-prior', 'synthetic-release'].flatMap((deploymentId, index) => {
-                const timestamp = observedAt - (index === 0 ? 14 * 86_400_000 : 0);
+                const timestamp = observedAt - (index === 0 ? (hasSearchEvidence ? 24 : 14) * dayMs : 0);
                 const pages = ['compared', 'sparse', 'unchanged'].map(path => ({
                     url: `${origin}/${path}`, title: path === 'unchanged' ? path : `${path} ${deploymentId}`,
                     statusCode: 200, fetchError: null, redirectUrl: null, metaDescription: null,
@@ -544,11 +547,39 @@ describe('Growth worker SQLite execution', () => {
         const reportEnv = conversionGoal
             ? { ...env, HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123' } : env;
         const trendReads: number[] = [];
+        const gscProperty = hasSearchEvidence ? 'sc-domain:synthetic.example' : undefined;
+        const searchReads: Array<{ dimension: string; startDate: string; endDate: string }> = [];
+        const calendar = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', dateStyle: 'short' });
+        const dateAt = (days: number) => calendar.format(deployedAt + days * dayMs);
         if (conversionGoal) {
-            const deployedAt = now.getTime() - 21 * 86_400_000;
-            // Stands in for the analytics database's HTTP answer.
-            vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            // Provider HTTP boundary. GSC responses keep Google's keys and units.
+            vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
                 const url = new URL(input instanceof Request ? input.url : input);
+                if (url.hostname === 'oauth2.googleapis.com') {
+                    return Response.json({ access_token: 'fixture-access', token_type: 'Bearer', expires_in: 3600 });
+                }
+                if (url.pathname.endsWith('/searchAnalytics/query')) {
+                    const { dimensions: [dimension], startDate, endDate, dataState } =
+                        JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+                    expect(dataState).toBe('final');
+                    searchReads.push({ dimension, startDate, endDate });
+                    const row = (key: string, clicks: number, position: number) =>
+                        ({ keys: [key], clicks, impressions: 100, ctr: clicks / 100, position });
+                    if (dimension === 'date') {
+                        const finalDay = Date.now() >= deployedAt + 10 * dayMs ? 7 : 6;
+                        return Response.json({ rows: Array.from({ length: 15 }, (_, i) => dateAt(i - 7))
+                            .filter(date => date >= startDate && date <= endDate && date <= dateAt(finalDay))
+                            .map(date => row(date, 9, 6)) });
+                    }
+                    const key = dimension === 'query' ? 'search' : 'https://synthetic.example/compared';
+                    if (dimension === 'page' && startDate === dateAt(-7) && endDate === dateAt(-1)) {
+                        return Response.json({ rows: [row(key, 7, 11)] });
+                    }
+                    if (dimension === 'page' && startDate === dateAt(0) && endDate === dateAt(6)) {
+                        return Response.json({ rows: [row(key, 17, 4)] });
+                    }
+                    return Response.json({ rows: [row(key, 41, 6)] });
+                }
                 expect(url.hostname).toBe('clickhouse.test');
                 const since = url.searchParams.get('param_since');
                 if (since === null) return new Response('');
@@ -557,9 +588,50 @@ describe('Growth worker SQLite execution', () => {
                     events: Number(since) < deployedAt ? 3 : 11 }));
             });
         }
+        if (site && gscProperty) {
+            const resourceId = randomUUID();
+            const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+            const storedContent = encodeSensitiveContentForAtRestStorage({
+                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                content: { t: 'plain', v: { v: 1, name: 'Search Console', kind: 'token',
+                    value: JSON.stringify({ client_email: 'search@example.test',
+                        private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) }),
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }] } },
+                contentSchema: SavedSecretResourceStoredContentV1Schema,
+            });
+            await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+                displayName: 'Search Console', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
+            const firstDue = new Date(deployedAt + 9 * dayMs);
+            const sync = await db.automation.create({ data: {
+                accountId: owner.id, name: 'Daily Search Console sync', templateCiphertext: 'opaque-gsc-definition',
+                templateVersion: 1, cloudSiteId: site.siteId, cloudJobKind: 'gsc_sync',
+                cloudGrowthTarget: { siteId: site.siteId, jobKind: 'gsc_sync', gscProperty,
+                    connectedAccountId: 'site-search', secret: { resourceId, revision: 1 } },
+                triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'interval',
+                    everyMs: dayMs, nextRunAt: firstDue } },
+            }, include: { triggers: true } });
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                const runTick = async (due: Date) => {
+                    vi.setSystemTime(due.getTime() + 1);
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                    const occurrence = await db.automationRun.findFirstOrThrow({ where: { automationId: sync.id, causeScheduledFor: due } });
+                    expect(await waitSeoRun(occurrence.id)).toMatchObject({ state: 'succeeded' });
+                };
+                await runTick(firstDue);
+                expect(searchReads).toHaveLength(5);
+                const { nextRunAt } = await db.automationTrigger.findUniqueOrThrow({ where: { id: sync.triggers[0]!.id } });
+                expect(nextRunAt!.getTime() - firstDue.getTime()).toBeGreaterThanOrEqual(dayMs);
+                await runTick(nextRunAt!);
+                expect(searchReads.slice(5)).toHaveLength(4);
+                await db.automation.update({ where: { id: sync.id }, data: { enabled: false } });
+            } finally {
+                vi.useRealTimers();
+            }
+        }
         await withAuthenticatedTestApp(app => { automationRoutes(app); artifactsRoutes(app); }, async app => {
             await worker.stop();
-            const scheduledAt = now.getTime() + 60_000;
+            const scheduledAt = hasSearchEvidence ? deployedAt + 21 * dayMs : now.getTime() + 60_000;
             const workflowInputs = { workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' as const },
                 ...(alternateSite ? { inputs: { siteId: alternateSite.siteId } } : {}) };
             const workflowContent = rotated ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
@@ -573,7 +645,7 @@ describe('Growth worker SQLite execution', () => {
                     method: 'POST', url: '/v3/automations', headers: ownerHeaders,
                     payload: {
                         automationId, name: template.localId, enabled, assignments: [], workflowDefinitionId: workflow,
-                        cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow, conversionGoal },
+                        cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow, conversionGoal, gscProperty },
                         triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
                             schedule: { kind: 'once', scheduledAt } } }],
                         executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent },
@@ -759,6 +831,14 @@ describe('Growth worker SQLite execution', () => {
                 expect(saved).toMatchObject({ body: expect.stringContaining('https://synthetic.example/sparse') });
                 expect(saved).not.toMatchObject({ body: expect.stringContaining('https://synthetic.example/unchanged') });
                 expect(result).toMatchObject({ changedPages: 2, insufficientSample: false });
+                if (gscProperty) {
+                    expect(saved).toMatchObject({ body: expect.stringContaining('Clicks 7 → 17, average position 11 → 4') });
+                    expect(saved).toMatchObject({ body: expect.stringContaining('Search Console has insufficient comparable observations') });
+                    expect(searchReads.filter(read => read.dimension === 'page')).toEqual(expect.arrayContaining([
+                        { dimension: 'page', startDate: dateAt(-7), endDate: dateAt(-1) },
+                        { dimension: 'page', startDate: dateAt(0), endDate: dateAt(6) },
+                    ]));
+                }
             }
             expect((await requestArtifact(otherHeaders)).statusCode).toBe(404);
             const edit = 'Reviewed takeaways for the next draft.';
