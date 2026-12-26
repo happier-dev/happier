@@ -573,6 +573,16 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         }
     }, [accountProbe, accountStillCurrent, catalog.forceRefresh, catalog.refresh, catalog.snapshot, connectionId, input.active, machineId, probeProviderConnection, refreshingCatalog, resolveCurrentTarget, showError, showTransportError]);
 
+    // Built-in rows can show before the vendor ever answered on this Machine. Opening asks once, as Refresh does.
+    const firstReadFor = React.useRef<string | null>(null);
+    const firstReadKey = input.active !== false && machineId !== null && catalog.snapshot?.catalogObserved === false
+        && catalog.models.length > 0 && !catalog.loading ? JSON.stringify([serverId, machineId, connectionId]) : null;
+    React.useEffect(() => {
+        if (firstReadKey === null || firstReadFor.current === firstReadKey) return;
+        firstReadFor.current = firstReadKey;
+        void refreshCatalog();
+    }, [firstReadKey, refreshCatalog]);
+
     const retryCatalog = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent()) return;
         await catalog.refresh();

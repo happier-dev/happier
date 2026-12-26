@@ -1269,6 +1269,21 @@ describe('ProviderConnectionModelsSection', () => {
         expect(stored.catalog.manualModelsByConnectionId).toEqual({});
     });
 
+    it('says why the first catalog read failed beside the built-in models', async () => {
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, async () => {
+            modelsRequestCount += 1;
+            return { ...createProviderModelsFixture({ connectionId, connectionRevision: state.connectionRevision, models: state.models }),
+                catalogObserved: false };
+        });
+        probeProviderConnection.mockResolvedValueOnce({ status: 'error',
+            error: createProviderErrorV1('provider_endpoint_unreachable', { connectionId, machineId: 'machine-a' }) });
+        const screen = await renderScreen(<ModelsSectionHost connectionId={connectionId} />);
+
+        await vi.waitFor(() => expect(screen.findByTestId('provider-error:provider_endpoint_unreachable')).not.toBeNull());
+        expect(screen.findByType(ProviderModelManager).props.groups[0].rows[0].descriptor.name).toBe('Manual A');
+        expect(probeProviderConnection).toHaveBeenCalledOnce();
+    });
+
     it('contains an explicit catalog-refresh transport failure in the same inline recovery owner', async () => {
         probeProviderConnection.mockRejectedValueOnce(new Error('transport failed'));
         const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);

@@ -4050,7 +4050,8 @@ describe('ProviderConnectionDetailScreen', () => {
         const sheet = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props;
         if (!sheet || typeof sheet !== 'object' || !('request' in sheet) || !('onResult' in sheet) || typeof sheet.onResult !== 'function')
             throw new Error('Expected Provider Connect presentation');
-        expect(sheet.request).toMatchObject({ service: { kind: 'key', keyKind: 'apiKey' },
+        // A suggested name lets a pasted key be saved without typing one.
+        expect(sheet.request).toMatchObject({ service: { kind: 'key', keyKind: 'apiKey', suggestedName: 'OpenRouter' },
             bindingTarget: { kind: 'provider', contributionKey, slot: 'apiKey' } });
         const onResult = sheet.onResult;
         await act(async () => { onResult({ kind: 'selected', secretRef: ref }); });
