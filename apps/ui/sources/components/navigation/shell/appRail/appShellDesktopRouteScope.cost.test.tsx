@@ -172,6 +172,7 @@ vi.mock('@/components/sessions/shell/SessionsListWrapper', () => ({
 const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
 const { createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
 const { useAppShellLocation } = await import('./useAppShellLocation');
+const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
 const { useAppRailModel } = await import('./AppRail');
 const {
     useDestinationGlobalParams,
@@ -267,7 +268,9 @@ describe('W7-2 desktop shell chrome route-scope cost contracts', () => {
             await act(async () => {
                 expoRouteStore.setPathname(`/session/${id}`);
             });
+            expect(commits, 'Expo mirror').toBe(0);
             await screen.update(renderTree(sessionState(id), '/', `/session/${id}`));
+            expect(commits, 'Workspace publication').toBe(0);
         }
         expect(commits).toBe(0);
 
@@ -288,6 +291,7 @@ describe('W7-2 desktop shell chrome route-scope cost contracts', () => {
     });
 
     it('keeps useAppRailModel at 0 Profiler commits across post-launch session switches and Expo pathname mirrors', async () => {
+        finishLaunchCurtain();
         let commits = 0;
         let lastActiveId: string | null = null;
         let lastWaiting = false;
@@ -320,7 +324,9 @@ describe('W7-2 desktop shell chrome route-scope cost contracts', () => {
             await act(async () => {
                 expoRouteStore.setPathname(`/session/${id}`);
             });
+            expect(commits, 'Expo mirror').toBe(0);
             await screen.update(renderTree(sessionState(id), '/', `/session/${id}`));
+            expect(commits, 'Workspace publication').toBe(0);
         }
         expect(commits).toBe(0);
 
