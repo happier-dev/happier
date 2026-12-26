@@ -2698,6 +2698,38 @@ describe('SEO daemon Actions', () => {
         })] });
     });
 
+    it('keeps the original history Machine when another Machine submits site settings', async () => {
+        const baseUrl = 'https://history-owner.example';
+        const { site, host, action } = await hostFixture(baseUrl);
+        const input = { id: site.id, displayName: 'Renamed', baseUrl, serverId: 'server' };
+        await expect(action(SEO_ACTION_IDS.siteSave, { ...input, homeMachineId: 'history' }))
+            .resolves.toMatchObject({ site: { id: site.id, displayName: 'Renamed', homeMachineId: 'history' } });
+        await expect(host.invokeAction(SEO_ACTION_IDS.siteSave, { ...input, homeMachineId: 'other', expectedMachineId: 'other' },
+            { ...placement, chosenMachine: { machineId: 'other', installationId: 'other-installation' } }))
+            .rejects.toMatchObject({ code: 'seo_move_machine_unsupported' });
+        await expect(action(SEO_ACTION_IDS.sitesList, { siteId: site.id }))
+            .resolves.toMatchObject({ items: [{ id: site.id, homeMachineId: 'history' }] });
+    });
+
+    it('leaves Cloud trigger bindings in place when settings are saved during a move', async () => {
+        const baseUrl = 'https://moving-site.example';
+        const { site, host, action, triggers, services } = await hostFixture(baseUrl, { cloudPlacement: true });
+        const input = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            cloudGscSecret: { resourceId: 'gsc-secret', revision: 1 },
+            workspaceTarget: { machineId: 'history', directory: '/workspace' }, syncGscDaily: true };
+        await action(SEO_ACTION_IDS.siteSave, input);
+        const before = [...triggers];
+        expect(before).toHaveLength(1);
+        await expect(host.invokeAction(SEO_ACTION_IDS.siteSave, { ...input, syncGscDaily: false }, {
+            ...placement, services: { growthPlacement: { ...services.growthPlacement, async read() {
+                return { revision: 2, placement: { kind: 'moving' as const, from: { kind: 'cloud' as const },
+                    to: { kind: 'machine' as const, machineId: 'history' }, imported: false } };
+            } } } as PluginTestServicesFixture,
+        })).rejects.toMatchObject({ code: 'placement_conflict' });
+        expect([...triggers]).toEqual(before);
+    });
+
     it('refuses daily enrolment when the Home placement service is unavailable', async () => {
         const { baseUrl } = await siteFixture();
         const { site, action, triggers } = await hostFixture(baseUrl, { cloudPlacement: true, placementUnavailable: true });

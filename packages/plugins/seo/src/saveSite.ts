@@ -26,6 +26,9 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     if (!url) throw new PluginError({ code: 'seo_invalid_site_url' });
     const previous = input.id === undefined ? null : await readSite(input.id, context);
     const old = previous?.value;
+    if (old && input.homeMachineId !== old.homeMachineId) {
+        throw new PluginError({ code: 'seo_move_machine_unsupported' });
+    }
     const now = Date.now();
     const crawlAfterDeploy = input.crawlAfterDeploy ?? old?.crawlAfterDeploy;
     const syncGscDaily = input.syncGscDaily ?? old?.syncGscDaily;
@@ -68,6 +71,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     if (site.syncGscDaily && (!site.gscConnectedAccountId || !site.gscProperty)) throw new PluginError({ code: 'seo_trigger_gsc_required' });
     const placement = hasSiteTriggerWork(site, old?.workflowTriggers)
         ? (await readHistoryPlacement(site.id, context)).placement : null;
+    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     const placementKind = placement?.placement.kind === 'cloud' ? 'cloud' : 'machine';
     return reconcileSiteSettings(site, previous, context, placementKind, now);
 }

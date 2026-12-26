@@ -563,7 +563,35 @@ describe('Learning and Always-On', () => {
     expect(mounted.byTestId('seo-site-move')?.textContent).toContain('Now on Happier Cloud');
   });
 
-  it.each([false, true])('resumes unfinished Site Move rebinding after reopening (first recovery fails: %s)', async (failsOnce) => {
+  it.each(['cloud', 'machine'] as const)('retries the original move to %s after its reply is lost', async (kind) => {
+    const site = { id: 'site-1', displayName: 'fathom.dev', homeMachineId: 'machine-1' } as Site;
+    const cloud = { kind: 'cloud' } as const;
+    const machine = { kind: 'machine', machineId: site.homeMachineId } as const;
+    const destination = kind === 'cloud' ? cloud : machine;
+    let placement: typeof cloud | typeof machine = kind === 'cloud' ? machine : cloud;
+    const inputs: unknown[] = [];
+    mounted = await mountSeo(() => <SiteMove site={site} machineName="dev-box-2"
+      onClose={() => undefined} />, { executeAction: ({ action, input }) => {
+      if (action.localId === SEO_ACTION_IDS.sitePlacement) {
+        return { placement: { revision: inputs.length + 1, placement }, rebindPending: false };
+      }
+      inputs.push(input);
+      placement = (input as { destination: typeof cloud | typeof machine }).destination;
+      if (inputs.length === 1) throw new Error('Move reply lost');
+      return { revision: inputs.length + 1, placement };
+    } });
+    await act(async () => {});
+    const destinationName = kind === 'cloud' ? 'Happier Cloud' : 'dev-box-2';
+    await mounted.pressByName(`Move to ${destinationName}`);
+    expect(mounted.byTestId('seo-site-move')?.textContent).toContain(`Now on ${destinationName}`);
+    await mounted.pressByName('Retry');
+    const move = { siteId: site.id, destination };
+    expect(inputs).toEqual([move, move]);
+    expect(mounted.byTestId('seo-site-move')?.textContent).toContain(`Now on ${destinationName}`);
+    expect(mounted.byTestId('seo-site-move-primary')).toBeNull();
+  });
+
+  it.each([false, true])('requires a Retry press after reopening an unfinished move (first retry fails: %s)', async (failsOnce) => {
     const site = { id: 'site-1', displayName: 'fathom.dev', homeMachineId: 'machine-1' } as Site;
     const cloud = { kind: 'cloud' };
     const inputs: unknown[] = [];
@@ -578,8 +606,12 @@ describe('Learning and Always-On', () => {
     await act(async () => {});
     expect(mounted.text()).not.toContain('Move to dev-box-2');
     const recovery = { siteId: site.id, destination: null };
+    expect(inputs).toEqual([]);
+    expect(mounted.byTestId('seo-site-move')?.textContent).toContain('History on Happier Cloud');
+    await mounted.pressByName('Retry');
     expect(inputs).toEqual([recovery]);
     if (failsOnce) {
+      expect(mounted.text()).not.toContain('The site could not be moved');
       await mounted.pressByName('Retry');
       expect(inputs).toEqual([recovery, recovery]);
     }
