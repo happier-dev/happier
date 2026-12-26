@@ -369,6 +369,7 @@ export type WorkflowEditorCommands = Readonly<{
     exportJson: () => void;
     /** Focuses a step's prompt through the page's one focus owner, once that prompt is mounted. */
     focusPrompt: (blockId: string) => void;
+    revealIssue: (reason: string) => void;
 }>;
 
 /**
@@ -1332,7 +1333,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         schedule: submitSchedule,
         exportJson: submitExport,
         focusPrompt: requestPromptFocus,
-    }), [requestPromptFocus, submitExport, submitRun, submitSave, submitSchedule]);
+        revealIssue: refuse,
+    }), [refuse, requestPromptFocus, submitExport, submitRun, submitSave, submitSchedule]);
 
     // Both shortcuts call the same gated owners as the visible actions: a
     // repeat while the command is pending is ignored, and a shortcut pressed

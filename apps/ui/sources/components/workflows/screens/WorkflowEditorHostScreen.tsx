@@ -72,6 +72,7 @@ import {
 } from '@/sync/domains/workflows/workflowDefinitionActions';
 import {
     buildWorkflowDefinitionCandidate,
+    firstBlockingWorkflowIssue,
     buildWorkflowEditorDraftFromDefinition,
     projectWorkflowRunInputFields,
     validateWorkflowEditorDraft,
@@ -2475,7 +2476,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (debugRunSeed === null || debugRun === null || saved === null || draft === null || lifetime === null
             || rerunFromHere.isPending(rerunFromHere.pendingRunId ?? '')) return;
         const retainedSource = rerunFromHere.retainedRequest?.input.source;
-        const definition = retainedSource === undefined ? validateWorkflowEditorDraft(draft).normalizedDefinition : undefined;
+        const validation = retainedSource === undefined ? validateWorkflowEditorDraft(draft) : undefined;
+        const definition = validation?.normalizedDefinition;
+        if (validation !== undefined && definition === undefined) {
+            const issue = firstBlockingWorkflowIssue(validation);
+            if (issue !== null) editorCommandsRef.current?.revealIssue(formatWorkflowIssueText(issue, draft));
+            return;
+        }
         const source = retainedSource ?? (definition === undefined ? undefined : {
             kind: 'inline' as const,
             sourceArtifactId: saved.definitionId,

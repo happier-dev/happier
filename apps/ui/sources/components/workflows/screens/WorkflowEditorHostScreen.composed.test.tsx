@@ -8019,6 +8019,14 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         const draft = editor.draftStore.get();
         const { updateWorkflowBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
         await act(async () => editor.onChange(updateWorkflowBlock(draft, 'analyze', (block) => block.kind === 'step'
+            ? { ...block, document: { ...block.document, text: '' } }
+            : block)));
+        expect(screen.findByTestId('workflow-editor-validity')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-debug-rerun');
+        expect(screen.findByTestId('workflow-editor-validity')).not.toBeNull();
+        expect(runStartSpy).not.toHaveBeenCalled();
+
+        await act(async () => editor.onChange(updateWorkflowBlock(draft, 'analyze', (block) => block.kind === 'step'
             ? { ...block, document: { ...block.document, text: 'Record only the changed files' } }
             : block)));
         expect(readBodyProps()?.saveStatus.kind).toBe('unsaved');
