@@ -70,7 +70,13 @@ async function waitForInitialTurn(params: Readonly<{
     case 'cancelled':
       return { ok: false, errorCode: 'session_input_turn_cancelled', errorMessage: observed.result.message };
     case 'pending':
-      return { ok: false, errorCode: input.status === 'outcomeUnknown' ? input.code : 'timeout' };
+      return input.status === 'outcomeUnknown'
+        ? { ok: false, errorCode: input.code }
+        : {
+          ok: false,
+          errorCode: 'timeout',
+          errorMessage: 'The Session is still waiting for its first reply. Open it in Happier to check whether the Agent needs input.',
+        };
     case 'final_text':
     case 'terminal_no_result':
       return { ok: true, data: observed.result };

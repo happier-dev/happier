@@ -745,12 +745,12 @@ describe('waitForSessionInputResult', () => {
     });
   });
 
-  it.each(['failed', 'completed'] as const)('reports a %s original Turn through session create --wait', async state => {
+  it.each(['failed', 'completed', 'pending'] as const)('reports a %s original Turn through session create --wait', async state => {
     const runtimeIssueV1 = {
       v: 1, scope: 'primary_session', status: 'failed', code: 'metadata_privacy_upgrade_required',
       source: 'agent_session_error', occurredAt: 101, agentId: 'codex',
     } as const;
-    const { inputRow } = await arrange({ rowsAfterInput: () => state === 'completed'
+    const { inputRow } = await arrange({ rowsAfterInput: () => state === 'pending' ? [] : state === 'completed'
       ? [rawAssistantText('committed reply'), rawLifecycle('task_complete')]
       : [{
           role: 'agent',
@@ -786,15 +786,22 @@ describe('waitForSessionInputResult', () => {
         const { cmdSessionCreate } = await import('@/cli/commands/session/create');
         const output = captureStdoutJsonOutput();
         try {
-          await cmdSessionCreate(['create', '--machine-id', 'machine-a', '--path', '/tmp', '--prompt', 'Please respond', '--wait', '--json'], {
-            readCredentialsFn: async () => ({ token: 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43),
-              encryption: null, credentialProvenance: 'api_token' }),
-          });
+          const argv = ['create', '--machine-id', 'machine-a', '--path', '/tmp', '--prompt', 'Please respond', '--wait', '--timeout', '1'];
+          const deps = { readCredentialsFn: async () => ({ token: 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43),
+            encryption: null, credentialProvenance: 'api_token' as const }) };
+          await cmdSessionCreate([...argv, '--json'], deps);
           if (state === 'failed') {
             expect.soft(output.json()).toMatchObject({ ok: false, kind: 'session_create', error: {
               code: 'session_input_turn_failed', sessionId, details: { runtimeIssueV1 },
             } });
             expect(process.exitCode).toBe(1);
+          } else if (state === 'pending') {
+            expect.soft(output.json()).toMatchObject({ ok: false, kind: 'session_create', error: {
+              code: 'timeout', sessionId, message: expect.stringMatching(/still waiting for.*reply/i),
+            } });
+            await expect(cmdSessionCreate(argv, deps)).rejects.toMatchObject({
+              code: 'timeout', sessionId, message: expect.stringMatching(new RegExp('still waiting for.*reply.*' + sessionId, 'i')),
+            });
           } else {
             expect(output.json()).toMatchObject({ ok: true, kind: 'session_create', data: { session: { id: sessionId } } });
             expect(process.exitCode).toBe(0);
