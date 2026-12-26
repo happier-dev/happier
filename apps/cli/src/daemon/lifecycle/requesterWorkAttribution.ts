@@ -206,8 +206,10 @@ export async function canUseLocalRuntimeReviewAccount(
   if (!context?.sessionActionOrigin) {
     const bootstrap = context?.requesterSessionBootstrap;
     if (context?.executionRunWorkflowRunId && context.machineAdmission) {
+      const claimedWorkflow = context.actionCaller?.kind === 'workflowRun'
+        && context.actionCaller.runId === context.executionRunWorkflowRunId;
       if (bootstrap?.attribution.accountId === localAccountId
-        && (bootstrap.allowNativeAccountCredentials || (action
+        && (claimedWorkflow || bootstrap.allowNativeAccountCredentials || (action
           && matchesAdmittedReviewVerificationSuggestion(context.reviewVerification, action.id, action.input)
           && readWorkflowReviewVerifierRequester(context)))) {
         // The claimed Workflow carries the receiver's own-Account custody in its
@@ -216,7 +218,7 @@ export async function canUseLocalRuntimeReviewAccount(
         return localAccountId !== null && hasOriginalRuntimeAccountAuthorities(workflowContext, localAccountId)
           && await canUseAttributedRuntimeAccount(workflowContext, localAccountId, serverId, 'accountOwner');
       }
-      if (context.actionCaller?.kind === 'workflowRun' && context.actionCaller.runId === context.executionRunWorkflowRunId) {
+      if (claimedWorkflow) {
         // A claimed Workflow coordinator runs with its requester's own credentials;
         // on a shared Machine, the Machine custodian can be another Account.
         return localAccountId !== null && hasOriginalRuntimeAccountAuthorities(context, localAccountId)

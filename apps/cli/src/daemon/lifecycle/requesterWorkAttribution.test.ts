@@ -88,6 +88,13 @@ it('allows a guest-owned claimed Workflow coordinator to use its own Review acco
     ...workflowContext,
     machineAdmission: { ...machineAdmission, actorAccountId: 'third-party' },
   }, 'guest', 'home')).toBe(false);
+  // The same Run may carry the guest's own Session start; it stays the guest's and nobody else's.
+  const guestStart = (accountId: string) => ({ allowNativeAccountCredentials: false,
+    attribution: { ...workflowContext.requesterWorkAttributionV1, accountId } }) as unknown as NonNullable<
+      Parameters<typeof canUseLocalRuntimeReviewAccount>[0]>['requesterSessionBootstrap'];
+  expect(await canUseLocalRuntimeReviewAccount({ ...workflowContext, requesterSessionBootstrap: guestStart('guest') }, 'guest', 'home')).toBe(true);
+  expect(await canUseLocalRuntimeReviewAccount({ ...workflowContext, requesterSessionBootstrap: guestStart('guest') }, 'custodian', 'home')).toBe(false);
+  expect(await canUseLocalRuntimeReviewAccount({ ...workflowContext, requesterSessionBootstrap: guestStart('other') }, 'guest', 'home')).toBe(false);
   // Mismatched Workflow Run id fails closed.
   expect(await canUseLocalRuntimeReviewAccount({
     ...workflowContext,
