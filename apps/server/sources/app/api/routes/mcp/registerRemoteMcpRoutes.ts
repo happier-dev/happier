@@ -341,7 +341,7 @@ const OWN_MACHINE_REQUIRED = {
 
 /** Home can neither ask about a change on an encrypted Account nor read whether its person wants to be asked. */
 const OWN_CONFIRMATION_REQUIRED = {
-    message: "The person has to make this change in the Happier app. Their account is end-to-end encrypted, so their Home can't ask them about it or read whether they want to be asked.",
+    message: "The person has to make this change in the Happier app, or pick this Action for this connection under Limited access in Settings, API tokens. Their account is end-to-end encrypted, so their Home can't ask them about it or read whether they want to be asked.",
 } as const;
 
 /** The credential still authenticates, so these stay tool errors: a 401 would make the assistant drop it. */

@@ -253,10 +253,11 @@ Workflow, its steps or its results still gets `e2ee_machine_required`.
 Your Home can't read your action settings either, and so doesn't know what you set to
 **Ask first**. Once you have saved settings, changes the Home would make itself, such as
 cancelling a Workflow Run, get `e2ee_machine_required` too. Your own Machine reads
-your choice and follows it.
+your choice and follows it. To allow such a change without a question, give the connection
+**Limited** access and pick the Action there: your Home can read that choice.
 
-The same goes for an Action you switched off for assistants. Your own Machine refuses it.
-Your Home still answers a few reads that hold no encrypted content, such as usage
+Your Home can't see which Actions you switched off for assistants, either. Your own Machine
+refuses them, but your Home still answers a few reads that hold no encrypted content, such as usage
 prices or the list of Workflow templates. To keep an assistant from those too, give its
 connection **Limited** access and leave them out.
 
