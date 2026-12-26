@@ -13,6 +13,8 @@ import type { VendorRecording } from './recordings/fill';
 import type { SimulatedEngine, WithSimulatedEngine } from './types';
 
 let home: string;
+/** Windows can need over a second to save a turn's end and start the next Agent; Vitest's own wait is one second. */
+const waitFor = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 5_000 });
 let logStart = 0;
 /** Where the running scenario stands, for the report of one that hangs. */
 let readStage: (() => object) | null = null;
@@ -76,8 +78,8 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
           readStage = () => ({ running: engine.vendor.running, messages: engine.vendor.prompts.length, stops: engine.vendor.stops,
             folders: readTemporaryFolders().filter(name => !folders.includes(name)) });
           await act(engine, why => context.skip(`doesn't apply: ${why}`));
-          await vi.waitFor(() => expect({ running: engine.vendor.running, processes: readProcesses(engine.cwd), folders: readTemporaryFolders() },
-            'left behind after the end').toEqual({ running: 0, processes: [], folders }), { timeout: 5_000 });
+          await waitFor(() => expect({ running: engine.vendor.running, processes: readProcesses(engine.cwd), folders: readTemporaryFolders() },
+            'left behind after the end').toEqual({ running: 0, processes: [], folders }));
         }));
     };
     /** Starts the conversation with one message and waits until the vendor runs it. */
@@ -87,9 +89,9 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       if (reason) return notApplicable(reason);
       const conversation = await start(engine, 'First message');
       try {
-        await vi.waitFor(async () => {
+        await waitFor(async () => {
           if (!engine.vendor.prompts.length) throw new Error('The vendor got no message');
-        }, { timeout: 5_000 });
+        });
         await act(engine, conversation);
         expect(conversation.openAsks, 'questions nobody can answer any more').toBe(0);
       } finally {
@@ -107,7 +109,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
 
     check('removes the marker of every private folder with the folder', async engine => {
       const conversation = await start(engine, 'First message');
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      await waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
       await engine.vendor.finishTurn();
       await conversation.outcome();
       await conversation.dispose();
@@ -119,13 +121,13 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
       const { model, effort } = vendor.prompts[0]!;
-      await vi.waitFor(() => expect(conversation.shownChoice()).toEqual({ model, effort }));
+      await waitFor(() => expect(conversation.shownChoice()).toEqual({ model, effort }));
     });
 
     check('shows no effort that neither the person chose nor the vendor named', async engine => {
       const conversation = await start({ ...engine, effort: null }, 'First message');
       try {
-        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+        await waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
         await engine.vendor.say('Hello');
         await engine.vendor.finishTurn();
         expect(await conversation.outcome()).toEqual(COMPLETED);
@@ -168,17 +170,17 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       expect(await conversation.outcome()).toEqual(COMPLETED);
       const { asked } = conversation;
       await conversation.send('Use the same tool again, then another one');
-      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await waitFor(() => expect(vendor.prompts).toHaveLength(2));
       if (first !== 'allowed from now on') {
         // The vendor was not told, so the host has to remember the answer.
         expect(first).toBe('allowed');
         const again = vendor.askForTool(tool);
-        await vi.waitFor(async () => expect(await Promise.race([again, conversation.asked > asked ? 'asked again' : 'no answer yet'])).not.toBe('no answer yet'));
+        await waitFor(async () => expect(await Promise.race([again, conversation.asked > asked ? 'asked again' : 'no answer yet'])).not.toBe('no answer yet'));
         expect(conversation.asked).toBe(asked);
         expect(await again).toBe('allowed');
       }
       const other = vendor.askForTool(OTHER_TOOL);
-      await vi.waitFor(() => expect(conversation.openAsks, 'the other tool waits for the person').toBe(1));
+      await waitFor(() => expect(conversation.openAsks, 'the other tool waits for the person').toBe(1));
       await conversation.answer('approved');
       expect(await other).toBe('allowed');
       await vendor.finishTurn();
@@ -187,10 +189,10 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
 
     // While the Agent works, what the vendor received decides, never only that the message came through somehow.
     const joinsTurn = async ({ vendor }: SimulatedEngine, conversation: EngineConversation, choice: BusyChoice) => {
-      await vi.waitFor(() => expect(conversation.working).toBe(true));
+      await waitFor(() => expect(conversation.working).toBe(true));
       const sent = conversation.sendWhileBusy('Also this', choice);
       void sent.catch(() => undefined);
-      await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining('Also this')]));
+      await waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining('Also this')]));
       await vendor.finishTurn();
       await sent;
       expect(await conversation.outcome()).toEqual(COMPLETED);
@@ -202,7 +204,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await vendor.say('Still working');
       expect({ turns: vendor.prompts.length, steers: vendor.steers, stops: vendor.stops }).toEqual({ turns: 1, steers: [], stops: 0 });
       await vendor.finishTurn();
-      await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(['First message', 'Also this'].map(text => expect.stringContaining(text))));
+      await waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(['First message', 'Also this'].map(text => expect.stringContaining(text))));
       await vendor.finishTurn();
       await sent;
       expect(await conversation.outcome()).toEqual(COMPLETED);
@@ -220,22 +222,22 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     scenario('never stops the work for a message sent without a choice, as Agents and Workflows do', async (engine, conversation) =>
       (await canSteer(engine) ? joinsTurn : waitsForTurn)(engine, conversation, null));
 
-    scenario('shows the Agent at work before it has said anything', (_engine, conversation) => vi.waitFor(() => expect(conversation.working).toBe(true)));
+    scenario('shows the Agent at work before it has said anything', (_engine, conversation) => waitFor(() => expect(conversation.working).toBe(true)));
 
     scenario('stops the turn and then sends when the person chose "Stop and send"', async ({ vendor }, conversation) => {
       await vendor.say('Working');
-      await vi.waitFor(() => expect(conversation.working).toBe(true));
+      await waitFor(() => expect(conversation.working).toBe(true));
       await conversation.sendWhileBusy('Do this instead', 'stop and send');
-      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await waitFor(() => expect(vendor.prompts).toHaveLength(2));
       expect({ steers: vendor.steers, stops: vendor.stops }).toEqual({ steers: [], stops: 1 });
       expect(vendor.prompts[1]).toMatchObject({ text: expect.stringContaining('Do this instead'), conversation: vendor.prompts[0]!.conversation });
       if (surface === 'background Run') {
         await vendor.say('The replacement answer');
-        await vi.waitFor(() => expect(conversation.working).toBe(true));
+        await waitFor(() => expect(conversation.working).toBe(true));
       }
       await vendor.finishTurn();
       if (surface === 'background Run') {
-        await vi.waitFor(() => expect(conversation.working).toBe(false));
+        await waitFor(() => expect(conversation.working).toBe(false));
         expect(await conversation.outcome()).toEqual(COMPLETED);
       }
     });
@@ -244,17 +246,17 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       const sent = conversation.sendWhileBusy('Also this', 'wait for turn');
       void sent.catch(() => undefined);
       await vendor.finishTurn();
-      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await waitFor(() => expect(vendor.prompts).toHaveLength(2));
       await vendor.say('The second answer');
       await vendor.finishTurn();
-      await vi.waitFor(() => expect(conversation.shown()).toContain('The second answer'), { timeout: 3_000 });
+      await waitFor(() => expect(conversation.shown()).toContain('The second answer'));
     });
 
     scenario('takes "Steer now" into the turn or refuses it with a reason', async (engine, conversation) => {
       if (await canSteer(engine)) return await joinsTurn(engine, conversation, 'steer now');
       const { vendor } = engine;
       await vendor.say('Working');
-      await vi.waitFor(() => expect(conversation.working).toBe(true));
+      await waitFor(() => expect(conversation.working).toBe(true));
       await expect(conversation.sendWhileBusy('Also this', 'steer now')).rejects.toThrow(/steer/i);
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
@@ -264,29 +266,29 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     scenario('stops the turn and takes the next message in the same vendor conversation', async ({ vendor }, conversation) => {
       await conversation.stop();
       expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: 'cancelled' });
-      await vi.waitFor(() => expect(vendor.stops).toBe(1));
+      await waitFor(() => expect(vendor.stops).toBe(1));
       await conversation.send('Second message');
-      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await waitFor(() => expect(vendor.prompts).toHaveLength(2));
       await vendor.say('The answer after the stop');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
-      await vi.waitFor(() => expect(conversation.shown()).toContain('The answer after the stop'));
+      await waitFor(() => expect(conversation.shown()).toContain('The answer after the stop'));
       expect(vendor.prompts[1]!.conversation).toBe(vendor.prompts[0]!.conversation);
     });
 
     scenario('withdraws an open question when the person stops the turn', async ({ vendor }, conversation) => {
       void vendor.askForTool(TOOL).catch(() => undefined);
-      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      await waitFor(() => expect(conversation.openAsks).toBe(1));
       await conversation.stop();
       expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: 'cancelled' });
-      await vi.waitFor(() => expect(conversation.openAsks).toBe(0));
+      await waitFor(() => expect(conversation.openAsks).toBe(0));
     });
 
     scenario('says that the usage limit ended the turn and goes on with the next message', async ({ vendor }, conversation) => {
       await vendor.hitUsageLimit();
       expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(/limit/i) });
       await conversation.send('Go on');
-      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await waitFor(() => expect(vendor.prompts).toHaveLength(2));
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
     });
@@ -296,7 +298,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
         await vendor.replay!(frames);
         expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(new RegExp(personReads, 'i')) });
         await conversation.send('Go on');
-        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+        await waitFor(() => expect(vendor.prompts).toHaveLength(2));
         await vendor.finishTurn();
         expect(await conversation.outcome()).toEqual(COMPLETED);
       });
@@ -329,11 +331,11 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     check('keeps the reason of a failed turn when closing the engine fails too', async engine => {
       let failedCloses = 0;
       const conversation = await start(withFailingClose(engine, () => { failedCloses++; }), 'First message');
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      await waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
       await engine.vendor.hitUsageLimit();
       expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(/limit/i) });
       await conversation.dispose().catch(() => undefined);
-      await vi.waitFor(() => expect(failedCloses, 'the close that had to fail').toBeGreaterThan(0), { timeout: 5_000 });
+      await waitFor(() => expect(failedCloses, 'the close that had to fail').toBeGreaterThan(0));
     });
 
     scenario('never sends a message twice when its answer is lost', async ({ vendor }, conversation) => {
@@ -348,7 +350,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       }
       const reopened = await conversation.reopen('And now this');
       try {
-        await vi.waitFor(() => expect(vendor.prompts.at(-1)!.text).toContain('And now this'), { timeout: 5_000 });
+        await waitFor(() => expect(vendor.prompts.at(-1)!.text).toContain('And now this'));
         await vendor.finishTurn();
         expect(await reopened.outcome()).toEqual(COMPLETED);
         expect(vendor.prompts.filter(prompt => prompt.text.includes('Do this once'))).toHaveLength(1);
@@ -362,7 +364,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await conversation.outcome();
       const reopened = await conversation.reopen('Second message');
       try {
-        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+        await waitFor(() => expect(vendor.prompts).toHaveLength(2));
         await vendor.finishTurn();
         expect(await reopened.outcome()).toEqual(COMPLETED);
         expect(vendor.prompts[1]).toMatchObject({ model, effort, resumed: vendor.prompts[0]!.conversation });
