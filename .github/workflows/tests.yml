@@ -2478,6 +2478,9 @@ jobs:
       HAPPIER_CLI_VITEST_PARTS: "8"
       # Three processes per part: one for all its files ran the hosted machine out of memory.
       HAPPIER_CLI_VITEST_SHARDS: "24"
+      # The compiler and the bundler collect unused memory from this size on. Without it one compile of the
+      # whole CLI took 14.7 GB of this 16 GB machine, and the part was lost.
+      GOMEMLIMIT: 9GiB
       TMPDIR: /tmp
     steps:
       - name: Checkout
