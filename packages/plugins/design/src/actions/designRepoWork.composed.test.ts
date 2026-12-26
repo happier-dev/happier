@@ -21,6 +21,7 @@ import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { moveDesignLayer } from '../ui/editor/designLayerCommands.js';
 import { readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema } from './designRepoContracts.js';
@@ -194,6 +195,58 @@ it('admits one checkout to save a UI frame edit and preserves the exact stale ba
         expect({ admissions: admissionsForEdit, manifests: readsForEdit.filter(path => path === ref.path).length,
             editedFrames: readsForEdit.filter(path => path === folder + manifest.frames.Frame!.file).length })
             .toEqual({ admissions: 1, manifests: 1, editedFrames: 1 });
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
+it('reopens text moved into a container and refuses a move inside a repository picture', async () => {
+    const io = await checkout();
+    const frame = work.frames.Frame!;
+    const withContainer: DesignWorkV1 = { ...work, frames: { ...work.frames, Frame: {
+        ...frame, layerTree: { roots: [...frame.layerTree.roots, 'box'], nodes: { ...frame.layerTree.nodes,
+            box: { kind: 'element', namespace: 'html', tag: 'div', attributes: {}, styles: {}, children: [] },
+        } },
+    } } };
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work: withContainer, media: { assets: [image] } });
+    const reopen = () => openDesignRepoWork(io.port, ref, { includeAssets: false });
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: () => io.admit(),
+            readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id !== 'object') throw new Error(`Unexpected action ${id}`);
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+        },
+    };
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    const save = (opened: Awaited<ReturnType<typeof reopen>>, mutationId: string, operation: NonNullable<ReturnType<typeof moveDesignLayer>>) =>
+        account.invokeAction(DESIGN_ACTION_IDS.edit, { ref, repoSaveBasis: opened.repoSaveBasis, frameId: 'Frame',
+            expectedFrameRevision: opened.work.frames.Frame!.frameRevision, mutationId, operations: [operation] },
+        { surface: 'ui', accountScope });
+    const plan = (opened: Awaited<ReturnType<typeof reopen>>, targetId: string) =>
+        moveDesignLayer(opened.work.frames.Frame!.layerTree, { frameId: 'Frame', nodeId: 'title', targetId, placement: 'inside' });
+    try {
+        const first = await reopen();
+        const intoBox = plan(first, 'box');
+        expect(intoBox).toBeDefined();
+        await save(first, 'inside-container', intoBox!);
+        const afterBox = await reopen();
+        expect(afterBox.work.frames.Frame!.layerTree.nodes.box).toMatchObject({ children: ['title'] });
+        const intoPicture = plan(afterBox, 'image');
+        if (intoPicture) {
+            await save(afterBox, 'inside-picture', intoPicture);
+        } else {
+            await expect(save(afterBox, 'inside-picture', { op: 'move', nodeId: 'title', parentId: 'image' }))
+                .rejects.toMatchObject({ code: 'design_invalid_edit' });
+        }
+        const reopened = (await reopen()).work.frames.Frame!.layerTree;
+        expect(reopened.nodes.box).toMatchObject({ children: ['title'] });
+        expect(reopened.nodes.title).toMatchObject({ kind: 'text', text: expect.stringMatching(/^Launch\s*$/u) });
+        expect(reopened.nodes.image).toMatchObject({ children: [], assetId: image.assetId });
+        expect(intoPicture).toBeUndefined();
     } finally {
         await account.dispose();
         await daemon.dispose();

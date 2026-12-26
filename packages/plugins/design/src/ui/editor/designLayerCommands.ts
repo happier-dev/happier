@@ -8,7 +8,7 @@ import {
   type DesignLayerV1,
 } from '../../artifacts/designWorkV1.js';
 import { DESIGN_MASK_BOX_ATTRIBUTE } from '../../artifacts/designMaskProjection.js';
-import { DesignLayerTreeV1Schema, importDesignHtml } from '../../artifacts/designMarkup.js';
+import { designLayerCanContainChildren, DesignLayerTreeV1Schema, importDesignHtml } from '../../artifacts/designMarkup.js';
 import {
   designArrangeDeltas,
   designPositionPatch,
@@ -79,7 +79,10 @@ export function duplicateDesignLayers(tree: DesignLayerTreeV1, selected: readonl
 export function moveDesignLayer(tree: DesignLayerTreeV1, move: DesignLayerMove): DesignLayerEditV1 | undefined {
   const { nodeId, targetId, placement } = move;
   if (nodeId === targetId) return;
-  if (placement === 'inside') return { op: 'move', nodeId, parentId: targetId };
+  if (placement === 'inside') {
+    if (!designLayerCanContainChildren(tree.nodes[targetId])) return;
+    return { op: 'move', nodeId, parentId: targetId };
+  }
   const from = designLayerLocation(tree, nodeId);
   const to = designLayerLocation(tree, targetId);
   if (!from || !to) return;

@@ -285,6 +285,10 @@ export const DesignLayerTreeV1Schema = z.strictObject({ ...CanvasLayerTreeV1Sche
 export type DesignLayerTreeV1 = z.infer<typeof DesignLayerTreeV1Schema>;
 export type DesignLayerV1 = z.infer<typeof DesignLayerV1Schema>;
 
+export function designLayerCanContainChildren(layer: DesignLayerV1 | undefined): boolean {
+    return layer?.kind === 'element' && (layer.namespace !== 'html' || !designHtmlVoidTags.has(layer.tag));
+}
+
 export function hasDesignBlockProvenance(attributes: Readonly<Record<string, string>>): boolean {
     for (const name of designBlockProvenanceAttributes) if (Object.hasOwn(attributes, name)) return true;
     return false;

@@ -3,7 +3,7 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources'
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, renameDesignCssVariables, replaceDesignCssValue,
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designLayerCanContainChildren, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, renameDesignCssVariables, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from './designUnsplashPhoto.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
@@ -669,6 +669,12 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         }
         return mutableElement(parentId).children;
     }
+    function insertionChildren(parentId: string | null) {
+        if (parentId !== null && !designLayerCanContainChildren(node(parentId))) {
+            invalidEdit('The selected layer cannot contain children.');
+        }
+        return mutableChildren(parentId);
+    }
     function applyTokenBinding(edit: Extract<DesignLayerEditV1, { op: 'restore_token_binding' }>): DesignLayerEditV1 {
         for (const id of Object.keys(edit.layers)) checkLock(id);
         const mode = modeFor(edit.modeId);
@@ -721,7 +727,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     function insert(at: { parentId: string | null; index?: number }, layers: DesignLayerTreeV1,
         parameterCopies?: Readonly<Record<string, string>>, copiedParameters?: readonly DesignParameterV1[]): DesignLayerEditV1[] {
         checkLock(at.parentId);
-        const list = mutableChildren(at.parentId);
+        const list = insertionChildren(at.parentId);
         const index = at.index ?? list.length;
         if (index > list.length) invalidEdit('The layer position is outside its parent.');
         for (const id of Object.keys(layers.nodes)) {
@@ -848,7 +854,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                     if (edit.parentId !== null && Object.hasOwn(subtree.nodes, edit.parentId)) invalidEdit('A layer cannot move inside itself.');
                 }
                 mutableChildren(from.parentId).splice(from.index, 1);
-                const to = mutableChildren(edit.parentId);
+                const to = insertionChildren(edit.parentId);
                 const index = edit.index ?? to.length;
                 if (index > to.length) invalidEdit('The layer position is outside its parent.');
                 to.splice(index, 0, edit.nodeId);
