@@ -734,6 +734,8 @@
   "plugins.database.console.estimate": "バイト数を見積もる",
   "plugins.database.console.estimatedBytes": "推定バイト数: {count}",
   "plugins.database.console.estimatedCost": "推定費用: {amount}",
+  "plugins.database.console.estimateAtMost": "最大{amount}",
+  "plugins.database.console.estimateAbout": "約{amount}",
   "plugins.database.console.nextPage": "次のページ",
   "plugins.database.insights.comparisonVisibilityRestricted": "前回の確認を表示するには、すべてのステートメント統計を読む権限が必要です。",
   "plugins.database.row.copyPreview": "プレビューをコピー",

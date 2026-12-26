@@ -734,6 +734,8 @@
   "plugins.database.console.estimate": "估算字节数",
   "plugins.database.console.estimatedBytes": "预估字节数：{count}",
   "plugins.database.console.estimatedCost": "预估费用：{amount}",
+  "plugins.database.console.estimateAtMost": "最多 {amount}",
+  "plugins.database.console.estimateAbout": "约 {amount}",
   "plugins.database.console.nextPage": "下一页",
   "plugins.database.insights.comparisonVisibilityRestricted": "要显示最近一次概览，需要读取所有语句统计信息的权限。",
   "plugins.database.row.copyPreview": "复制预览",

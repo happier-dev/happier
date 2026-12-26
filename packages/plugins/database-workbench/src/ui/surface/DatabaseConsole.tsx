@@ -528,6 +528,15 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
     />
   ) : null;
   const cost = sql.result?.ok && sql.result.operation === 'statement.run' ? sql.result.cost : undefined;
+  const qualifyEstimate = (amount: string) => {
+    if (cost?.estimatedBytesAccuracy === 'upper_bound') {
+      return translate('plugins.database.console.estimateAtMost', 'at most {amount}', { amount });
+    }
+    if (cost?.estimatedBytesAccuracy === 'precise') {
+      return translate('plugins.database.console.estimateAbout', 'about {amount}', { amount });
+    }
+    return amount;
+  };
   const runControl = (
     <Action.Control
       key="run"
@@ -686,11 +695,11 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
             {cost ? (
               <ContentInset>
                 {cost.estimatedBytes !== undefined ? (
-                  <Text value={translate('plugins.database.console.estimatedBytes', 'Estimated bytes: {count}', { count: cost.estimatedBytes })} />
+                  <Text value={translate('plugins.database.console.estimatedBytes', 'Estimated bytes: {count}', { count: qualifyEstimate(cost.estimatedBytes) })} />
                 ) : null}
                 {cost.estimatedUsd !== undefined ? (
                   <Text value={translate('plugins.database.console.estimatedCost', 'Estimated cost: {amount}',
-                    { amount: formatUsageCost(cost.estimatedUsd, 'USD') })} />
+                    { amount: qualifyEstimate(formatUsageCost(cost.estimatedUsd, 'USD')) })} />
                 ) : null}
                 {cost.maximumBytesBilled !== undefined ? (
                   <Text value={translate('plugins.database.console.ceilingBytes', 'Maximum billed bytes: {count}', { count: cost.maximumBytesBilled })} />

@@ -734,6 +734,8 @@
   "plugins.database.console.estimate": "Oszacuj bajty",
   "plugins.database.console.estimatedBytes": "Szacowana liczba bajtów: {count}",
   "plugins.database.console.estimatedCost": "Szacowany koszt: {amount}",
+  "plugins.database.console.estimateAtMost": "maksymalnie {amount}",
+  "plugins.database.console.estimateAbout": "około {amount}",
   "plugins.database.console.nextPage": "Następna strona",
   "plugins.database.insights.comparisonVisibilityRestricted": "Ostatni przegląd wymaga uprawnienia do odczytu wszystkich statystyk instrukcji.",
   "plugins.database.row.copyPreview": "Kopiuj podgląd",

@@ -734,6 +734,8 @@
   "plugins.database.console.estimate": "Bytes schätzen",
   "plugins.database.console.estimatedBytes": "Geschätzte Bytes: {count}",
   "plugins.database.console.estimatedCost": "Geschätzte Kosten: {amount}",
+  "plugins.database.console.estimateAtMost": "höchstens {amount}",
+  "plugins.database.console.estimateAbout": "etwa {amount}",
   "plugins.database.console.nextPage": "Nächste Seite",
   "plugins.database.insights.comparisonVisibilityRestricted": "Für den letzten Überblick ist die Berechtigung zum Lesen aller Anweisungsstatistiken erforderlich.",
   "plugins.database.row.copyPreview": "Vorschau kopieren",

@@ -734,6 +734,8 @@
   "plugins.database.console.estimate": "Estima els bytes",
   "plugins.database.console.estimatedBytes": "Bytes estimats: {count}",
   "plugins.database.console.estimatedCost": "Cost estimat: {amount}",
+  "plugins.database.console.estimateAtMost": "com a màxim {amount}",
+  "plugins.database.console.estimateAbout": "aproximadament {amount}",
   "plugins.database.console.nextPage": "Pàgina següent",
   "plugins.database.insights.comparisonVisibilityRestricted": "La darrera revisió necessita permís per llegir totes les estadístiques de les sentències.",
   "plugins.database.row.copyPreview": "Copia la previsualització",

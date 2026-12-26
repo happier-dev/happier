@@ -734,6 +734,8 @@
   "plugins.database.console.estimate": "估算位元組數",
   "plugins.database.console.estimatedBytes": "預估位元組數：{count}",
   "plugins.database.console.estimatedCost": "預估費用：{amount}",
+  "plugins.database.console.estimateAtMost": "最多 {amount}",
+  "plugins.database.console.estimateAbout": "約 {amount}",
   "plugins.database.console.nextPage": "下一頁",
   "plugins.database.insights.comparisonVisibilityRestricted": "要顯示最近一次概觀，需要讀取所有陳述式統計資料的權限。",
   "plugins.database.row.copyPreview": "複製預覽",

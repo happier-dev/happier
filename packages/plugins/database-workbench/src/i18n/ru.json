@@ -734,6 +734,8 @@
   "plugins.database.console.estimate": "Оценить объём в байтах",
   "plugins.database.console.estimatedBytes": "Оценка в байтах: {count}",
   "plugins.database.console.estimatedCost": "Оценка стоимости: {amount}",
+  "plugins.database.console.estimateAtMost": "не более {amount}",
+  "plugins.database.console.estimateAbout": "около {amount}",
   "plugins.database.console.nextPage": "Следующая страница",
   "plugins.database.insights.comparisonVisibilityRestricted": "Для последнего обзора нужен доступ на чтение всей статистики по инструкциям.",
   "plugins.database.row.copyPreview": "Копировать предпросмотр",

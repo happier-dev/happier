@@ -391,7 +391,10 @@ it.each(['postgresql', 'mysql', 'sqlite', 'clickhouse'] as const)('reads a %s Co
   } finally { await page.dispose(); }
 });
 
-it('shows provider estimates and billed cost and reports when waiting stops', async () => {
+it.each([
+  { accuracy: 'upper_bound' as const, qualifier: 'at most' },
+  { accuracy: 'precise' as const, qualifier: 'about' },
+])('qualifies the $accuracy provider estimate, shows billed cost and reports when waiting stops', async ({ accuracy, qualifier }) => {
   const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'priced' } as const;
   const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine: 'bigquery',
     access: { canRead: true, canWrite: false }, capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }] };
@@ -407,7 +410,7 @@ it('shows provider estimates and billed cost and reports when waiting stops', as
   const dispatched = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
     const pricing = (request.input as { pricing?: { kind?: string } })?.pricing;
     if (pricing?.kind === 'estimate') return { ok: true, result: {
-      ok: true, operation: 'statement.run', results: [], cost: { estimatedBytes, estimatedUsd, preview },
+      ok: true, operation: 'statement.run', results: [], cost: { estimatedBytes, estimatedBytesAccuracy: accuracy, estimatedUsd, preview },
     } };
     if (++runs === 1) return { ok: true, result: { ok: true, operation: 'statement.run', cost: {
       estimatedBytes, billedBytes, billedUsd: 0.1220703125,
@@ -439,8 +442,8 @@ it('shows provider estimates and billed cost and reports when waiting stops', as
     await settle(20);
     expect(control.presentation('Estimate bytes')).toBeDefined();
     await act(async () => control.press('Estimate bytes'));
-    expect(await page.getByText('Estimated bytes: ' + estimatedBytes)).toBeTruthy();
-    expect(await page.getByText('Estimated cost: $0.0977')).toBeTruthy();
+    expect(await page.getByText(`Estimated bytes: ${qualifier} ${estimatedBytes}`)).toBeTruthy();
+    expect(await page.getByText(`Estimated cost: ${qualifier} $0.0977`)).toBeTruthy();
     expect(document.querySelector('input[aria-label="Maximum billed bytes"]')).toBeNull();
     await act(async () => control.press('Run'));
     const action = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);

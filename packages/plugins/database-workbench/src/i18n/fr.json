@@ -734,6 +734,8 @@
   "plugins.database.console.estimate": "Estimer les octets",
   "plugins.database.console.estimatedBytes": "Octets estimés : {count}",
   "plugins.database.console.estimatedCost": "Coût estimé : {amount}",
+  "plugins.database.console.estimateAtMost": "au plus {amount}",
+  "plugins.database.console.estimateAbout": "environ {amount}",
   "plugins.database.console.nextPage": "Page suivante",
   "plugins.database.insights.comparisonVisibilityRestricted": "Le dernier aperçu nécessite l’autorisation de lire toutes les statistiques des instructions.",
   "plugins.database.row.copyPreview": "Copier l’aperçu",

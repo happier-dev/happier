@@ -732,6 +732,8 @@
   "plugins.database.console.estimate": "Estimate bytes",
   "plugins.database.console.estimatedBytes": "Estimated bytes: {count}",
   "plugins.database.console.estimatedCost": "Estimated cost: {amount}",
+  "plugins.database.console.estimateAtMost": "at most {amount}",
+  "plugins.database.console.estimateAbout": "about {amount}",
   "plugins.database.console.nextPage": "Next page",
   "plugins.database.actions.read-access.attach": "Attach read-only database login",
   "plugins.database.actions.read-access.create": "Create read-only database login",
