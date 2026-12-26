@@ -78,6 +78,7 @@ import {
 } from '@happier-dev/agents/request-auth';
 import {
     CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
+    GITHUB_CONNECTED_ACCOUNT_SERVICE,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
@@ -19218,13 +19219,21 @@ describe('startDaemonSessionControlRuntime', () => {
             'unchanged during reattachment', 'empty during reattachment', 'second move after reattachment'] as const)
             .map(scenario => ({ scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const })),
         { scenario: 'Pi startup during machine recovery', ...poolMoveAgents[3] },
+        ...([
+            { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
+            { agent: 'copilot', ...GITHUB_CONNECTED_ACCOUNT_SERVICE, legacyService: 'github' },
+            poolMoveAgents[3],
+        ] as const).flatMap(agent => (['terminal automatic', 'terminal manual'] as const)
+            .map(scenario => ({ scenario, ...agent }))),
         ...poolMoveAgents.flatMap(agent => (['idle', 'queued during reattachment'] as const)
             .map(scenario => ({ scenario, ...agent }))),
     ])('handles pending input when the pool account changes ($agent, $scenario)', async ({ scenario, agent, pluginId, localId, legacyService }) => {
-        const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode remote --started-by daemon`;
+        const terminal = scenario === 'terminal automatic' || scenario === 'terminal manual';
+        const startedBy = terminal ? 'happy directly - likely by user from terminal' : 'daemon';
+        const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${terminal ? 'local' : 'remote'} --started-by ${terminal ? 'terminal' : 'daemon'}`;
         const piRecovery = scenario === 'Pi startup during machine recovery';
         const service = { pluginId, localId };
-        const authenticationModeId = 'api-key';
+        const authenticationModeId = legacyService === 'github' ? 'fine-grained-pat' : 'api-key';
         const { createSessionProviderInputConsumer } = await import('@/agent/runtime/session/input/sessionProviderInputConsumer');
         const { registerSessionProviderInputAdmissionRpc } = await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
         const application = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')>(
@@ -19257,7 +19266,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const duringReattachment = scenario === 'queued during reattachment' || scenario === 'unchanged during reattachment'
             || scenario === 'empty during reattachment';
         const tracked: TrackedSession = {
-            trackingKey: legacyPidSessionTrackingKey(7714), startedBy: 'daemon', happySessionId: sessionId, pid: 7714,
+            trackingKey: legacyPidSessionTrackingKey(7714), startedBy, happySessionId: sessionId, pid: 7714,
             ...(duringReattachment || claimedBeforeStartup || piRecovery ? { reattachedFromDiskMarker: true } : {}),
             processCommand,
             processCommandHash: 'a'.repeat(64), processStartTimeMs: 100,
@@ -19435,7 +19444,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
         const plugins = await serveBundledAgentsWithAccounts(
-            [`happier.agent.${agent}`],
+            [`happier.agent.${agent}`, ...(legacyService === 'github' ? [pluginId] : [])],
             piRecovery ? accounts : undefined,
         );
         let unregisterPredecessorSecrets: (() => Promise<void>) | undefined;
@@ -19451,6 +19460,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 readTrustedCaller: async () => runnerBirth, registerTranscriptSecrets: () => {},
             });
         }
+        const terminalSwitchAttempts: unknown[] = [];
         const startRuntime = (trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>,
             connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry,
             activatePurposeBindings?: Parameters<typeof startDaemonSessionControlRuntime>[0]['activatePurposeBindings'],
@@ -19461,6 +19471,7 @@ describe('startDaemonSessionControlRuntime', () => {
             daemonSessionMutationCustody: {
                 async stageTranscriptEvent({ data }) {
                     if (data?.type === 'connected-service-account-switch-deferral') deferred.resolve('turn boundary');
+                    if (terminal && data?.type === 'connected-service-account-switch-attempt') terminalSwitchAttempts.push(data);
                     return { persisted: true, delivered: true };
                 },
             },
@@ -19509,7 +19520,13 @@ describe('startDaemonSessionControlRuntime', () => {
                 // The Home fixture reoffers its materialized but undispatched input on runner replacement.
                 pending.push(claimed.message);
             }
-            if (scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup && !piRecovery) {
+            if (terminal) {
+                await runtime.initializeReattachedSessions();
+                await runtime.reconcileReattachedConnectedServiceCredentialProjection();
+                expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual([
+                    expect.objectContaining({ serviceId, groupId, profileId: accountA, groupGeneration: 1 }),
+                ]);
+            } else if (scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup && !piRecovery) {
                 registry.registerTarget({ pid: tracked.pid, sessionId, agentId: agent, spawnTrackingKey: tracked.trackingKey,
                     connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables,
                     connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
@@ -19523,7 +19540,15 @@ describe('startDaemonSessionControlRuntime', () => {
             if (scenario !== 'unchanged during reattachment') {
                 pool = { accountId: scenario === 'empty during reattachment' ? null : accountB, generation: 2 };
             }
-            const move = scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup && !piRecovery
+            const move = scenario === 'terminal manual'
+                ? vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleSessionConnectedServiceAuthSwitch!({
+                    sessionId, agentId: agent,
+                    bindings: { v: 2, bindingsByServiceId: {
+                        [serviceId]: { source: 'connected', selection: 'group', groupId, profileId: accountB },
+                    } },
+                    expectedGroupGenerationByServiceId: { [serviceId]: 2 },
+                }, stopInput.signal)
+                : scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup && !piRecovery
                 ? runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
                     connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
@@ -19536,6 +19561,27 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
             const settlement = move.then(() => null, (error: Error) => error.message);
             const retirement = exit.promise.then(() => 'runner exit');
+            if (terminal) {
+                expect(await Promise.race([retirement, settlement])).not.toBe('runner exit');
+                if (scenario === 'terminal manual') {
+                    expect(await move).toMatchObject({
+                        ok: false, errorCode: 'restart_disallowed_by_execution_policy',
+                        diagnostics: { failurePhase: 'restart' },
+                    });
+                } else {
+                    expect(await settlement).toBe('connected_service_generation_reconciliation_not_acknowledgeable');
+                    expect(predecessor.consumer.readProviderInputAdmission()).toMatchObject({
+                        kind: 'action_required', reason: 'generation_pending',
+                    });
+                }
+                expect(terminalSwitchAttempts).toEqual([
+                    expect.objectContaining({ ok: false, errorCode: 'restart_disallowed_by_execution_policy' }),
+                ]);
+                expect(runnerLive).toBe(true);
+                expect(pending).toEqual(['birch']);
+                expect(spawn).not.toHaveBeenCalled();
+                return;
+            }
             if (duringReattachment) {
                 expect(await Promise.race([groupRead.promise.then(() => 'Home read'), settlement])).toBe('Home read');
                 const oldInput = predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
@@ -19656,7 +19702,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             // Startup's Home recovery invalidates the inventory; the bound key stays on B.
                             const { reconcileConnectedServicesProjectionForPluginConsumers } = await import('../connectedServices/purposeBindings/reconcileConnectedServicesProjectionForPluginConsumers');
                             await reconcileConnectedServicesProjectionForPluginConsumers({
-                                notification: { source: 'startup', executionAuthority: 'passive_projection', signal: stopInput.signal,
+                                notification: { source: 'startup' as const, executionAuthority: 'passive_projection' as const, signal: stopInput.signal,
                                     connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] },
                                 reconcile: async notification => await runtime.reconcileConnectedServicesProjection(notification),
                                 invalidateConfiguredExternalSessionSources() {},

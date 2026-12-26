@@ -3560,7 +3560,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
           updateRuntimeState: async ({ patch }) => {
             for (const member of patch.runtimeState.memberStates ?? []) {
               if (!('connectedAccountId' in member)) throw new Error('Expected an owned account state update');
-              states[member.connectedAccountId] = member.state;
+              states[member.connectedAccountId] = member.state as ConnectedServiceAuthGroupMemberStateV1;
             }
             runtimeStateRevision += 1;
             return (await readPoolObservation()).group;

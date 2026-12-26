@@ -824,6 +824,7 @@ import {
 } from '../connectedServices/connectedServiceTurnLifecycleContract';
 import { requestPlannedRunnerRestart } from '../plannedRunnerRestart/requestPlannedRunnerRestart';
 import { endRunnersWithoutTheirSignIn, restartStaleRunnersAfterDaemonStart } from '../plannedRunnerRestart/restartStaleRunnersAfterDaemonStart';
+import { readSessionRunnerDaemonLaunchRefusalV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 import { buildSessionRunnerProviderBindingRestartRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { readSessionRunnerRuntimeStateForRestartV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
@@ -6545,6 +6546,8 @@ export async function startDaemonSessionControlRuntime(
       onSignalFailureLogMessage: string;
     }>,
   ): ReturnType<typeof requestPlannedRunnerRestart> => {
+    const launchRefusal = readSessionRunnerDaemonLaunchRefusalV1(input.tracked.startedBy);
+    if (launchRefusal) return { signaled: false, notSignaledReason: launchRefusal };
     const completionTarget = {
       sessionId: input.sessionId,
       previousPid: input.tracked.pid,

@@ -399,7 +399,7 @@ export function buildConnectedServiceRestartFailureDiagnostics(
 function restartFailure(
   reason: ConnectedServiceSessionAuthSwitchReason,
   error: unknown,
-): Parameters<typeof failureResult>[1] {
+): NonNullable<Parameters<typeof failureResult>[1]> {
   return {
     failurePhase: 'restart',
     application: applicationFailure(reason, 'restart'),
@@ -507,10 +507,11 @@ async function settleFailedRestartAttempt(input: Readonly<{
       restartError: input.error,
     });
   }
-  return failureResult('restart_failed', {
-    ...restartFailure(input.reason, input.error),
-    diagnosticSource: input.diagnosticSource,
-  });
+  const failure = restartFailure(input.reason, input.error);
+  return failureResult(
+    failure.restartRefusalReason === 'not_daemon_started' ? 'restart_disallowed_by_execution_policy' : 'restart_failed',
+    { ...failure, diagnosticSource: input.diagnosticSource },
+  );
 }
 
 /**
@@ -2244,7 +2245,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       } catch (error) {
         // Pure restart-rematerialize: no credential was ever hot-applied, so this attempt really is
         // PRE-EFFECT and the previous persisted bindings must be restored.
-        return await settleFailedRestartAttempt({
+        const failure = await settleFailedRestartAttempt({
           persistSessionBindings: input.persistSessionBindings,
           sessionId: input.request.sessionId,
           previousBindings,
@@ -2255,6 +2256,16 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
           diagnosticSource,
           error,
         });
+        if (failure.errorCode === 'restart_disallowed_by_execution_policy') {
+          // A pool projection has no initiating switch action to present this refusal.
+          await admitSettledSwitchEvidence(async () => await emitFailedSwitchAttemptEvent({
+            emitSessionEvent: input.emitSessionEvent,
+            sessionId: input.request.sessionId,
+            result: failure,
+            reason: input.runtimeAuthApplyReason,
+          }));
+        }
+        return failure;
       }
     }
   } catch (error) {
@@ -2328,7 +2339,7 @@ export async function switchSessionConnectedServiceAuth(
       reason: switchReason,
     }),
   });
-  if (!input.dryRun) {
+  if (!input.dryRun && (result.ok || result.errorCode !== 'restart_disallowed_by_execution_policy')) {
     await admitSettledSwitchEvidence(async () => await emitFailedSwitchAttemptEvent({
       emitSessionEvent: input.emitSessionEvent,
       sessionId: input.request.sessionId,
