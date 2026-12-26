@@ -289,8 +289,9 @@ describe('useWorkflowRunNowController', () => {
       expect(run?.id).toBe(RUN_ID);
       expect(startInput(1)).toEqual(startInput(0));
     } else {
+      // The person said No themselves: nothing failed, and Start can be pressed again.
       expect(run).toBeUndefined();
-      expect(hook.getCurrent().refusal).not.toBeNull();
+      expect(hook.getCurrent()).toMatchObject({ refusal: null, pendingRunId: null });
     }
   });
   it('starts at once when the sheet that pressed Start already showed what will happen', async () => {
