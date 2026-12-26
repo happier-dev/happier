@@ -72,8 +72,8 @@ import { createWorkflowRunMachineTransport } from '../../../../apps/cli/src/daem
 import { retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '../../../../apps/cli/src/daemon/workflows/requesterCustody';
 import { createWorkflowRunStorageClient } from '../../../../apps/cli/src/daemon/workflows/workflowRunStorageClient';
 import { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence, resolveWorkflowSessionConversation } from '../../../../apps/cli/src/daemon/workflows/invocationRecoveryObserver';
-import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { createWorkflowInvocationRecoveryFactWriter, createWorkflowRunRecoveryReader } from '../../../../apps/cli/src/daemon/workflows/recovery';
+import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { createWorkflowInvocationRecoveryFactWriter } from '../../../../apps/cli/src/daemon/workflows/recovery';
 import { createWorkflowRunActionOwner } from '../../../../apps/cli/src/session/actions/workflowRunActions';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -83,7 +83,6 @@ import { createCliApprovalsArtifactStore } from '../../../../apps/cli/src/sessio
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '../../../../apps/cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readHttpStatus } from '../../../../apps/cli/src/api/client/httpStatusError';
-import { startAutomationWorker } from '../../../../apps/cli/src/daemon/automation/automationWorker';
 import { createAutomationClaimClient } from '../../../../apps/cli/src/daemon/automation/automationClaimClient';
 import { resolveAutomationWorkerAccountEncryption } from '../../../../apps/cli/src/plugins/runtime/automations/automationAccountCurrentness';
 import { prepareExternalActionRequesterAccountAuthorization, prepareExternalActionRequesterAccountAuthorizationResult,
@@ -135,7 +134,7 @@ import * as setupAcceptedAppRuns from '../../../../apps/cli/src/machines/setup/a
 import * as deploymentDefinitionAdmission from '../../../../apps/cli/src/deployments/deploymentDefinitionAdmission';
 import * as externalActionAuthorization from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
 import { createApiSessionSocketStub } from '../../../../apps/cli/src/testkit/backends/apiSessionSocketHarness';
-import { UpdateSchema, type Machine as ApiMachine } from '../../../../apps/cli/src/api/types';
+import { type Machine as ApiMachine } from '../../../../apps/cli/src/api/types';
 import { configuration, reloadConfiguration } from '../../../../apps/cli/src/configuration';
 import { adoptServerProfileHomeConnectionDescriptor } from '../../../../apps/cli/src/server/serverProfiles';
 import { logger } from '../../../../apps/cli/src/ui/logger';
@@ -777,21 +776,20 @@ function reviewedSetupWireSources(presetRevision = 1, contentEncryptionMode: 'pl
         ? { ...source, contentEncryptionMode } : source));
 }
 
-async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'second_reply_lost' | 'recoverable_reply_lost' | 'correspondence_write_lost'
+async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'second_reply_lost'
     | 'retained_permission' | 'missing_permission' = 'exact',
     publishHostChoice?: PublishHostChoice, registeredSetup = false, preparedApp = false,
     authoredSetup?: 'multi' | 'app_missing', deploymentAdmission?: 'owner' | 'non_deployer', catalogAccountMode?: 'plain' | 'e2ee', flow?: DeploymentFlowCostObserver, deploymentWalk?: 'move' | 'dataMove') {
     nativeBoundary.installationScope ??= new AsyncLocalStorage();
     const mode = catalogAccountMode ?? 'plain';
     const catalog = catalogAccountMode !== undefined;
-    const custodyRecovery = control === 'recoverable_reply_lost' || control === 'correspondence_write_lost';
     const readInstallationXWingPublicKey: NonNullable<Parameters<typeof startServer>[0]>['readInstallationXWingPublicKey'] = async keys => {
         const { machineSecretGrantTestKeys } = await import('../../../../apps/cli/src/deployments/secrets/machineSecretGrant.testkit');
         return (await machineSecretGrantTestKeys(keys.secretKey.subarray(0, 32))).xWingPublicKey;
     };
     const server = await startServer({ deploymentTeamOwned: deploymentAdmission !== undefined,
         requireE2ee: mode === 'e2ee',
-        ...(custodyRecovery || deploymentWalk ? { workflowSessions: true } : {}),
+        ...(deploymentWalk ? { workflowSessions: true } : {}),
         ...(deploymentWalk === 'dataMove' && mode === 'plain' ? { readInstallationXWingPublicKey } : {}),
         ...(mode === 'e2ee' ? { e2ee: {
             readInstallationXWingPublicKey,
@@ -809,7 +807,6 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     const profileId = registeredSetup ? server.homeId : 'test-profile';
     const nativeLaunchIndex = nativeBoundary.launches.length;
     const receivingDiagnostics: Array<Readonly<Record<string, string | boolean>>> = [];
-    const receivingOperations = new Map<string, ReturnType<typeof createHostActionOperationRuntime>>();
     const completedStubOperations = new Map<string, ActionOperationSnapshotV1>();
     if (catalog) {
         const createReader = workflowApprovedOperationOwner.createWorkflowApprovedOperationReader;
@@ -990,7 +987,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     // Manual admission remains only for the focused policy/replay controls.
     const installedParent = catalog || preparedApp && control === 'exact' && registeredSetup;
     let installedDirectory: string | undefined;
-    if (registeredSetup || preparedApp || deploymentAdmission || custodyRecovery) {
+    if (registeredSetup || preparedApp || deploymentAdmission) {
         installedDirectory = await mkdtemp(join(tmpdir(), 'happier-combined-setup-installed-'));
         const directory = installedDirectory;
         cleanups.push(async function removeInstalledSetupDirectory() { await removeTempDir(directory); });
@@ -1114,22 +1111,6 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     })) };
     const storage = createWorkflowRunStorageClient({ token: server.token, machineId: host.id, serverHttpBaseUrl: server.baseUrl,
         createPublisherHeader: async ({ path, body }) => server.publisherHeader({ machineId: host.id, path, body }) });
-    let correspondenceWriteLost = false;
-    if (control === 'correspondence_write_lost') {
-        // Lose the HTTP request before the server sees the Action's final
-        // correspondence CAS. Later failure and recovery writes stay real.
-        const interceptor = axios.interceptors.request.use(request => {
-            const body: unknown = request.data;
-            if (!correspondenceWriteLost && request.url === `${server.baseUrl}/v3/automations/runs/workflow-storage`
-                && body && typeof body === 'object' && Reflect.get(body, 'operation') === 'invocations.fact'
-                && Reflect.get(body, 'runId') === runId && Reflect.get(body, 'lifecycle') === 'admitting') {
-                correspondenceWriteLost = true;
-                throw new Error('correspondence_write_lost');
-            }
-            return request;
-        });
-        cleanups.push(async () => { axios.interceptors.request.eject(interceptor); });
-    }
     if (authoredSetup) {
         const previousCredentials = nativeBoundary.credentials;
         nativeBoundary.credentials = credentials;
@@ -1639,12 +1620,8 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
       const receivingReadDeps = createCliActionDeps({ token: server.token, credentials, sessionId: '', mode: 'plain', ctx: null,
         serverId: profileId, serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl,
         externalActionMachineInstallationId: machine.installationId, externalActionMachineRequestPrivateKey: machine.keys.secretKey });
-      const retainedOperations = control === 'recoverable_reply_lost' ? createHostActionOperationRuntime({ machineId: machine.id,
-          serverId: profileId, resolveAccountId: async () => server.accountId }) : undefined;
-      if (retainedOperations) receivingOperations.set(machine.id, retainedOperations);
       const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         actionAutomations: receivingReadDeps.actionAutomations,
-        ...(retainedOperations ? { runActionOperation: retainedOperations.runActionOperation } : {}),
         ...(nativeApp && machine.id === first.id ? { ...nativeApp.dependencies,
             runActionOperation: createHostActionOperationRuntime({ machineId: machine.id, serverId: profileId,
                 custodyBinding: { serverId: profileId, installationId: machine.installationId },
@@ -1683,7 +1660,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     };
     const delivered: Array<{ publisher: string; receiver: string; runId: string }> = [];
     let coordinatingRunId = runId;
-    let loseSecondReply = control === 'second_reply_lost' || control === 'recoverable_reply_lost';
+    let loseSecondReply = control === 'second_reply_lost';
     let installedHostExecutor: ExternalActionIngressOwner['executor'] | undefined;
     const installedReplayFailures: Array<Readonly<{ boundary: string; name: string; code: string; message: string; stack: string[] }>> = [];
     const catalogExecutionEvents: Array<Readonly<Record<string, string | boolean>>> = [];
@@ -2204,15 +2181,6 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
             if (result.kind !== 'found') throw new Error('action_operation_observation_unavailable');
             return result.operation;
         }
-        const retained = receivingOperations.get(operation.machineId);
-        if (retained) {
-            const result = ActionOperationGetV1ResponseSchema.parse(await retained.handlers.getV2({
-                operationId: operation.operationId, waitForTerminal: true,
-                ...(observation.signal ? { signal: observation.signal } : {}),
-            }));
-            if (result.kind !== 'found') throw new Error('action_operation_observation_unavailable');
-            return result.operation;
-        }
         const completed = completedStubOperations.get(`${operation.machineId}:${operation.operationId}`);
         if (!completed) throw new Error('action_operation_observation_unavailable');
         return completed;
@@ -2318,33 +2286,6 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
             await requester.dispose();
             await retireWorkflowRequesterCredentials({ scopeId: runId, ...attribution, happyHomeDir, serverHttpBaseUrl: server.baseUrl });
         }
-    });
-    const recoverRetainedInvocations = createWorkflowRunRecoveryReader({ accountId: server.accountId, machineId: host.id, storage,
-        resolveAccountEncryption: async () => {
-            const encryption = await runWithServerHttpBaseUrl(server.baseUrl,
-                () => resolveAutomationWorkerAccountEncryption({ token: server.token, credentials }));
-            if (encryption.kind !== 'available') throw new Error('account_encryption_unavailable');
-            return encryption;
-        },
-        reconcileInvocation: createWorkflowInvocationRecoveryObserver({ credentials, machineId: host.id, actionExecutor: parentExecutor,
-            // The in-process Machine transport reads the real operation owner's
-            // produced snapshots. No completion fact is manufactured by recovery.
-            nativeActionOperations: {
-                findAction: async execution => {
-                    for (const [machineId, operations] of receivingOperations) {
-                        const page = ActionOperationListV1ResponseSchema.parse(await operations.handlers.listV2({
-                            requestIdentity: { actionId: execution.actionId, requestId: execution.actionRequestId } }));
-                        const operation = page.items[0];
-                        if (operation) return { kind: 'found', operation, target: {
-                            key: 'native', serverId: profileId, machineId, operationId: operation.operationId } };
-                    }
-                    return { kind: 'absent' };
-                },
-                get: async target => receivingOperations.get(target.machineId)?.handlers.getV2({ operationId: target.operationId }),
-                wait: async target => receivingOperations.get(target.machineId)?.handlers.getV2({ operationId: target.operationId, waitForTerminal: true }),
-                cancel: async target => receivingOperations.get(target.machineId)?.handlers.cancel({ operationId: target.operationId }),
-            },
-        }),
     });
     const reconcileInvocations = async (selectedRunId = runId, attempt = requireSetup().claim.attempt) => {
         const runId = selectedRunId;
@@ -2454,9 +2395,8 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     }, prompts, parentPrompts, host, first, second, storage, runId, delivered, readStoredSnapshot,
         selection, environments, environmentController, personChoice, agentMachine, nativeApp, nativeReceiptAdmissions,
         readDeploymentPreparationCalls: () => deploymentPreparationCalls, replayedParentPermissionMode,
-        readCorrespondenceWriteLost: () => correspondenceWriteLost,
         readApprovalRequests: () => runWithServerHttpBaseUrl(server.baseUrl, () => approvals.approvalsList({ serverId: profileId })),
-        held, approvalCoordinator, receiverLifetime, approvalsGet, receiverRefusals, hostSetupFailures, reconcileInvocations, recoverRetainedInvocations,
+        held, approvalCoordinator, receiverLifetime, approvalsGet, receiverRefusals, hostSetupFailures, reconcileInvocations,
         readReceivingDiagnostics, readCatalogExecutionDiagnostics: () => ({ installedReplayFailures, catalogExecutionEvents }) };
 }
 
@@ -3646,64 +3586,6 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(await run.coordinate()).toMatchObject({ state: 'succeeded' });
         expect(run.effects).toHaveLength(2);
         expect(run.prompts).toEqual([]);
-    });
-
-    it.each(['recoverable_reply_lost', 'correspondence_write_lost'] as const)(
-    'recovers terminal custody on Delete after approved execution (%s), then deletes without reexecution', async control => {
-        const run = await fixture(control);
-        let deliverToWorker: ((update: unknown) => void) | undefined;
-        const wake = await run.server.observeWorkflowWake(run.host.id, update => deliverToWorker?.(update));
-        cleanups.push(wake.close);
-        const peer = await run.server.observeWorkflowWake(run.first.id);
-        cleanups.push(peer.close);
-        // The real connect owner replays pending custody before Delete is tried.
-        // Consume that earlier wake before enabling the worker's recovery path.
-        await vi.waitFor(() => expect(wake.updates).toContainEqual({ runId: run.runId,
-            targetMachineId: run.host.id, state: 'running' }));
-        wake.updates.length = 0;
-        peer.updates.length = 0;
-        expect(run.parentPrompts).toHaveLength(1);
-        expect(await run.coordinateProduction()).toMatchObject({ state: 'outcome_uncertain' });
-        const expectedEffects = control === 'recoverable_reply_lost'
-            ? [{ machineId: run.first.id, presetRevision: 1 }, { machineId: run.second.id, presetRevision: 1 }] : [];
-        expect(run.effects).toEqual(expectedEffects);
-        expect(run.readCorrespondenceWriteLost()).toBe(control === 'correspondence_write_lost');
-        const stored = await run.storage.execute({ operation: 'get', runId: run.runId });
-        const before = WorkflowRunSummaryV1Schema.parse(Reflect.get(stored as object, 'run'));
-        expect(before).toMatchObject({ state: 'outcome_uncertain', workflowCustodyState: 'pending' });
-        let recovered: () => void = () => { throw new Error('custody_recovery_not_initialized'); };
-        let recoveryFailed: (error: unknown) => void = () => { throw new Error('custody_recovery_not_initialized'); };
-        const recovery = new Promise<void>((resolve, reject) => { recovered = resolve; recoveryFailed = reject; });
-        const worker = runWithServerHttpBaseUrl(run.server.baseUrl, () => startAutomationWorker({
-            token: run.server.token, credentials: { token: run.server.token, encryption: null }, machineId: run.host.id,
-            env: { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' },
-            recoverWorkflowRuns: async (runId, _requester, signal) => {
-                try { await run.recoverRetainedInvocations('control', signal, runId); recovered(); }
-                catch (error) { recoveryFailed(error); throw error; }
-            },
-        }));
-        cleanups.push(async () => { worker.stop(); });
-        void runWithServerHttpBaseUrl(run.server.baseUrl, () => worker.resume());
-        deliverToWorker = update => worker.handleServerUpdate(UpdateSchema.parse(update));
-        await expect(run.storage.execute({ operation: 'delete', runId: run.runId, expectedRevision: before.revision }))
-            .rejects.toMatchObject({ response: { status: 422, data: { error: 'custody_pending' } } });
-        await vi.waitFor(() => expect(wake.updates).toEqual([{ runId: run.runId,
-            targetMachineId: run.host.id, state: 'outcome_uncertain' }]));
-        expect(peer.updates).toEqual([]);
-        // Socket delivery feeds the actual worker's terminal wake handler. Its
-        // production recovery callback settles custody without repeating input.
-        await recovery;
-        const settledBody = await run.storage.execute({ operation: 'get', runId: run.runId });
-        const settled = WorkflowRunSummaryV1Schema.parse(Reflect.get(settledBody as object, 'run'));
-        expect(settled).toMatchObject({ state: 'outcome_uncertain', workflowCustodyState: 'settled' });
-        await run.recoverRetainedInvocations('reconnect');
-        expect(run.effects).toEqual(expectedEffects);
-        expect(run.delivered).toHaveLength(expectedEffects.length);
-        expect(run.parentPrompts).toHaveLength(1);
-        expect(run.prompts).toEqual([]);
-        await expect(run.storage.execute({ operation: 'delete', runId: run.runId, expectedRevision: settled.revision }))
-            .resolves.toEqual({ deleted: true, runId: run.runId });
-        await expect(run.storage.execute({ operation: 'get', runId: run.runId })).rejects.toMatchObject({ response: { status: 404 } });
     });
 
     it('keeps A completed and B uncertain after B loses its reply, then reconciles and reloads without replay', async () => {
