@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { HealthCheckSourceConfigV1 } from '@happier-dev/plugin-sdk';
@@ -6,8 +6,16 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { readAccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/services/types';
+import { closeRemovedEnvironmentNoticesForHost } from '../deploymentServiceHealthNotices';
 import { createSavedHealthChecksHost } from './savedHealthChecks';
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 const observer = { machineId: 'controller', installationId: 'installation' };
 const caller = { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' };
@@ -24,11 +32,14 @@ const port = (config: HealthCheckSourceConfigV1['checks'][number]['config']): He
 
 /** "shop" answers and "opening-hours" fails, so a mixed-up result is visible. */
 function checksOf(checks: HealthCheckSourceConfigV1['checks'], input: Readonly<{ domains: readonly ReturnType<typeof domain>[];
-    links: readonly ReturnType<typeof link>[]; hostnames?: Readonly<Record<string, string | null>> }>) {
+    links: readonly ReturnType<typeof link>[]; hostnames?: Readonly<Record<string, string | null>>;
+    accountId?: string; noticePublisher?: Parameters<typeof createSavedHealthChecksHost>[0]['onDomainRemoved'] }>) {
     const requested: string[] = [];
     const signal = new AbortController().signal;
     const sourceConfig: HealthCheckSourceConfigV1 = { v: 1, subject: { kind: 'environment', environmentId: environment.id }, checks };
-    const host = createSavedHealthChecksHost({ serverId: 'profile', homeServerIdentityId: environment.serverId, sourceAccountId: 'owner',
+    const noticePublisher = input.noticePublisher ? { onDomainRemoved: input.noticePublisher } : {};
+    const host = createSavedHealthChecksHost({ serverId: 'profile', homeServerIdentityId: environment.serverId, sourceAccountId: input.accountId ?? 'owner',
+        ...noticePublisher,
         resolveAdoptedDefinitionSet: () => ({ readPublicProjection: () => ({ kind: 'available', revision: '1', definitions: [{
             sourceInstanceId: 'health:environment', sourceConfig, eventRef: { pluginId: caller.pluginId, localId: 'health-status' },
             observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller } }] }) }) as never,
@@ -64,6 +75,40 @@ function checksOf(checks: HealthCheckSourceConfigV1['checks'], input: Readonly<{
 const runtime = environment.runtimeTargetLinkId;
 if (!runtime) throw new Error('fixture_runtime_target_link_missing');
 const reachable = { endpoint: 'https://port.example.test/', expectStatus: 200 };
+
+it('closes the removed address alert through each subscriber’s saved check publisher', async () => {
+    const openByAccount: Record<string, (string | undefined)[]> = {};
+    for (const accountId of ['owner', 'subscriber']) {
+        const account = createPlainAccountArtifactHttpBoundary(accountId);
+        const home = { credentials: account.credentials, serverId: environment.serverId, serverHttpBaseUrl: 'https://home.test' };
+        const store = createCredentialedAccountArtifactStore(home.credentials, { serverIdentityId: home.serverId });
+        for (const domainId of ['shop', 'opening-hours']) {
+            await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => store.writeNotice({
+                accountId, title: `${domainId} needs attention`, type: 'update', healthPhase: 'open', resolved: false,
+                body: 'Saved health check failed.', source: { kind: 'host', topic: 'service_health',
+                    subject: { kind: 'domain', environmentId: environment.id, targetLinkId: runtime, domainId, condition: 'domain_probe_failed' } },
+                page: { kind: 'host', page: 'environment', targetLinkId: runtime,
+                    environment: { serverId: environment.serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id } },
+            }));
+        }
+        const f = checksOf([check('shop', runtime), check('opening-hours', runtime)], {
+            accountId, links: [link(runtime)], domains: [domain('opening-hours', runtime)],
+            noticePublisher: request => {
+                expect(request.accountId).toBe(accountId);
+                return closeRemovedEnvironmentNoticesForHost(home, request.environmentId, request.signal, request.domainId);
+            },
+        });
+        await expect(f.read()).resolves.toEqual(expect.arrayContaining([
+            expect.objectContaining({ checkId: 'shop', nextEligibleAt: null }),
+        ]));
+        openByAccount[accountId] = [...account.rows.values()].flatMap(row => {
+            const header = readAccountNoticeArtifactHeaderV1(decodePlainArtifactStoredContent(String(row.header)));
+            return header?.healthPhase === 'open' && header.source.kind === 'host' && header.source.topic === 'service_health'
+                && header.source.subject.kind === 'domain' ? [header.source.subject.domainId] : [];
+        }).sort();
+    }
+    expect(openByAccount).toEqual({ owner: ['opening-hours'], subscriber: ['opening-hours'] });
+});
 
 it('settles the check of a removed address by itself and reads every other check of the Environment', async () => {
     const f = checksOf([check('shop', runtime), check('opening-hours', runtime), port(reachable)],

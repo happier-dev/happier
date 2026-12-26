@@ -1,9 +1,9 @@
 import type { DeploymentEnvironmentHealthAggregateV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { projectDeploymentHealthAggregateV1 } from './deploymentHealthAggregate.js';
+import { projectDeploymentHealthFactsV1 } from './deploymentHealthAggregate.js';
 import { createDeploymentProjectionV1 } from './deploymentStore.js';
 
 /** Complete current facts for a linked runtime; acquisition and ordering stay with the observer. */
-type ProjectionInput = Parameters<typeof projectDeploymentHealthAggregateV1>[0];
+type ProjectionInput = Parameters<typeof projectDeploymentHealthFactsV1>[0];
 export type DeploymentHealthAggregateSnapshotV1 = ProjectionInput & Readonly<{
     targetLink: NonNullable<ProjectionInput['targetLink']>;
 }>;
@@ -29,8 +29,8 @@ export function createDeploymentHealthAggregateLeaseV1(input: Readonly<{
     const retirementSignal = AbortSignal.any([input.retirementSignal, retirement.signal]);
     const subscriptions = new Set<() => void>();
     const initial = input.initial;
-    projection.publish({ status: 'ready', value: projectDeploymentHealthAggregateV1(initial), failure: null });
-    const snapshot = () => projection.getSnapshot().value as DeploymentEnvironmentHealthAggregateV1;
+    projection.publish({ status: 'ready', value: projectDeploymentHealthFactsV1(initial), failure: null });
+    const snapshot = () => (projection.getSnapshot().value as ReturnType<typeof projectDeploymentHealthFactsV1>).aggregate;
     const dispose = () => {
         retirement.abort();
         for (const unsubscribe of subscriptions) unsubscribe();
@@ -59,8 +59,7 @@ export function createDeploymentHealthAggregateLeaseV1(input: Readonly<{
                 || next.environment.projectSourceId !== initial.environment.projectSourceId || next.targetLink.id !== initial.targetLink.id) {
                 throw new Error('deployment_health_scope_mismatch');
             }
-            const aggregate = projectDeploymentHealthAggregateV1(next, snapshot());
-            projection.publish({ status: 'ready', value: aggregate, failure: null });
+            projection.publish({ status: 'ready', value: projectDeploymentHealthFactsV1(next, snapshot()), failure: null });
         },
     };
 }

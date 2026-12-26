@@ -90,6 +90,7 @@ import { assembleAutomationRuntime } from './composition/automationAssembly';
 import { createCliHealthCheckSourceSnapshotReader, createCliSavedEnvironmentHealthCheckDefinitionsReader } from '@/session/actions/workflowTriggers';
 import { readSavedEnvironmentHealthResults } from '@happier-dev/plugins-machine-services/health-results';
 import { createSavedHealthChecksHost } from '@/deployments/healthChecks/savedHealthChecks';
+import { closeRemovedEnvironmentNoticesForHost } from '@/deployments/deploymentServiceHealthNotices';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { publishSavedServiceHealthResult } from '@/deployments/healthChecks/publishServiceHealth';
@@ -4280,6 +4281,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const definitions = await readDefinitions(request);
                 if (definitions.length !== request.triggerIds.length) throw new PluginError({ code: 'source_changed', retryable: true });
                 return readSavedEnvironmentHealthResults(storage.kv, { environmentId: request.environmentId, definitions }, signal);
+            },
+            async onDomainRemoved(request) {
+                const credentials = await readHealthCheckCredentialsFor(request.requester);
+                if (!credentials || readAccountIdFromToken(credentials.token) !== request.accountId) return false;
+                return closeRemovedEnvironmentNoticesForHost({ credentials, serverId: request.serverId,
+                    serverHttpBaseUrl: request.requester?.requesterHttpProjection?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl },
+                request.environmentId, request.signal, request.domainId);
             },
             readCollectorTelemetry: async request => {
                 const credentials = await readHealthCheckCredentialsFor(request.requester);

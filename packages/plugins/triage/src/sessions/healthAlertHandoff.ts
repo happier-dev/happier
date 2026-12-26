@@ -275,6 +275,11 @@ async function resolveInvestigationPlacement(host: TriageActionResolutionHostV1,
                     reachable: item.presence === 'online' || (item.presence === undefined && item.active === true) });
             }
         }
+        const only = candidates.length === 1 ? candidates[0] : undefined;
+        if (offerMachinesWithoutProjects && only?.reachable && registry?.status === 'read' && registry.complete
+            && isRecord(inventory) && Array.isArray(inventory.items)) {
+            return { kind: 'ready', machine: only.machine, workspace: only.workspace, registry };
+        }
         const affected = new Set(affectedMachineIds);
         candidates.sort((a, b) => Number(affected.has(b.machine.machineId)) - Number(affected.has(a.machine.machineId)));
         return { kind: 'placement_choice_required', reason: 'controller_required', agents: [], candidates, registry };

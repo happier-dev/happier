@@ -543,10 +543,10 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
         const member = targetLink.members[0]!;
         const harness = createServiceHarness({ environmentId: environment.environment.id, machineId: member.machineId,
             serverId: environment.environment.serverId, serviceNames: services });
-        const database = (status: 'down' | 'unknown', reason?: string, observedAtMs = 1) => ({ environment: environment.environment, targetLink,
+        const database = (status: 'down' | 'unknown', reason?: string, observedAtMs = 1, downServices: readonly string[] = services) => ({ environment: environment.environment, targetLink,
             observations: [{ environmentId: environment.environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision,
                 machineId: member.machineId, installationId: member.installationId, role: 'runtime' as const, observedAtMs,
-                source: { kind: 'native' as const }, services: [{ serviceId: 'db', observation: { status, observedAtMs, ...(reason ? { reason } : {}) } }] }] });
+                source: { kind: 'native' as const }, services: downServices.map(serviceId => ({ serviceId, observation: { status, observedAtMs, ...(reason ? { reason } : {}) } })) }] });
         const lifetime = new AbortController();
         const health = createDeploymentHealthAggregateLeaseV1({ initial: database('unknown', 'running_unverified'),
             isCurrent: () => !lifetime.signal.aborted, retirementSignal: lifetime.signal });
@@ -570,8 +570,19 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.readStoredTexts()[0]).toContain(down === 'stopped' ? 'db stopped on Production server.'
                 : 'db runs on Production server, but its health check fails.');
 
+            if (services.length > 1) {
+                harness.setHealth(harness.handles[0]!, 'unknown', 'running_unverified');
+                health.adopt(database('down', down, 3, ['page']));
+                await attachment.settled();
+                expect(health.snapshot().status).toBe('down');
+                expect(http.readStoredHeaders()[0]).toMatchObject({
+                    title: `Field Guide ${environment.content!.name}: page stopped`,
+                    recoveryChoices: [{ actionId: 'deployments.restart', input: { service: { composeService: 'page' } } }],
+                });
+            }
+
             for (const handle of harness.handles) harness.setHealth(handle, 'unknown', 'running_unverified');
-            health.adopt(database('unknown', 'running_unverified', 3));
+            health.adopt(database('unknown', 'running_unverified', 4));
             await attachment.settled();
             expect(phases()).toEqual([closes ? 'recovered' : 'open']);
         } finally {

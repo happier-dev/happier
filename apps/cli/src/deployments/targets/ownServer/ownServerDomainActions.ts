@@ -564,7 +564,7 @@ export function createOwnServerDomainActions(host: Readonly<{
     retireProviderDomain?(request: Readonly<{ domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1;
         context: ActionExecutorContext }>): Promise<Awaited<ReturnType<NonNullable<ActionExecutorDeps['deploymentAction']>>>>;
     /** An address that went away while its Environment stays. A removed Environment settles all of its own at once. */
-    settleRemovedDomain?(domain: DeploymentDomainHeaderV1, signal: AbortSignal | undefined): Promise<void>;
+    settleRemovedDomain?(domain: DeploymentDomainHeaderV1, signal: AbortSignal | undefined): Promise<unknown>;
     headers(context: ActionExecutorContext, actionId: string,
         request: Readonly<{ method: string; path: string; body?: unknown }>): Promise<Readonly<Record<string, string>>>;
 }>) {

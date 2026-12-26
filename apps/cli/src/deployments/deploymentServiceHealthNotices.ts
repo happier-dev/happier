@@ -91,9 +91,9 @@ export async function publishDeploymentComparisonNoticeForHost(
 export async function closeRemovedEnvironmentNoticesForHost(
     host: Readonly<{ credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string }>,
     environmentId: string, signal?: AbortSignal, removedDomainId?: string,
-): Promise<void> {
+): Promise<boolean> {
     const accountId = readAccountIdFromToken(host.credentials.token);
-    if (!accountId) return;
+    if (!accountId) return false;
     const store = createCredentialedAccountArtifactStore(host.credentials, { serverIdentityId: host.serverId });
     const readOpen = (value: unknown) => {
         const header = readAccountNoticeArtifactHeaderV1(value);
@@ -102,7 +102,7 @@ export async function closeRemovedEnvironmentNoticesForHost(
         return 'environmentId' in subject && subject.environmentId === environmentId
             && (removedDomainId === undefined || subject.kind === 'domain' && subject.domainId === removedDomainId) ? { ...header, source: header.source } : null;
     };
-    await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
+    return runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
         let cursor: string | undefined;
         const open: NonNullable<ReturnType<typeof readOpen>>[] = [];
         do {
@@ -116,9 +116,13 @@ export async function closeRemovedEnvironmentNoticesForHost(
                 healthPhase: 'recovered', resolved: true,
                 body: removedDomainId === undefined ? 'The Environment was removed.' : 'The address was removed.', ...(signal ? { signal } : {}) });
         }
-    }).catch(error => logger.warnLocalFile('[deploymentHealth] Alerts of a removed Environment or address stay open', {
-        failureCause: projectActionFailureCauseV1(error, 'deployment.notice.environment_removed', { allowUnknownErrorCode: false }),
-    }));
+        return true;
+    }).catch(error => {
+        logger.warnLocalFile('[deploymentHealth] Alerts of a removed Environment or address stay open', {
+            failureCause: projectActionFailureCauseV1(error, 'deployment.notice.environment_removed', { allowUnknownErrorCode: false }),
+        });
+        return false;
+    });
 }
 
 type ServiceHealthNoticeSubject = Parameters<typeof healthAlertIdentityTupleV1>[0];

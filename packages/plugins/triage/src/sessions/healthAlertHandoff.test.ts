@@ -102,7 +102,7 @@ describe('owned historical health evidence with current read admission', () => {
 });
 
 describe('Environment health investigation placement', () => {
-    it.each(['aggregate', 'platform', 'bareMachine', 'bareAppMachine', 'explicit'] as const)('requires an explicit Machine for an Environment notice (%s)', async kind => {
+    it.each(['aggregate', 'platform', 'bareMachine', 'bareAppMachine', 'explicit', 'single'] as const)('uses a clear Machine or offers a choice for an Environment notice (%s)', async kind => {
         const environmentId = 'environment';
         const targetLinkId = 'link';
         const platform = kind === 'platform' || kind === 'bareMachine' || kind === 'bareAppMachine';
@@ -132,7 +132,7 @@ describe('Environment health investigation placement', () => {
                 if (id === 'artifact.get') return { artifact };
                 if (id === 'deployments.environments.get') return { ok: true, environment: { id: environmentId,
                     projectSourceId: 'project', controllerMachineId: 'observer' } };
-                if (id === 'projects.list') return { truncated: false, items: (bare ? [] : ['observer', 'affected']).map(machineId => ({
+                if (id === 'projects.list') return { truncated: false, items: (bare ? [] : kind === 'single' ? ['affected'] : ['observer', 'affected']).map(machineId => ({
                     serverId: 'server-a', machineId, rootPath: `/${machineId}`, sourceId: 'project', reachable: true,
                     projectKey: { id: `workspace-${machineId}` },
                 })) };
@@ -151,7 +151,8 @@ describe('Environment health investigation placement', () => {
                 ...(kind === 'explicit' ? { machine: { serverId: 'server-a', machineId: 'affected' } } : {}) },
             evidence: [{ kind: 'alert', notice }], sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'configured' });
         const result = await readTriageHealthAlertHandoffV1(host, handoff, new AbortController().signal);
-        if (kind === 'explicit') expect(result).toMatchObject({ kind: 'ready', machine: { serverId: 'server-a', machineId: 'affected' } });
+        if (kind === 'explicit' || kind === 'single') expect(result).toMatchObject({ kind: 'ready', machine: { serverId: 'server-a', machineId: 'affected' },
+            ...(kind === 'single' ? { workspace: { machineId: 'affected', rootPath: '/affected' } } : {}) });
         else if (bare) expect(result).toMatchObject({ kind: 'placement_choice_required', reason: 'controller_required',
             candidates: [{ machine: { serverId: 'server-a', machineId: 'with-no-checkout' }, reachable: true },
                 { machine: { serverId: 'server-a', machineId: 'offline' }, reachable: false }] });

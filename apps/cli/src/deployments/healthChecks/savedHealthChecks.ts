@@ -128,6 +128,8 @@ export function createSavedHealthChecksHost(input: Readonly<{
         requester?: ExternalActionExecutionAuthorizationV1): Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
     onServiceResult?(input: SavedMachineServiceHealthResult): Promise<void> | void;
     readPrivateOrigin?: HealthCheckFiniteLeafContextV1['readPrivateOrigin'];
+    onDomainRemoved?(request: Readonly<{ serverId: string; environmentId: string; domainId: string; accountId: string;
+        requester?: ExternalActionExecutionAuthorizationV1; signal: AbortSignal }>): Promise<boolean>;
     onDomainResult?(input: Readonly<{ sourceInstanceId: string; sourceRevision: string; requesterAccountId?: string;
         caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
         checkId: string; kind: 'http' | 'certificate';
@@ -620,6 +622,9 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         }
                         const domains = await readDomains(environment, domainBindings, signal,
                             requesterChecks?.authorization);
+                        const noticeAccountId = requesterAccountId ?? input.sourceAccountId;
+                        const closeRemovedNotice = input.onDomainRemoved;
+                        const removedNotices = new Map<string, Promise<boolean>>();
                         const admitted = checks.flatMap(check => {
                             if (unread.has(check.checkId)) return [];
                             if (check.binding.kind === 'healthCheck') {
@@ -630,7 +635,23 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             }
                             const key = `${check.binding.targetLinkId}:${check.binding.domainId}`;
                             const current = domains.get(key)!;
-                            if ('refuse' in current) return leaveUnread(check, current.reason);
+                            if ('refuse' in current) {
+                                if (current.reason !== HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1 || !noticeAccountId || !closeRemovedNotice)
+                                    return leaveUnread(check, current.reason);
+                                const { domainId } = check.binding;
+                                let closed = removedNotices.get(domainId);
+                                if (!closed) {
+                                    closed = closeRemovedNotice({ serverId: environment.environment.serverId,
+                                        environmentId: subject.environmentId, domainId, accountId: noticeAccountId,
+                                        requester: requesterChecks?.authorization, signal }).catch(error => {
+                                        logger.warnLocalFile('[Deployment health] Removed address notices still open',
+                                            readUnexpectedActionErrorDiagnosticV1(error));
+                                        return false;
+                                    });
+                                    removedNotices.set(domainId, closed);
+                                }
+                                return { kind: 'removedDomain' as const, check, closed };
+                            }
                             if (contributions.has(check.checkId)) return { kind: 'contributed' as const, check };
                             if (!current.content.hostname) return leaveUnread(check, 'health_check_subject_unavailable');
                             const config = HealthCheckDomainHttpConfigV1Schema.safeParse(check.config);
@@ -669,6 +690,10 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         const context = { signal, http: services.http, now: input.now ?? Date.now };
                         const admittedActions = bindAdmittedActions(environment.environment);
                         const results = await Promise.all(admitted.map(async item => {
+                            if (item.kind === 'removedDomain') {
+                                return { ...unreadResult(item.check, HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1),
+                                    ...((await item.closed) ? { nextEligibleAt: null } : {}) };
+                            }
                             if (item.kind === 'contributed') return readContributed(item.check, admittedActions);
                             if (item.kind === 'endpoint') return readEndpoint(item.check, item.value, context);
                             const kind = item.check.kind.localId as 'http' | 'certificate';
