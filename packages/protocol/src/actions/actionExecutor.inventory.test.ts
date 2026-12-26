@@ -3547,7 +3547,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(res).toEqual({
       ok: false,
       errorCode: 'invalid_parameters',
-      error: 'invalid_parameters',
+      error: 'This Session does not offer the requested mode.',
     });
     expect(deps.sessionModeSet).not.toHaveBeenCalled();
   });
