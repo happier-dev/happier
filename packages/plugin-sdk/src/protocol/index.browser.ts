@@ -312,7 +312,7 @@ export { embedProtocolJsonSchema } from './protocolFacade.js';
 export { encodeBase64 } from './encoding.js';
 export { forgeCiRepositoryIdentityV1Schema } from './channelsForgeCi.js';
 export { DISCUSSION_QUICK_REACTIONS } from './discussionContent.js';
-export { formatExpressionFallbackV1 } from './discussionContent.js';
+export { buildComposerExpressionAttachmentV1, formatExpressionFallbackV1 } from './discussionContent.js';
 export { formatSharedSavedSecretRefV1 } from './deployment.js';
 export { growthGscDimensionRowPrefix } from './growth.js';
 export { growthGscLegacyDimensionRowPrefix } from './growth.js';

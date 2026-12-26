@@ -213,6 +213,25 @@ export const PortableComposerAttachmentV1Schema = withComposerAttachmentRecordSi
 );
 export type PortableComposerAttachmentV1 = DeepReadonly<z.infer<typeof PortableComposerAttachmentV1Schema>>;
 
+/** Builds the portable expression once for both the App and mounted composers. */
+export function buildComposerExpressionAttachmentV1(
+  expression: ExpressionRefV1,
+  instanceId: ComposerAttachmentInstanceIdV1,
+  typeLabel: string,
+): PortableComposerAttachmentV1 {
+  const codePoints = Array.from(expression.label);
+  const label = codePoints.length <= MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1
+    ? expression.label
+    : `${codePoints.slice(0, MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 - 1).join('').trimEnd()}…`;
+  const key = expression.kind === 'pack_asset'
+    ? `pack:${JSON.stringify([expression.packId, expression.assetId, expression.version])}`
+    : `gif:${JSON.stringify([expression.providerId, expression.vendorId])}`;
+  return PortableComposerAttachmentV1Schema.parse({
+    v: 1, instanceId, attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+    key, value: expression, presentation: { label, typeLabel },
+  });
+}
+
 /** A draft may retain only a transfer-owned opaque staged-media claim. */
 export const ComposerAttachmentDraftV1Schema = withComposerAttachmentRecordSizeLimit(
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ComposerAttachmentRecordBaseV1Schema, {

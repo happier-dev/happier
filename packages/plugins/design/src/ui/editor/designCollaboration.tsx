@@ -15,7 +15,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { DesignDraftDevice } from './designMarkupDrafts.js';
-import { DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
+import { buildComposerExpressionAttachmentV1, DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { resolveMessageReactionToggle, summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
 import { designLayerLocation, editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
@@ -131,19 +131,10 @@ export function buildDesignCommentParts(draft: DesignCommentInput): readonly Dis
     // Readers join the parts as they are; without this space a sticker's name runs into the last word.
     if (trimmed) parts.push({ t: 'text', text: draft.expressions?.length ? `${trimmed} ` : trimmed });
     for (const [index, expression] of (draft.expressions ?? []).entries()) {
-        const key = expression.kind === 'pack_asset'
-            ? `pack:${expression.packId}:${expression.version}:${expression.assetId}`
-            : `gif:${expression.providerId}:${expression.vendorId}`;
+        const typeLabel = expression.kind === 'linked_gif' ? 'GIF' : say('plugins.design.ui.expression', 'Expression');
         parts.push({
             t: 'expression',
-            attachment: {
-                v: 1,
-                instanceId: `expr-${index}-${globalThis.crypto.randomUUID()}`,
-                attachment: { pluginId: 'happier.core', localId: 'expression' },
-                key,
-                value: expression,
-                presentation: { label: expression.label, typeLabel: expression.kind === 'linked_gif' ? 'GIF' : say('plugins.design.ui.expression', 'Expression') },
-            },
+            attachment: buildComposerExpressionAttachmentV1(expression, `expr-${index}-${globalThis.crypto.randomUUID()}`, typeLabel),
         });
     }
     return parts;

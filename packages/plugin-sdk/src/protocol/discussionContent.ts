@@ -1,4 +1,5 @@
 export { readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
+export { buildComposerExpressionAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 export { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 /** The six quick reactions people talking about a thing are offered first. */
 export { DISCUSSION_QUICK_REACTIONS } from '@happier-dev/protocol/expressions/quickReactionsV1';

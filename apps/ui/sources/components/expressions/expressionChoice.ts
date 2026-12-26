@@ -4,12 +4,10 @@ import type {
 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import {
-  COMPOSER_EXPRESSION_ATTACHMENT_V1,
-  PortableComposerAttachmentV1Schema,
+  buildComposerExpressionAttachmentV1,
   type PortableComposerAttachmentV1,
 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
-import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { randomUUID } from '@/platform/randomUUID';
 
 /** A reaction pick is directly a `MessageReactionV1`: Unicode or an exact pack emoji. */
@@ -31,16 +29,5 @@ export function buildExpressionAttachment(
   expression: PackAssetExpressionRefV1 | LinkedGifExpressionRefV1,
   typeLabel: string,
 ): PortableComposerAttachmentV1 {
-  const key =
-    expression.kind === 'pack_asset'
-      ? `pack:${packAssetKey(expression)}`
-      : `gif:${JSON.stringify([expression.providerId, expression.vendorId])}`;
-  return PortableComposerAttachmentV1Schema.parse({
-    v: 1,
-    instanceId: randomUUID(),
-    attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
-    key,
-    value: expression,
-    presentation: { label: expression.label, typeLabel },
-  });
+  return buildComposerExpressionAttachmentV1(expression, randomUUID(), typeLabel);
 }

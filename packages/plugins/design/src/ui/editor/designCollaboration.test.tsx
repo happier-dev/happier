@@ -56,6 +56,18 @@ async function writeNote(parent: Element, text: string) {
 }
 
 describe('Design collaboration', () => {
+    it.each([256, 257])('writes and reopens a Studio sticker with a %i-code-point caption', (size) => {
+        const sticker = { kind: 'pack_asset' as const, packId: 'waves', assetId: 'wave', version: '2', label: '🌊'.repeat(size) };
+        const target = { v: 1, ref: { serverId: 'home', artifactId: 'work-1' },
+            baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'pricing-page', frameRevision: 1, nodeId: 'headline' };
+        const parts = buildDesignCommentParts({ text: '', expressions: [sticker] });
+        const prepared = prepareCanvasDiscussionMutationV1({ target, localId: 'sticker-comment', content: { v: 1, parts } }, 'home');
+        if (prepared.actionId !== 'discussion.create') throw new Error('Expected a new canvas Discussion');
+        const content = prepared.input.firstMessage.content;
+        if (!('kind' in content) || content.kind !== 'canvas_node_comment') throw new Error('Expected the authored canvas note');
+        expect(content.content.parts.map(readDiscussionMessageExpressionV1)).toEqual([sticker]);
+    });
+
     it('removes my custom reaction when I reopen More and choose it again', async () => {
         const work = createPricingWork();
         const reaction = { kind: 'pack_asset', packId: 'team', assetId: 'ship', version: 'v1', label: 'Ship' } as const;

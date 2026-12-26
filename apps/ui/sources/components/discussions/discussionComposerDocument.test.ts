@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { DiscussionMessageContentV1Schema, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, readDiscussionMentionedParticipantIdsV1, readDiscussionMessageExpressionV1 } from '@happier-dev/protocol/discussions/content';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 
 import {
@@ -24,6 +25,15 @@ function mention(payload: Readonly<{ kind: string; ref: string; label: string }>
 }
 
 describe('discussion composer document', () => {
+    it.each([256, 257])('sends an expression-only draft with a %i-code-point caption', (size) => {
+        const expression = { kind: 'pack_asset' as const, packId: 'waves', assetId: 'wave', version: '2', label: '🌊'.repeat(size) };
+        const attachment = buildExpressionAttachment(expression, 'Sticker');
+        const parts = projectDiscussionEntryParts([attachment], 'person');
+        const content = DiscussionMessageContentV1Schema.parse(buildDiscussionContent('', [], undefined, [], parts ?? []));
+        expect(content.parts.map(readDiscussionMessageExpressionV1)).toEqual([expression]);
+        expect(attachment.presentation.label).toBe(size === 256 ? expression.label : `${'🌊'.repeat(255)}…`);
+    });
+
     it('sends an expression-only draft through the portable attachment projection', () => {
         const attachment = { v: 1, instanceId: 'sticker', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'wave',
             value: { kind: 'pack_asset', packId: 'waves', assetId: 'wave', version: '1.0.0', label: 'wave' },
