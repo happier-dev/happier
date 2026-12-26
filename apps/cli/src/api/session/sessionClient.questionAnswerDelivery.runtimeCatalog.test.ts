@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { FeaturesResponseSchema, type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
 import type { AgentState } from '@/api/types';
 import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -420,6 +420,15 @@ describe('Session-owned question answer return', () => {
                 requesterSessionCredentialScope: { serverId: 'guest-home', serverHttpBaseUrl: home, requesterSession: { sessionId,
                     attribution: { accountId: 'bob', serverId: 'guest-home', machineId: computerId, installationId: 'anas-installation' } } } };
             const sent: Array<SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2> = [];
+            vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+                expect(String(url)).toBe(`${home}/v2/sessions/${sessionId}/execution-runs/guest-kept-run/pending`);
+                expect(config?.headers?.Authorization).toBe(`Bearer ${guestSignIn}`);
+                const pending = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(body);
+                sent.push({ v: 2, sessionId, recipient: { kind: 'execution_run', runId: 'guest-kept-run' },
+                    localId: pending.localId, targetMachineId: pending.targetMachineId, content: pending.content,
+                    requestedAction: pending.requestedAction });
+                return { status: 200, data: { didWrite: true, message: { localId: pending.localId } } };
+            });
             let state: AgentState = { requests: {}, completedRequests: {} };
             const startRunner = async (runner: Readonly<{ signIn: boolean; homeAnswers?: boolean; ownComputer?: string }>) => {
                 const ownsSession = mode === 'plain' || runner.ownComputer !== undefined;
@@ -461,6 +470,29 @@ describe('Session-owned question answer return', () => {
             return { startRunner, answer, reads, sent, open: (content: unknown) => openSessionStoredContent({ ...crypto, content: content as never }),
                 state: () => state, restart: () => { state = structuredClone(state); } };
         }
+
+        it.each([
+            { mode: 'e2ee', signIn: true }, { mode: 'plain', signIn: true }, { mode: 'e2ee', signIn: false },
+        ] as const)('admits the first kept Run message with the Session person’s sign-in ($mode, $signIn)', async ({ mode, signIn }) => {
+            const guest = openGuestHome(mode);
+            const { client } = await guest.startRunner({ signIn });
+            const submitted = await client.enqueueSessionUserMessageWithDisposition({
+                localId: 'run-first-input', text: 'Start on the guest’s provider',
+                recipient: { kind: 'execution_run', runId: 'guest-kept-run' }, startsExecutionRun: true,
+                requestedAction: { v: 1, kind: 'enqueue' },
+            });
+            if (!signIn) {
+                expect(submitted).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
+                expect(guest.sent).toEqual([]);
+                return;
+            }
+            expect(submitted).toMatchObject({ status: 'accepted', localId: 'run-first-input' });
+            expect(guest.sent).toHaveLength(1);
+            expect(guest.sent[0]).toMatchObject({ sessionId, targetMachineId: computerId,
+                recipient: { kind: 'execution_run', runId: 'guest-kept-run' }, content: { t: mode === 'plain' ? 'plain' : 'encrypted' } });
+            expect(guest.open(guest.sent[0]!.content)).toMatchObject({ content: { text: 'Start on the guest’s provider' } });
+            expect(guest.reads.every(({ authorization }) => authorization === `Bearer ${guestSignIn}`)).toBe(true);
+        });
 
         it.each([
             { mode: 'e2ee', runner: 'running' }, { mode: 'plain', runner: 'running' },

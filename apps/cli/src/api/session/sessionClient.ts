@@ -1912,7 +1912,10 @@ export class ApiSessionClient extends EventEmitter {
                         });
                     }
                 };
-                const credentials = await this.readCurrentOwnerCredentials();
+                const startsRunInSession = startsExecutionRun === true && recipient?.kind === 'execution_run';
+                const credentials = startsRunInSession
+                    ? await this.readSessionPersonCredentials()
+                    : await this.readCurrentOwnerCredentials();
                 if (!credentials) {
                     // No admission request can be made without the current
                     // Account authority. This is definitive (unlike an
@@ -1920,6 +1923,7 @@ export class ApiSessionClient extends EventEmitter {
                     // custody before surfacing the failure. A shared editor
                     // never authors Session user input on the Account's behalf.
                     await settle('onDefinitiveAdmissionFailure');
+                    if (startsRunInSession) return { status: 'rejected', code: 'session_input_unauthorized' };
                     if (!this.hasOwnerMetadataAuthority()) {
                         throw new SessionOwnerAuthorityUnavailableError(
                             'Session user-input admission',
@@ -1943,7 +1947,7 @@ export class ApiSessionClient extends EventEmitter {
                     : undefined;
                 const protectedAdmission = inputAdmission ?? buildTrustedHostSessionInputAdmissionV1('ui');
                 const protectedHostRun = recipient?.kind === 'execution_run'
-                    && protectedLaunch?.sessionId === this.sessionId;
+                    && (protectedLaunch?.sessionId === this.sessionId || startsRunInSession && this.runtimePrincipalCredentials);
                 const sourceEvidence = this.captureSessionFollowRuleEvidence({ kind: 'person_wrote' });
                 const sourceMeta = prepareSessionFollowHumanInputMetadata({ meta, admission: protectedAdmission,
                     evidence: sourceEvidence });
