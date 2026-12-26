@@ -59,6 +59,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { presentProviderCompatibilityReasons } from '@/providers/connection/compatibilityReasonPresentation';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 import { en } from '@/text/translations/en';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -1430,28 +1431,29 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODELS)).toHaveLength(0);
     });
 
-    it('offers source refresh for an unobserved Models page and settles observed empty without an error', async () => {
+    it('retries a typed Models catalog failure and settles observed empty without an error', async () => {
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         state.connection = connection({ deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null } });
         installManagedDetailCatalog();
-        const response = (catalogObserved: boolean) => ({
-            status: 'success', connectionId: 'pc_a', connectionRevision: 0,
+        const response = {
+            status: 'success' as const, connectionId: 'pc_a', connectionRevision: 0,
             manualModelPolicy: 'catalog-only', modelLoadAction: 'descriptor_absent', models: [],
-            sourceCatalogs: [{ purpose: 'upstream', catalogObserved, models: [] }],
-        });
-        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, async () => response(false));
-        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async request => {
-            expect(request.payload).toEqual({ connectionId: 'pc_a', machineId: 'machine-a', forceRefresh: true });
-            return response(true);
-        });
+            sourceCatalogs: [{ purpose: 'upstream', catalogObserved: true, models: [] }],
+        };
+        let catalogAvailable = false;
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, async () => catalogAvailable ? response : ({
+            status: 'error', error: createProviderErrorV1('provider_catalog_unavailable'),
+        }));
         const { ProviderConnectionModelsScreen } = await import('./models/ProviderConnectionModelsScreen');
         const screen = await renderScreen(<ProviderConnectionModelsScreen connectionId="pc_a" />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('provider-error:provider_catalog_unavailable')).toBeTruthy());
         const retry = findProviderRecoveryAction(screen, 'settingsProviders.errors.actions.retry');
         expect(retry).toBeDefined();
+        const catalogReads = () => providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODELS);
+        const readsBeforeRetry = catalogReads().length;
+        catalogAvailable = true;
         await pressAndFlush(retry);
-        await waitForHomeGovernance(() => expect(providerHarness.state.requests.some(
-            request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)).toBe(true));
+        await waitForHomeGovernance(() => expect(catalogReads().length).toBeGreaterThan(readsBeforeRetry));
         await waitForHomeGovernance(() => expect(screen.findByTestId('provider-error:provider_catalog_unavailable')).toBeNull());
         expect(screen.findByTestId('provider-connection-models-loading')).toBeNull();
     });
@@ -2073,13 +2075,16 @@ describe('ProviderConnectionDetailScreen', () => {
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, async () => ({
             status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable'),
         }));
+        const earlierCheckAt = 100;
+        const laterCheckAt = earlierCheckAt + 2 * 60_000;
+        const checkTime = (at: number) => `connectedServicesCollection.checkedAt(time=${formatAsOfTime(at, Date.now())})`;
         state.connection = connection({ probeCapability: 'catalog',
             probeObservationIdentity: 'probe-observation:v1:stable',
             authorized: true, grants: { accountEnabled: true, enabledMachineIds: [],
                 accountState: 'valid', machineState: 'absent', effectiveState: 'valid' },
-            runtime: { health: 'unreachable', modelCount: 466, checkedAt: 100, endpoints: [{
+            runtime: { health: 'unreachable', modelCount: 466, checkedAt: earlierCheckAt, endpoints: [{
                 endpointTemplateId: 'openai-chat', status: 'unreachable', activity: 'idle',
-                observedAt: 100, errorCode: 'provider_endpoint_unreachable', retryAt: null,
+                observedAt: earlierCheckAt, errorCode: 'provider_endpoint_unreachable', retryAt: null,
             }] },
         });
         const stored = installDetailCatalog({ catalogSource: 'probe' });
@@ -2087,9 +2092,9 @@ describe('ProviderConnectionDetailScreen', () => {
         let finishProbe: ((value: unknown) => void) | undefined;
         probeProviderConnection.mockImplementationOnce(async () => {
             state.connection = connection({ ...state.connection,
-                runtime: { health: 'needs_attention', modelCount: 466, checkedAt: 200, endpoints: [{
+                runtime: { health: 'needs_attention', modelCount: 466, checkedAt: laterCheckAt, endpoints: [{
                     endpointTemplateId: 'openai-chat', status: 'temporarily_unavailable', activity: 'idle',
-                    observedAt: 200, errorCode: 'provider_endpoint_unavailable', retryAt: null,
+                    observedAt: laterCheckAt, errorCode: 'provider_endpoint_unavailable', retryAt: null,
                 }] },
             });
             return new Promise(resolve => { finishProbe = resolve; });
@@ -2097,6 +2102,7 @@ describe('ProviderConnectionDetailScreen', () => {
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
         await waitForHomeGovernance(() => expect(findTestRow(screen)?.props.subtitle)
             .toContain('settingsProviders.errors.unreachableDescription'));
+        expect(findTestRow(screen)?.props.subtitle).toContain(checkTime(earlierCheckAt));
         const headerMeta = findComposite(screen, 'provider-connection-header', 'meta')?.props.meta as
             Array<{ key: string; text: string }> | undefined;
         expect(headerMeta?.find(fact => fact.key === 'models')?.text)
@@ -2107,7 +2113,7 @@ describe('ProviderConnectionDetailScreen', () => {
         const sibling = await renderHook(() => useProviderConnections({ enabled: true,
             machineId: 'machine-a', serverId: account.serverId, connectionId: 'pc_a' }));
         try {
-            await waitForHomeGovernance(() => expect(sibling.getCurrent().data?.connections[0]?.runtime.checkedAt).toBe(200));
+            await waitForHomeGovernance(() => expect(sibling.getCurrent().data?.connections[0]?.runtime.checkedAt).toBe(laterCheckAt));
             // A normal sibling Action has published the daemon's newer check;
             // the already-mounted header must consume it without remounting.
             const meta = findComposite(screen, 'provider-connection-header', 'meta')?.props.meta as
@@ -2128,8 +2134,8 @@ describe('ProviderConnectionDetailScreen', () => {
             const meta = findComposite(screen, 'provider-connection-header', 'meta')?.props.meta as
                 Array<{ key: string; text: string }> | undefined;
             expect(meta?.find(fact => fact.key === 'status')?.text).toBe('settingsProviders.status.needsAttention');
-            expect(findTestRow(screen)?.props.subtitle).toContain('connectedServicesCollection.checkedAt');
-            expect(findTestRow(screen)?.props.subtitle).not.toContain('settingsProviders.errors.unreachableDescription');
+            expect(findTestRow(screen)?.props.subtitle).toContain(checkTime(laterCheckAt));
+            expect(findTestRow(screen)?.props.subtitle).toContain('settingsProviders.errors.unreachableDescription');
         });
     });
 
