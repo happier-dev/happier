@@ -3,39 +3,24 @@ import * as React from 'react';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { Slider } from '@/components/ui/forms/Slider';
 import { Item } from '@/components/ui/lists/Item';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 
 const MIN_SPEED = 0.5;
 const MAX_SPEED = 2;
 const SPEED_STEP = 0.1;
 
-type CachedSpeedFormatter = Readonly<{
-    ctor: typeof Intl.NumberFormat;
-    locale: string | undefined;
-    formatter: Intl.NumberFormat;
-}>;
-
-let cachedSpeedFormatter: CachedSpeedFormatter | null = null;
+const SPEED_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+});
 
 function formatSpeed(speed: number): string {
-    const NumberFormatCtor = typeof Intl === 'object' && Intl !== null ? Intl.NumberFormat : undefined;
-    if (typeof NumberFormatCtor !== 'function') {
+    if (typeof Intl === 'undefined' || typeof Intl.NumberFormat !== 'function') {
         return `${speed.toFixed(1)}×`;
     }
-    const locale = getPreferredLanguage();
-    if (
-        !cachedSpeedFormatter
-        || cachedSpeedFormatter.ctor !== NumberFormatCtor
-        || cachedSpeedFormatter.locale !== locale
-    ) {
-        cachedSpeedFormatter = {
-            ctor: NumberFormatCtor,
-            locale,
-            formatter: new NumberFormatCtor(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
-        };
-    }
-    return `${cachedSpeedFormatter.formatter.format(speed)}×`;
+    return `${formatWithCachedNumberFormatter(speed, undefined, SPEED_NUMBER_OPTIONS)}×`;
 }
 
 /**

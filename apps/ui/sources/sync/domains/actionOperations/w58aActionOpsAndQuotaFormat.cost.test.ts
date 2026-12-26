@@ -14,6 +14,7 @@ import {
     type QualifiedActionOperation,
 } from './qualifiedActionOperation';
 import * as quotaStoreModule from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -115,6 +116,8 @@ describe('W58-A ActionOperationSelectors O(N+M) & Quota DateTimeFormat cache cos
         const formatter = (quotaStoreModule as { formatQualifiedQuotaRetryAtMs?: (ms: number) => string }).formatQualifiedQuotaRetryAtMs;
         expect(typeof formatter).toBe('function');
 
+        vi.stubGlobal('navigator', { languages: ['en-US'], language: 'en-US' });
+        commitPreferredLanguage('de');
         const OriginalDateTimeFormat = Intl.DateTimeFormat;
         let ctorCalls = 0;
 
@@ -140,7 +143,7 @@ describe('W58-A ActionOperationSelectors O(N+M) & Quota DateTimeFormat cache cos
                 expect(formatter!(baseMs + i * 60_000)).toBeTruthy();
             }
             // The retry-at text carries the time of day, not only the date.
-            expect(first).toBe(new Date(baseMs).toLocaleString());
+            expect(first).toBe(new Date(baseMs).toLocaleString('de'));
             expect(ctorCalls).toBe(1);
 
             // Constructor-identity swap invalidates cached instance cleanly.
@@ -168,13 +171,15 @@ describe('W58-A ActionOperationSelectors O(N+M) & Quota DateTimeFormat cache cos
                 writable: true,
                 value: undefined,
             });
-            expect(formatter!(baseMs)).toBe(new Date(baseMs).toLocaleString());
+            expect(formatter!(baseMs)).toBe(new Date(baseMs).toLocaleString('de'));
         } finally {
             Object.defineProperty(Intl, 'DateTimeFormat', {
                 configurable: true,
                 writable: true,
                 value: OriginalDateTimeFormat,
             });
+            commitPreferredLanguage(null);
+            vi.unstubAllGlobals();
         }
     });
 });

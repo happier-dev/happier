@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { Slider } from '@/components/ui/forms/Slider';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 import { createVoiceHistoryConsumer, VOICE_HISTORY_SESSION_READ_CONCURRENCY, type VoiceHistoryConsumerDeps } from './history/voiceHistoryConsumer';
 import { LocalNeuralTtsSpeedItem } from './settings/panels/localTts/LocalNeuralTtsSpeedItem';
 
@@ -61,6 +62,8 @@ describe('W34-J Pass 5 UI Voice cost contracts (History Parallelism & TTS Speed 
     });
 
     it('reuses a constructor-identity and Hermes-guarded Intl.NumberFormat across 40 TTS slider drag frames', async () => {
+        vi.stubGlobal('navigator', { languages: ['de-CH'], language: 'de-CH' });
+        commitPreferredLanguage('de');
         const OriginalNumberFormat = Intl.NumberFormat;
         let constructions = 0;
         const TrackedNumberFormat = function (
@@ -84,6 +87,7 @@ describe('W34-J Pass 5 UI Voice cost contracts (History Parallelism & TTS Speed 
                 <LocalNeuralTtsSpeedItem speed={1.0} onSelect={onSelect} />,
             );
             const slider = tree.root.findByType(Slider);
+            expect(slider.props.formatValueText?.(1.3)).toBe('1.3×');
 
             for (let tick = 0; tick < 40; tick += 1) {
                 const nextSpeed = Number((0.5 + (tick % 16) * 0.1).toFixed(1));
@@ -129,6 +133,8 @@ describe('W34-J Pass 5 UI Voice cost contracts (History Parallelism & TTS Speed 
                 writable: true,
                 value: OriginalNumberFormat,
             });
+            commitPreferredLanguage(null);
+            vi.unstubAllGlobals();
         }
     });
 });

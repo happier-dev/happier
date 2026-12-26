@@ -198,21 +198,8 @@ function getOrCreateEntry(key: string): InternalEntry {
     return created;
 }
 
-let cachedRetryDateTimeFormatCtor: (typeof Intl.DateTimeFormat) | null = null;
-let cachedRetryDateTimeFormat: Intl.DateTimeFormat | null = null;
-
-/** Hermes-safe cached default-locale timestamp formatter for provider retry notices. */
+/** The timestamp shown in provider retry notices. */
 export function formatQualifiedQuotaRetryAtMs(timestampMs: number): string {
-    const DateTimeFormatCtor = typeof Intl === 'object' && Intl !== null ? Intl.DateTimeFormat : undefined;
-    if (typeof DateTimeFormatCtor === 'function') {
-        if (cachedRetryDateTimeFormatCtor !== DateTimeFormatCtor || cachedRetryDateTimeFormat === null) {
-            cachedRetryDateTimeFormatCtor = DateTimeFormatCtor;
-            cachedRetryDateTimeFormat = new DateTimeFormatCtor(undefined, LOCALE_DATE_TIME_OPTIONS);
-        }
-        return cachedRetryDateTimeFormat.format(timestampMs);
-    }
-    cachedRetryDateTimeFormatCtor = null;
-    cachedRetryDateTimeFormat = null;
     return formatWithCachedDateTimeFormatter(timestampMs, undefined, LOCALE_DATE_TIME_OPTIONS);
 }
 
