@@ -78,6 +78,7 @@ export const DeploymentServingReceipt = React.memo(
       receipt: DeploymentServingReceiptValue | null;
       /** A newer deploy failed and this one still serves (lab `envFail`): its own word. */
       still: boolean;
+      down?: boolean;
       address: Readonly<{
         text: string;
         /** Optional leading status indicator (e.g. health-warming spinner for f-e17). */
@@ -294,14 +295,13 @@ export const DeploymentServingReceipt = React.memo(
           <View style={styles.top}>
             {/* What leads the card changes in place with one cross-fade: the deploy while it is the news, then the
                 address it went live at (lab siaR3 Q8: the address takes the title). */}
-            <WordCrossFade wordKey={runLeads ? `${run.kind}:${run.title}` : `serving:${address?.text ?? ''}`}
+            <WordCrossFade wordKey={runLeads ? `${run.kind}:${run.title}` : `${props.down ? 'down' : 'serving'}:${address?.text ?? ''}`}
               durationMs={motionTokens.durationMs.base} style={styles.topText}>
               {runLeads ? <RunTitle run={run} variant="heading" /> : (
                 <>
                   <Text variant="meta" style={styles.label}>
-                    {props.still
-                      ? t('projects.deployments.overviewStatus.stillServing')
-                      : t('projects.deployments.servingNow')}
+                    {props.down ? t('projects.deployments.healthDown')
+                      : props.still ? t('projects.deployments.overviewStatus.stillServing') : t('projects.deployments.servingNow')}
                   </Text>
                   {address ? (
                     <>

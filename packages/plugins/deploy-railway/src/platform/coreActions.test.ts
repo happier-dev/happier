@@ -174,6 +174,28 @@ it('never calls a version failed because Railway replaced it with another one', 
   expect(result).not.toHaveProperty('failureCause');
 }));
 
+it.each([
+  { deployment: providerObservation, serviceInstance: { ...railwayServiceInstance, activeDeployments: [], latestDeployment: null } },
+  { deployment: null, serviceInstance: { ...railwayServiceInstance, activeDeployments: [], latestDeployment: { id: 'historical' } } },
+  { deployment: providerObservation, serviceInstance: null },
+])('reports a gone Railway service or deployment as down from one successful observation %#', data =>
+  withVendor(() => ({ data }), async (kit, requests) => {
+    await expect(kit.invokeAction('observe', { ...lifecycle, providerDeploymentId: nativeDeploymentId, operation: 'deploy' }))
+      .resolves.toMatchObject({ state: 'failed', providerDeploymentId: nativeDeploymentId });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.query).toContain('latestDeployment { id }');
+  }));
+
+it.each([
+  ['Not Authorized', 'FORBIDDEN'],
+  ['Railway unavailable', 'INTERNAL_SERVER_ERROR'],
+])('keeps a failed Railway observation distinct from a missing deployment (%s)', (message, code) =>
+  withVendor(() => ({ data: { deployment: null, serviceInstance: null }, errors: [{ message, extensions: { code } }] }),
+    async kit => {
+      await expect(kit.invokeAction('observe', { ...lifecycle, providerDeploymentId: nativeDeploymentId, operation: 'deploy' }))
+        .rejects.toMatchObject({ code: code === 'FORBIDDEN' ? 'deployment_access_denied' : 'provider_unavailable' });
+    }));
+
 it.each(['FAILED', 'CRASHED', 'SKIPPED', 'REMOVED'])(
   'settles a retained Railway attempt with terminal status %s and its native reason', status => withVendor(() => ({ data: {
     deployment: { ...providerObservation, status },

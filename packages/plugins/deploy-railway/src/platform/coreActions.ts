@@ -51,7 +51,7 @@ const submitDeploy = `mutation DeployReviewedCommit($environmentId: String!, $se
 const observeDeployment = `query ObserveDeployment($id: String!, $environmentId: String!, $serviceId: String!) {
   deployment(id: $id) { ${deploymentFields} }
   serviceInstance(environmentId: $environmentId, serviceId: $serviceId) {
-    ${serviceFields} activeDeployments { id } domains { serviceDomains { domain syncStatus } }
+    ${serviceFields} latestDeployment { id } activeDeployments { id } domains { serviceDomains { domain syncStatus } }
   }
 }`;
 const readDeployment = `query ReadDeployment($id: String!) { deployment(id: $id) { ${deploymentFields} } }`;
@@ -222,10 +222,16 @@ async function observe(input: DeploymentTargetObserveInputV1, context: RailwayAc
   const id = deploymentId(input);
   try {
     const result = await railwayGraphql(context)(observeDeployment, { id, environmentId, serviceId });
-    const deployment = exactDeployment(result.deployment, scope, id);
-    const service = exactService(result.serviceInstance, scope);
-    const activeDeployments = service.activeDeployments;
+    const deployment = result.deployment === null ? null : exactDeployment(result.deployment, scope, id);
+    const service = result.serviceInstance === null ? null : exactService(result.serviceInstance, scope);
+    const activeDeployments = service === null ? [] : service.activeDeployments;
     if (!Array.isArray(activeDeployments)) throw new PluginError({ code: 'provider_response_invalid' });
+    // Another version serves in its place, so this one did not fail.
+    const withdrawn = activeDeployments.some(entry => object(entry)?.id !== id);
+    const observedAtMs = context.now?.() ?? Date.now();
+    if (service === null || deployment === null || (service.latestDeployment === null && activeDeployments.length === 0)) {
+      return { v: 1, state: withdrawn ? 'cancelled' : 'failed', providerDeploymentId: id, observedAtMs };
+    }
     const serviceDomains = object(service.domains)?.serviceDomains;
     const urls = activeDeployments.some(entry => object(entry)?.id === id) && Array.isArray(serviceDomains)
       ? serviceDomains.flatMap(entry => {
@@ -234,9 +240,7 @@ async function observe(input: DeploymentTargetObserveInputV1, context: RailwayAc
           ? ['https://' + domain.domain] : [];
       })
       : [];
-    // Another version serves in its place, so this one did not fail.
-    const withdrawn = activeDeployments.some(entry => object(entry)?.id !== id);
-    return projectDeployment(deployment, id, { withdrawn, urls, observedAtMs: context.now?.() });
+    return projectDeployment(deployment, id, { withdrawn, urls, observedAtMs });
   } catch (error) {
     return projectRailwayFailure(error, context, 'observe');
   }

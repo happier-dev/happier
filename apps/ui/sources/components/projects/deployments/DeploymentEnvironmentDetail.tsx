@@ -1728,6 +1728,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   <ItemGroup testID="project-deployments.environment.serving" surface="sheet">
                     <DeploymentServingReceipt receipt={activeReceipt ?? null}
                       still={attention?.kind === 'latestFailed'}
+                      down={platformRef !== null && deploymentEnvironmentHealthKind(detail.healthAggregate) === 'down'}
                       address={liveUrl ? {
                         text: formatDeploymentLiveAddress(liveUrl),
                         // The Domain's own line, as the Domains tab says it, at the address it is about.

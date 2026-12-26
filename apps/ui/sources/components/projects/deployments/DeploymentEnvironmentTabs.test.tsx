@@ -1028,6 +1028,23 @@ describe('Environment → Overview before the first deploy', () => {
   });
 });
 
+it('shows Down on the serving card when the linked platform reports the deployment down', async () => {
+  const { projectDeploymentHealthAggregateV1 } = await import('@happier-dev/deployments');
+  const { t } = await import('@/text');
+  const base = createDeploymentEnvironmentDetailV1();
+  const targetLink = createDeploymentTargetLinkHeaderV1({ targetKind: 'railway', machines: [], members: [],
+    source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.railway', localId: 'runtime' } } });
+  const environment = { ...base.environment, runtimeTargetLinkId: targetLink.id };
+  const healthAggregate = projectDeploymentHealthAggregateV1({ environment, targetLink, observations: [], platformDown: true });
+  const detail = createDeploymentEnvironmentDetailV1({ environment, targetLinks: [{ targetLink }], healthAggregate });
+  const { screen, controller, settle } = await renderTab('overview', detail);
+  try {
+    const card = await settle('project-deployments.environment.serving.card');
+    expect(card).not.toBeNull();
+    expect(screen.getTextContent(card!)).toContain(t('projects.deployments.healthDown'));
+  } finally { await screen.unmount(); controller.retire(); }
+});
+
 describe('Environment → manager edits', () => {
   it.each([false, true])('reviews adoption of the known Domain tunnel through the real Add Action (prepared=%s)', async prepared => {
     await homes.reset();
