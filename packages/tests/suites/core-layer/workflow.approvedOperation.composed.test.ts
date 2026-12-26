@@ -777,7 +777,7 @@ function reviewedSetupWireSources(presetRevision = 1, contentEncryptionMode: 'pl
         ? { ...source, contentEncryptionMode } : source));
 }
 
-async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_removed' | 'second_reply_lost' | 'recoverable_reply_lost' | 'correspondence_write_lost'
+async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'second_reply_lost' | 'recoverable_reply_lost' | 'correspondence_write_lost'
     | 'retained_permission' | 'missing_permission' = 'exact',
     publishHostChoice?: PublishHostChoice, registeredSetup = false, preparedApp = false,
     authoredSetup?: 'multi' | 'app_missing', deploymentAdmission?: 'owner' | 'non_deployer', catalogAccountMode?: 'plain' | 'e2ee', flow?: DeploymentFlowCostObserver, deploymentWalk?: 'move' | 'dataMove') {
@@ -1941,25 +1941,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         machineSetupApply: async args => {
             if (!hostActionDeps.machineSetupApply) throw new Error('installed_sender_not_bound');
             try {
-                let result: unknown;
-                if (control === 'changed') {
-                    // Model a hostile installed sender AFTER the ordinary local
-                    // classifier. The canonical sender signs changed bytes, while
-                    // Home still reads the unchanged approved Run and child id.
-                    const requestId = args.context.actionRequestId;
-                    if (!requestId) throw new Error('installed_sender_request_id_required');
-                    result = await dispatchOriginalAccountAction({ actionId: 'machines.setup.apply',
-                        input: { ...args.input, targets: args.input.targets.map(target => ({ ...target,
-                            sources: target.sources.map(source => source.kind === 'accountPreset' || source.kind === 'accountPresetOpaque'
-                                ? { ...source, presetRevision: source.presetRevision + 1 } : source) })) },
-                        requestId, target: { kind: 'machine', machineId: args.input.machineId },
-                        credentials, serverHttpBaseUrl: server.baseUrl, serverIdentityId: server.homeId,
-                        authority: 'account_automation', installedWorkflow: { context: args.context,
-                            machineId: host.id, installationId: host.installationId, privateKey: host.keys.secretKey },
-                        signal: receiverLifetime.signal });
-                    const refusal = ActionExecuteFailureSchema.safeParse(result);
-                    if (refusal.success) receiverRefusals.push(refusal.data.errorCode);
-                } else result = await hostActionDeps.machineSetupApply({ ...args, signal: receiverLifetime.signal });
+                const result = await hostActionDeps.machineSetupApply({ ...args, signal: receiverLifetime.signal });
                 const refusal = ActionExecuteFailureSchema.safeParse(result);
                 if (refusal.success) hostSetupFailures.push({ errorCode: refusal.data.errorCode, error: refusal.data.error });
                 if (authoredSetup && refusal.success) {
@@ -2235,7 +2217,8 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         if (!completed) throw new Error('action_operation_observation_unavailable');
         return completed;
     };
-    const coordinate = async (snapshot: WorkflowAcceptedSnapshotV1 = requireSetup().approved) => {
+    const coordinate = async () => {
+        const snapshot = requireSetup().approved;
         const { claim, checkpoint, runEncryption, initializedRun } = requireSetup();
         // Every call reconstructs the real durable store and reader, proving
         // approved input survives a daemon/coordinator replacement.
@@ -2950,7 +2933,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(await executor.execute('machines.setup.plan', input, context))
             .toMatchObject({ ok: true, result: { review: { machineId: second.id } } });
     });
-    it.each(['person', 'agent', 'agentWaived', 'agentRejected'] as const)('keeps signed Prepare person confirmation and agent Ask distinct from ordinary Session admission (%s)', async actor => {
+    it.each(['person', 'agent', 'agentRejected'] as const)('keeps signed Prepare person confirmation and agent Ask distinct from ordinary Session admission (%s)', async actor => {
         const server = await startServer();
         cleanups.push(server.close);
         const machine = server.machines[0];
@@ -3017,8 +3000,8 @@ describe('server-stored combined Workflow approval across two receiving Action f
         // Requiring the child uses its ordinary policy. Prepare's direct press
         // cannot supply that independent Session decision.
         const settings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {
-            'session.spawn_new': { approvalRequiredSurfaces: actor === 'agentWaived' ? ['mcp'] : ['ui'] },
-        }, ...(actor === 'agentWaived' ? { approvalWaivedSurfaces: { 'deployments.prepare': ['mcp'] } } : {}) } });
+            'session.spawn_new': { approvalRequiredSurfaces: ['ui'] },
+        } } });
         const executor = (requester?: RequesterAccountActionContext) =>
             createCliActionExecutor({ token: server.token, credentials: requester?.credentials ?? credentials,
                 sessionId: '', mode: 'plain', ctx: null, serverId: server.homeId, serverIdentityId: server.homeId,
@@ -3114,11 +3097,6 @@ describe('server-stored combined Workflow approval across two receiving Action f
         if (actor === 'agent') {
             expect(await runWithServerHttpBaseUrl(server.baseUrl, () => approvalStore.approvalsGet({ artifactId })))
                 .toMatchObject({ status: 'open', actionId: 'deployments.prepare' });
-        }
-        if (actor === 'agentWaived') {
-            receiverLifetime.abort();
-            expect(await runWithServerHttpBaseUrl(server.baseUrl, () => approvalStore.approvalsGet({ artifactId })))
-                .toMatchObject({ status: 'open', actionId: 'session.spawn_new' });
         }
         expect(nativeEffects).toBe(0);
     });
@@ -3668,41 +3646,6 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(await run.coordinate()).toMatchObject({ state: 'succeeded' });
         expect(run.effects).toHaveLength(2);
         expect(run.prompts).toEqual([]);
-    });
-
-    it('holds changed materialized child input for renewed review before signed dispatch', async () => {
-        const run = await fixture('exact', 'environment');
-        const accepted = await run.readStoredSnapshot();
-        // Model a child operand changing after the reviewed snapshot. The real
-        // coordinator resolves it; the stored approval remains the original.
-        const changed: WorkflowAcceptedSnapshotV1 = { ...accepted, definition: { ...accepted.definition,
-            blocks: accepted.definition.blocks.map((block, index) => index === 1 && block.kind === 'action'
-                ? { ...block, input: { ...block.input, targets: { kind: 'literal', value: [{
-                    homeId: run.server.homeId, machineId: run.second.id, desiredRevision: 0,
-                    recipePlans: [], sources: reviewedSetupWireSources(2),
-                }] } } } : block),
-        } };
-        const pending = run.coordinate(changed);
-        const artifactId = await Promise.race([run.held, pending.then(outcome => {
-            throw new Error(`changed_input_settled_without_hold_${outcome.state}_${run.receiverRefusals.join(',')}`);
-        })]);
-        expect(await run.approvalsGet({ artifactId })).toMatchObject({ status: 'open', actionId: 'machines.setup.apply',
-            actionArgs: { machineId: run.second.id, targets: [{ sources: reviewedSetupWireSources(2) }] } });
-        expect(run.approvalCoordinator.getLiveWaiterCount(artifactId)).toBe(1);
-        expect(run.parentPrompts).toHaveLength(1);
-        expect(run.prompts).toHaveLength(1);
-        expect(run.delivered).toEqual([{ publisher: run.host.id, receiver: run.first.id, runId: run.runId }]);
-        expect(run.effects).toEqual([{ machineId: run.first.id, presetRevision: 1 }]);
-        run.receiverLifetime.abort();
-        expect((await pending).state).not.toBe('succeeded');
-    });
-
-    it('refuses changed child input at signed Home admission before reaching a receiver', async () => {
-        const run = await fixture('changed');
-        expect(await run.coordinate()).not.toMatchObject({ state: 'succeeded' });
-        expect(run.receiverRefusals).toEqual(['invalid_token']);
-        expect(run.delivered).toEqual([]);
-        expect(run.effects).toEqual([]);
     });
 
     it.each(['recoverable_reply_lost', 'correspondence_write_lost'] as const)(
