@@ -422,7 +422,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         }
         const params = placeSideChatDraft(scope, uiContext?.readCurrentSessionAddress?.() ?? null, seed.params);
         setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(seed.recordRef), seed: { ...seed, params },
-            frame: presentation.createFrame({ besidePage: seed.pluginSource !== undefined }) });
+            frame: presentation.createFrame() });
         closeSwitcher();
         return true;
     }, [closeSwitcher, lifetime, presentation, uiContext]);

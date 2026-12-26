@@ -543,16 +543,19 @@ describe('SideChatHost on a desktop window', () => {
     }
   });
 
-  it('keeps the mounted draft through Dock and Float and remembers an explicit Dock on remount', async () => {
+  it.each(['happier.design/design-app', 'happier.social/posts'])('floats a new draft from %s by default and respects an explicit Dock on remount', async contribution => {
     getPersistenceStorage().delete(deviceKey);
     let context: React.ContextType<typeof SideChatContext> = null;
     function CaptureContext() { context = React.useContext(SideChatContext); return null; }
-    const openDraft = () => context!.openDraft(scope, { params: {} });
+    const openDraft = () => context!.openDraft(scope, {
+      params: {}, pluginSource: { contribution, seed: { prompt: 'Review this draft.' } },
+    });
     const host = await renderDesktopHost(<CaptureContext />);
     try {
       await act(async () => { expect(openDraft()).toBe(true); });
       await act(async () => { await vi.dynamicImportSettled(); });
       const input = host.container.querySelector('textarea')!;
+      expect(host.container.querySelector('[data-testid="side-chat-window"]')?.contains(input)).toBe(true);
       input.value = 'Still composing';
       await act(async () => { namedButton(host.container, t('sideChat.dock')).click(); });
       const page = host.container.querySelector<HTMLElement>('[data-testid="side-chat-page"]')!;
