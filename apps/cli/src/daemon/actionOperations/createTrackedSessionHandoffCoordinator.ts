@@ -865,7 +865,13 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
             } : {}),
           } } : installedPersonCopy && targetReplacementApproval && !targetReplacementApprovalReceiptId
             && admission && targetMachineId === source.sourceMachineId
-            ? { workspaceSyncContext: { signal: hostInput.signal, machineAdmission: admission } }
+            ? { workspaceSyncContext: {
+                signal: hostInput.signal,
+                machineAdmission: admission,
+                callerAuthority: hostInput.context?.authority,
+                verifyMachineAdmissionCurrent: hostInput.context?.verifyMachineAdmissionCurrent,
+                sessionActionOrigin: hostInput.context?.sessionActionOrigin,
+              } }
             : {}),
     });
     } finally {

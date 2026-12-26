@@ -21,7 +21,9 @@ import { createWorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceS
 import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
 import { materializeLocalWorkspaceSyncSeed, resolveWorkspaceSyncSeedTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
-import { createWorkspaceDestinationApprovalAuthorizer } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime';
+import { createProductionDaemonWorkspaceSyncRuntime, createWorkspaceDestinationApprovalAuthorizer } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime';
+import { createDaemonWorkspaceSyncRuntime, type DaemonWorkspaceSyncRuntimeDependencies } from '@/daemon/startup/createDaemonWorkspaceSyncRuntime';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { createTrackedSessionHandoffCoordinator } from './createTrackedSessionHandoffCoordinator';
 
 type MachineCallInput = Parameters<NonNullable<Parameters<typeof createTrackedSessionHandoffCoordinator>[0]['callMachine']>>[0];
@@ -70,16 +72,16 @@ async function runJourney(
       await mkdir(sourcePath);
       await writeFile(join(sourcePath, 'source-only.txt'), 'copy this file');
     }
-    const target = createWorkspaceSyncTargetAuthority({
-      localServerId: 'home-1', localMachineId: targetMachineId,
-      getProjectSnapshot: () => createPlainProjectAccountRowsSnapshotFixture({
+    const getProjectSnapshot = () => createPlainProjectAccountRowsSnapshotFixture({
         workspaceRefs: replacement?.local ? [
           { id: 'source-ref', serverId: 'home-1', machineId: 'source', rootPath: sourcePath, createdAtMs: 1 },
           { id: 'target-ref', serverId: 'home-1', machineId: targetMachineId, rootPath: targetPath, createdAtMs: 1 },
         ] : [],
         relationships: [], organizations: [], rows: [],
         graphRevision: 1, loadedAtMs: 1, scopeKey: 'account-1',
-      }),
+    });
+    const target = createWorkspaceSyncTargetAuthority({
+      localServerId: 'home-1', localMachineId: targetMachineId, getProjectSnapshot,
       callMachineRpc: async () => { throw new Error('Unexpected outbound target RPC'); },
       assertTargetReplacementAuthorized: createWorkspaceDestinationApprovalAuthorizer(),
       bootstrap: { materializationDirectory: join(activeServerDir, 'staging'),
@@ -148,9 +150,14 @@ async function runJourney(
       }
       throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' });
     });
+    let selectRelationshipOwner: DaemonWorkspaceSyncRuntimeDependencies['resolveHandoffRelationshipOwner'];
+    let sourceRuntime: Awaited<ReturnType<typeof createProductionDaemonWorkspaceSyncRuntime>> | undefined;
+    let installationId: string | undefined;
     const prepare = vi.fn<WorkspaceSyncHandoffAdapter['prepare']>(async (input, _authority, context) => {
       order.push('sync_prepare');
       if (replacement?.local) {
+        if (!selectRelationshipOwner) throw new Error('Missing production Workspace Sync relationship owner');
+        await selectRelationshipOwner(input, context);
         await target.prepareBootstrapAtTarget({
           v: 1, bootstrapOperationId: input.operationId, endpointRole: 'beta', targetWorkspaceRefId: 'target-ref',
           targetMachineId, policyDigest: copyOnce.contentPolicy.policyDigest, createIfMissing: true,
@@ -204,7 +211,7 @@ async function runJourney(
       // remains in the payload, which Home cannot read for an encrypted Account.
       const raw = await daemon.handleRequest({ method, params, requestId: daemonRequestId, callerAuthority: 'present_user',
         ...(replacement?.local ? { machineAdmission: { actorAccountId: 'account-1', custodianAccountId: 'account-1',
-          installationId: 'installation-1', machineId: 'source', role: 'manage', encryptionMode } } : {}),
+          installationId: installationId!, machineId: 'source', role: 'manage', encryptionMode } } : {}),
         ...(replacement ? {} : { continuation: true, continuationReturn: { socketId: 'app-socket', requestId: appRequestId } }) });
       return await socketRpcCodec.decodeResult(content, { ok: true, result: raw }, callId);
     });
@@ -217,7 +224,28 @@ async function runJourney(
       }
       return replacement?.yes === true;
     });
+    const previousHome = process.env.HAPPIER_HOME_DIR;
     try {
+      if (replacement?.local) {
+        process.env.HAPPIER_HOME_DIR = activeServerDir;
+        ({ installationId } = readOrCreateInstallationIdentitySync());
+        const tokenBody = Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url');
+        sourceRuntime = await createProductionDaemonWorkspaceSyncRuntime({
+          releaseChannel: 'publicdev',
+          happyHomeDir: activeServerDir,
+          activeServerDir,
+          activeServerId: 'home-1',
+          localMachineId: 'source',
+          credentials: { token: `fixture.${tokenBody}.fixture`, encryption: null },
+        }, {
+          getProjectSnapshot,
+          subscribeProjectSnapshot: () => () => undefined,
+          createDaemonRuntime: dependencies => {
+            selectRelationshipOwner = dependencies.resolveHandoffRelationshipOwner;
+            return createDaemonWorkspaceSyncRuntime(dependencies);
+          },
+        });
+      }
       const result = replacement ? await createActionExecutor({
         sessionHandoffTargetReplacementApprovalPreflight: async ({ targetMachineId, targetPath, operationId, serverId, signal }) =>
           target.preflightHandoffTargetReplacementHere({
@@ -240,8 +268,13 @@ async function runJourney(
       return { result, order, accountRows, captures, prepare, sourceStop, actionInput, confirm, appRequestId,
         relayStart, destinationFile, copiedFile };
     } finally {
+      if (replacement?.local) {
+        if (previousHome === undefined) delete process.env.HAPPIER_HOME_DIR;
+        else process.env.HAPPIER_HOME_DIR = previousHome;
+      }
       app.dispose();
       await target.releaseAllRetainedBootstraps();
+      await sourceRuntime?.stop();
     }
   });
 }
