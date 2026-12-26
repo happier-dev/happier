@@ -36,6 +36,18 @@ it.each([
     expect(presentExecutionRunResultFailure({ status: 'failed', error })).toContain(observed);
 });
 
+it.each([
+    { exitCode: 23, signal: null, observed: '23' },
+    { exitCode: null, signal: 15, observed: '15' },
+])('shows the Project Setup process outcome in Session launch and history ($observed)', ({ observed, ...outcome }) => {
+    const code = 'project_setup_step_failed';
+    const failureCause = { code, phase: 'client_start', failureReason: 'unknown', finiteCommandFailure: outcome } as const;
+    const issue = { v: 1, scope: 'primary_session', status: 'failed', code: 'agent_session_error',
+        source: 'agent_session_error', occurredAt: 1, failureCause } as const;
+    expect(presentSessionRuntimeIssue(issue).transcriptSummary).toContain(observed);
+    expect(presentSessionStartupFailureCause(code, undefined, failureCause)).toContain(observed);
+});
+
 it.each(['claude_billing_error', 'pi_provider_session_error'])('says that the provider wants credit for an HTTP 402 of %s', async (code) => {
     await useLanguage('en');
     const presented = presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 1,

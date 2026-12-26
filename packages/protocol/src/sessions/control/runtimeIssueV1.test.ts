@@ -98,6 +98,20 @@ describe('runtime authentication recovery', () => {
     }
   });
 
+  it('reads a retained Setup process outcome without evaluating accessors', () => {
+    const outcome = { exitCode: 23, signal: null };
+    const cause = { phase: 'client_start', failureReason: 'unknown', code: 'project_setup_step_failed' };
+    expect(readSessionRuntimeFailureCause({ failureCause: { ...cause, finiteCommandFailure: outcome } }))
+      .toEqual({ ...cause, finiteCommandFailure: outcome });
+    let accessorReads = 0;
+    const accessorOutcome = Object.defineProperty({ signal: null }, 'exitCode', {
+      enumerable: true, get: () => { accessorReads++; return 23; },
+    });
+    expect(readSessionRuntimeFailureCause({ failureCause: { ...cause, finiteCommandFailure: accessorOutcome } }))
+      .toBeUndefined();
+    expect(accessorReads).toBe(0);
+  });
+
 
   it.each([
     { code: 'private_customer_token', expectedCode: null },

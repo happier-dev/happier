@@ -3,6 +3,7 @@ export { classifyProviderOutputFailure, type ProviderOutputFailureClassification
 import { isPluginErrorData } from '../../plugins/errors.js';
 import { REASONING_EFFORT_NOT_ALLOWED, presentTeamReasoningEffortRefusal } from '../../providers/catalog/reasoningEffort.js';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
+import { FiniteCommandFailureDetailsV1Schema, readFiniteCommandFailureDetailsV1 } from '../../actions/operations/finiteCommandFailureV1.js';
 import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -473,6 +474,7 @@ export const SessionRuntimeFailureCauseV1Schema = lazyZodSchema(() => z.strictOb
   launchKind: z.optional(z.literal('mcp_stdio')),
   preparationCause: z.optional(RunnerDaemonPluginServicesPreparationCauseV1Schema),
   carrierFailure: z.optional(SessionRuntimeCarrierFailureV1Schema),
+  finiteCommandFailure: z.optional(z.pick(FiniteCommandFailureDetailsV1Schema, { exitCode: true, signal: true })),
   connectedServicesDefault: z.optional(ConnectedServicesDefaultUnavailableDetailsV1Schema),
   reason: z.optional(z.enum(CODEX_REFRESH_FREE_AUTH_FAILURE_REASONS)),
   failureReason: z.enum([
@@ -581,7 +583,24 @@ export function readSessionRuntimeFailureCause(
     ...(Object.hasOwn(cause, 'carrierFailure')
       ? { carrierFailure: readDataRecord(cause.carrierFailure) ?? null }
       : {}),
+    ...(Object.hasOwn(cause, 'finiteCommandFailure')
+      ? { finiteCommandFailure: readDataRecord(cause.finiteCommandFailure) ?? null }
+      : {}),
   });
+  const rawCode = readDataField(error, 'code');
+  if (typeof rawCode === 'string') {
+    const finiteCommand = readFiniteCommandFailureDetailsV1(rawCode, readDataRecord(details));
+    if (finiteCommand) {
+      const action = ActionFailureCauseV1Schema.safeParse(cause);
+      return {
+        code: rawCode, phase: phase ?? 'client_start', failureReason: 'unknown',
+        providerErrorCode: rawCode,
+        ...(action.success ? { actionCause: action.data } : {}),
+        ...parsed.data,
+        finiteCommandFailure: { exitCode: finiteCommand.exitCode, signal: finiteCommand.signal },
+      };
+    }
+  }
   if (parsed.success) return parsed.data;
   const privacyFailure = phase && readDataField(error, 'code') === 'metadata_privacy_upgrade_required'
     ? { code: 'metadata_privacy_upgrade_required', phase, failureReason: 'session_configuration_invalid', retryable: false } as const

@@ -1,5 +1,7 @@
 import { RequestError } from '@agentclientprotocol/sdk';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { describe, expect, it, vi } from 'vitest';
 import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from './classifyPrimarySessionRuntimeIssue';
 import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
@@ -16,8 +18,26 @@ import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExi
 import { appendBoundedChildStderr, buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { logger } from '@/ui/logger';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 
 describe('native startup failure cause retention', () => {
+  it.each([{ exitCode: 23, signal: null }, { exitCode: null, signal: 15 }])(
+    'retains a failed Project Setup process in the Session transcript and launch result (%j)', outcome => {
+      const code = 'project_setup_step_failed';
+      const error = new PluginError({ code, message: 'Setup failed', details: {
+        kind: 'finiteCommand', phase: 'setup', step: 0, ...outcome,
+      }, failureCause: { phase: 'dispatch', errorClass: 'PluginError', errorCode: code, httpStatus: null } });
+      const issue = classifyPrimarySessionRuntimeIssue({
+        cause: 'session_error', startupPhase: 'client_start', error,
+      });
+      const publicIssue = projectRuntimeIssueForServer(issue);
+      expect(SessionRuntimeIssueV1Schema.parse(JSON.parse(JSON.stringify(publicIssue))).failureCause)
+        .toMatchObject({ finiteCommandFailure: outcome });
+      const { failureCause } = readSessionPreparationFailureDiagnostic(error);
+      expect(SessionSpawnLaunchErrorV1Schema.parse({ kind: 'launch_error', code, message: 'Setup failed', failureCause }).failureCause)
+        .toMatchObject({ finiteCommandFailure: outcome });
+    });
+
   it.each(['client_start', 'turn_start'] as const)('retains Provider launch causes at the known %s boundary', phase => {
     const failureCause = { phase: 'dispatch', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: 503 } as const;
     const error = Object.assign(new Error('PRIVATE_PROVIDER_BODY'), createProviderErrorV1('provider_materialization_failed', { failureCause }));

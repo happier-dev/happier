@@ -352,6 +352,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     executionRunMessage?: string,
     startupAgentId?: string,
 ): string | null {
+    const setupFailure = presentSetupProcessFailure(failureCause?.finiteCommandFailure);
+    if (setupFailure) return setupFailure;
     // A refused start carries the typed cause and the launcher already knows the selected Agent.
     const nativeStartupAuth = !issue && code === 'provider_endpoint_auth_required'
         && failureCause?.failureReason === 'authentication_required';
@@ -435,6 +437,15 @@ function readExecutionRunIssueReason(presented: Parameters<typeof readUnexplaine
 
 type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure'>>;
 
+function presentSetupProcessFailure(outcome: Readonly<{ exitCode: number | null; signal: number | null }> | undefined): string | null {
+    if (!outcome) return null;
+    const { exitCode, signal } = outcome;
+    const reason = signal
+        ? `${t('approvals.failureTechnicalLabels.signal')} ${signal}`
+        : exitCode === null ? null : t('localServices.actions.failure.exitCode', { code: String(exitCode) });
+    return reason ? `${t('projects.scripts.setup.failed')} · ${reason}` : null;
+}
+
 export function presentRunTeamCredentialRejection(reason: SessionTeamCredentialBindingRejectionV1): string {
     if (reason === 'team_context_required') return t('session.startFailure.teamCredentialBinding.runTeamContextRequired');
     if (reason === 'team_visibility_required') return t('session.startFailure.teamCredentialBinding.runTeamVisibilityRequired');
@@ -465,13 +476,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (!error) return null;
     const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
     if (teamCredentialFailure) return { message: teamCredentialFailure, reset: null, recovery: null };
-    if (error.finiteCommandFailure) {
-        const { exitCode, signal } = error.finiteCommandFailure;
-        const outcome = signal
-            ? `${t('approvals.failureTechnicalLabels.signal')} ${signal}`
-            : exitCode === null ? null : t('localServices.actions.failure.exitCode', { code: String(exitCode) });
-        if (outcome) return { message: `${t('projects.scripts.setup.failed')} · ${outcome}`, reset: null, recovery: null };
-    }
+    const setupFailure = presentSetupProcessFailure(error.finiteCommandFailure);
+    if (setupFailure) return { message: setupFailure, reset: null, recovery: null };
     if (error.refusedTool) return { reset: null, recovery: null, message: t('runs.runDetails.toolRefusedNamed', {
         tool: error.refusedTool.name, readOnly: error.refusedTool.readOnly }) };
     if (agent && error.code === EXECUTION_RUN_OWN_AGENT_UNAVAILABLE) return { reset: null, recovery: null,
@@ -773,7 +779,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const freeModelsLimit = issue?.agentId && isUsageLimitedRuntimeIssue(issue) && issue.failureCause?.providerErrorCode === 'FreeUsageLimitError'
         ? t('session.runtimeFailure.freeModelsLimit', { agent: resolveAgentCatalogTitle(issue.agentId) }) : null;
     const visitorFailure = issue?.inputRejected ? null : readVisitorFailureCode(issue?.code);
-    const localized = (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const setupFailure = presentSetupProcessFailure(issue?.failureCause?.finiteCommandFailure);
+    const localized = setupFailure ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined)
             ?? presentProviderRefusal(issue));
@@ -812,7 +819,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
-        transcriptSummary: teamAccountNotRestored ? null : cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        transcriptSummary: teamAccountNotRestored ? null : setupFailure ?? cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,
