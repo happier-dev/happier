@@ -159,7 +159,7 @@ import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadAct
 import { readDeploymentReferenceServiceListEnvironmentIdV1, readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactCurrentReadParentActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentCancelTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretAdmissionRequestV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -2554,10 +2554,9 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const sourceSetupRead = isSourceSetupRequirementsHttpPurpose(binding, effectActionId, proof);
     const sibling = {
         sourceSetupRead,
-        // The native Connect update reads the current Artifact before it validates and writes the new revision.
-        artifactUpdatePreparation: binding.actionId === ARTIFACT_UPDATE_ACTION_ID_V1
-            && 'homeMcp' in binding && binding.homeMcp === true
-            && effectActionId === ARTIFACT_GET_ACTION_ID_V1 && readArtifactGetHttpPurpose(proof) !== null,
+        artifactCurrentRead: effectActionId === ARTIFACT_GET_ACTION_ID_V1
+            && isArtifactCurrentReadParentActionIdV1(binding.actionId)
+            && readArtifactGetHttpPurpose(proof) !== null,
         projectStarterSourceSave: isReviewedProjectStarterSourceSave(binding, effectActionId, proof),
         declaredEffect: findActionSpec(binding.actionId)?.executionChildEffects?.some(actionId => actionId === effectActionId) === true,
         docDecision: isDocDecisionPreparationEffect(binding.actionId, effectActionId),
@@ -2635,7 +2634,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const usesRootCredential = klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect || domainAlertsDefaults
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || sibling.memoryAttachment || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
-        || sibling.publicProfile || sibling.artifactUpdatePreparation || prepareSession !== null || deploymentWorkspaceRead
+        || sibling.publicProfile || sibling.artifactCurrentRead || prepareSession !== null || deploymentWorkspaceRead
         || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
@@ -7409,7 +7408,7 @@ export async function verifyExternalActionDomainExecutionRequest(
         if (verified.effectActionId !== verified.binding.actionId
             || !(signedLinkHttpPurpose || verified.binding.actionId !== 'artifact.public_link.join'
                 && isReadOnlyArtifactHttpPurpose(proof))) return refuse('verification_purpose');
-    } else if (verified.signedChildPurpose.sibling.artifactUpdatePreparation
+    } else if (verified.signedChildPurpose.sibling.artifactCurrentRead
         || verified.binding.actionId === ARTIFACT_UPDATE_ACTION_ID_V1
             && verified.effectActionId === ARTIFACT_UPDATE_ACTION_ID_V1 && isArtifactJsonUpdateHttpPurpose(proof)) {
         // Artifact routes retain requester access, custody and revision checks for both phases.

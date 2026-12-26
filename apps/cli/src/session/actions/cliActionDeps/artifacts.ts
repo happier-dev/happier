@@ -1,5 +1,5 @@
 import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
@@ -15,6 +15,7 @@ import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prom
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { createCliArtifactActions } from '../artifactActions';
 import { configuration } from '@/configuration';
+import { isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isOriginalCliActionContext } from './terminalClientActions';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -209,12 +210,16 @@ export function createCliArtifactsActionDeps(
         }, resolvePublishCaller: async (context, workspace) => {
           if (!workspace) {
             // The person's own typed command may name one of their Sessions. It only says where: the request stays theirs.
-            if (!context.approvedActionReplay && !configuration.isDaemonProcess && isOriginalCliActionContext(context)
-              && context.authority !== 'account_automation') {
+            const localTerminal = !configuration.isDaemonProcess && isOriginalCliActionContext(context)
+              && context.authority !== 'account_automation';
+            const signedTerminalExport = args.actionId === ARTIFACT_EXPORT_ACTION_ID_V1
+              && !foreignRequester && isTypedTerminalCommand(context, ARTIFACT_EXPORT_ACTION_ID_V1);
+            if (!context.approvedActionReplay && (localTerminal || signedTerminalExport)) {
               return await resolveWorkspacePublishCaller({ ...context, actionCaller: { kind: 'host' } }, context.defaultSessionId ?? undefined);
             }
             const origin = context.approvedActionReplay?.origin;
-            const reviewedWorkspaceSessionId = args.actionId === 'artifact.publish_from_file'
+            const reviewedWorkspaceSessionId = (args.actionId === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1
+              || args.actionId === ARTIFACT_EXPORT_ACTION_ID_V1)
               && origin?.caller.kind === 'host' && origin.accountId === homeAccountId
               ? origin.sessionId : undefined;
             return await resolveWorkspacePublishCaller(context, reviewedWorkspaceSessionId);

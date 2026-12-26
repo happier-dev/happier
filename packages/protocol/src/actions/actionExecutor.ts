@@ -299,7 +299,7 @@ import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSharedSetupV1Schema } from '../p
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from './projectActionIdsV1.js';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from './specs/projectStartersActionIdsV1.js';
 import { isProjectSetupSetChildInputV1 } from '../projects/projectSetupSetV1.js';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactCurrentReadParentActionIdV1 } from '../artifacts/artifactActionIdsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, isWorkflowPublicationHeaderV1, readArtifactKindFromHintV1 } from '../artifacts/artifactKindV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { resolveActionOriginationPreferenceFailureV1 } from './executor/actionOriginationPreferences.js';
@@ -7264,9 +7264,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // A signed requester or a client download still crosses the host read boundary here.
         const exportNeedsHostRead = artifactActionId === 'artifact.export'
           && (!('path' in artifactInput) || ctx.externalActionCredential !== undefined || ctx.externalActionExecutionAuthorization !== undefined);
-        if ((artifactActionId === 'artifact.update' || artifactActionId === 'artifact.delete' || exportNeedsHostRead
-          || artifactActionId === 'artifact.revisions.list' && (!('projection' in artifactInput) || artifactInput.projection !== 'headers')
-          || artifactActionId === 'artifact.revisions.restore')
+        if (isArtifactCurrentReadParentActionIdV1(artifactActionId)
+          && (artifactActionId !== 'artifact.export' || exportNeedsHostRead)
+          && (artifactActionId !== 'artifact.revisions.list' || !('projection' in artifactInput) || artifactInput.projection !== 'headers')
           && 'artifactId' in artifactInput) {
           // The keyholding host opens the actual current document and admits its access.
           // The existing expected-revision writer still decides stale/current mutations.

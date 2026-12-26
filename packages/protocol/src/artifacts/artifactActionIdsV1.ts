@@ -9,6 +9,13 @@ export const ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 = 'artifact.public_link.cr
 export const ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1 = 'artifact.revisions.trim';
 export const STORAGE_INVENTORY_READ_ACTION_ID_V1 = 'storage.inventory.read';
 
+/** These Actions can open the current Artifact before their own effect. */
+export function isArtifactCurrentReadParentActionIdV1(actionId: string): boolean {
+  return actionId === ARTIFACT_EXPORT_ACTION_ID_V1 || actionId === ARTIFACT_UPDATE_ACTION_ID_V1
+    || actionId === ARTIFACT_DELETE_ACTION_ID_V1 || actionId === 'artifact.revisions.list'
+    || actionId === 'artifact.revisions.restore';
+}
+
 export function isArtifactLocalBinaryTransferActionIdV1(actionId: string): boolean {
   return actionId === ARTIFACT_CREATE_ACTION_ID_V1 || actionId === 'artifact.get'
     || actionId === ARTIFACT_UPDATE_ACTION_ID_V1 || actionId === 'artifact.revisions.list';

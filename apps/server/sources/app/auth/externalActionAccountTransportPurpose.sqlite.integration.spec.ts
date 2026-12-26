@@ -165,6 +165,45 @@ afterAll(async () => {
 });
 
 describe('signed Account Action transport purpose', () => {
+  it('lets Document Actions open the current revision under their admitted root', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const serverIdentityId = await getOrCreateServerIdentityId();
+    const artifactId = crypto.randomUUID();
+    const path = `/v1/artifacts/${artifactId}`;
+    const expectedRevision = { headerVersion: 1, bodyVersion: 1 };
+    const documentActions = [
+      ['artifact.export', { artifactId, path: 'checklist.md' }],
+      ['artifact.update', { artifactId, expectedRevision, header: { kind: 'prompt_doc.v2', title: 'Checklist' } }],
+      ['artifact.delete', { artifactId, expectedRevision }],
+      ['artifact.revisions.list', { artifactId }],
+      ['artifact.revisions.restore', { artifactId, bodyVersion: 1, expectedRevision }],
+    ] as const;
+    for (const [actionId, input] of documentActions) {
+      const root = await auth.mintExternalActionExecutionAuthorization({ accountId: account.id, serverIdentityId,
+        authentication: { kind: 'account', tokenEpoch: account.tokenEpoch }, actionId, machineId: machine.id, target,
+        requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43) }, { input });
+      const verify = (method: string, url: string) => verifyExternalActionDomainExecutionRequest({
+        authorizationToken: root.token, effectActionId: ARTIFACT_GET_ACTION_ID_V1,
+        encodedTarget: encodeExternalActionResolvedTargetV1(target), method, path: url, body: undefined,
+        machineSignature: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+          effectActionId: ARTIFACT_GET_ACTION_ID_V1, target, installationId, requestId: root.binding.requestId,
+          method, path: url, privateKey: keys.secretKey }),
+      });
+      expect.soft(await verify('GET', path), actionId).toMatchObject({ binding: { actionId }, effectActionId: ARTIFACT_GET_ACTION_ID_V1 });
+      expect(await verify('DELETE', path)).toBeNull();
+      expect(await verify('GET', `${path}/revisions/1`)).toBeNull();
+    }
+  });
+
   it('carries Pool locality from a distinct admitted requester through selected rows and cold Home resolves', async () => {
     process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = '1';
     const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
