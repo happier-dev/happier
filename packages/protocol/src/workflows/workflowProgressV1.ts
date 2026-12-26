@@ -23,6 +23,8 @@ import { readRecord } from '../inputs/inputRecords.js';
 import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1.js';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
+import { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
+import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1 } from './workflowOperationErrorCodeV1.js';
 import { LegacyAutomationWorkflowConversionReasonV1Schema } from '../automations/automationLegacyWorkflowConversionReasonV1.js';
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -75,8 +77,7 @@ export {
   WorkflowMachineIdV1Schema,
   WorkflowRunIdV1Schema,
 } from './workflowIdsV1.js';
-export const WorkflowDecimalV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^(0|[1-9][0-9]*)$/, 'Expected a canonical nonnegative decimal string')));
-export type WorkflowDecimalV1 = z.infer<typeof WorkflowDecimalV1Schema>;
+export { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
 
 /** Lookup addresses only: the publication owner reopens these under the admitted requester. */
 export const WorkflowAcceptedInvocationAddressV1Schema = z.strictObject({
@@ -1116,70 +1117,15 @@ export const WorkflowInvocationRetryInputV1Schema = lazyZodSchema(() => z.strict
 }));
 export type WorkflowInvocationRetryInputV1 = z.infer<typeof WorkflowInvocationRetryInputV1Schema>;
 
-export const AUTOMATION_EVENT_WATCHER_NOT_CURRENT = 'event_watcher_not_current';
-export const AUTOMATION_EVENT_WATCHER_NOT_OWNED = 'event_watcher_not_owned';
-export const WORKFLOW_STEP_PREPARATION_FAILED = 'workflow_step_preparation_failed';
-export const WORKFLOW_PR_HEAD_UNAVAILABLE_V1 = 'pull_request_head_unavailable';
-
-const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
+export {
   AUTOMATION_EVENT_WATCHER_NOT_CURRENT,
   AUTOMATION_EVENT_WATCHER_NOT_OWNED,
   WORKFLOW_STEP_PREPARATION_FAILED,
   WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
-  'not_authenticated',
-  'admission_unavailable', 'invalid_token',
-  'run_not_found', 'visible_team_not_granted',
-  'approval_required', 'approval_stale', 'workflow_requester_confirmation_required', 'present_user_required',
-  'missing_reference', 'invalid_reference_scope',
-  'workflow_input_too_large', 'workflow_outcome_unresolved',
-  'workflow_interaction_capacity_exceeded',
-  'continuation_unavailable',
-  'review_reviewer_retry_unavailable',
-  'workflow_workspace_restore_unavailable', 'workflow_workspace_restore_failed',
-  // Home's arm refusals on an unattended trigger save: renew the arm, or bring its controller online.
-  'automation_rearm_required', 'automation_controller_online_required',
-  // The Broker has not confirmed that it stopped a Workflow, is not the one this Account allowed, or did not take what was asked.
-  'automation_not_turned_off', 'automation_broker_changed', 'automation_broker_unavailable',
-  // This Home has no Broker at all, so it can start no cloud computer for an encrypted Workflow.
-  'automation_broker_not_set_up',
-  // Another Team member's computer creates the Preset's computers, and it starts no Workflow for this Account by itself.
-  'placement_preset_managed_by_other_member',
-  // The Home publishes no address, so a computer made for an unattended Workflow could never reach it.
-  'home_not_guest_reachable',
-  // The Account has not let its Home hold encrypted Workflows, or that setting could not be read.
-  'automation_hosted_escrow_not_enabled', 'automation_hosted_escrow_unavailable',
-  // This Home has no storage sealing keyring, so it cannot hold encrypted Workflows for anyone.
-  'automation_hosted_escrow_not_supported',
-  // The preset's setup names saved secrets, and a computer made for a held Workflow has no key to open them.
-  'placement_cannot_open_setup_secrets',
-  // Its setup installs an app, which is a deployment with records at the Home.
-  'placement_cannot_install_setup_apps',
-  // This Home has no capacity set for scheduled database queries.
-  'hosted_sql_concurrency_unavailable',
-  'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'requester_account_material_unavailable',
-  'access_denied',
-  'source_unavailable',
-  'github_webhook_home_unreachable',
-  'mcp_webhook_home_unreachable',
-  'mcp_webhook_subscription_forbidden',
-  'mcp_webhook_setup_failed',
-  'history_not_readable', 'encryption_setup_required', 'waiting_for_keys', 'storage_unavailable',
-  'native_goal_owner', 'role_policy_unenforceable', 'session_already_started', 'pull_request_link_required',
-] as const;
-
-export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
-  ...INSTALLATION_KEY_REFUSAL_CODES_V1,
-  'recipient_key_unavailable',
-  'recipient_changed',
-  ...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1,
-  ...AGENT_START_REFUSAL_CODES_V1,
-  'invalid_input', 'currentness_conflict', 'workflow_http_error',
-  'workflow_conversation_unavailable', 'workflow_wait_self_dependency',
-  'content_unavailable', 'legacy_conversion_unsupported', 'placement_requires_session_machine',
-  'placement_cannot_read_private_session_preset', 'placement_cannot_use_provider',
-] as const;
-export const WorkflowOperationErrorCodeV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_OPERATION_ERROR_CODES_V1));
-export type WorkflowOperationErrorCodeV1 = z.infer<typeof WorkflowOperationErrorCodeV1Schema>;
+  WORKFLOW_OPERATION_ERROR_CODES_V1,
+  WorkflowOperationErrorCodeV1Schema,
+  type WorkflowOperationErrorCodeV1,
+} from './workflowOperationErrorCodeV1.js';
 
 export const WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 = 'restore_account_recipient_then_start_new_run';
 

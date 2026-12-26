@@ -2,6 +2,7 @@ import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentP
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ArtifactSavedByV1Schema, type ArtifactSavedByV1 } from './artifactSavedByV1.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
 import { ArtifactRecipientKeyEnvelopesV1Schema } from './artifactAccessV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -12,23 +13,19 @@ import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
 import { BinaryBlobAccountEncryptionStageV1Schema, BinaryBlobContentKindV1Schema, BinaryBlobReferenceV1Schema, BinaryBlobStoredContentV1Schema } from '../storage/binaryBlobV1.js';
 import { CanvasEditAcceptTransportInputV1Schema, CanvasEditPreparationV1Schema } from './artifactCollaborationV1.js';
 
+export {
+  ArtifactSavedByPersonV1Schema,
+  ArtifactSavedByV1Schema,
+  type ArtifactSavedByPersonV1,
+  type ArtifactSavedByV1,
+} from './artifactSavedByV1.js';
+
 /** Sensitive file metadata stays inside the ordinary Artifact body envelope. */
 export const ArtifactBlobReferenceV1Schema = BinaryBlobReferenceV1Schema;
 export type ArtifactBlobReferenceV1 = z.infer<typeof ArtifactBlobReferenceV1Schema>;
 export const ArtifactBodyV1Schema = lazyZodSchema(() => z.union([z.string(), ArtifactBlobReferenceV1Schema]));
 export type ArtifactBodyV1 = z.infer<typeof ArtifactBodyV1Schema>;
 
-/** Save attribution is private metadata, outside public-share content custody. */
-export const ArtifactSavedByPersonV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('person'), accountId: preservedBoundedNfcString(191, 'Account ids'),
-}));
-export type ArtifactSavedByPersonV1 = z.infer<typeof ArtifactSavedByPersonV1Schema>;
-export const ArtifactSavedByV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  ArtifactSavedByPersonV1Schema,
-  z.strictObject({ kind: z.literal('agent'), accountId: preservedBoundedNfcString(191, 'Account ids'),
-    sessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')) }),
-]));
-export type ArtifactSavedByV1 = z.infer<typeof ArtifactSavedByV1Schema>;
 /** Host-admitted workspace identity belongs to private revision custody, not public preview content. */
 const workspaceSourceFile = {
   machineId: preservedBoundedNfcString(191, 'Machine ids'),

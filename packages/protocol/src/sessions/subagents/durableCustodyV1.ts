@@ -6,7 +6,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-import { AgentRuntimeJsonValueV1Schema } from '../../runtime/agentSessionV1.js';
+import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import {
@@ -43,7 +43,7 @@ export const SessionSubagentCustodyNativeChildV1Schema = lazyZodSchema(() => z.s
 export type SessionSubagentCustodyNativeChildV1 = z.infer<typeof SessionSubagentCustodyNativeChildV1Schema>;
 
 export const SessionSubagentCustodyNativeProjectionV1Schema = lazyZodSchema(() => z.strictObject({
-  observation: AgentRuntimeJsonValueV1Schema,
+  observation: StrictJsonValueSchema,
   nativeChild: SessionSubagentCustodyNativeChildV1Schema,
 }));
 
@@ -54,7 +54,7 @@ const SessionSubagentCustodyContentEnvelopeSchema = lazyZodSchema(() => z.discri
     format: z.optional(z.literal(SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1)),
   }),
   z.strictObject({
-    t: z.literal('plain'), v: AgentRuntimeJsonValueV1Schema,
+    t: z.literal('plain'), v: StrictJsonValueSchema,
     format: z.optional(z.literal(SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1)),
   }),
 ]));
@@ -138,7 +138,7 @@ function canonicalizeDetail(value: SessionSubagentCustodyDetailV1): SessionSubag
 }
 
 export function serializeSessionSubagentCustodyDetailV1(value: SessionSubagentCustodyDetailV1): string {
-  const parsed = AgentRuntimeJsonValueV1Schema.parse(value);
+  const parsed = StrictJsonValueSchema.parse(value);
   return `${SESSION_SUBAGENT_CUSTODY_DETAIL_DOMAIN_V1}${JSON.stringify(canonicalizeDetail(parsed))}`;
 }
 

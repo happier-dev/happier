@@ -25,7 +25,7 @@ import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/conte
 import { ResourceCurrentAccountRecipientV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { SessionIdSchema, SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { EmbedSessionRecipientBindingSchema, EmbedSessionTargetsV1Schema } from '../../embed/embedSessionRecipientBindingV1.js';
+import { EmbedSessionRecipientBindingSchema, EmbedSessionTargetsV1Schema } from '../../embed/embedSessionRecipientBindingSchemasV1.js';
 import { ApiTokenUuidV4Schema, ApiTokenXWingContentPublicKeySchema } from '../../auth/accountApiTokenCredentialV1.js';
 
 /**

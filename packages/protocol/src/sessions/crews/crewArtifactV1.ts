@@ -6,7 +6,7 @@ import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SECTION_AND_CREW_ICON_TOKENS_V1 } from '../../plugins/contributions/ui/tokens.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../../registries/registryCopyLineageV1.js';
+import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../../registries/registryCopyLineageSchemasV1.js';
 import { SessionSetupBodyV1Schema } from '../creation/sessionSetupBodyV1.js';
 import { SetupNeedsV1Schema } from '../creation/setupNeedsV1.js';
 

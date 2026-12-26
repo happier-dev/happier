@@ -3,12 +3,17 @@ import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../crypto/base64.js';
 import { deriveAccountContentRootV2, deriveKey } from '../crypto/keyDerivation.js';
 
+import {
+  RECOVERY_HISTORY_KEY_BYTES as KEY_BYTES,
+  RECOVERY_HISTORY_LEGACY_SECRETBOX_OFFSET as LEGACY_SECRETBOX_OFFSET,
+  RECOVERY_HISTORY_ROOTS_OFFSET as ROOTS_OFFSET,
+  isAccountRecoveryHistoryCapsuleV1Length,
+} from './recoveryHistoryFormatV1.js';
+
+export { isAccountRecoveryHistoryCapsuleV1Length, isNextAccountRecoveryHistoryCapsuleV1Length } from './recoveryHistoryFormatV1.js';
+
 const VERSION = 1;
-const KEY_BYTES = tweetnacl.secretbox.keyLength;
 const NONCE_BYTES = tweetnacl.secretbox.nonceLength;
-const BOX_OVERHEAD = NONCE_BYTES + tweetnacl.secretbox.overheadLength;
-const LEGACY_SECRETBOX_OFFSET = 1 + KEY_BYTES;
-const ROOTS_OFFSET = LEGACY_SECRETBOX_OFFSET + BOX_OVERHEAD + KEY_BYTES;
 const KEY_USAGE = 'Happier Recovery History';
 
 type RecoveryHistoryScope = Readonly<{
@@ -115,19 +120,6 @@ export function sealAccountRecoveryHistoryV1(input: RecoveryContentHistory & Rea
     legacyKey.fill(0);
     plaintext.fill(0);
   }
-}
-
-/** Each rotation retains exactly the outgoing root in the replacement capsule. */
-export function isNextAccountRecoveryHistoryCapsuleV1Length(
-  previousLength: number | null,
-  replacementLength: number,
-): boolean {
-  return replacementLength === (previousLength ?? ROOTS_OFFSET + BOX_OVERHEAD) + KEY_BYTES;
-}
-
-export function isAccountRecoveryHistoryCapsuleV1Length(length: number): boolean {
-  const rootBytes = length - BOX_OVERHEAD - ROOTS_OFFSET;
-  return rootBytes >= KEY_BYTES && rootBytes % KEY_BYTES === 0;
 }
 
 function openAuthenticatedHistory(scope: RecoveryHistoryScope, contentRoot: Uint8Array, capsule: Uint8Array): Uint8Array | null {

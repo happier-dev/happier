@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { DISCUSSION_ERROR_CODES_V1 } from '../../discussions/errors.js';
 import { MachineAccessRefusalCodeV1Schema } from '../../machines/machineAccessV1.js';
-import { WorkflowOperationErrorCodeV1Schema } from '../../workflows/workflowProgressV1.js';
+import { WorkflowOperationErrorCodeV1Schema } from '../../workflows/workflowOperationErrorCodeV1.js';
 
 function isRetryableSessionMessageReplyPublicationCodeV1(code: unknown): boolean {
   return code === 'discussions_unavailable' || code === 'discussion_content_unavailable'

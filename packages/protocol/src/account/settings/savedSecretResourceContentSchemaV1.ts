@@ -18,7 +18,7 @@ import { PluginSecretSourceFieldV1Schema } from '../../plugins/contributions/sec
 import { PluginSettingFieldIdV2Schema } from '../../plugins/contributions/settings.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../../connect/connectedServiceSchemas.js';
-import { QualifiedConnectedAccountCredentialValuesV1Schema } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
+import { QualifiedConnectedAccountCredentialValuesV1Schema } from '../../connect/qualifiedConnectedAccountCredentialPayloadV1.js';
 import {
   ACCOUNT_SETTINGS_MAX_SAVED_SECRETS_BYTES,
   inspectAccountSettingValueBounds,

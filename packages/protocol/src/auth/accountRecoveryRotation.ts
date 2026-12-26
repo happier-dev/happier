@@ -4,11 +4,11 @@ import { ArtifactKeyHandoffRequiredResponseV1Schema } from '../artifacts/artifac
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
-import { AccountPqEnrollmentFactsV1Schema, AccountPqEnrollmentKeyFieldsV1Schema, type AccountPqEnrollmentV1 } from '../crypto/accountPqEnrollment.js';
+import { AccountPqEnrollmentFactsV1Schema, AccountPqEnrollmentKeyFieldsV1Schema, type AccountPqEnrollmentV1 } from '../crypto/accountPqEnrollmentSchemasV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { PasswordWrappedRecoverySecretV2Schema, type PasswordWrappedRecoverySecretV2 } from './accountPasswordCredential.js';
-import { isAccountRecoveryHistoryCapsuleV1Length } from './recoveryHistoryV1.js';
+import { isAccountRecoveryHistoryCapsuleV1Length } from './recoveryHistoryFormatV1.js';
 import { KeyChallengeV2IssueResponseSchema, type KeyChallengeContinuationV1 } from './keyChallenge.js';
 import { NativeEmailPasswordUnlockRequestV1Schema } from './nativeAuthEmailRoutes.js';
 

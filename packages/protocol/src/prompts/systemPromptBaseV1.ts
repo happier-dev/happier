@@ -1,7 +1,7 @@
 import { isSessionHappierToolsEnabled } from '../reach/sessionCapabilityMetadataV1.js';
 import { trimIdent } from '../strings/trimIdent.js';
 import { hasSessionTitleInMetadata } from '../sessions/metadata/sessionTitle.js';
-import { SessionOwnerCompatibilityViewV1Schema } from '../sessions/metadata/sessionMetadataSchemasV1.js';
+import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from '../sessions/metadata/sessionOwnerAgentRuntimeCapabilitiesV1.js';
 import { readLeadingCodingPromptPlanV1 } from './promptPlanV1.js';
 import { readLeadingInputContextSuffix } from '../sessions/messages/sessionInputPromptFramesV1.js';
 import { buildMemoryRecallGuidanceBlockV1 } from './memoryRecallGuidanceV1.js';
@@ -199,7 +199,7 @@ export function buildHappierBaseSystemPromptV1(args?: Readonly<HappierBaseSystem
     && args?.sessionCompactionToolAvailable === true && isSessionHappierToolsEnabled(args.sessionMetadata)) {
     const metadata = args.sessionMetadata && typeof args.sessionMetadata === 'object' && !Array.isArray(args.sessionMetadata)
       ? args.sessionMetadata as Record<string, unknown> : null;
-    const capabilities = SessionOwnerCompatibilityViewV1Schema.shape.agentRuntimeCapabilitiesV1.safeParse(metadata?.agentRuntimeCapabilitiesV1);
+    const capabilities = SessionOwnerAgentRuntimeCapabilitiesV1Schema.safeParse(metadata?.agentRuntimeCapabilitiesV1);
     if (capabilities.success && capabilities.data?.sessionCapabilities?.compaction?.manual === true) {
       blocks.push(HAPPIER_SESSION_COMPACTION_NUDGE_V1.replace('`session_compact`',
         `\`${args.sessionCompactionToolName?.trim() || 'mcp__happier__session_compact'}\``));

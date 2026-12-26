@@ -4,8 +4,8 @@ import { PrincipalRefV1Schema } from './principal.js';
 import { TeamGroupNameProjectionV1Schema } from './groupLabel.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { SessionDataKeyEnvelopeBytesV1Schema, SessionDataKeyRecipientContentKeyV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
-import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
-import { AccountPqEnrollmentFactsV1Schema } from '../crypto/accountPqEnrollment.js';
+import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBindingSchema.js';
+import { AccountPqEnrollmentFactsV1Schema } from '../crypto/accountPqEnrollmentSchemasV1.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { MachineInstallationStoredBindingSchema } from '../machines/identity/installationKeySchemas.js';
 

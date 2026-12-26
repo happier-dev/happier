@@ -20,7 +20,7 @@ import {
   resolveEffectivePermissionMode,
 } from '../../actions/permissionPrivilege.js';
 import type { ActionSurfaces } from '../../actions/metadata.js';
-import { createRequesterAccountKeyProofV1, RequesterAccountKeyProofV1Schema, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
+import { createRequesterAccountKeyProofV1, RequesterAccountKeyProofV1Schema, type AccountProofKeysV1 } from '../../crypto/accountKeyProofCreationV1.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { SubagentLaunchV1Schema } from '../../messages/structured/subagentLaunchV1.js';
 import { SubagentCommandV1Schema } from '../../messages/structured/subagentCommandV1.js';

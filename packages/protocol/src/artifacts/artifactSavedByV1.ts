@@ -1,4 +1,20 @@
-import type { ArtifactRevisionProvenanceV1, ArtifactSavedByV1 } from './artifactBinaryV1.js';
+import * as zMini from '../zodRuntimePolicy.js';
+import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
+import type { ArtifactRevisionProvenanceV1 } from './artifactBinaryV1.js';
+
+/** Save attribution is private metadata, outside public-share content custody. */
+export const ArtifactSavedByPersonV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('person'), accountId: preservedBoundedNfcString(191, 'Account ids'),
+}));
+export type ArtifactSavedByPersonV1 = z.infer<typeof ArtifactSavedByPersonV1Schema>;
+export const ArtifactSavedByV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ArtifactSavedByPersonV1Schema,
+  z.strictObject({ kind: z.literal('agent'), accountId: preservedBoundedNfcString(191, 'Account ids'),
+    sessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')) }),
+]));
+export type ArtifactSavedByV1 = z.infer<typeof ArtifactSavedByV1Schema>;
 
 /** What a reader knows about who wrote the content it opened, besides the note inside it. */
 export type ArtifactAuthorFactsV1 = Readonly<{

@@ -4,7 +4,7 @@ import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionInputSourceSessionV1Schema, SessionInputHumanReplyOriginV1Schema, SessionInputWorkflowV2Schema } from './sessionInputAdmission.js';
 import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../../workflows/workflowIdsV1.js';
-import { WorkflowDecimalV1Schema } from '../../workflows/workflowProgressV1.js';
+import { WorkflowDecimalV1Schema } from '../../workflows/workflowDecimalV1.js';
 import { CoordinationMessageRefV1Schema } from '../../discussions/references.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { sha256 } from '@noble/hashes/sha2.js';

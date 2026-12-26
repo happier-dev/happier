@@ -3,8 +3,8 @@ import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
-import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
-import { AccountPqEnrollmentFactsV1Schema, AccountPqEnrollmentKeyFieldsV1Schema } from '../crypto/accountPqEnrollment.js';
+import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBindingSchema.js';
+import { AccountPqEnrollmentFactsV1Schema, AccountPqEnrollmentKeyFieldsV1Schema } from '../crypto/accountPqEnrollmentSchemasV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 
