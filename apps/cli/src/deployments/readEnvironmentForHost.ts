@@ -11,7 +11,7 @@ import { deploymentUnavailableError } from './deploymentFailure';
 import { requireSavedContentAuthorship } from '@/api/encryption/resourceDataKey';
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 import { sameArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { hasDeploymentArtifactContentV1, isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { explainLockedEnvironmentToItsOwner } from './openEnvironmentArtifactForHost';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 
@@ -40,13 +40,20 @@ export function readDeploymentEnvironmentContentForHost(reference: EnvironmentRe
 export type LiveDeploymentEnvironmentHeaderV1 = LiveDeploymentContentRowV1<DeploymentEnvironmentDetailV1['environment']>;
 
 export function requireLiveDeploymentEnvironmentForHost(environment: DeploymentEnvironmentDetailV1['environment']): LiveDeploymentEnvironmentHeaderV1 {
-    if (!isLiveDeploymentContentRowV1(environment)) {
-        throw createActionExecuteFailureError({
-            ok: false,
-            errorCode: 'deployment_content_unavailable',
-            error: 'deployment_content_unavailable',
-        });
-    }
+    if (!isLiveDeploymentContentRowV1(environment)) return refuseUnavailableEnvironmentContent();
+    return environment;
+}
+
+function refuseUnavailableEnvironmentContent(): never {
+    throw createActionExecuteFailureError({
+        ok: false,
+        errorCode: 'deployment_content_unavailable',
+        error: 'deployment_content_unavailable',
+    });
+}
+
+function requireRetainedEnvironmentContent(environment: DeploymentEnvironmentDetailV1['environment']) {
+    if (!hasDeploymentArtifactContentV1(environment)) return refuseUnavailableEnvironmentContent();
     return environment;
 }
 
@@ -73,25 +80,38 @@ export function requireOpenedDeploymentEnvironmentForHost<
     return { ...detail, content: detail.content };
 }
 
-/** One exact selected Environment opener for native preparation and read-only template demand. */
-export async function readDeploymentEnvironmentForHost(
-    request: Readonly<{
+type EnvironmentReadRequest = Readonly<{
+    environmentId: string;
+    context: ActionExecutorContext;
+    /** Whose Environment the person saved. Nothing is opened when the Home answers another owner. */
+    expectedOwner?: ArtifactOwnerV1;
+    includeBackupTarget?: true | 'required';
+    linkCoordinatesForPlugin?: string;
+}>;
+type EnvironmentReadHost = Readonly<{
+    readMetadata(request: Readonly<{
         environmentId: string;
         context: ActionExecutorContext;
-        /** Whose Environment the person saved. Nothing is opened when the Home answers another owner. */
-        expectedOwner?: ArtifactOwnerV1;
-        includeBackupTarget?: true | 'required';
         linkCoordinatesForPlugin?: string;
-    }>,
-    host: Readonly<{
-        readMetadata(request: Readonly<{
-            environmentId: string;
-            context: ActionExecutorContext;
-            linkCoordinatesForPlugin?: string;
-        }>): Promise<Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
-        open(artifactId: string, context: ActionExecutorContext): Promise<OpenedEnvironmentArtifact | null>;
-        assertCurrent(context: ActionExecutorContext): Promise<void>;
-    }>,
+    }>): Promise<Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
+    open(artifactId: string, context: ActionExecutorContext): Promise<OpenedEnvironmentArtifact | null>;
+    assertCurrent(context: ActionExecutorContext): Promise<void>;
+}>;
+
+/** One exact selected Environment opener for native preparation and read-only template demand. */
+export function readDeploymentEnvironmentForHost(request: EnvironmentReadRequest, host: EnvironmentReadHost) {
+    return openEnvironmentForHost(request, host, requireLiveDeploymentEnvironmentForHost);
+}
+
+/** Also opens a removed Environment that kept its content: a removed Preview still reports to its pull request. */
+export function readRetainedDeploymentEnvironmentForHost(request: EnvironmentReadRequest, host: EnvironmentReadHost) {
+    return openEnvironmentForHost(request, host, requireRetainedEnvironmentContent);
+}
+
+async function openEnvironmentForHost<Environment extends DeploymentEnvironmentDetailV1['environment'] & { contentArtifactId: string }>(
+    request: EnvironmentReadRequest,
+    host: EnvironmentReadHost,
+    admit: (environment: DeploymentEnvironmentDetailV1['environment']) => Environment,
 ) {
     const detail = await host.readMetadata(request);
     if (detail.environment.id !== request.environmentId || !detail.environment.capabilities.read) {
@@ -99,7 +119,7 @@ export async function readDeploymentEnvironmentForHost(
     }
     if (request.expectedOwner && !sameArtifactOwnerV1(request.expectedOwner, detail.environment.owner))
         throw createActionExecuteFailureError({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
-    const environment = requireLiveDeploymentEnvironmentForHost(detail.environment);
+    const environment = admit(detail.environment);
     const opened = await host.open(environment.contentArtifactId, request.context).catch((error: unknown) => {
         throw explainLockedEnvironmentToItsOwner(error, request.context, detail.environment.owner);
     });

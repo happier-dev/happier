@@ -16,13 +16,13 @@ import { readDeploymentDomainArtifactV1, readDeploymentDomainServingUrlV1 } from
 import { deploymentSettledReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { z } from 'zod/mini';
-import { readDeploymentEnvironmentContentForHost, type readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+import { readDeploymentEnvironmentContentForHost, type readDeploymentEnvironmentForHost, type readRetainedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
 import { startsOnlyPreviewDatabase } from './previewDataProvision';
 
 type Receipt = Extract<z.infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>;
 type EnvironmentListPage = Extract<z.infer<typeof DeploymentEnvironmentListResultV1Schema>, { ok: true }>;
-type OpenedEnvironment = Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>;
+type OpenedEnvironment = Awaited<ReturnType<typeof readRetainedDeploymentEnvironmentForHost>>;
 
 type PreviewHealth = 'healthy' | 'unhealthy';
 
@@ -164,7 +164,7 @@ export async function readDeploymentPreviewStatusForHost(
     { cancellable: _cancellable, ...detail }: Receipt,
     context: ActionExecutorContext,
     host: Parameters<typeof openDeploymentReceiptForHost>[2] & Readonly<{
-        readEnvironment(environmentId: string): ReturnType<typeof readDeploymentEnvironmentForHost>;
+        readEnvironment(environmentId: string): ReturnType<typeof readRetainedDeploymentEnvironmentForHost>;
         listDomains(environmentId: string, cursor?: string): ReturnType<NonNullable<ActionExecutorDeps['deploymentAction']>>;
     }>,
 ) {

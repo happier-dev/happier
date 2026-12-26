@@ -1041,7 +1041,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
     serverId = projectHomeId, linkCoordinatesForPlugin?: string, open = openDeploymentArtifact) => {
     const { readDeploymentEnvironmentForHost } = await import('@/deployments/readEnvironmentForHost');
     await assertDeploymentReadCurrent(context);
-    return readDeploymentEnvironmentForHost({ environmentId, context }, {
+    return readDeploymentEnvironmentForHost({ environmentId, context },
+      deploymentEnvironmentReadHost(serverId, linkCoordinatesForPlugin, open));
+  };
+  const deploymentEnvironmentReadHost = (serverId = projectHomeId, linkCoordinatesForPlugin?: string,
+    open = openDeploymentArtifact): Parameters<typeof import('@/deployments/readEnvironmentForHost').readDeploymentEnvironmentForHost>[1] => ({
       readMetadata: async request => {
         const loaded = await deploymentStorage('deployments.environments.get', {
           serverId, environmentId: request.environmentId,
@@ -1056,8 +1060,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       },
       open,
       assertCurrent: assertDeploymentReadCurrent,
-    });
-  };
+  });
   const homeSettingsSecretsReadKeys = initialRoleAccountIncumbent && homeCredentials
     ? deriveSettingsSecretsReadKeysForCredentials(homeCredentials)
     : undefined;
@@ -2004,8 +2007,12 @@ export function createCliActionDeps(params: CliActionDepsParams,
           }
           if (projection === 'previewStatus') {
             const { readDeploymentPreviewStatusForHost } = await import('@/deployments/readPreviewStatusForHost');
+            const { readRetainedDeploymentEnvironmentForHost } = await import('@/deployments/readEnvironmentForHost');
             return await readDeploymentPreviewStatusForHost(address, receipt, context, {
-              readEnvironment: environmentId => readOpenedDeploymentEnvironment(environmentId, context, address.serverId),
+              readEnvironment: async environmentId => {
+                await assertDeploymentReadCurrent(context);
+                return readRetainedDeploymentEnvironmentForHost({ environmentId, context }, deploymentEnvironmentReadHost(address.serverId));
+              },
               open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent,
               listDomains: (environmentId, cursor) => deploymentStorage('deployments.domains.list', {
                 serverId: address.serverId, environmentId, ...(cursor ? { cursor } : {}),

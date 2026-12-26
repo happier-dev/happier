@@ -173,7 +173,7 @@ import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlan
 import type { HostReviewedChildInvocationV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { createEnvironmentDatabaseReaderAdmission, explainEnvironmentLockedForAnotherPerson, openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
-import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost, requireLiveDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
+import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost, readRetainedDeploymentEnvironmentForHost, requireLiveDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
 import {
     readDeploymentEnvironmentListPreviewHeadsForHost,
     readDeploymentPreviewHeadForHost,
@@ -2950,7 +2950,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }
                     if (projection === 'previewStatus') {
                         return await readDeploymentPreviewStatusForHost(address, detail, context, {
-                            readEnvironment: environmentId => readDeploymentEnvironmentForHost({ environmentId, context },
+                            readEnvironment: environmentId => readRetainedDeploymentEnvironmentForHost({ environmentId, context },
                                 { readMetadata: readEnvironmentMetadata, open, assertCurrent }),
                             open, assertCurrent,
                             listDomains: (environmentId, cursor) => storage('deployments.domains.list', {
