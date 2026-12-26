@@ -56,6 +56,12 @@ struct HomeCertificateStore {
     return try JSONDecoder().decode([Data].self, from: encoded)
   }
 
+  func updateChain(_ chain: [Data], for binding: HomeCertificateStoredBinding) throws {
+    let attributes = [kSecValueData as String: try JSONEncoder().encode(chain)]
+    guard SecItemUpdate(chainSelector(binding.fingerprint) as CFDictionary, attributes as CFDictionary) == errSecSuccess
+    else { throw HomeCertificateFailure.unavailable }
+  }
+
   func store(_ candidate: HomeCertificateIdentity, binding: HomeCertificateStoredBinding) throws -> Bool {
     let identityQuery: [String: Any] = [
       kSecValueRef as String: candidate.identity,

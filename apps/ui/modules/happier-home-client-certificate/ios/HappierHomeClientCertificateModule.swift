@@ -523,8 +523,18 @@ public final class HappierHomeClientCertificateModule: Module {
     let binding = trial.binding
     if let current = entries[origin], current.fingerprint == binding.fingerprint,
        store.identity(current) != nil {
+      guard try store.chain(current) != trial.identity.chain else {
+        trials.removeValue(forKey: attempt)
+        return ["status": "committed", "binding": current.display("available"), "previousBindingId": NSNull()]
+      }
+      try store.updateChain(trial.identity.chain, for: current)
       trials.removeValue(forKey: attempt)
-      return ["status": "committed", "binding": current.display("available"), "previousBindingId": NSNull()]
+      let cleanupFailed = retireBindingEndpoints(origin: origin, bindingId: current.id)
+      sendEvent("bindingChanged", ["origin": origin])
+      return [
+        "status": "committed", "binding": current.display("available"),
+        "previousBindingId": current.id, "cleanupFailed": cleanupFailed,
+      ]
     }
     let added = try store.store(trial.identity, binding: binding)
     let previous = entries.updateValue(binding, forKey: origin)
