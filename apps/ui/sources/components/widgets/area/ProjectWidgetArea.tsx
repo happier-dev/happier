@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { WidgetAreaPluginUi } from '@/components/widgets/surface/WidgetAreaPluginUi';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { t } from '@/text';
 import { projectOverviewAreaDashboard, useProjectOverviewAreaLayouts } from '@/components/projects/detail/useProjectOverviewAreaLayouts';
@@ -36,17 +37,19 @@ export function ProjectWidgetArea(props: ProjectWidgetAreaProps): React.ReactEle
         reasonCode: props.unavailableReasonCode ?? 'widget_project_identity_unavailable',
     }), [props.port, props.unavailableReasonCode]);
     return (
-        <WidgetArea
-            port={props.port}
-            context={props.context}
-            geometry="column"
-            area={props.area}
-            title={t('widgetAdd.areaProjectTitle')}
-            meta={t('widgetAdd.areaProjectMeta')}
-            surfaceName={props.projectName}
-            {...(unavailable ? { unavailable } : {})}
-            testID={props.testID}
-        />
+        <WidgetAreaPluginUi accountLifetime={props.port?.accountLifetime}>
+            <WidgetArea
+                port={props.port}
+                context={props.context}
+                geometry="column"
+                area={props.area}
+                title={t('widgetAdd.areaProjectTitle')}
+                meta={t('widgetAdd.areaProjectMeta')}
+                surfaceName={props.projectName}
+                {...(unavailable ? { unavailable } : {})}
+                testID={props.testID}
+            />
+        </WidgetAreaPluginUi>
     );
 }
 
@@ -73,8 +76,10 @@ function ProjectAsideDocument(props: Readonly<{ port: WidgetAreaPort; context: W
     const layout = useWidgetAreaLayout(props.port, props.context);
     const areas = useProjectOverviewAreaLayouts(layout);
     return (
-        <WidgetArea port={props.port} context={props.context} geometry="column" area="aside" layout={areas.aside}
-            title={t('widgetAdd.areaProjectTitle')} surfaceName={props.projectName}
-            dashboard={{ ...projectOverviewAreaDashboard(layout, 'aside'), holdsEmptyLineWhileLoading: true }} testID={props.testID} />
+        <WidgetAreaPluginUi accountLifetime={props.port.accountLifetime}>
+            <WidgetArea port={props.port} context={props.context} geometry="column" area="aside" layout={areas.aside}
+                title={t('widgetAdd.areaProjectTitle')} surfaceName={props.projectName}
+                dashboard={{ ...projectOverviewAreaDashboard(layout, 'aside'), holdsEmptyLineWhileLoading: true }} testID={props.testID} />
+        </WidgetAreaPluginUi>
     );
 }

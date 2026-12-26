@@ -2,7 +2,7 @@ import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { DEPLOYMENT_STATUS_WIDGET_ID_V1, WidgetAreaReadFailureDetailsV1Schema, isPublicProfileWidgetSurfaceV1, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
-import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAddressedWidgetAreaRuntime, useWidgetAreaRuntime } from '@/components/widgets/surface/WidgetAreaPluginUi';
 import { prepareCurrentAppShellWidgetDeclarations } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useHomeWidgetCandidates } from '@/components/hub/layout/useHomeWidgetCandidates';
 import { useWidgetCatalogueOffers } from '@/components/widgets/widgetCatalogueOffers';
@@ -209,9 +209,10 @@ export function useAccountWidgetAddSections(input: Readonly<{
     /** Local sections are ready independently; only these remote sections are still unresolved. */
     pendingSections: readonly (Pick<WidgetAddSection, 'id' | 'title'> & Readonly<{ retry?: () => void }>)[];
 }> {
-    const pluginUiProjection = useAppShellPluginUiProjection(value => value.pluginUiProjection);
+    const { pluginUiProjection } = useWidgetAreaRuntime();
+    const addressed = useAddressedWidgetAreaRuntime();
     const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection });
-    const installed = useHomeWidgetCandidates(localize, input.context?.projectContext?.policyContext);
+    const installed = useHomeWidgetCandidates(localize, input.context?.projectContext?.policyContext, true, addressed?.pluginUiProjection);
     const { scope, instances, addInstance, labels, context, testID } = input;
     const presented = useLayoutPresentationActive();
     const serverId = scope?.serverId;
@@ -219,7 +220,7 @@ export function useAccountWidgetAddSections(input: Readonly<{
     const accountScope = React.useMemo(() => serverId && accountId ? { serverId, accountId } : null, [accountId, serverId]);
     const active = useActiveServerAccountScopeLifetime();
     const lifetime = active && accountScope && areServerAccountScopesEqual(active.scope, accountScope) ? active : null;
-    const availability = usePluginAccountAvailabilityReader(accountScope, undefined, { enabled: presented });
+    const availability = usePluginAccountAvailabilityReader(accountScope, undefined, { enabled: presented && !addressed });
     const installationInventory = presented ? availability?.readInstalledPlugins() : undefined;
     const installations = installationInventory?.kind === 'available' ? installationInventory.plugins : null;
     React.useEffect(() => {

@@ -34,7 +34,7 @@ import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useWidgetAreaRuntime } from '@/components/widgets/surface/WidgetAreaPluginUi';
 import { useCoarsePrimaryPointer } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -555,7 +555,7 @@ export function resolveWidgetAreaColumns(
 }
 
 function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
-    const runtime = useAppShellPluginUiProjectionCurrentness();
+    const runtime = useWidgetAreaRuntime();
     const phone = useDeviceType() === 'phone';
     // The layout items (widgets and groups) in the host's projection: a Project column, or the phone's
     // merged order. A group goes where its first widget is placed.
@@ -834,7 +834,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     const caretShown = collapsible && (collapsed || !props.canEdit
         || (instance.definition.kind === 'builtin' && instance.definition.id === 'project_readme'));
     const testID = `${props.testID}.widget.${instance.id}`;
-    const runtime = useAppShellPluginUiProjectionCurrentness();
+    const runtime = useWidgetAreaRuntime();
     const candidate = props.descriptor;
     const size = props.size;
     const widgetPresentation = React.useMemo(() => size ? { size, footprint: getWidgetSizeFootprintV1(surface.owner.kind, size)! } : undefined,

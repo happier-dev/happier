@@ -1237,8 +1237,8 @@ function selectAppShellPluginUiProjectionCurrentness(value: AppShellPluginUiProj
     };
 }
 
-export function useAppShellPluginUiProjectionCurrentness(): PluginUiProjectionCurrentness {
-    return useAppShellPluginUiProjection(selectAppShellPluginUiProjectionCurrentness);
+export function useAppShellPluginUiProjectionCurrentness(enabled = true): PluginUiProjectionCurrentness {
+    return useAppShellPluginUiProjection(selectAppShellPluginUiProjectionCurrentness, enabled);
 }
 
 export type AppShellPluginUiPageProjection =

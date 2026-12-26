@@ -12,12 +12,12 @@ import { createWidgetActionInputResolverV1, composeWidgetGroupContextV1, findWid
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { storage } from '@/sync/domains/state/storage';
+import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { sync } from '@/sync/sync';
 import { admitWidgetViewerSelectionMetadataV1 } from '@/sync/domains/widgets/widgetViewerSelectionAdmission';
 import { readWidgetDescriptor, describeAuthoredWidgetDefinitionV1, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
-import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { readWidgetActionRuntimeV1, readWidgetActionCandidatesV1 } from './widgetCatalogActionDeps';
@@ -48,12 +48,14 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
 }> {
     if (!account) return {};
     const viewer = { serverId: account.serverId, accountId: account.accountId };
-    const isCurrent = () => areServerAccountScopesEqual(getActiveServerAccountScope(), viewer)
+    const isActive = () => areServerAccountScopesEqual(getActiveServerAccountScope(), viewer)
         && (account.accountLifetime?.isCurrent() ?? true);
+    const isCurrent = (request: Request) => request.ref.surface.owner.kind === 'project'
+        ? account.accountLifetime?.isCurrent() === true : isActive();
     const widgetConnectedAccountOptions: NonNullable<ActionExecutorDeps['widgetConnectedAccountOptions']> = async ({ consumer, fieldPath, context }) => {
         const unavailable = { ok: false as const, errorCode: 'widget_connected_account_options_unavailable', error: 'widget_connected_account_options_unavailable' };
         account.assertCurrent();
-        if (!isCurrent()) return unavailable;
+        if (!isActive()) return unavailable;
         const refusal = await admitWidgetActionSurfaceV1(deps, consumer.surface, context);
         if (refusal) return refusal;
         if (consumer.surface.owner.kind === 'sessionBoard') return { ok: false, errorCode: 'widgets_viewer_selection_unavailable', error: 'widgets_viewer_selection_unavailable' };
@@ -96,7 +98,7 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
     const readGroupBindings = async (request: Request): Promise<WidgetInputBindingsV1 | undefined> => {
         if (request.groupBindings !== undefined) return request.groupBindings;
         account.assertCurrent();
-        if (!isCurrent()) return undefined;
+        if (!isCurrent(request)) return undefined;
         const admitted = await readSurfaceAdmission(request);
         if (!admitted.ok) return undefined;
         const port = readWidgetActionSurfacePortV1(deps, request.ref.surface);
@@ -104,7 +106,7 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         const read = WidgetSurfaceReadV1Schema.safeParse(admitted.read ?? await port.read(request.ref.surface, request.context, request.signal));
         account.assertCurrent();
         request.signal?.throwIfAborted();
-        return isCurrent() && read.success && sameStrictJsonValue(read.data.surface, request.ref.surface)
+        return isCurrent(request) && read.success && sameStrictJsonValue(read.data.surface, request.ref.surface)
             ? (request.ref.surface.owner.kind === 'workBoard' ? read.data.context
                 : findWidgetLayoutParentV1(read.data.items ?? [], request.ref.instanceId)?.context) : undefined;
     };
@@ -132,13 +134,13 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         const catalog = await pending;
         account.assertCurrent();
         request.signal?.throwIfAborted();
-        return isCurrent() && catalog.status === 'ready' && catalog.record.key === 'purposes' ? catalog.record.value : null;
+        return isCurrent(request) && catalog.status === 'ready' && catalog.record.key === 'purposes' ? catalog.record.value : null;
     };
     const readViewerValues = async (request: Request, descriptor = descriptors.get(request)) => {
         if (!descriptor) return { values: {} };
         const purposeBindings = await readPurposeBindings(request, descriptor);
         const state = storage.getState();
-        if (!isCurrent() || !descriptor || state.profile?.id !== account.accountId) return { values: {} };
+        if (!isActive() || state.profile?.id !== account.accountId) return { values: {} };
         if (!purposeBindings) return { values: {}, fields: purposePaths(request, descriptor).map(path => ({ path,
             status: 'unavailable' as const, reasonCode: 'connected_account_purpose_catalog_unavailable' })) };
         return resolveWidgetViewerPurposeValuesV1({ instance: request.instance, descriptor, profile: state.profile,
@@ -148,10 +150,10 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
     };
     const readDescriptor = async (request: Request) => {
             account.assertCurrent();
-            if (!isCurrent() || !(await readSurfaceAdmission(request)).ok) return null;
+            if (!isCurrent(request) || !(await readSurfaceAdmission(request)).ok) return null;
             account.assertCurrent();
             request.signal?.throwIfAborted();
-            if (!isCurrent()) return null;
+            if (!isCurrent(request)) return null;
             if (request.instance.definition.kind === 'builtin') {
                 const candidate = readWidgetDescriptor(null, request.instance.definition);
                 if (candidate) descriptors.set(request, candidate);
@@ -206,15 +208,17 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
                 return hydrated;
             }
             const definition = authored?.body.kind === 'installed' ? authored.body : reference;
-            const candidates = await readWidgetActionCandidatesV1(request.ref.surface, account, request.signal, undefined, deps,
+            const runtime = await readWidgetActionRuntimeV1(request.ref.surface, account, request.signal, undefined, deps,
                 definition.kind === 'installed' ? { pluginId: definition.surface.pluginId } : undefined);
-            if ('ok' in candidates) return null;
+            if ('ok' in runtime) return null;
+            const { candidates } = runtime;
             const matches = (candidate: typeof candidates[number]) => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition);
             let candidate = candidates.find(matches);
             if (!candidate) {
                 // Account inventory supplies declaration metadata only. A widget
                 // absent from physical A must still be admitted by bound B below.
-                const metadata = readWidgetDescriptor(readCurrentAppShellPluginUiProjection(), definition);
+                const metadata = readWidgetDescriptor(runtime.declarations, definition)
+                    ?? (isActive() ? readWidgetDescriptor(readCurrentAppShellPluginUiProjection({ scope: viewer, declarationsOnly: true }), definition) : null);
                 if (metadata && readWidgetInputTargetV1(metadata).kind === 'session') candidate = metadata;
             }
             const targetDeclaration = candidate ? readWidgetInputTargetV1(candidate) : null;
@@ -274,7 +278,7 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
                 const purposeBindings = descriptor && request.instance.bindings[field.path]?.kind === 'viewer'
                     ? await readPurposeBindings(request, descriptor) : NO_PURPOSE_BINDINGS;
                 if (!purposeBindings) return { status: 'unavailable', reasonCode: 'connected_account_purpose_catalog_unavailable' };
-                const refusal = !descriptor || !isCurrent()
+                const refusal = !descriptor || !isActive()
                     ? { ok: false as const, errorCode: 'widgets_surface_unavailable', error: 'widgets_surface_unavailable' }
                     : admitWidgetViewerSelectionMetadataV1({ viewer, admittedViewer: viewer, ref: request.ref, instance: request.instance, descriptor,
                         profile: storage.getState().profile, values: { [field.path]: selection.data }, now: Date.now(),
@@ -286,12 +290,12 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
             const targetDeclaration = descriptor ? readWidgetInputTargetV1(descriptor) : null;
             if (targetDeclaration?.kind === 'invalid') return { status: 'unavailable', reasonCode: targetDeclaration.reasonCode };
             if (targetDeclaration?.kind === 'workspace' && targetDeclaration.path === field.path) {
-                if (!isCurrent() || !canUsePrivateProjectAccountAction(account, request.context))
+                if (!isCurrent(request) || !canUsePrivateProjectAccountAction(account, request.context))
                     return { status: 'denied', reasonCode: 'widget_target_scope_mismatch' };
                 const rows = await createUiProjectAccountRowsClient(account).read(request.signal);
                 account.assertCurrent();
                 request.signal?.throwIfAborted();
-                if (!isCurrent() || !canUsePrivateProjectAccountAction(account, request.context)
+                if (!isCurrent(request) || !canUsePrivateProjectAccountAction(account, request.context)
                     || !areServerAccountScopesEqual(rows.scope, viewer))
                     return { status: 'denied', reasonCode: 'widget_target_scope_mismatch' };
                 if (rows.status !== 'ready' || rows.coverage !== 'complete')

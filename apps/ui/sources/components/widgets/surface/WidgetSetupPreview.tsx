@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
-import { useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAddressedWidgetAreaRuntime, useWidgetAreaRuntime } from './WidgetAreaPluginUi';
 import { UsageWidgetBatchBoundary } from '@/components/settings/usage/widgets/usageWidgetBatch';
 import type { WidgetSetupDraft } from '@/components/widgets/add/widgetSetupModel';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
@@ -28,7 +28,8 @@ export function WidgetSetupPreview(props: Readonly<{
     draft: WidgetSetupDraft;
     testID: string;
 }>): React.ReactElement {
-    const appRuntime = useAppShellPluginUiProjectionCurrentness();
+    const appRuntime = useWidgetAreaRuntime();
+    const addressed = useAddressedWidgetAreaRuntime();
     const { candidate, draft } = props;
     const instance = React.useMemo(() => ({
         v: 1 as const,
@@ -44,6 +45,7 @@ export function WidgetSetupPreview(props: Readonly<{
             descriptor={candidate}
             instance={instance}
             appRuntime={appRuntime}
+            accountLifetime={addressed?.accountLifetime ?? undefined}
             presentation="content"
             size={draft.size}
             recordRevision={`setup-preview:${stableJsonStringify(draft.bindings)}`}

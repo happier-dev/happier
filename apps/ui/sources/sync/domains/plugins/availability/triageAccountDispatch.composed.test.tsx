@@ -19,7 +19,7 @@ import { readWorkspacePackages, resolveWorkspaceSource } from '../../../../../..
 const packaged = vi.hoisted(() => ({ bytes: new Uint8Array(), githubBytes: new Uint8Array(), githubAccountBytes: new Uint8Array(),
     channelsAccountBytes: new Uint8Array(), channelsGlanceBytes: new Uint8Array(), channelsGlanceHostModules: [] as string[], detailBytes: new Uint8Array(), pageBytes: new Uint8Array(), sessionEntriesBytes: new Uint8Array(), mountedBytes: new Uint8Array(),
     machineRpc: vi.fn(), readTriageDeclarationBytes: vi.fn(async () => {}), investigationHostModules: [] as string[],
-    nativeTaskSurfaceHostModules: [] as string[], latestWidgetBytes: new Uint8Array(), readTriageLatestWidgetBytes: vi.fn(async () => {}), latestWidgetHostModules: [] as string[] }));
+    nativeTaskSurfaceHostModules: [] as string[], tasksWidgetBytes: new Uint8Array(), latestWidgetBytes: new Uint8Array(), readTriageLatestWidgetBytes: vi.fn(async () => {}), latestWidgetHostModules: [] as string[] }));
 
 // Only packaged-asset IO is substituted. Compile the current authored Account
 // entry with its production compiler; admission, activation and dispatch stay real.
@@ -122,7 +122,20 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
         entry: latestPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: latestPath, bytes: latestWidget.bytes }]),
         files: [{ relativePath: latestPath, digest: computePluginUiArtifactSha256DigestV1(latestWidget.bytes), byteSize: latestWidget.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: latestWidget.esbuildVersion }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
-    const artifactGraphs = [artifact, detailArtifact, pageArtifact, mountedArtifact, sessionEntriesArtifact, latestArtifact];
+    const tasksWidget = await compileUniversalPluginUiCommonJs({ projectRoot,
+        entryPath: join(projectRoot, 'src/ui/widget/tasksWidget.tsx'), artifactId: 'triage-tasks-widget-native',
+        requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
+        resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
+            ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
+    });
+    packaged.nativeTaskSurfaceHostModules.push(...tasksWidget.externalSpecifiers);
+    packaged.tasksWidgetBytes = tasksWidget.bytes;
+    const tasksPath = `react-native/${tasksWidget.artifactId}/entry.cjs.bundle`;
+    const tasksArtifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: tasksWidget.artifactId, tier: 'reactNative',
+        entry: tasksPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: tasksPath, bytes: tasksWidget.bytes }]),
+        files: [{ relativePath: tasksPath, digest: computePluginUiArtifactSha256DigestV1(tasksWidget.bytes), byteSize: tasksWidget.bytes.byteLength }],
+        builtWith: { bundler: 'esbuild', version: tasksWidget.esbuildVersion }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
+    const artifactGraphs = [artifact, detailArtifact, pageArtifact, mountedArtifact, sessionEntriesArtifact, latestArtifact, tasksArtifact];
     const uiDeclaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: manifest.displayName,
         packageName: '@happier-dev/plugins-triage', normalizedManifest: manifest, artifactGraphs,
         collectionContracts,
@@ -224,7 +237,9 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
         artifactId: sessionEntriesArtifact.artifactId, tier: sessionEntriesArtifact.tier, digest: sessionEntriesArtifact.digest, artifactGraph: sessionEntriesArtifact,
         files: [{ relativePath: sessionEntriesPath, asset: 9 }] }, { pluginId: manifest.id, releaseVersion: manifest.version,
         artifactId: latestArtifact.artifactId, tier: latestArtifact.tier, digest: latestArtifact.digest, artifactGraph: latestArtifact,
-        files: [{ relativePath: latestPath, asset: 10 }] }, ...[detailArtifact, pageArtifact].map((graph, index) => ({
+        files: [{ relativePath: latestPath, asset: 10 }] }, { pluginId: manifest.id, releaseVersion: manifest.version,
+        artifactId: tasksArtifact.artifactId, tier: tasksArtifact.tier, digest: tasksArtifact.digest, artifactGraph: tasksArtifact,
+        files: [{ relativePath: tasksPath, asset: 12 }] }, ...[detailArtifact, pageArtifact].map((graph, index) => ({
             pluginId: manifest.id, releaseVersion: manifest.version, artifactId: graph.artifactId, tier: graph.tier,
             digest: graph.digest, artifactGraph: graph, files: [{ relativePath: graph.entry, asset: index + 3 }],
         }))], BUNDLED_PLUGIN_BRAND_MARKS: [] };
@@ -239,7 +254,8 @@ vi.mock('expo-file-system', () => ({ File: class {
             await packaged.readTriageLatestWidgetBytes();
             return packaged.latestWidgetBytes;
         }
-        return this.uri.endsWith('/11.bundle') ? packaged.channelsGlanceBytes
+        return this.uri.endsWith('/12.bundle') ? packaged.tasksWidgetBytes
+        : this.uri.endsWith('/11.bundle') ? packaged.channelsGlanceBytes
         : this.uri.endsWith('/9.bundle') ? packaged.sessionEntriesBytes
         : this.uri.endsWith('/7.bundle') ? packaged.mountedBytes
         : this.uri.endsWith('/6.bundle') ? packaged.channelsAccountBytes
@@ -868,18 +884,14 @@ afterEach(async () => {
     vi.mocked(Modal.show).mockClear();
 });
 
-it('opens the selected Home’s Task when another Home has the same Task ID', async () => {
-    const { UniversalSearchController } = await import('@/components/appShell/search/UniversalSearchController');
-    const { SelectionList } = await import('@/components/ui/selectionList');
-    const { parsePluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
+async function restoreHomesWithDistinctTasks() {
     const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
-    const { router } = await import('expo-router');
     const { PluginAvailabilityActionHttpPathsV1: paths } = await import('@happier-dev/protocol/plugins/availability');
     const features = createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
         ui: { enabled: true, reactNativeBundles: { enabled: true } } } } });
     await account.restore({ accountId: 'account-a', currentAccount: true, features });
     const homeA = account.serverId;
-    const homeB = await account.addHome({ name: 'Search Home B', serverUrl: 'https://search-home-b.test',
+    const homeB = await account.addHome({ name: 'Home B', serverUrl: 'https://triage-home-b.test',
         accountId: 'account-b', currentAccount: true, features });
     await setActiveServerAndSwitch({ serverId: homeA, scope: 'device' });
     const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -910,16 +922,37 @@ it('opens the selected Home’s Task when another Home has the same Task ID', as
             return { body: { access: 'writable', contract } };
         } });
         account.home.answer(serverId, 'POST /v1/plugins/data/query', { body: { rows: [], changeCursor: 1 } });
-        account.home.answer(serverId, 'GET /v1/kv', { body: { items: [] } });
         account.home.answer(serverId, '/v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
         const task = TaskResourceV1Schema.parse({ ownerAccountId: accountId, taskId, version: 1,
             access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, content: { t: 'plain', v: {
                 id: taskId, title: `Collision task on Home ${letter}`, notes: `Exact detail from Home ${letter}`,
-                done: false, createdAt: 1, updatedAt: 1,
+                done: false, createdBy: accountId, createdAt: 1, updatedAt: 1,
             } } });
+        const taskRows = [
+            { key: 'todo.index', version: 1, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: {
+                undoneOrder: [taskId], completedOrder: [],
+            } }) },
+            { key: `todo.${taskId}`, version: 1, value: encodeBase64StoredJsonContentEnvelope(task.content) },
+        ];
+        for (const row of taskRows) account.home.answer(serverId, `GET /v1/kv/${row.key}`, { body: row });
+        account.home.answer(serverId, 'GET /v1/kv', { select: (_input, request) => ({
+            body: { items: taskRows.filter(row => row.key.startsWith(new URL(request.url).searchParams.get('prefix') ?? '')) },
+        }) });
+        account.home.answer(serverId, 'POST /v1/kv/bulk', { select: input => ({
+            body: { values: taskRows.filter(row => z.object({ keys: z.array(z.string()) }).parse(input).keys.includes(row.key)) },
+        }) });
         account.home.answer(serverId, 'GET /v1/tasks', { body: { tasks: [task] } });
         account.home.answer(serverId, `GET /v1/tasks/${accountId}/${taskId}`, { body: task });
     }
+    return { homeA, homeB, declaration };
+}
+
+it('opens the selected Home’s Task when another Home has the same Task ID', async () => {
+    const { UniversalSearchController } = await import('@/components/appShell/search/UniversalSearchController');
+    const { SelectionList } = await import('@/components/ui/selectionList');
+    const { parsePluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
+    const { router } = await import('expo-router');
+    const { homeB, declaration } = await restoreHomesWithDistinctTasks();
     const push = vi.mocked(router.push);
     push.mockClear();
     function SearchScene() {
@@ -970,6 +1003,100 @@ it('opens the selected Home’s Task when another Home has the same Task ID', as
         </PluginSurfaceFocusEligibilityProvider>);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Exact detail from Home B'));
         expect(screen.getTextContent()).not.toContain('Exact detail from Home A');
+    } finally { await screen.unmount(); }
+});
+
+it.each([false, true])('renders the Project Home’s My tasks with another Home active=%s', async (foreign) => {
+    const { Platform } = await import('react-native');
+    const previousPlatform = Platform.OS;
+    Object.assign(Platform, { OS: 'ios' });
+    onTestFinished(() => { Object.assign(Platform, { OS: previousPlatform }); });
+    const { homeA, homeB, declaration } = await restoreHomesWithDistinctTasks();
+    const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+    const projectRef = { id: 'foreign-project-checkout', serverId: homeB, machineId: 'offline-machine',
+        rootPath: '/repo', projectKey: 'foreign-project', createdAtMs: 1 };
+    account.home.answer(homeB, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+        body: createPlainProjectAccountRowListFixture({ workspaceRefs: [projectRef] }),
+    });
+    if (!foreign) {
+        const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
+        await setActiveServerAndSwitch({ serverId: homeB, scope: 'device' });
+    }
+    const { ProjectWidgetArea, useProjectWidgetAreaBinding } = await import('@/components/widgets/area/ProjectWidgetArea');
+    const { ConfiguredWidgetRefusal } = await import('@/components/widgets/InstalledWidgetSurface');
+    const { WidgetSurface } = await import('@/components/widgets/surface/WidgetSurface');
+    const { readWidgetDescriptor } = await import('@/components/widgets/widgetCatalog');
+    const { useConfiguredWidgetTarget } = await import('@/sync/domains/widgets/useConfiguredWidgetTarget');
+    const { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, WidgetAreaLayoutV1Schema, WidgetInstanceV1Schema } = await import('@happier-dev/protocol/widgets');
+    const scope = { serverId: homeB, accountId: 'account-b' };
+    const surface = { ...scope, owner: { kind: 'project', projectId: projectRef.projectKey } } as const;
+    const instance = WidgetInstanceV1Schema.parse({ v: 1, id: 'saved-my-tasks', definition: { kind: 'installed',
+        surface: { pluginId: declaration.pluginId, localId: 'my-tasks' } }, bindings: {} });
+    const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface,
+        items: [{ kind: 'widget', area: 'aside', size: 'medium', instance }] });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const artifact = await captureLazyActionAccountContext(homeB, undefined, undefined, scope);
+    onTestFinished(artifact.dispose);
+    await artifact.homeHubArtifactTransport.create({ artifactId: buildWidgetSurfaceArtifactIdV1(surface),
+        header: buildWidgetSurfaceArtifactHeaderV1(layout), body: JSON.stringify(layout) });
+    const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+    const projectEnrichment = { entity: { kind: 'project', label: 'Project', reference: { serverId: homeB, projectKey: projectRef.projectKey } } } as const;
+    function MountedProject() {
+        usePublishCurrentUiContext(projectEnrichment);
+        const binding = useProjectWidgetAreaBinding({ serverId: homeB, projectName: 'Project', projectRef });
+        return <>
+            <ProjectWidgetArea {...binding} area="aside" projectName="Project" testID="project-aside" />
+            <ProjectWidgetArea {...binding} area="main" projectName="Project" testID="project-main" />
+        </>;
+    }
+    const screen = await renderMountedCurrentUiContext(<><MountedProject /></>, { withAppShellActions: true, withAccountLifecycle: true });
+    try {
+        expect(captureActiveServerAccountScopeLifetime()?.scope.serverId).toBe(foreign ? homeA : homeB);
+        if (!foreign) {
+            await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(declaration.pluginId);
+        }
+        await waitForHomeGovernance(() => {
+            const refusals = screen.tree.root.findAllByType(ConfiguredWidgetRefusal).map(node => node.props.resolution);
+            expect(screen.getTextContent(), JSON.stringify(refusals)).toContain('Collision task on Home B');
+        });
+        const props = screen.tree.root.findAllByType(WidgetSurface).find(node => node.props.instance.id === instance.id)!
+            .props as React.ComponentProps<typeof WidgetSurface>;
+        const descriptor = readWidgetDescriptor(props.appRuntime.pluginUiProjection, instance.definition);
+        if (!descriptor) throw new Error('Expected the mounted My tasks declaration');
+        const wrongScopeInput = { ...props, descriptor, admittedViewer: undefined, scope: { ...surface, accountId: 'account-a' } };
+        function WrongAccount() {
+            const resolution = useConfiguredWidgetTarget(wrongScopeInput);
+            return <ConfiguredWidgetRefusal resolution={resolution} testID="wrong-widget-account" />;
+        }
+        await screen.update(<><MountedProject /><WrongAccount /></>);
+        expect(screen.tree.root.findByType(ConfiguredWidgetRefusal).props.resolution).toMatchObject({ status: 'denied', reasonCode: 'widget_viewer_scope_mismatch' });
+        await screen.pressByTestIdAsync('project-main.add');
+        const entry = 'project-main.addPopover.entry.plugin-happier.triage/my-tasks';
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId(entry), screen.getTextContent()).toBeTruthy();
+        });
+        await screen.pressByTestIdAsync(entry);
+        const { WidgetSetupStep } = await import('@/components/widgets/add/WidgetSetupStep');
+        await waitForHomeGovernance(() => {
+            expect(screen.tree.root.findAllByType(WidgetSetupStep)).toHaveLength(1);
+            expect(screen.getTextContent().split('Collision task on Home B')).toHaveLength(3);
+        });
+        const setup = screen.tree.root.findByType(WidgetSetupStep);
+        await screen.pressByTestIdAsync(`${setup.props.testID}.submit`);
+        await waitForHomeGovernance(() => {
+            expect(account.home.requestsFor(`/v1/artifacts/${buildWidgetSurfaceArtifactIdV1(surface)}`)
+                .filter(request => request.method === 'POST'), screen.getTextContent()).toHaveLength(1);
+        });
+        await screen.update(<><MountedProject key="reopened" /></>);
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent().split('Collision task on Home B')).toHaveLength(3);
+        });
+        expect(captureActiveServerAccountScopeLifetime()?.scope.serverId).toBe(foreign ? homeA : homeB);
+        expect(screen.getTextContent()).not.toContain('Collision task on Home A');
+        expect(new Set(account.home.requestsFor('/v1/tasks').map(request => request.serverId))).toEqual(new Set([homeB]));
+        expect(new Set(account.home.requestsFor(`/v1/artifacts/${buildWidgetSurfaceArtifactIdV1(surface)}`)
+            .filter(request => request.method === 'POST').map(request => request.serverId))).toEqual(new Set([homeB]));
     } finally { await screen.unmount(); }
 });
 

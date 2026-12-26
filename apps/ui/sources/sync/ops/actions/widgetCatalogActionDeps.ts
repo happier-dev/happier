@@ -22,6 +22,8 @@ import type { ConnectedAccountUiProjectionEntryV1 } from '@happier-dev/protocol/
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { admitWidgetActionSurfaceV1, readWidgetActionAccountScopeAdmissionV1 } from '@happier-dev/protocol/widgets';
 import { readProjectActionContext } from './projectActionContext';
+import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 
 const unavailable = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 
@@ -34,6 +36,7 @@ export function readWidgetSurfaceActionPortV1(deps: ActionExecutorDeps, surface:
 export type WidgetActionRuntimeV1 = Readonly<{
     candidates: readonly WidgetCandidate[];
     projection: PluginUiProjectionModel | null;
+    declarations: PluginUiProjectionModel | null;
     machineId: string | null;
     connectedAccountDescriptors?: readonly ConnectedAccountUiProjectionEntryV1[];
     isCurrent(): boolean;
@@ -63,21 +66,36 @@ async function readWidgetActionProjectionV1(
     surface: WidgetSurfaceRefV1, account: LazyActionAccountContext, signal?: AbortSignal,
     sessionTarget?: Readonly<{ serverId: string; sessionId: string }>,
     declarationDemand?: Readonly<{ pluginId?: string }>,
-): Promise<(WidgetActionRuntimeV1 & Readonly<{ declarations: PluginUiProjectionModel | null }>) | ActionExecuteFailure> {
+): Promise<WidgetActionRuntimeV1 | ActionExecuteFailure> {
     const selectedSession = readWidgetActionSessionTargetV1(surface, sessionTarget);
     const physicalSession = readWidgetActionSessionTargetV1(surface);
     const accountIsCurrent = () => account.accountLifetime?.isCurrent() === true && canReadActiveWidgetCatalogV1(account);
     if (!selectedSession) {
-        if (!canReadActiveWidgetCatalogV1(account)) return unavailable('widget_catalog_unavailable');
         const scope = { serverId: account.serverId, accountId: account.accountId };
-        const hasDemandedCoverage = declarationDemand
-            && await prepareCurrentAppShellWidgetDeclarations({ scope, ...declarationDemand, signal });
+        const active = canReadActiveWidgetCatalogV1(account);
+        const lifetime = account.accountLifetime;
+        const declarationRead = { scope, declarationsOnly: true } as const;
+        let hasDemandedCoverage = false;
+        let addressedBundlesEnabled = false;
+        if (active) {
+            hasDemandedCoverage = declarationDemand !== undefined
+                && await prepareCurrentAppShellWidgetDeclarations({ scope, ...declarationDemand, signal });
+        } else {
+            if (surface.owner.kind !== 'project' || !lifetime?.isCurrent()) return unavailable('widget_catalog_unavailable');
+            addressedBundlesEnabled = await isRuntimeFeatureEnabled({ featureId: 'plugins.ui.reactNativeBundles',
+                serverId: scope.serverId, settings: await account.readSettings(), signal });
+            if (addressedBundlesEnabled && declarationDemand?.pluginId) {
+                await ensureAddressedPluginAccountAvailability(lifetime, declarationDemand.pluginId);
+            }
+        }
         account.assertCurrent();
         signal?.throwIfAborted();
-        const declarationRead = { scope, declarationsOnly: true } as const;
-        const readProjection = () => readCurrentAppShellPluginUiProjection(hasDemandedCoverage ? declarationRead : undefined);
+        const readAddressedProjection = () => addressedBundlesEnabled ? readPluginAccountAvailability(scope).readAccountUiProjection() : null;
+        const readProjection = active
+            ? () => readCurrentAppShellPluginUiProjection(hasDemandedCoverage ? declarationRead : undefined)
+            : readAddressedProjection;
         const projection = readProjection();
-        const declarations = readCurrentAppShellPluginUiProjection(declarationRead);
+        const declarations = active ? readCurrentAppShellPluginUiProjection(declarationRead) : projection;
         const hasProjectWidgets = surface.owner.kind === 'project' && Object.values(projection?.surfacePlacementsById ?? {}).some(placement =>
             placement.binding.kind === 'inline' && placement.binding.role === 'widget' && placement.binding.targetKind === 'project');
         const project = hasProjectWidgets && surface.owner.kind === 'project'
@@ -86,7 +104,7 @@ async function readWidgetActionProjectionV1(
         account.assertCurrent();
         signal?.throwIfAborted();
         return { candidates: selectWidgetCandidates(projection, project?.ok ? project.projectContext.policyContext : undefined), projection, declarations, machineId: null,
-            isCurrent: () => accountIsCurrent() && readProjection() === projection };
+            isCurrent: () => (active ? accountIsCurrent() : lifetime?.isCurrent() === true) && readProjection() === projection };
     }
     if (!areServerProfileIdentifiersEquivalent(selectedSession.serverId, account.serverId)) return unavailable('widget_scope_mismatch');
     if (physicalSession && physicalSession.sessionId !== selectedSession.sessionId) {
@@ -172,7 +190,8 @@ export function createWidgetCatalogActionDepsV1(account: LazyActionAccountContex
             signal?.throwIfAborted();
             const admission = readWidgetActionAccountScopeAdmissionV1(catalogDeps, surface, context);
             if (!admission.ok) return admission;
-            const runtime = await readWidgetActionProjectionV1(surface, account, signal, boundSession);
+            const runtime = await readWidgetActionProjectionV1(surface, account, signal, boundSession,
+                definition.kind === 'installed' && !canReadActiveWidgetCatalogV1(account) ? { pluginId: definition.surface.pluginId } : undefined);
             if ('ok' in runtime) return runtime;
             if (!runtime.isCurrent()) return unavailable('widget_scope_unavailable');
             const descriptor = readWidgetDescriptor(runtime.declarations, definition);

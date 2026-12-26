@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { WidgetAreaPluginUi } from '@/components/widgets/surface/WidgetAreaPluginUi';
 
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
@@ -88,6 +89,12 @@ export function ProjectOverviewDocument(props: Readonly<{
     projectName: string;
     bar?: React.ReactNode;
 }>): React.ReactElement {
+    return <WidgetAreaPluginUi accountLifetime={props.port.accountLifetime}>
+        <ProjectOverviewDocumentContents {...props} />
+    </WidgetAreaPluginUi>;
+}
+
+function ProjectOverviewDocumentContents(props: Parameters<typeof ProjectOverviewDocument>[0]): React.ReactElement {
     const layout = useWidgetAreaLayout(props.port, props.context);
     const preset = layout.state.status === 'ready' ? layout.state.preset ?? null : null;
     const presetSurface = layout.state.status === 'ready' ? layout.state.surface : null;

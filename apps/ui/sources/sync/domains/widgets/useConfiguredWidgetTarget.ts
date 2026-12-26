@@ -260,7 +260,8 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, is
     const sessionPath = targetDeclaration.kind === 'session' ? targetDeclaration.path : undefined;
     const activeViewer = useActiveServerAccountScope();
     const viewer = input.accountLifetime?.scope ?? activeViewer;
-    const workspaceRefs = useProjectAccountWorkspaceRefs(enabled && targetDeclaration.kind === 'workspace');
+    const usesActiveAccount = areServerAccountScopesEqual(activeViewer, viewer);
+    const workspaceRefs = useProjectAccountWorkspaceRefs(enabled && usesActiveAccount && targetDeclaration.kind === 'workspace');
     const profile = useProfile(profile => ({ id: profile.id,
         connectedAccountsV4: profile.connectedAccountsV4, connectedAccountGroupsV4: profile.connectedAccountGroupsV4 }), PROFILE_WIDGET_TARGET_KEYS);
     const purposePaths = React.useMemo(
@@ -270,13 +271,13 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, is
         [input.instance.bindings, input.descriptor.connectedAccountPurposeBindings, input.descriptor.inputs?.fields],
     );
     const needsPurposeCatalog = purposePaths.length > 0;
-    const purposeCatalog = useConnectedAccountCatalog('purposes', needsPurposeCatalog ? viewer : null);
+    const currentViewer = !!viewer && ((input.accountLifetime ?? input.appRuntime.accountLifetime)?.isCurrent() ?? true)
+        && areServerProfileIdentifiersEquivalent(input.scope.serverId, viewer.serverId)
+        && (input.scope.accountId === viewer.accountId || areServerAccountScopesEqual(viewer, input.admittedViewer));
+    const purposeCatalog = useConnectedAccountCatalog('purposes', needsPurposeCatalog && currentViewer ? viewer : null);
     const purposeCatalogReady = purposeCatalog.status === 'ready' && !purposeCatalog.stale && purposeCatalog.value !== null;
     // Empty is meaningful only for paths which do not consume viewer purposes.
     const purposeBindings = purposeCatalogReady ? purposeCatalog.value! : NO_PURPOSE_BINDINGS;
-    const currentViewer = !!viewer && (input.appRuntime.accountLifetime?.isCurrent() ?? true)
-        && areServerProfileIdentifiersEquivalent(input.scope.serverId, viewer.serverId)
-        && (input.scope.accountId === viewer.accountId || areServerAccountScopesEqual(viewer, input.admittedViewer));
     const authored = input.descriptor.authoredDefinition;
     const builtin = input.instance.definition.kind === 'builtin' || authored?.body.kind === 'builtin';
     const currentDefinition = isSameWidgetDefinitionV1(input.instance.definition, widgetCandidateDefinitionV1(input.descriptor));
@@ -341,7 +342,7 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, is
     // Non-viewer widgets (e.g. Usage & Machine builtin widgets) do not read viewer profile,
     // connectedAccountProjection, or resolutionResources during input admission; decouple them
     // from those volatile dependencies so projection churn causes 0 re-validations.
-    const boundProfile = hasViewerBindingInputs ? profile : null;
+    const boundProfile = hasViewerBindingInputs && usesActiveAccount ? profile : null;
     const boundViewer = hasViewerBindingInputs ? viewer : null;
     const boundAdmittedViewer = hasViewerBindingInputs ? input.admittedViewer : undefined;
     const boundScope = hasViewerBindingInputs ? input.scope : undefined;

@@ -6,6 +6,7 @@ import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments'
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 
 const NO_CANDIDATES: readonly WidgetCandidate[] = Object.freeze([]);
@@ -18,13 +19,14 @@ const NO_CANDIDATES: readonly WidgetCandidate[] = Object.freeze([]);
  * data never passes through here: each mounted widget subscribes to its placement, so a data change
  * stays inside that widget.
  */
-export function useHomeWidgetCandidates(localize?: PluginLocalizedTextResolver, policyContext?: PluginUiPolicyEvaluationContext, enabled = true): readonly WidgetCandidate[] {
-    const { projection, scope } = useAppShellPluginUiProjection(value => ({
+export function useHomeWidgetCandidates(localize?: PluginLocalizedTextResolver, policyContext?: PluginUiPolicyEvaluationContext, enabled = true, addressedProjection?: PluginUiProjectionModel | null): readonly WidgetCandidate[] {
+    const { projection: shellProjection, scope } = useAppShellPluginUiProjection(value => ({
         projection: value.pluginUiProjection,
         scope: value.accountLifetime?.scope ?? null,
-    }), enabled);
+    }), enabled && addressedProjection === undefined);
+    const projection = addressedProjection === undefined ? shellProjection : addressedProjection;
     const presented = useLayoutPresentationActive();
-    usePluginAccountAvailabilityDemand(scope, enabled && presented);
+    usePluginAccountAvailabilityDemand(scope, enabled && presented && addressedProjection === undefined);
     const moments = useAtmosphereMoments();
     const previous = React.useRef<readonly WidgetCandidate[] | null>(null);
     return React.useMemo(() => {
