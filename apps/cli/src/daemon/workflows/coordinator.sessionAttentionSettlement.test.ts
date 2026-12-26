@@ -214,7 +214,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
 
   it.each([
     { decision: 'answer', expected: { state: 'succeeded' } },
-    { decision: 'abstain', expected: { state: 'skipped', skippedReason: 'abstain' } },
+    { decision: 'abstain', expected: { state: 'skipped', skippedReason: 'abstain', skippedSummary: 'checked' } },
     { decision: 'timeout', expected: { state: 'interrupted', reason: 'workflow_step_timeout' } },
     { decision: 'error', expected: null },
   ] as const)('FD3-2: uses the triggering question in the gallery starter ($decision)', async ({ decision, expected }) => {
@@ -225,6 +225,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     const triggeringRequest = { requestId: 'req-1', turnId: 'turn-1', kind: 'user_action' as const, tool: 'AskUserQuestion', arguments: { question: 'Continue?' } };
     const answers: unknown[] = [];
     const classifierInputs: unknown[] = [];
+    const notifications: unknown[] = [];
     let statusReads = 0;
     const profile = ApprovalProfileV1Schema.parse({ id: 'safe-questions', name: 'Safe questions', actions: {
       'session.user_action.answer': { sessionAttention: { allowedAttentionKinds: ['decision'], allowDanger: false } },
@@ -238,7 +239,10 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
           pendingRequests: [{ ...triggeringRequest, requestId: 'unrelated', arguments: { question: 'Another question' } }, triggeringRequest] };
       },
       sessionUserActionAnswer: async (request) => { answers.push(request.answers); return { ok: true }; },
-      notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),
+      notificationsNotifyMe: async (request) => {
+        notifications.push(request);
+        return { attemptedChannels: 1, deliveredChannels: 1 };
+      },
     });
     const coordinator = createTestWorkflowCoordinator({
       store: createInMemoryWorkflowCoordinatorStore(),
@@ -268,6 +272,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     else await expect(outcome).rejects.toThrow('classifier failed');
     expect(statusReads).toBe(1);
     expect(classifierInputs).toEqual([[triggeringRequest]]);
+    expect(notifications).toEqual([]);
     expect(answers).toEqual(decision === 'answer' ? [[{ question: 'Continue?', values: ['Yes'] }]] : []);
   });
 
