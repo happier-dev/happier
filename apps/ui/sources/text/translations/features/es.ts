@@ -8747,7 +8747,7 @@ const es: typeof en = {
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} se ejecuta en ${platform}.`,
     erasureDeploymentBlockerUnavailable: "No se pudo identificar qué despliegue bloquea la eliminación. Revisa Despliegues e inténtalo de nuevo.",
     selfErasureDeploymentBlocker: {
-        source_sharing: "En Despliegues, resuelve la propiedad compartida del origen del despliegue antes de eliminar la cuenta.",
+        source_sharing: "Abre Despliegues en este proyecto y elimina el entorno antes de eliminar tu cuenta.",
         environment_dependencies: "Abre el entorno en Despliegues y resuelve la dependencia que queda antes de eliminar la cuenta.",
         graph_dependencies: "En Despliegues, resuelve las referencias del despliegue antes de eliminar la cuenta.",
     },
@@ -8756,7 +8756,7 @@ const es: typeof en = {
         running_work: "Espera a que termine el trabajo del despliegue, o detenlo en Despliegues, antes de eliminar la cuenta.",
         provider_resource: "Puede que la app de otra persona en un equipo archivado siga funcionando, así que esta cuenta aún no se puede eliminar. Se podrá cuando se elimine la cuenta de esa persona.",
         teardown_incomplete: "La eliminación de la app de otra persona en un equipo archivado no terminó, así que esta cuenta aún no se puede eliminar. Se podrá cuando se elimine la cuenta de esa persona.",
-        source_sharing: "Pide a un administrador del Home que resuelva la propiedad compartida del origen del despliegue antes de eliminar la cuenta.",
+        source_sharing: "Abre Despliegues en este proyecto y elimina el entorno antes de eliminar la cuenta.",
         environment_dependencies: "Pide a un administrador del Home que identifique la dependencia del entorno antes de eliminar la cuenta.",
         content_sharing: "Deja de compartir el artefacto del despliegue antes de eliminar la cuenta.",
         foreign_automation: "Pide al propietario de la automatización que usa este entorno que la elimine.",

@@ -8769,7 +8769,7 @@ const zhHant: typeof en = {
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} 在 ${platform} 上執行。`,
     erasureDeploymentBlockerUnavailable: "無法確定是哪個部署阻止了刪除。請查看「部署」，然後再試一次。",
     selfErasureDeploymentBlocker: {
-        source_sharing: "刪除帳戶前，請在「部署」中處理該部署來源的共用擁有權。",
+        source_sharing: "刪除你的帳戶前，請開啟此專案的「部署」並移除環境。",
         environment_dependencies: "刪除帳戶前，請在「部署」中開啟該環境，處理剩餘的相依項目。",
         graph_dependencies: "刪除帳戶前，請在「部署」中處理部署參照。",
     },
@@ -8778,7 +8778,7 @@ const zhHant: typeof en = {
         running_work: "請等待部署工作完成，或在「部署」中停止它，然後再刪除帳戶。",
         provider_resource: "已封存團隊中另一個人的應用程式可能仍在執行，因此暫時無法刪除此帳戶。那個人的帳戶刪除後，即可刪除此帳戶。",
         teardown_incomplete: "已封存團隊中另一個人的應用程式未能完成移除，因此暫時無法刪除此帳戶。那個人的帳戶刪除後，即可刪除此帳戶。",
-        source_sharing: "刪除帳戶前，請 Home 管理員處理該部署來源的共用擁有權。",
+        source_sharing: "刪除此帳戶前，請開啟此專案的「部署」並移除環境。",
         environment_dependencies: "刪除帳戶前，請 Home 管理員查明該環境的相依項目。",
         content_sharing: "刪除帳戶前，請撤回對該部署成品的共用。",
         foreign_automation: "請該自動化的擁有者刪除使用此環境的自動化。",

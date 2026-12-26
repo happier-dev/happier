@@ -381,14 +381,35 @@ export async function readProjectSourceRowChangesInTx(
     return hints;
 }
 
+async function readProjectSourceErasureIdsInTx(tx: Tx, accountId: string, deploymentContentSourceIds: Iterable<string>): Promise<string[]> {
+    const affected = await readProjectSourceAccountReferencesInTx(tx, accountId);
+    return [...new Set([...affected.map(row => row.id), ...deploymentContentSourceIds])];
+}
+
+/** Admit the surviving recipients before erasure publishes Source changes. */
+export async function readProjectSourceErasurePublicationAudienceInTx(
+    tx: Tx, accountId: string, deploymentContentSourceIds: readonly string[],
+): Promise<string[]> {
+    const sourceIds = await readProjectSourceErasureIdsInTx(tx, accountId, deploymentContentSourceIds);
+    const sources: ProjectSourceV1[] = [];
+    for (const ids of portableQueryChunks({ values: sourceIds, bindingsPerValue: 1 })) {
+        const rows = await tx.projectSource.findMany({ where: { id: { in: [...ids] }, deletedAt: null } });
+        for (const row of rows) {
+            const parsed = sourceFromRow(row);
+            if (!parsed.success) throw new Error('Invalid Project Source during Account erasure');
+            sources.push(parsed.data);
+        }
+    }
+    return resolveProjectSourceAudienceInTx(tx, sources);
+}
+
 /** Remove erased identity data while keeping surviving Source content and references. */
 export async function eraseProjectSourceAccountReferencesInTx(tx: Tx, accountId: string,
     retiringSetups: ReadonlyMap<string, string>,
 ): Promise<void> {
-    const affected = await readProjectSourceAccountReferencesInTx(tx, accountId);
+    const sourceIds = await readProjectSourceErasureIdsInTx(tx, accountId, retiringSetups.keys());
     const changed: ProjectSourceV1[] = [];
-    const sourceIds = new Set([...affected.map(row => row.id), ...retiringSetups.keys()]);
-    for (const ids of portableQueryChunks({ values: [...sourceIds], bindingsPerValue: 1 })) {
+    for (const ids of portableQueryChunks({ values: sourceIds, bindingsPerValue: 1 })) {
         const rows = await tx.projectSource.findMany({ where: { id: { in: [...ids] } } });
         for (const row of rows) {
             const parsed = sourceFromRow(row);

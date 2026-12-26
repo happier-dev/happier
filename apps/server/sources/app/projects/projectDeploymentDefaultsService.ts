@@ -17,8 +17,9 @@ import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import type { Tx } from '@/storage/inTx';
+import { isPrismaErrorCode } from '@/storage/prismaErrors';
 import { lockProjectSourceForDefaultsInTx } from './sources/projectSourceWriteLock';
-import { resolveProjectSourceAccessInTx, readProjectSourceCustodyInTx, resolveProjectSourceAudienceInTx } from './sources/projectSourceService';
+import { resolveProjectSourceAccessInTx, readProjectSourceCustodyInTx, readProjectSourcesCustodyInTx, resolveProjectSourceAudienceInTx } from './sources/projectSourceService';
 
 type ContentReference = NonNullable<ProjectDeploymentDefaultsSetInputV1['content']>;
 export type ProjectDeploymentDefaultsReadInput = ProjectDeploymentDefaultsReadInputV1;
@@ -135,6 +136,38 @@ export async function readProjectDeploymentDefaultsContentInTx(tx: Tx, actorAcco
     return { ok: true as const, revision: row?.revision ?? 0, content };
 }
 
+function storedDefaultsContent(content: ContentReference | null) {
+    return content ?? { contentArtifactId: null, contentHeaderVersion: null, contentBodyVersion: null };
+}
+
+async function updateExistingDefaultsInTx(tx: Tx, projectSourceId: string,
+    expected: { revision: number } | { contentArtifactId: string }, content: ContentReference | null,
+) {
+    try {
+        return await tx.projectDeploymentDefaults.update({
+            where: { projectSourceId, ...expected },
+            data: { ...storedDefaultsContent(content), revision: { increment: 1 } },
+            select: { revision: true },
+        });
+    } catch (error) {
+        if (isPrismaErrorCode(error, 'P2025')) return null;
+        throw error;
+    }
+}
+
+async function publishDefaultsChangeInTx(tx: Tx, projectSourceId: string, revision: number, audience: readonly string[]) {
+    await markAccountsChanged(tx, { accountIds: audience, entityId: `projects:${projectSourceId}:deploymentDefaults`,
+        hint: { projectSourceId, key: 'deploymentDefaults', revision } satisfies ProjectDeploymentDefaultsChangeHintV1 });
+}
+
+/** Clear only the retired Artifact and keep the surviving Project's revision history. */
+export async function clearProjectDeploymentDefaultsForErasedArtifactInTx(tx: Tx, projectSourceId: string, contentArtifactId: string) {
+    const changed = await updateExistingDefaultsInTx(tx, projectSourceId, { contentArtifactId }, null);
+    if (!changed) return;
+    const source = (await readProjectSourcesCustodyInTx(tx, [projectSourceId])).get(projectSourceId)?.source;
+    if (source) await publishDefaultsChangeInTx(tx, projectSourceId, changed.revision, await resolveProjectSourceAudienceInTx(tx, [source]));
+}
+
 /** Source and content revisions bind one prepared defaults leaf; configured domain records are untouched. */
 export async function setProjectDeploymentDefaultsInTx(tx: Tx, actorAccountId: string, input: ProjectDeploymentDefaultsSetInput,
     authentication: Authentication = {},
@@ -159,16 +192,14 @@ export async function setProjectDeploymentDefaultsInTx(tx: Tx, actorAccountId: s
     if (isDeepStrictEqual(previous, input.content)) {
         return { ok: true as const, projectSourceId: input.projectSourceId, sourceRevision: source.source.revision, revision: row?.revision ?? 0, content: input.content };
     }
-    const data = input.content ?? { contentArtifactId: null, contentHeaderVersion: null, contentBodyVersion: null };
-    if (row) {
-        const changed = await tx.projectDeploymentDefaults.updateMany({ where: { projectSourceId: input.projectSourceId, revision: input.expectedRevision },
-            data: { ...data, revision: { increment: 1 } } });
-        if (changed.count !== 1) return failure('project_defaults_conflict');
-    } else {
-        await tx.projectDeploymentDefaults.create({ data: { projectSourceId: input.projectSourceId, ...data } });
-    }
-    const revision = input.expectedRevision + 1;
-    await markAccountsChanged(tx, { accountIds: audience, entityId: `projects:${input.projectSourceId}:deploymentDefaults`,
-        hint: { projectSourceId: input.projectSourceId, key: 'deploymentDefaults', revision } satisfies ProjectDeploymentDefaultsChangeHintV1 });
+    const saved = row
+        ? await updateExistingDefaultsInTx(tx, input.projectSourceId, { revision: input.expectedRevision }, input.content)
+        : await tx.projectDeploymentDefaults.create({
+            data: { projectSourceId: input.projectSourceId, ...storedDefaultsContent(input.content) },
+            select: { revision: true },
+        });
+    if (!saved) return failure('project_defaults_conflict');
+    const { revision } = saved;
+    await publishDefaultsChangeInTx(tx, input.projectSourceId, revision, audience);
     return { ok: true as const, projectSourceId: input.projectSourceId, sourceRevision: source.source.revision, revision, content: input.content };
 }

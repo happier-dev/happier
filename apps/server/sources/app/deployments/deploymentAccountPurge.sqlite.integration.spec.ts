@@ -42,7 +42,7 @@ describe('Account deployment purge (SQLite)', () => {
         }), { accountId: account.id, preflight: true }));
 
         expect(decision).toEqual({ status: 'ok', retiringEnvironments: [], retiringEnvironmentControllerIds: [],
-            remainingDeployments: [], retiringSetups: new Map() });
+            remainingDeployments: [], retiringSetups: new Map(), retiringDefaults: new Map() });
         expect(ownedIdentitiesVisited).toBe(sourceIds.size);
     });
 

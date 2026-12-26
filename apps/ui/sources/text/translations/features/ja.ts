@@ -8809,7 +8809,7 @@ const ja: typeof en = {
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} は ${platform} で動いています。`,
     erasureDeploymentBlockerUnavailable: "削除を妨げているデプロイを特定できませんでした。「デプロイ」を確認して、もう一度お試しください。",
     selfErasureDeploymentBlocker: {
-        source_sharing: "アカウントを削除する前に、「デプロイ」でデプロイ元の共有所有権を解消してください。",
+        source_sharing: "アカウントを削除する前に、このプロジェクトの「デプロイ」を開いて環境を削除してください。",
         environment_dependencies: "アカウントを削除する前に、「デプロイ」で環境を開き、残っている依存関係を解消してください。",
         graph_dependencies: "アカウントを削除する前に、「デプロイ」でデプロイの参照を解消してください。",
     },
@@ -8818,7 +8818,7 @@ const ja: typeof en = {
         running_work: "アカウントを削除する前に、デプロイの処理が終わるまで待つか、「デプロイ」で停止してください。",
         provider_resource: "アーカイブされたチームにある別の人のアプリがまだ動いている可能性があるため、このアカウントはまだ削除できません。その人のアカウントが削除されると、削除できるようになります。",
         teardown_incomplete: "アーカイブされたチームにある別の人のアプリの撤去が完了しなかったため、このアカウントはまだ削除できません。その人のアカウントが削除されると、削除できるようになります。",
-        source_sharing: "アカウントを削除する前に、デプロイ元の共有所有権を解消するよう Home の管理者に依頼してください。",
+        source_sharing: "このプロジェクトの「デプロイ」を開き、環境を削除してからアカウントを削除してください。",
         environment_dependencies: "アカウントを削除する前に、環境の依存関係を特定するよう Home の管理者に依頼してください。",
         content_sharing: "アカウントを削除する前に、デプロイのアーティファクトの共有を取り下げてください。",
         foreign_automation: "この環境を使っている自動化を削除するよう、その所有者に依頼してください。",

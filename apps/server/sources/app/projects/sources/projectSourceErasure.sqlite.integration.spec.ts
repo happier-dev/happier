@@ -19,7 +19,7 @@ describe('Project Source ownership during physical Account erasure', () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-source-erasure-', initEncrypt: true }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('keeps created and moved Team Sources open for an independent administrator and removes personal Sources', async () => {
+    it.each([false, true])('keeps created and moved Team Sources and removes personal Sources (already replaced setup: %s)', async (alreadyReplaced) => {
         const creator = await db.account.create({ data: { encryptionMode: 'plain', name: 'Former maintainer' } });
         const administrator = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Source continuity' } });
@@ -59,7 +59,7 @@ describe('Project Source ownership during physical Account erasure', () => {
         const { attachment, replacement } = await (async () => {
             await artifactsRoutes(app);
             await app.ready();
-            return { attachment: await createSetup(creator.id), replacement: await createSetup(administrator.id) };
+            return { attachment: await createSetup(creator.id), replacement: alreadyReplaced ? await createSetup(administrator.id) : null };
         })().finally(() => app.close());
         const publication = await inTx(tx => updateProjectSourceInTx(tx, creator.id, {
             ...nativeAddress, expectedRevision: audience.source.revision, patch: { attachment: { kind: 'attach', attachment } },
@@ -77,17 +77,18 @@ describe('Project Source ownership during physical Account erasure', () => {
             serverId, sourceId: movable.id, expectedRevision: movable.revision, patch: { owner },
         }));
         if (!moved.ok) throw new Error(moved.error);
-        expect(await deleteAccountForErasure({ accountId: creator.id })).toMatchObject({
-            status: 'failed', blocker: { reason: 'source_sharing', projectSourceId: native.id },
-        });
         if (!publication.ok) throw new Error(publication.error);
-        const replaced = await inTx(tx => updateProjectSourceInTx(tx, administrator.id, {
-            ...nativeAddress, expectedRevision: publication.source.revision, patch: { attachment: { kind: 'attach', attachment: replacement } },
-        }));
-        if (!replaced.ok) throw new Error(replaced.error);
+        if (replacement) {
+            const replaced = await inTx(tx => updateProjectSourceInTx(tx, administrator.id, {
+                ...nativeAddress, expectedRevision: publication.source.revision, patch: { attachment: { kind: 'attach', attachment: replacement } },
+            }));
+            if (!replaced.ok) throw new Error(replaced.error);
+        }
         expect(await deleteAccountForErasure({ accountId: creator.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.artifact.findUnique({ where: { id: attachment.ref.artifactId } })).toBeNull();
-        expect(await db.artifact.findUnique({ where: { id: replacement.ref.artifactId } })).toMatchObject({ accountId: administrator.id });
+        if (replacement) {
+            expect(await db.artifact.findUnique({ where: { id: replacement.ref.artifactId } })).toMatchObject({ accountId: administrator.id });
+        }
         expect(await db.account.findUnique({ where: { id: creator.id } })).toBeNull();
         expect(await db.projectSource.count({ where: { id: { in: [personal.id, retained.id] } } })).toBe(0);
         for (const source of [native, moved.source]) {
@@ -99,8 +100,8 @@ describe('Project Source ownership during physical Account erasure', () => {
                 source: { id: source.id, name: source.name, owner, createdByAccountId: null } });
             if (source.id === native.id) {
                 expect(original.source.audience).toEqual([]);
-                expect(original.source.attachments).toEqual([{ ...replacement, publishedAt: expect.any(Number),
-                    publishedBy: expect.objectContaining({ accountId: administrator.id }) }]);
+                expect(original.source.attachments).toEqual(replacement ? [{ ...replacement, publishedAt: expect.any(Number),
+                    publishedBy: expect.objectContaining({ accountId: administrator.id }) }] : []);
             }
             const name = source.name + ' after erasure';
             const update = await inTx(tx => updateProjectSourceInTx(tx, administrator.id, {

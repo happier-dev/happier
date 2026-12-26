@@ -215,7 +215,7 @@ export const en = {
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} runs on ${platform}.`,
     erasureDeploymentBlockerUnavailable: 'Could not identify which deployment is blocking deletion. Check Deployments, then try again.',
     selfErasureDeploymentBlocker: {
-        source_sharing: 'In Deployments, resolve the deployment Source’s shared ownership before deleting the account.',
+        source_sharing: 'Open this Project’s Deployments and remove the Environment before deleting your account.',
         environment_dependencies: 'Open the Environment in Deployments and resolve its remaining dependency before deleting the account.',
         graph_dependencies: 'In Deployments, resolve the deployment references before deleting the account.',
     },
@@ -224,7 +224,7 @@ export const en = {
         running_work: 'Wait for the deployment work to finish, or stop it in Deployments, before deleting the account.',
         provider_resource: 'Another person’s app in an archived Team may still be running, so this account can’t be deleted yet. It can be once that person’s account is deleted.',
         teardown_incomplete: 'Removing another person’s app in an archived Team did not finish, so this account can’t be deleted yet. It can be once that person’s account is deleted.',
-        source_sharing: 'Ask a Home administrator to resolve the deployment Source’s shared ownership before deleting the account.',
+        source_sharing: 'Open this Project’s Deployments and remove the Environment before deleting the account.',
         environment_dependencies: 'Ask a Home administrator to identify the Environment dependency before deleting the account.',
         content_sharing: 'Withdraw sharing on the deployment Artifact before deleting the account.',
         foreign_automation: 'Ask the Automation’s owner to delete the Automation that uses this Environment.',

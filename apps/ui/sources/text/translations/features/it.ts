@@ -8860,7 +8860,7 @@ const it: typeof en = {
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} gira su ${platform}.`,
     erasureDeploymentBlockerUnavailable: "Impossibile capire quale deployment blocca l’eliminazione. Controlla in Deployment, poi riprova.",
     selfErasureDeploymentBlocker: {
-        source_sharing: "In Deployment, risolvi la proprietà condivisa dell’origine del deployment prima di eliminare l’account.",
+        source_sharing: "Apri Deployment in questo progetto e rimuovi l’ambiente prima di eliminare il tuo account.",
         environment_dependencies: "Apri l’ambiente in Deployment e risolvi la dipendenza rimasta prima di eliminare l’account.",
         graph_dependencies: "In Deployment, risolvi i riferimenti del deployment prima di eliminare l’account.",
     },
@@ -8869,7 +8869,7 @@ const it: typeof en = {
         running_work: "Attendi che il lavoro del deployment finisca, o fermalo in Deployment, prima di eliminare l’account.",
         provider_resource: "L’app di un’altra persona in un team archiviato potrebbe essere ancora in esecuzione, quindi questo account non può ancora essere eliminato. Si potrà quando l’account di quella persona sarà eliminato.",
         teardown_incomplete: "La rimozione dell’app di un’altra persona in un team archiviato non è terminata, quindi questo account non può ancora essere eliminato. Si potrà quando l’account di quella persona sarà eliminato.",
-        source_sharing: "Chiedi a un amministratore di Home di risolvere la proprietà condivisa dell’origine del deployment prima di eliminare l’account.",
+        source_sharing: "Apri Deployment in questo progetto e rimuovi l’ambiente prima di eliminare l’account.",
         environment_dependencies: "Chiedi a un amministratore di Home di individuare la dipendenza dell’ambiente prima di eliminare l’account.",
         content_sharing: "Interrompi la condivisione dell’artefatto del deployment prima di eliminare l’account.",
         foreign_automation: "Chiedi al proprietario dell’automazione che usa questo ambiente di eliminarla.",

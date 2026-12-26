@@ -8846,7 +8846,7 @@ const pt: typeof en = {
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} roda em ${platform}.`,
     erasureDeploymentBlockerUnavailable: "Não foi possível identificar qual implantação está bloqueando a exclusão. Verifique em Implantações e tente novamente.",
     selfErasureDeploymentBlocker: {
-        source_sharing: "Em Implantações, resolva a propriedade compartilhada da origem da implantação antes de excluir a conta.",
+        source_sharing: "Abra Implantações neste projeto e remova o ambiente antes de excluir sua conta.",
         environment_dependencies: "Abra o ambiente em Implantações e resolva a dependência restante antes de excluir a conta.",
         graph_dependencies: "Em Implantações, resolva as referências da implantação antes de excluir a conta.",
     },
@@ -8855,7 +8855,7 @@ const pt: typeof en = {
         running_work: "Espere o trabalho da implantação terminar, ou pare-o em Implantações, antes de excluir a conta.",
         provider_resource: "O app de outra pessoa em uma equipe arquivada ainda pode estar rodando, então esta conta ainda não pode ser excluída. Ela poderá ser excluída quando a conta dessa pessoa for excluída.",
         teardown_incomplete: "A remoção do app de outra pessoa em uma equipe arquivada não terminou, então esta conta ainda não pode ser excluída. Ela poderá ser excluída quando a conta dessa pessoa for excluída.",
-        source_sharing: "Peça a um administrador do Home que resolva a propriedade compartilhada da origem da implantação antes de excluir a conta.",
+        source_sharing: "Abra Implantações neste projeto e remova o ambiente antes de excluir a conta.",
         environment_dependencies: "Peça a um administrador do Home que identifique a dependência do ambiente antes de excluir a conta.",
         content_sharing: "Pare de compartilhar o artefato da implantação antes de excluir a conta.",
         foreign_automation: "Peça ao proprietário da automação que usa este ambiente que a exclua.",

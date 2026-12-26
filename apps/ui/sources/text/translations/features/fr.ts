@@ -8885,7 +8885,7 @@ const fr: typeof en = {
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} tourne sur ${platform}.`,
     erasureDeploymentBlockerUnavailable: "Impossible de savoir quel déploiement bloque la suppression. Regarde dans Déploiements, puis réessaie.",
     selfErasureDeploymentBlocker: {
-        source_sharing: "Dans Déploiements, règle la propriété partagée de la source de déploiement avant de supprimer le compte.",
+        source_sharing: "Ouvre les déploiements de ce projet et supprime l’environnement avant de supprimer ton compte.",
         environment_dependencies: "Ouvre l’environnement dans Déploiements et règle sa dernière dépendance avant de supprimer le compte.",
         graph_dependencies: "Dans Déploiements, règle les références de déploiement avant de supprimer le compte.",
     },
@@ -8894,7 +8894,7 @@ const fr: typeof en = {
         running_work: "Attends la fin du déploiement en cours, ou arrête-le dans Déploiements, avant de supprimer le compte.",
         provider_resource: "L’app d’une autre personne dans une équipe archivée tourne peut-être encore, donc ce compte ne peut pas encore être supprimé. Il pourra l’être une fois le compte de cette personne supprimé.",
         teardown_incomplete: "La suppression de l’app d’une autre personne dans une équipe archivée ne s’est pas terminée, donc ce compte ne peut pas encore être supprimé. Il pourra l’être une fois le compte de cette personne supprimé.",
-        source_sharing: "Demande à un administrateur du Home de régler la propriété partagée de la source de déploiement avant de supprimer le compte.",
+        source_sharing: "Ouvre les déploiements de ce projet et supprime l’environnement avant de supprimer le compte.",
         environment_dependencies: "Demande à un administrateur du Home d’identifier la dépendance de l’environnement avant de supprimer le compte.",
         content_sharing: "Arrête de partager l’artefact de déploiement avant de supprimer le compte.",
         foreign_automation: "Demande au propriétaire de l’automatisation de supprimer celle qui utilise cet environnement.",

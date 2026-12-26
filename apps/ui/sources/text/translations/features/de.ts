@@ -8861,7 +8861,7 @@ const de: typeof en = {
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} läuft auf ${platform}.`,
     erasureDeploymentBlockerUnavailable: "Es ließ sich nicht feststellen, welches Deployment das Löschen verhindert. Sieh unter Deployments nach und versuche es dann erneut.",
     selfErasureDeploymentBlocker: {
-        source_sharing: "Kläre unter Deployments, wem die geteilte Quelle des Deployments gehört, bevor du das Konto löschst.",
+        source_sharing: "Öffne in diesem Projekt „Deployments“ und entferne die Umgebung, bevor du dein Konto löschst.",
         environment_dependencies: "Öffne die Umgebung unter Deployments und löse die verbleibende Abhängigkeit, bevor du das Konto löschst.",
         graph_dependencies: "Löse unter Deployments die Verweise des Deployments, bevor du das Konto löschst.",
     },
@@ -8870,7 +8870,7 @@ const de: typeof en = {
         running_work: "Warte, bis das Deployment fertig ist, oder stoppe es unter Deployments, bevor du das Konto löschst.",
         provider_resource: "Die App einer anderen Person in einem archivierten Team läuft möglicherweise noch. Deshalb kann dieses Konto noch nicht gelöscht werden. Das geht, sobald das Konto dieser Person gelöscht ist.",
         teardown_incomplete: "Die App einer anderen Person in einem archivierten Team wurde nicht vollständig entfernt. Deshalb kann dieses Konto noch nicht gelöscht werden. Das geht, sobald das Konto dieser Person gelöscht ist.",
-        source_sharing: "Bitte jemanden aus der Home-Administration, die geteilte Quelle des Deployments zu klären, bevor du das Konto löschst.",
+        source_sharing: "Öffne in diesem Projekt „Deployments“ und entferne die Umgebung, bevor du das Konto löschst.",
         environment_dependencies: "Bitte jemanden aus der Home-Administration, die Abhängigkeit der Umgebung zu finden, bevor du das Konto löschst.",
         content_sharing: "Hebe die Freigabe des Deployment-Artefakts auf, bevor du das Konto löschst.",
         foreign_automation: "Bitte die Person, der die Automatisierung gehört, die Automatisierung zu löschen, die diese Umgebung nutzt.",

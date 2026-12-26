@@ -8852,7 +8852,7 @@ const ca: typeof en = {
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} s’executa a ${platform}.`,
     erasureDeploymentBlockerUnavailable: "No s’ha pogut identificar quin desplegament bloqueja la supressió. Mira a Desplegaments i torna-ho a provar.",
     selfErasureDeploymentBlocker: {
-        source_sharing: "A Desplegaments, resol la propietat compartida de la font del desplegament abans de suprimir el compte.",
+        source_sharing: "Obre Desplegaments en aquest projecte i elimina l’entorn abans de suprimir el teu compte.",
         environment_dependencies: "Obre l’entorn a Desplegaments i resol la dependència que queda abans de suprimir el compte.",
         graph_dependencies: "A Desplegaments, resol les referències de desplegament abans de suprimir el compte.",
     },
@@ -8861,7 +8861,7 @@ const ca: typeof en = {
         running_work: "Espera que acabi la feina de desplegament, o atura-la a Desplegaments, abans de suprimir el compte.",
         provider_resource: "Pot ser que l’aplicació d’una altra persona en un equip arxivat encara funcioni; per això encara no es pot suprimir aquest compte. Es podrà quan s’hagi suprimit el compte d’aquella persona.",
         teardown_incomplete: "L’eliminació de l’aplicació d’una altra persona en un equip arxivat no ha acabat; per això encara no es pot suprimir aquest compte. Es podrà quan s’hagi suprimit el compte d’aquella persona.",
-        source_sharing: "Demana a un administrador del Home que resolgui la propietat compartida de la font del desplegament abans de suprimir el compte.",
+        source_sharing: "Obre Desplegaments en aquest projecte i elimina l’entorn abans de suprimir el compte.",
         environment_dependencies: "Demana a un administrador del Home que identifiqui la dependència de l’entorn abans de suprimir el compte.",
         content_sharing: "Deixa de compartir l’artefacte de desplegament abans de suprimir el compte.",
         foreign_automation: "Demana al propietari de l’automatització que suprimeixi la que fa servir aquest entorn.",

@@ -62,7 +62,7 @@ export function readProjectSourceAccountReferencesInTx(tx: Tx, accountId: string
 }
 
 /** Erasure inventories the backing Artifact, including setup saved before publisher attribution. */
-export async function readTeamProjectSourceSetupIdsInTx(tx: Tx, artifactIds: readonly string[]): Promise<string[]> {
+export async function readProjectSourceSetupIdsInTx(tx: Tx, artifactIds: readonly string[]): Promise<string[]> {
     if (artifactIds.length === 0) return [];
     const provider = dialect();
     const attachments = column('attachments');
@@ -74,17 +74,13 @@ export async function readTeamProjectSourceSetupIdsInTx(tx: Tx, artifactIds: rea
             THEN ${attachments} ELSE json_extract(${attachments}, '$.items') END) attachment`
         : sql`LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(${attachments}) = 'array'
             THEN ${attachments} ELSE ${attachments}->'items' END) attachment(value)`;
-    const owner = column('owner');
-    const teamOwner = provider === 'postgres' ? sql`${owner}->>'kind'`
-        : provider === 'mysql' ? sql`JSON_UNQUOTE(JSON_EXTRACT(${owner}, '$.kind'))`
-        : sql`json_extract(${owner}, '$.kind')`;
     const purpose = provider === 'postgres' ? sql`attachment.value->>'purpose'`
         : provider === 'mysql' ? sql`attachment.purpose` : sql`json_extract(attachment.value, '$.purpose')`;
     const artifact = provider === 'postgres' ? sql`attachment.value->'ref'->>'artifactId'`
         : provider === 'mysql' ? sql`attachment.artifactId COLLATE utf8mb4_unicode_ci`
         : sql`json_extract(attachment.value, '$.ref.artifactId')`;
     const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT DISTINCT s.id FROM ${sourceTable()} s
-        CROSS JOIN ${entries} WHERE ${teamOwner} = 'team' AND ${purpose} = 'setup'
+        CROSS JOIN ${entries} WHERE ${purpose} = 'setup'
         AND ${artifact} IN (${sqlTextSetSubquery(provider, artifactIds, 'utf8mb4_unicode_ci')})`;
     return rows.map(({ id }) => id);
 }

@@ -17,6 +17,8 @@ import { HappyError } from '@/utils/errors/errors';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { checkAccountUsername, releaseAccountUsername, setAccountUsername } from '@/sync/api/account/apiUsername';
 import { setAccountName } from '@/sync/api/account/apiAccountName';
 import { removeAccountAvatar, setAccountAvatar } from '@/sync/api/account/apiAccountAvatar';
@@ -193,9 +195,10 @@ export const WorkspaceRouteBody = React.memo(() => {
                 code: outcome.errorCode, details: outcome.details, failureCause: outcome.failureCause,
             });
             const deploymentRecovery = accountErasureDeploymentRecovery(error);
+            const blocker = deploymentRecovery?.blocker;
             const binding = accountExecution.binding;
-            const environmentId = deploymentRecovery?.blocker.environmentId;
-            const targetLinkId = deploymentRecovery?.blocker.targetLinkId;
+            const environmentId = blocker?.environmentId;
+            const targetLinkId = blocker?.targetLinkId;
             const signal = accountExecution.getSignal();
             let environment: { projectSourceId: string; name?: string; targetName?: string; platform?: string } | undefined;
             if (environmentId && binding) {
@@ -210,7 +213,15 @@ export const WorkspaceRouteBody = React.memo(() => {
                 }
                 if (!accountExecution.isCurrent()) return;
             }
-            const notice = accountErasureFailureNotice(error, environment);
+            let projectName: string | undefined;
+            if (binding && blocker?.reason === 'source_sharing' && blocker.projectSourceId) {
+                const sourceId = blocker.projectSourceId;
+                const read = await accountExecution.execute(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId: binding.scope.serverId, sourceId });
+                if (!accountExecution.isCurrent()) return;
+                const result = ProjectSourcesReadOutputV1Schema.safeParse(read.ok ? read.result : null);
+                if (result.success && result.data.ok && result.data.source.id === sourceId) projectName = result.data.source.name;
+            }
+            const notice = accountErasureFailureNotice(error, projectName ? { name: projectName } : environment);
             let recovery = bindErasureRecovery(notice.recovery);
             if (environment && environmentId && binding && deploymentRecovery) {
                 const { nextAction, blocker } = deploymentRecovery;

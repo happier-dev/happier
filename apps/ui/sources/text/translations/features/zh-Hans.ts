@@ -8749,7 +8749,7 @@ const zhHans: typeof en = {
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} 在 ${platform} 上运行。`,
     erasureDeploymentBlockerUnavailable: "无法确定是哪个部署阻止了删除。请查看“部署”，然后重试。",
     selfErasureDeploymentBlocker: {
-        source_sharing: "删除账户前，请在“部署”中处理该部署来源的共享所有权。",
+        source_sharing: "删除你的账户前，请打开此项目的“部署”并移除环境。",
         environment_dependencies: "删除账户前，请在“部署”中打开该环境，处理剩余的依赖。",
         graph_dependencies: "删除账户前，请在“部署”中处理部署引用。",
     },
@@ -8758,7 +8758,7 @@ const zhHans: typeof en = {
         running_work: "请等待部署工作完成，或在“部署”中停止它，然后再删除账户。",
         provider_resource: "已归档团队中另一个人的应用可能仍在运行，因此暂时无法删除此账户。那个人的账户删除后，即可删除此账户。",
         teardown_incomplete: "已归档团队中另一个人的应用未能完成移除，因此暂时无法删除此账户。那个人的账户删除后，即可删除此账户。",
-        source_sharing: "删除账户前，请让 Home 管理员处理该部署来源的共享所有权。",
+        source_sharing: "删除此账户前，请打开此项目的“部署”并移除环境。",
         environment_dependencies: "删除账户前，请让 Home 管理员查明该环境的依赖。",
         content_sharing: "删除账户前，请撤回对该部署工件的共享。",
         foreign_automation: "请让该自动化的所有者删除使用此环境的自动化。",

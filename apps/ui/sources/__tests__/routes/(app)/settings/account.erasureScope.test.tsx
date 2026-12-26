@@ -148,6 +148,7 @@ const workerBlocker = {
     targetKind: 'cloudflare-workers',
 } as const;
 const projectSourceId = 'cmwu92l6r028yyjmcojzgak61';
+const projectName = 'Team shipping project';
 const environmentName = 'QA 209 Worker Upload';
 const workerName = 'qa-sweep-209-172-erase-worker';
 const sharedEnvironments = [
@@ -157,7 +158,7 @@ const sharedEnvironments = [
         name: 'Shared Production', memberCount: 3 },
 ] as const;
 
-async function mountErasureRefusal(blocker: AccountErasureDeploymentBlockerV1 | null, shared = false) {
+async function mountErasureRefusal(blocker: AccountErasureDeploymentBlockerV1 | null, shared = false, canReadProject = true) {
     activateBrowser();
     await homeHttp.reset();
     installHomeGovernanceBoundaries(homeHttp);
@@ -199,6 +200,10 @@ async function mountErasureRefusal(blocker: AccountErasureDeploymentBlockerV1 | 
     homeHttp.answer(homeId, 'POST /v1/auth/account/delete', { status: 409,
         body: blocker ? { error: cleanupRequired, blocker } : { error: cleanupRequired },
     });
+    homeHttp.answer(homeId, `GET /v1/projects/sources/${projectSourceId}`, canReadProject ? {
+        body: { ok: true, source: { id: projectSourceId, revision: 1, name: projectName,
+            owner: { kind: 'team', teamId: 'shipping-team' }, audience: [], createdByAccountId: null }, canManage: false },
+    } : { status: 404, body: { ok: false, error: 'source_unavailable' } });
     homeHttp.answer(homeId, `/v1/deployments/environments/${environment.id}`, {
         body: { ok: true, environment, targetLinks: [targetLink] },
     });
@@ -304,7 +309,7 @@ describe('Delete account deployment recovery dialog', () => {
         teardown_incomplete: { references: {}, message: 'Removing another person’s app in an archived Team did not finish' },
         running_work: { references: { environmentId: workerBlocker.environmentId, deploymentId: 'running-receipt' },
             message: 'or stop it in Deployments', route: 'deployment=running-receipt' },
-        source_sharing: { references: { projectSourceId }, message: 'resolve the deployment Source’s shared ownership' },
+        source_sharing: { references: { projectSourceId }, message: projectName },
         environment_dependencies: { references: { environmentId: workerBlocker.environmentId }, message: 'resolve its remaining dependency' },
         content_sharing: { references: { artifactId: 'shared-artifact' }, message: 'Withdraw sharing on the deployment Artifact' },
         graph_dependencies: { references: { environmentId: workerBlocker.environmentId }, message: 'resolve the deployment references' },
@@ -313,10 +318,12 @@ describe('Delete account deployment recovery dialog', () => {
     const cases = [...AccountErasureDeploymentBlockerV1Schema.shape.reason.options.map(reason => {
         const { references, ...expected } = casesByReason[reason];
         return { ...expected, blocker: { ...references, reason } };
-    }), { blocker: null, message: 'Could not identify which deployment is blocking deletion' }];
+    }), { blocker: null, message: 'Could not identify which deployment is blocking deletion' },
+        { blocker: { reason: 'source_sharing' as const, projectSourceId }, message: projectSourceId, canReadProject: false }];
 
     it.each(cases)('renders the Home’s refusal and recovery (%j)', async ({ blocker, message, ...testCase }) => {
-        const { screen, homeId, push, installed, erasures } = await mountErasureRefusal(blocker);
+        const projectReadDenied = 'canReadProject' in testCase && testCase.canReadProject === false;
+        const { screen, homeId, push, installed, erasures } = await mountErasureRefusal(blocker, false, !projectReadDenied);
         try {
             await act(async () => { screen.pressByTestId('settings-account-delete'); });
             await vi.waitFor(() => expect(screen.findByTestId(confirmationInput), screen.getTextContent()).not.toBeNull());
@@ -325,6 +332,7 @@ describe('Delete account deployment recovery dialog', () => {
             await vi.waitFor(() => expect(erasures()).toMatchObject([{ method: 'POST', input: { confirmation: 'DELETE' } }]));
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(message));
             if (blocker?.environmentId) expect(screen.getTextContent()).toContain(environmentName);
+            if (projectReadDenied) expect(screen.getTextContent()).not.toContain(projectName);
             expect(screen.getTextContent()).not.toContain('Ask a Home administrator');
             if ('route' in testCase && testCase.route) {
                 expect(screen.getTextContent()).toContain('View deployment');

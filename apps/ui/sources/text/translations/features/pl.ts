@@ -8876,7 +8876,7 @@ const pl: typeof en = {
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} działa na ${platform}.`,
     erasureDeploymentBlockerUnavailable: "Nie udało się ustalić, które wdrożenie blokuje usunięcie. Sprawdź Wdrożenia i spróbuj ponownie.",
     selfErasureDeploymentBlocker: {
-        source_sharing: "Przed usunięciem konta rozwiąż we Wdrożeniach kwestię współwłasności źródła wdrożenia.",
+        source_sharing: "Otwórz Wdrożenia w tym projekcie i usuń środowisko przed usunięciem swojego konta.",
         environment_dependencies: "Przed usunięciem konta otwórz środowisko we Wdrożeniach i usuń jego pozostałą zależność.",
         graph_dependencies: "Przed usunięciem konta uporządkuj odwołania wdrożenia we Wdrożeniach.",
     },
@@ -8885,7 +8885,7 @@ const pl: typeof en = {
         running_work: "Przed usunięciem konta poczekaj na zakończenie prac wdrożenia albo zatrzymaj je we Wdrożeniach.",
         provider_resource: "Aplikacja innej osoby w zarchiwizowanym zespole może nadal działać, dlatego tego konta nie można jeszcze usunąć. Będzie to możliwe po usunięciu konta tej osoby.",
         teardown_incomplete: "Usuwanie aplikacji innej osoby w zarchiwizowanym zespole nie dobiegło końca, dlatego tego konta nie można jeszcze usunąć. Będzie to możliwe po usunięciu konta tej osoby.",
-        source_sharing: "Przed usunięciem konta poproś administratora Home o rozwiązanie kwestii współwłasności źródła wdrożenia.",
+        source_sharing: "Otwórz Wdrożenia w tym projekcie i usuń środowisko przed usunięciem konta.",
         environment_dependencies: "Przed usunięciem konta poproś administratora Home o ustalenie zależności środowiska.",
         content_sharing: "Przed usunięciem konta wycofaj udostępnianie artefaktu wdrożenia.",
         foreign_automation: "Poproś właściciela automatyzacji, która używa tego środowiska, o jej usunięcie.",

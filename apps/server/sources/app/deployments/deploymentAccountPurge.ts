@@ -8,7 +8,8 @@ import type { Tx } from '@/storage/inTx';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveProjectSourceAudiencesInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
-import { readAccountOwnedProjectSourceIdsInTx, readTeamProjectSourceSetupIdsInTx } from '@/app/projects/sources/projectSourceQuery';
+import { readAccountOwnedProjectSourceIdsInTx, readProjectSourceSetupIdsInTx } from '@/app/projects/sources/projectSourceQuery';
+import { clearProjectDeploymentDefaultsForErasedArtifactInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { projectSourceSetupContentReference, readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
 import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deploymentAcceptedExecution';
 import { readDeploymentTargetCleanupBlockerInTx } from './deploymentDispositionService';
@@ -58,6 +59,7 @@ type PurgeDecision = ReturnType<typeof refused> | Readonly<{
     retiringEnvironments: readonly Readonly<{ projectSourceId: string; id: string }>[];
     retiringEnvironmentControllerIds: readonly string[];
     retiringSetups: ReadonlyMap<string, string>;
+    retiringDefaults: ReadonlyMap<string, string>;
 }>;
 
 const clearedPreview = { purpose: 'standard', previewTemplateEnvironmentId: null, previewRepositoryId: null,
@@ -94,12 +96,12 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         select: { projectSourceId: true } });
     const ownedSourceIds = new Set((await readAccountOwnedProjectSourceIdsInTx(tx, accountId)).map(row => row.id));
     const authoredSourceIds = new Set(authored.map(row => row.projectSourceId));
-    const setupSourceIds = new Set(await readTeamProjectSourceSetupIdsInTx(tx, [...artifactIds]));
-    const authoredDefaultsSourceIds = new Set<string>();
+    const setupSourceIds = new Set(await readProjectSourceSetupIdsInTx(tx, [...artifactIds]));
+    const retiringDefaults = new Map<string, string>();
     const graphSourceIds = new Set([...ownedSourceIds, ...authoredSourceIds]);
     for (const reference of references) {
         if (reference.expectedStoredKind === PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1) {
-            authoredDefaultsSourceIds.add(reference.projectSourceId);
+            retiringDefaults.set(reference.projectSourceId, reference.contentArtifactId);
         } else {
             graphSourceIds.add(reference.projectSourceId);
         }
@@ -142,7 +144,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         for (const row of members) graphSourceIds.add(row.targetLink.environment.projectSourceId);
     }
     const sources = [];
-    const sourceIds = new Set([...graphSourceIds, ...authoredDefaultsSourceIds, ...setupSourceIds]);
+    const sourceIds = new Set([...graphSourceIds, ...retiringDefaults.keys(), ...setupSourceIds]);
     for (const ids of portableQueryChunks({ values: [...sourceIds], bindingsPerValue: 1 })) {
         sources.push(...await tx.projectSource.findMany({ where: { id: { in: [...ids] } }, include: {
             deploymentDefaults: true,
@@ -159,11 +161,10 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     const retiredLinkMemberships: string[] = [];
     const retiredDomains: string[] = [];
     const retiringSetups = new Map<string, string>();
-    const retainedTeamContent = [];
     for (const source of sources) {
         if (!source.deploymentDefaults && source.deploymentEnvironments.length === 0 && !setupSourceIds.has(source.id)) continue;
         const authoredEnvironment = authoredSourceIds.has(source.id);
-        const authoredDefaults = authoredDefaultsSourceIds.has(source.id);
+        const authoredDefaults = retiringDefaults.has(source.id);
         const parsed = sourceFromRow(source);
         if (!parsed.success) return refused('graph_dependencies',
             authoredEnvironment || authoredDefaults || setupSourceIds.has(source.id) || ownedSourceIds.has(source.id)
@@ -173,7 +174,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             environments.push(...source.deploymentEnvironments);
             continue;
         }
-        const setup = owner.kind === 'team' ? projectSourceSetupContentReference(parsed.data) : null;
+        const setup = projectSourceSetupContentReference(parsed.data);
         const authoredSetup = setup && artifactIds.has(setup.contentArtifactId) ? setup : null;
         const scope = authoredEnvironment || authoredDefaults || authoredSetup ? { projectSourceId: source.id } : {};
 
@@ -216,29 +217,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             }
         }
 
-        // Setup and defaults are Source content. Apply the same reader policy to both.
-        if (authoredDefaults || authoredSetup) {
-            if (owner.kind !== 'team') return refused('source_sharing', scope);
-            if (authoredEnvironment && source.deploymentEnvironments.some(environment => !environment.deletedAt)) {
-                return refused('source_sharing', scope);
-            }
-            if (authoredSetup) retiringSetups.set(source.id, authoredSetup.contentArtifactId);
-            if (source.deletedAt && (!authoredEnvironment
-                || source.deploymentEnvironments.every(environment => environment.createdByAccountId === accountId))) continue;
-            retainedTeamContent.push({ source: parsed.data, teamId: owner.teamId, scope });
-        }
-    }
-    const audiences = await resolveProjectSourceAudiencesInTx(tx, retainedTeamContent.map(entry => entry.source));
-    const archivedTeamIds = new Set<string>();
-    for (const ids of portableQueryChunks({ values: [...new Set(retainedTeamContent.map(entry => entry.teamId))],
-        bindingsPerValue: 1 })) {
-        const teams = await tx.team.findMany({ where: { id: { in: [...ids] }, archivedAt: { not: null } }, select: { id: true } });
-        for (const team of teams) archivedTeamIds.add(team.id);
-    }
-    for (const [index, entry] of retainedTeamContent.entries()) {
-        if (!archivedTeamIds.has(entry.teamId) || audiences[index].some(id => id !== accountId)) {
-            return refused('source_sharing', entry.scope);
-        }
+        if (authoredSetup) retiringSetups.set(source.id, authoredSetup.contentArtifactId);
     }
 
     const environmentIds = environments.map(row => row.id);
@@ -360,7 +339,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     }
     const retiringEnvironmentControllerIds = [...new Set(environments.flatMap(({ deletedAt, controllerMachineId }) =>
         deletedAt === null && controllerMachineId ? [controllerMachineId] : []))];
-    const admitted = { status: 'ok' as const, retiringEnvironmentControllerIds, remainingDeployments: remaining, retiringSetups,
+    const admitted = { status: 'ok' as const, retiringEnvironmentControllerIds, remainingDeployments: remaining, retiringSetups, retiringDefaults,
         retiringEnvironments: environments.map(({ id, projectSourceId }) => ({ id, projectSourceId })) };
     if (input.preflight) return admitted;
     const retiredRowsWhere = (ids: string[]) => ({ id: { in: ids }, deletedAt: { not: null } });
@@ -429,7 +408,9 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     await forIds(environmentIds, ids => tx.deploymentEnvironment.deleteMany({ where: { id: { in: ids } } }));
     await publishAutomationAssignmentResidencyChangesInTx(tx, retiringEnvironmentControllerIds.map(machineId =>
         ({ machineId, excludingAccountId: accountId })));
-    await forIds([...authoredDefaultsSourceIds], ids => tx.projectDeploymentDefaults.deleteMany({ where: { projectSourceId: { in: ids } } }));
+    for (const [sourceId, artifactId] of retiringDefaults) {
+        if (!ownedSourceIds.has(sourceId)) await clearProjectDeploymentDefaultsForErasedArtifactInTx(tx, sourceId, artifactId);
+    }
     await forIds([...ownedSourceIds], ids => tx.projectSource.deleteMany({ where: { id: { in: ids } } }));
     return admitted;
 }
