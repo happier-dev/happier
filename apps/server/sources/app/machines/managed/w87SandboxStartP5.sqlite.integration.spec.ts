@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import tweetnacl from 'tweetnacl';
 import { Server } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -55,13 +56,17 @@ describe('W87 server warm wake & pool sandbox start tx cost contracts', () => {
       : custodian;
     const controllerKeys = tweetnacl.sign.keyPair();
     const guestKeys = tweetnacl.sign.keyPair();
+    const controllerInstallationId = randomUUID();
+    const controllerRecipient = installationRecipientFixture(controllerKeys, controllerInstallationId);
     const controller = await db.machine.create({
       data: {
         id: randomUUID(),
         accountId: custodian.id,
-        installationId: randomUUID(),
+        installationId: controllerInstallationId,
         active: true,
         installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+        installationXWingPublicKey: new Uint8Array(controllerRecipient.installationXWing.publicKey),
+        installationXWingKeySignature: Uint8Array.from(decodeBase64(controllerRecipient.installationXWingKeySignature!, 'base64url')),
         metadata: encodePlainMachineStoredContent({
           host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/c', happyHomeDir: '/home/c/.happier',
