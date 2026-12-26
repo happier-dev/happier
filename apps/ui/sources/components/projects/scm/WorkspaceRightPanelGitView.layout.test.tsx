@@ -123,6 +123,7 @@ describe('project Git presentation', () => {
         const { WorkspaceRightPanelGitView } = await import('./WorkspaceRightPanelGitView');
         const screen = await renderScreen(<WorkspaceRightPanelGitView {...scope} onOpenFile={() => {}} />);
         await screen.pressByTestIdAsync('project-git-tools');
+        expect(screen.getTextContent().split('sessionGitPane.flow.undo.action')).toHaveLength(2);
         await screen.pressByTestIdAsync('workspace-scm-undo-last-commit');
         expect(storage.getState().getWorkspaceScmSnapshot(scope)?.branch.headOid).toBe(currentHeadOid);
         expect(screen.findHostByTestId('session-git-outcome-outcome_unknown')).not.toBeNull();
@@ -261,7 +262,10 @@ describe('project Git presentation', () => {
         const { WorkspaceRightPanelGitView } = await import('./WorkspaceRightPanelGitView');
         const screen = await renderScreen(<WorkspaceRightPanelGitView {...scope} onOpenFile={() => {}} />);
         await screen.pressByTestIdAsync('project-git-tools');
-        expect(screen.findHostByTestId('workspace-scm-force-with-lease')?.props.disabled).toBe(false);
+        expect(screen.getTextContent().split('sessionGitPane.flow.lease.push')).toHaveLength(2);
+        const action = screen.findHostByTestId('workspace-scm-force-with-lease');
+        expect(action).not.toBeNull();
+        expect(action?.props['aria-disabled']).not.toBe(true);
     });
 
     it('reloads the timeline after undo moves HEAD without changing the branch name', async () => {

@@ -26,7 +26,6 @@ import { GitDisplayMenu, useGitDisplaySettings } from '@/components/sessions/pan
 import { GitTimelineSection } from '@/components/sessions/panes/git/GitTimelineSection';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SourceControlBranchIntegrationSection } from '@/components/workspaces/scm/update/SourceControlBranchIntegrationSection';
 import { SourceControlPullRequestSection } from '@/components/workspaces/scm/update/SourceControlPullRequestSection';
@@ -482,19 +481,14 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
                 <Item
                     title={t('sessionGitPane.flow.undo.action')}
                     subtitle={t('sessionGitPane.flow.undo.description')}
+                    titleLines={0}
+                    subtitleLines={0}
                     showChevron={false}
-                    rightElement={(
-                        <RoundButton
-                            title={t('sessionGitPane.flow.undo.action')}
-                            display="secondary"
-                            size="small"
-                            testID="workspace-scm-undo-last-commit"
-                            disabled={scmOperationBusy || !snapshot.branch.headOid}
-                            onPress={() => {
-                                if (snapshot.branch.headOid) undoLastCommit(snapshot.branch.headOid);
-                            }}
-                        />
-                    )}
+                    testID="workspace-scm-undo-last-commit"
+                    disabled={scmOperationBusy || !snapshot.branch.headOid}
+                    onPress={() => {
+                        if (snapshot.branch.headOid) undoLastCommit(snapshot.branch.headOid);
+                    }}
                 />
             ) : null}
             {detectedPullRequest ? <ProjectScmPullRequestSurface
@@ -542,26 +536,22 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
                 <Item
                     title={t('sessionGitPane.flow.lease.push')}
                     subtitle={leaseTarget ? t('sessionGitPane.flow.lease.description') : t('sessionGitPane.flow.lease.fetchFirst')}
+                    titleLines={0}
+                    subtitleLines={0}
                     showChevron={false}
-                    rightElement={(
-                        <RoundButton
-                            title={t('sessionGitPane.flow.lease.push')}
-                            display="destructive"
-                            size="small"
-                            testID="workspace-scm-force-with-lease"
-                            disabled={scmOperationBusy || !forceWithLeasePreflight.allowed || !leaseTarget}
-                            onPress={() => {
-                                if (!leaseTarget) return;
-                                void executeWorkspaceScmRemoteOperation({
-                                    kind: 'push', scope, scmSnapshot: snapshot, scmWriteEnabled,
-                                    scmCommitStrategy,
-                                    scmPushRejectPolicy: normalizedPushRejectPolicy,
-                                    policy: { pushMode: leaseTarget.pushMode, expectedRemoteOid: leaseTarget.expectedRemoteOid },
-                                    refreshScmData: refresh, setScmOperationBusy, setScmOperationStatus, tracking: null,
-                                });
-                            }}
-                        />
-                    )}
+                    destructive
+                    testID="workspace-scm-force-with-lease"
+                    disabled={scmOperationBusy || !forceWithLeasePreflight.allowed || !leaseTarget}
+                    onPress={() => {
+                        if (!leaseTarget) return;
+                        void executeWorkspaceScmRemoteOperation({
+                            kind: 'push', scope, scmSnapshot: snapshot, scmWriteEnabled,
+                            scmCommitStrategy,
+                            scmPushRejectPolicy: normalizedPushRejectPolicy,
+                            policy: { pushMode: leaseTarget.pushMode, expectedRemoteOid: leaseTarget.expectedRemoteOid },
+                            refreshScmData: refresh, setScmOperationBusy, setScmOperationStatus, tracking: null,
+                        });
+                    }}
                 />
             ) : null}
         </ExpandableItem>
