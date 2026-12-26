@@ -77,6 +77,7 @@ type WorkflowsActionExecution2 = undefined | {
         agentTarget?: ActionDtoShape_45376f43771440d8;
         modelSelection?: ActionDtoShape_4ad63c68ada73c49;
         secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
+        workspaceWrites?: 'deny' | undefined;
         unlistedTools?: 'ask' | 'deny' | undefined;
         connectedServices?: ActionDtoShape_5087de9a360703a2;
         initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
@@ -127,6 +128,7 @@ type WorkflowsActionSelection1 = {
     providerSessionResume?: ActionDtoShape_ac8d17a24b868897;
     conversation?: ActionDtoShape_5953eb6cac487ff2;
     workspace?: ActionDtoShape_4bfbd2f1984f040d;
+    workspaceWrites?: 'deny' | undefined;
 };
 type WorkflowsActionDefinition3 = Readonly<ActionDtoShape_e26f68d41b9617f3>;
 type WorkflowsActionDefinition2 = Readonly<ActionDtoShape_38b8b2fd5ac44099>;

@@ -10,6 +10,7 @@ export type ExecutionRunControlActionInputById = {
         retentionPolicy: 'ephemeral' | 'resumable';
         runClass: 'bounded' | 'long_lived';
         ioMode: 'request_response' | 'streaming';
+        workspaceWrites?: 'deny' | undefined;
         kind?: 'scm_commit_message.v1' | 'scm_diff_summary.v1' | undefined;
         roleId?: string | undefined;
         launchProfileId?: string | undefined;
@@ -107,6 +108,7 @@ export type ExecutionRunControlActionInputById = {
             retentionPolicy: 'ephemeral' | 'resumable';
             runClass: 'bounded' | 'long_lived';
             ioMode: 'request_response' | 'streaming';
+            workspaceWrites?: 'deny' | undefined;
             kind?: 'scm_commit_message.v1' | 'scm_diff_summary.v1' | undefined;
             roleId?: string | undefined;
             launchProfileId?: string | undefined;
