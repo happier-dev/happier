@@ -238,6 +238,45 @@ describe('Environment secret binding editor data', () => {
             .toEqual({ ok: false, error: 'unknown_reference' }); });
     });
 
+    it.each(['same-label secrets', 'secret and plain value'] as const)(
+        'preserves phase-specific bindings with %s when only PORT changes', async kind => {
+            const changed = vi.fn();
+            const build = { ...runtime, phase: 'build' as const, grantRef: grantRef(2) };
+            const runtimeSibling = {
+                ...runtime,
+                source: kind === 'same-label secrets'
+                    ? { ...secret, ref: formatSharedSavedSecretRefV1('runtime-password'), resourceRevision: 3 }
+                    : { kind: 'value' as const, value: 'public' },
+            };
+            const port: EnvironmentSecretBindingV1 = { purpose: 'variable', name: 'PORT', phase: 'runtime',
+                grantRef: grantRef(3), source: { kind: 'value', value: '3000' } };
+            const hook = await renderHook(() => owner.useEnvironmentSecretBindingsEditor({
+                bindings: [build, runtimeSibling, port], onChangeBindings: changed,
+            }));
+            const label = () => 'saved secret';
+            const file = hook.getCurrent().bulkText(label);
+            await act(async () => {
+                expect(hook.getCurrent().stageBulk(file.replace('3000', '4000'), undefined, label)).toEqual({ ok: true });
+            });
+            expect(hook.getCurrent().bulk?.map(row => row.name)).toEqual(['PORT']);
+            await act(async () => { expect(hook.getCurrent().applyBulk({})).toEqual({ ok: true }); });
+            expect(changed).toHaveBeenCalledWith([build, runtimeSibling, { ...port, source: { kind: 'value', value: '4000' } }]);
+        },
+    );
+
+    it('returns unknown_reference when merging two same-label references into Both', async () => {
+        const changed = vi.fn();
+        const build = { ...runtime, phase: 'build' as const, grantRef: grantRef(2), source: { ...secret, resourceRevision: 3 } };
+        const hook = await renderHook(() => owner.useEnvironmentSecretBindingsEditor({
+            bindings: [build, runtime], onChangeBindings: changed,
+        }));
+        await act(async () => {
+            expect(hook.getCurrent().stageBulk('PASSWORD = ‹saved secret› # build + runtime', undefined, () => 'saved secret'))
+                .toEqual({ ok: false, error: 'unknown_reference' });
+        });
+        expect(changed).not.toHaveBeenCalled();
+    });
+
     it('treats no-op, invalid/duplicate names and cancelled bulk as zero controlled writes', async () => {
         const changed = vi.fn();
         const hook = await renderHook(() => owner.useEnvironmentSecretBindingsEditor({ bindings: [runtime], onChangeBindings: changed }));

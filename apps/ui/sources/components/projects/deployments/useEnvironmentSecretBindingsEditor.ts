@@ -217,14 +217,16 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
         const currentById = new Map(variables.map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
         const tokens = new Map<string, VariableSource[]>();
         const tokenSourceKeys = new Map<string, Set<string>>();
-        const byNameAndToken = new Map<string, VariableSource>();
+        const byNameAndToken = new Map<string, VariableBinding[]>();
         const previousSources = new Map<string, VariableSource>();
         for (const binding of variables) {
             if (!previousSources.has(binding.name)) previousSources.set(binding.name, binding.source);
             const kept = token(binding.source, label);
             if (kept === null) continue;
             const nameTokenKey = `${binding.name}\0${kept}`;
-            if (!byNameAndToken.has(nameTokenKey)) byNameAndToken.set(nameTokenKey, binding.source);
+            const named = byNameAndToken.get(nameTokenKey);
+            if (named) named.push(binding);
+            else byNameAndToken.set(nameTokenKey, [binding]);
             let seen = tokenSourceKeys.get(kept);
             let list = tokens.get(kept);
             if (!seen || !list) {
@@ -251,13 +253,17 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
             const note = PHASE_NOTE.exec(rhs);
             if (note) rhs = rhs.slice(0, note.index);
             rhs = rhs.trim();
+            const explicit = note ? (note[1] === 'build + runtime' ? 'both' : note[1] as 'build' | 'runtime') : phase;
+            const requestedPhases = phasesOf(explicit ?? 'runtime');
             let source: VariableSource | null = null;
             let value = rhs;
             if (rhs.startsWith('‹') && rhs.endsWith('›')) {
-                const candidates = tokens.get(rhs) ?? [];
-                // The name's own source first, so two secrets that read alike stay where they were.
-                source = byNameAndToken.get(`${name}\0${rhs}`)
-                    ?? (candidates.length === 1 ? candidates[0]! : null);
+                const named = byNameAndToken.get(`${name}\0${rhs}`) ?? [];
+                const matchingPhase = named.filter(binding => requestedPhases.includes(binding.phase));
+                const candidates = matchingPhase.length ? matchingPhase.map(binding => binding.source)
+                    : named.length ? named.map(binding => binding.source) : tokens.get(rhs) ?? [];
+                const [first, ...others] = candidates;
+                if (first && others.every(candidate => sameSource(first, candidate))) source = first;
                 if (!source) return { ok: false, error: 'unknown_reference' };
                 value = '';
             } else {
@@ -265,9 +271,11 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
                 if (quoted) value = quoted[2]!;
             }
             const previous = previousSources.get(name);
-            const recognized = source ?? previous;
+            const previousInPhase = requestedPhases.map(entryPhase =>
+                currentById.get(environmentSecretBindingIdentityV1({ purpose: 'variable', name, phase: entryPhase })))
+                .find(binding => binding !== undefined);
+            const recognized = source ?? previousInPhase?.source ?? previous;
             const classification = (recognized ? recognized.kind === 'secret' : SECRET_NAME.test(name)) ? 'secret' : 'plain';
-            const explicit = note ? (note[1] === 'build + runtime' ? 'both' : note[1] as 'build' | 'runtime') : phase;
             const entryPhase = explicit ?? (source ? 'runtime' : literalBulkPhase(classification));
             for (const entry of phasesOf(entryPhase)) {
                 const binding = { purpose: 'variable' as const, name, phase: entry, source: source ?? { kind: 'value' as const, value } };
