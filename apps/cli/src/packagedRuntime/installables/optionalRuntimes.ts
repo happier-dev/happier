@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { canUseLocalRuntimeAccount, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
+import type { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -20,11 +20,9 @@ import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 import type { CliAcquisitionProgress, InstallableDependencyDescriptor } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { logger } from '@/ui/logger';
-import { resolveAuthoritativePackagedRuntimeProjectRoot } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+import { resolveAuthoritativePackagedRuntimeProjectRoot } from '@/packagedRuntime/authoritativeRuntimeRoot';
 
-import { ensureRuntimeInstallablesForLaunch } from './ensureForLaunch';
 import type { RuntimeInstallableAdapter, RuntimeInstallableInstallResult } from './registry';
 
 type MachineToolInstallableKey = (typeof MACHINE_TOOL_INSTALLABLE_DESCRIPTORS)[number]['key'];
@@ -261,6 +259,7 @@ function runtimeInstallForbidden() {
 }
 
 async function readInvocationInstallSettings(requester: OptionalRuntimeInvocationRequester) {
+  const { canUseLocalRuntimeAccount, projectRpcRequesterWorkAttribution } = await import('@/daemon/lifecycle/requesterWorkAttribution');
   const { approvalContext, requesterAccount, installedCredentials, machineId, serverId } = requester;
   const attribution = projectRpcRequesterWorkAttribution(approvalContext, approvalContext?.serverId ?? serverId);
   const actor = attribution?.accountId ?? approvalContext?.machineAdmission?.actorAccountId
@@ -280,6 +279,7 @@ async function readInvocationInstallSettings(requester: OptionalRuntimeInvocatio
     || !await canUseLocalRuntimeAccount(approvalContext, readAccountIdFromToken(installedCredentials.token), serverId)) {
     throw runtimeInstallForbidden();
   }
+  const { getActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
   const snapshot = getActiveAccountSettingsSnapshot();
   return {
     accountSettings: snapshot?.scopeKey === resolveAccountSettingsScopeKey(installedCredentials) ? snapshot : null,
@@ -299,7 +299,9 @@ export async function ensureOptionalRuntime(
   options?.onNeedsInstall?.();
   const machineTool = isMachineTool(key);
   const invocation = !machineTool && requester ? await readInvocationInstallSettings(requester) : null;
-  const snapshot = invocation ? invocation.accountSettings : getActiveAccountSettingsSnapshot();
+  const snapshot = invocation
+    ? invocation.accountSettings
+    : (await import('@/settings/accountSettings/activeAccountSettingsSnapshot')).getActiveAccountSettingsSnapshot();
   const accountSettings = snapshot?.source === 'none' ? null : snapshot;
   if (!machineTool && !accountSettings) {
     if (requester) throw runtimeInstallForbidden();
@@ -330,6 +332,7 @@ export async function ensureOptionalRuntime(
       return outcome;
     },
   };
+  const { ensureRuntimeInstallablesForLaunch } = await import('./ensureForLaunch');
   const result = await ensureRuntimeInstallablesForLaunch({
     installableKeys: [key],
     settings: accountSettings?.settings,
