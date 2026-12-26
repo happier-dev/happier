@@ -195,6 +195,30 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         expect(runSwitch).not.toHaveBeenCalled();
     });
 
+    it('applies the selected automatic account after the user stops the live turn', async () => {
+        const events: unknown[] = [];
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            disableDeferral: false,
+            emitSessionEvent: (_sessionId, event) => { events.push(event); },
+        });
+        const selected = target({ profileId: 'b', generation: 3 });
+        queue.recordTurnLifecycleEvent({ sessionId: 'stopped', event: 'prompt_or_steer' });
+        const pending = queue.requestSwitch({
+            sessionId: 'stopped', policy: 'defer_until_turn_boundary',
+            source: 'automatic', target: selected, runSwitch: async () => selected,
+        });
+        const outcome = pending.catch((error: unknown) =>
+            error instanceof ConnectedServiceSwitchDeferralConflictError ? error.code : error);
+        expect(events).toContainEqual(expect.objectContaining({ type: 'connected_service_account_switch_deferred' }));
+
+        queue.recordTurnLifecycleEvent({ sessionId: 'stopped', event: 'turn_cancelled' });
+
+        expect(await outcome).toEqual(selected);
+        expect(events).toContainEqual(expect.objectContaining({
+            type: 'connected_service_account_switch_deferral_completed', reason: 'completed_at_boundary',
+        }));
+    });
+
     it('runs a deferred switch only once when two terminal events arrive while runSwitch is in flight', async () => {
         let releaseRunSwitch: () => void = () => {};
         const runSwitch = vi.fn(() => new Promise<void>((resolve) => {

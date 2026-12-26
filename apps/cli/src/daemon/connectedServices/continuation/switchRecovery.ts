@@ -176,7 +176,9 @@ export function resolveConnectedServiceContinuationInterruptionForSwitch(
       input.groupSwitchTriggerReason === 'auth_expired' ||
       input.groupSwitchTriggerReason === 'refresh_failed')
   ) {
-    return 'provider_failed_turn';
+    return input.turnDeferralQueue.getTurnLifecycleState(input.sessionId).lastEvent === 'turn_cancelled'
+      ? 'none'
+      : 'provider_failed_turn';
   }
   if (
     input.action === 'hot_applied' ||

@@ -401,7 +401,8 @@ export function createConnectedServiceSwitchDeferralQueue(
         state.inFlight = false;
         const pending = pendingBySessionId.get(sessionId);
         if (!pending) return;
-        if (input.event === 'turn_cancelled' && !pending.executing) {
+        // Stop ends the turn. Automatic recovery still has to apply the selected account.
+        if (input.event === 'turn_cancelled' && !pending.executing && pending.source === 'manual') {
             void rejectSupersededPending(pending).catch((error) => settlePending(pending, 'reject', error));
             return;
         }

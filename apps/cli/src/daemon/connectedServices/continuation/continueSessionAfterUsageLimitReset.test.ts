@@ -570,6 +570,31 @@ describe('continueSessionAfterUsageLimitReset', () => {
     });
   });
 
+  it('does not resume work stopped while the automatic replacement is waiting for its turn boundary', async () => {
+    fixture();
+    const turnDeferralQueue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+    turnDeferralQueue.recordTurnLifecycleEvent({ sessionId, event: 'prompt_or_steer' });
+    const restart = turnDeferralQueue.requestSwitch({
+      sessionId,
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: { serviceId, groupId: 'pool', profileId: 'account-2', generation: 1 },
+      runSwitch: async () => 'restart_requested' as const,
+    });
+    turnDeferralQueue.recordTurnLifecycleEvent({ sessionId, event: 'turn_cancelled' });
+
+    const continueAfterSwitch = createConnectedServiceContinuationHandler({
+      credentials, interruptedOriginId: 'automatic-origin', resumePromptMode: 'standard',
+      resolveInterruption: input => resolveConnectedServiceContinuationInterruptionForSwitch({
+        ...input, interruptedSessionId: sessionId, failureDriven: true, turnDeferralQueue,
+      }),
+    });
+    await continueAfterSwitch({
+      sessionId, action: await restart, attemptId: 'automatic-switch', switchReason: 'automatic_runtime_failure',
+    });
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
   // The handler the daemon gives a switch by hand, on real Session facts.
   it.each(['hot_applied', 'restart_requested'] as const)('goes on at once after a switch by hand ended a wait, as that wait was set (%s)', async action => {
     const switched = (endedWait?: SessionUsageLimitRecoveryV1) => createConnectedServiceContinuationHandler({ credentials,
