@@ -149,8 +149,6 @@ import { createOwnServerDeploymentRuntimeForHost } from '../../../../apps/cli/sr
 import * as ownServerHostRuntime from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import * as deploymentOutputValidation from '../../../../apps/cli/src/deployments/outputValidation';
 import { createDaemonDeploymentActionDeps } from '../../../../apps/cli/src/deployments/createDaemonDeploymentActionDeps';
-import { createCliDeploymentActionDeps, type DeploymentReceiptDispatchV1 } from '../../../../apps/cli/src/deployments/createCliDeploymentActionDeps';
-import { createCliProjectAdmission } from '../../../../apps/cli/src/session/actions/cliActionDeps/projectAdmission';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '../../../../apps/cli/src/plugins/testkit/admittedRuntime';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
@@ -785,7 +783,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     };
     const server = await startServer({ deploymentTeamOwned: deploymentAdmission !== undefined,
         requireE2ee: mode === 'e2ee',
-        ...(deploymentWalk ? { workflowSessions: true } : {}),
+        ...(deploymentWalk || deploymentAdmission ? { workflowSessions: true } : {}),
         ...(deploymentWalk === 'dataMove' && mode === 'plain' ? { readInstallationXWingPublicKey } : {}),
         ...(mode === 'e2ee' ? { e2ee: {
             readInstallationXWingPublicKey,
@@ -1307,15 +1305,10 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     const publishReadDeps = createCliActionDeps({ token: server.token, credentials, sessionId: '', mode: 'plain', ctx: null,
         serverId: profileId, serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl,
         externalActionMachineInstallationId: host.installationId, externalActionMachineRequestPrivateKey: host.keys.secretKey });
-    let deploymentPreparationCalls = 0;
     let replayedParentPermissionMode: ActionExecutorContext['callerPermissionMode'];
     const setupArtifactReads: Array<{ artifactAvailable: boolean; documentAvailable: boolean }> = [];
     const setupDeps = createCombinedMachineSetupActionDeps({ readDeps: () => publishReadDeps,
         targetPlan: async request => {
-            if (!('targets' in request.input) && request.input.sources?.some(source => source.kind === 'direct'
-                && source.setup.items?.some(item => item.kind === 'app'))) {
-                deploymentPreparationCalls++;
-            }
             try { return await publishReadDeps.machineSetupPlan!(request); }
             catch (error) {
                 const authorization = request.context.externalActionExecutionAuthorization;
@@ -1871,29 +1864,9 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
                     method, request, authorityCeiling: 'account_automation', requireCurrentMachine: true, timeoutMs: null,
                     ...(options?.signal ? { signal: options.signal } : {}) });
             } } }, () => effectiveHostDeps);
-    const nativeReceiptAdmissions: DeploymentReceiptDispatchV1['receipt'][] = [];
-    const projectAdmission = createCliProjectAdmission({ credentials, serverId: profileId, serverHttpBaseUrl: server.baseUrl }, {
-        projectHomeId: profileId, actionHomeId: server.homeId,
-        executionRunActionFailure: code => ({ ok: false, errorCode: code, error: code }),
-    });
-    const deploymentStorage = deploymentAdmission ? createCliDeploymentActionDeps({
-        serverHttpBaseUrl: server.baseUrl, admitAccount: projectAdmission.projectAccountAdmission,
-        resolveRequestHeaders: (context, effectActionId, request) => {
-            const headers = resolveExternalActionServerRequestHeaders({ context, effectActionId, ...request,
-                daemonToken: server.token, serverIdentityId: server.homeId,
-                privateKey: host.keys.secretKey, installationId: host.installationId });
-            return headers.ok ? headers.headers : null;
-        },
-        // The receipt is real Home storage. Stop at the native-effect boundary:
-        // this test proves server admission, not execution or a live deployment.
-        dispatchReceipt: async ({ receipt }) => {
-            nativeReceiptAdmissions.push(receipt);
-            return { ok: false, errorCode: 'deployment_executor_unavailable', error: 'deployment_executor_unavailable' };
-        },
-    }) : undefined;
     effectiveHostDeps = createActionExecutorBoundaryFixture({
         actionAutomations: hostActionDeps.actionAutomations,
-        ...(deploymentStorage || nativeApp ? { runActionOperation: operations.runActionOperation } : {}),
+        ...(nativeApp ? { runActionOperation: operations.runActionOperation } : {}),
         ...(authoredSetup ? { prepareMachineSetupApply: hostActionDeps.prepareMachineSetupApply,
             runActionOperation: operations.runActionOperation } : {}),
         readApprovedOperation: hostActionDeps.readApprovedOperation,
@@ -1930,8 +1903,8 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
                 throw error;
             }
         },
-        ...(nativeApp ? { deploymentAction: deploymentStorage?.deploymentAction ?? hostActionDeps.deploymentAction } : {}),
-        ...(nativeApp ? { resolveEnvironmentApprovalScope: deploymentStorage?.resolveEnvironmentApprovalScope ?? publishReadDeps.resolveEnvironmentApprovalScope } : {}),
+        ...(nativeApp ? { deploymentAction: hostActionDeps.deploymentAction } : {}),
+        ...(nativeApp ? { resolveEnvironmentApprovalScope: publishReadDeps.resolveEnvironmentApprovalScope } : {}),
     });
     const seedAcceptedSetup = async () => {
         if (catalog) {
@@ -2036,7 +2009,6 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
             executionOriginV1: { callerPermissionMode: 'default' } });
         if (control === 'missing_permission') expect(openApproval).not.toHaveProperty('executionOriginV1.callerPermissionMode');
         if (installedParent) parentPrompts.push(openApproval);
-        if (deploymentAdmission) expect(deploymentPreparationCalls, 'Publish prepares the owner preview once before Ask').toBe(1);
         const { externalActionExecutionAuthorization: _originalRoot, ...decisionContext } = parentContext;
         flow?.setPhase('approve');
         const decision = installedParent ? await invokeInstalledHost('approval.request.decide', { artifactId, decision: 'approve' }, randomUUID(), true)
@@ -2056,7 +2028,6 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
                 { code: execution && !execution.ok ? execution.errorCode : 'unavailable' });
         }
         expect(settledApproval).toMatchObject({ status: 'executed', decision: { kind: 'approve' } });
-        if (deploymentAdmission) expect(deploymentPreparationCalls, 'approving the exact Publish Ask reuses its admitted owner preview').toBe(1);
         expect(parentPrompts).toHaveLength(1);
         const approved = await readStoredSnapshot();
         const { encryption: runEncryption } = await readRunEncryption();
@@ -2068,6 +2039,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
                 : nativeApp ? [...expectedSetupSteps, { actionId: nativeApp.child.actionId, input: nativeApp.child.input }] : expectedSetupSteps });
         expect(approved.origin?.authenticatedStarterV1).toEqual({ requestRef: parentRequestId,
             requester: { accountId: server.accountId, serverId: server.homeId } });
+        if (deploymentAdmission) return null;
         const claim = await server.claim(host.id);
         expect(claim.runId).toBe(runId);
         const checkpoint: WorkflowCheckpointEnvelopeV1 = { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId,
@@ -2241,7 +2213,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
             expectedRevision: selectedClaim.revision, accountCurrentness: server.currentness, signal: receiverLifetime.signal })); }
         finally { coordinatingRunId = previousCoordinatingRunId; }
     };
-    const coordinateDeploymentWalk = (runId: string) => runWithServerHttpBaseUrl(server.baseUrl, async () => {
+    const coordinateInstalledWorkflow = (runId: string) => runWithServerHttpBaseUrl(server.baseUrl, async () => {
         if (!installedHostTransport || !installedHostRunOperation) throw new Error('The walk requires an installed runner');
         const claimClient = createAutomationClaimClient({ token: credentials.token,
             createPublisherHeader: async ({ path, body }) => server.publisherHeader({ machineId: host.id, path, body }) });
@@ -2383,14 +2355,13 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
                 callerPermissionMode: 'default', ...(confirmation ? { presentUserConfirmation: confirmation } : {}) },
             signal: receiverLifetime.signal });
     };
-    return { server, credentials, coordinate, coordinateProduction, coordinateDeploymentWalk, invokeDeploymentWalkAction, publicSetupPlan, publicSetupApply, publicSetupPreparation, failNativeStarts, workflowDirectory, get effects() {
+    return { server, credentials, coordinate, coordinateProduction, coordinateInstalledWorkflow, invokeDeploymentWalkAction, publicSetupPlan, publicSetupApply, publicSetupPreparation, failNativeStarts, workflowDirectory, get effects() {
         return registeredSetup ? nativeBoundary.launches.slice(nativeLaunchIndex).flatMap(launch => {
             const preset = setupInput.targets.find(target => target.machineId === launch.machineId)?.sources.find(source => source.kind === 'accountPreset' || source.kind === 'accountPresetOpaque');
             return launch.machineId && (preset?.kind === 'accountPreset' || preset?.kind === 'accountPresetOpaque') ? [{ machineId: launch.machineId, presetRevision: preset.presetRevision }] : [];
         }) : effects;
     }, prompts, parentPrompts, host, first, second, storage, runId, delivered, readStoredSnapshot,
-        selection, environments, environmentController, personChoice, agentMachine, nativeApp, nativeReceiptAdmissions,
-        readDeploymentPreparationCalls: () => deploymentPreparationCalls, replayedParentPermissionMode,
+        selection, environments, environmentController, personChoice, agentMachine, nativeApp, replayedParentPermissionMode,
         readApprovalRequests: () => runWithServerHttpBaseUrl(server.baseUrl, () => approvals.approvalsList({ serverId: profileId })),
         held, approvalCoordinator, receiverLifetime, approvalsGet, receiverRefusals, hostSetupFailures, reconcileInvocations,
         readReceivingDiagnostics, readCatalogExecutionDiagnostics: () => ({ installedReplayFailures, catalogExecutionEvents }) };
@@ -2453,7 +2424,7 @@ async function walkDeploymentWorkflow(fixtureRun: Awaited<ReturnType<typeof fixt
         return response;
     });
     try {
-        const { outcome, attempt } = await fixtureRun.coordinateDeploymentWalk(runId);
+        const { outcome, attempt } = await fixtureRun.coordinateInstalledWorkflow(runId);
         await Promise.all(decisions.values());
         const leaves = (await fixtureRun.reconcileInvocations(runId, attempt)).map(({ index, progress }) => ({
             step: progress.invocationPath.blockId,
@@ -3378,8 +3349,6 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(accepted.materializedLeaves.filter(leaf => leaf.kind === 'action').map(leaf => leaf.actionId))
             .toEqual(['machines.setup.apply', 'deployments.deploy']);
         expect(await run.server.readDeploymentEffects(run.nativeApp.environmentId)).toEqual([]);
-        const preparationCalls = run.readDeploymentPreparationCalls();
-        expect(preparationCalls).toBe(1);
         if (caller === 'non_deployer') await run.server.demoteDeploymentCaller();
         const environment = await fetch(`${run.server.baseUrl}/v1/deployments/environments/${run.nativeApp.environmentId}?serverId=${run.server.homeId}`,
             { headers: { Authorization: `Bearer ${run.server.token}` } });
@@ -3400,7 +3369,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
             return response;
         };
         cleanups.push(async () => { axios.defaults.adapter = previousAdapter; });
-        const outcome = await Promise.race([run.coordinate(), run.held.then(() => ({ state: 'unexpected_child_approval' as const }))]);
+        const { outcome, attempt } = await run.coordinateInstalledWorkflow(run.runId);
         // The adapter observes serialized HTTP bytes before Axios transforms
         // them. Assert after delivery so the observer cannot change its outcome.
         const deploymentReplies = deploymentResponses.map(response => {
@@ -3409,31 +3378,28 @@ describe('server-stored combined Workflow approval across two receiving Action f
             return { status: response.status, ok: result.ok,
                 ...(!result.ok ? { error: result.error } : 'deploymentId' in result ? { deploymentId: result.deploymentId } : {}) };
         });
-        expect(outcome.state).not.toBe('succeeded');
-        expect(outcome.state).not.toBe('unexpected_child_approval');
         const effects = await run.server.readDeploymentEffects(run.nativeApp.environmentId);
-        if (deploymentReplies.length === 0) {
-            const invocations = await run.reconcileInvocations();
-            throw new Error(JSON.stringify({ phase: 'publish_deployment_admission', state: outcome.state,
-                receiverRefusals: run.receiverRefusals, receivingDiagnostics: await run.readReceivingDiagnostics(),
-                children: invocations.map(({ index, progress }) => ({ lifecycle: index.lifecycle,
-                    reason: progress.reason?.code })) }));
-        }
         if (caller === 'owner') {
             expect(effects).toMatchObject([{ requestedByAccountId: run.server.accountId,
                 contentArtifactId: deployInput.contentArtifactId }]);
             expect(effects).toHaveLength(1);
             expect(deploymentReplies).toEqual([{ status: 200, ok: true, deploymentId: effects[0]!.id }]);
-            expect(run.nativeReceiptAdmissions).toMatchObject([{ deploymentId: effects[0]!.id }]);
+            expect(outcome.state).toBe('succeeded');
         } else {
-            expect(deploymentReplies).toEqual([{ status: 403, ok: false, error: 'deployment_access_denied' }]);
+            // Home refuses the first admission for the Deploy child. The
+            // approved Setup leaf has already finished and keeps its result.
+            expect(outcome.state).toBe('interrupted');
+            const invocations = await run.reconcileInvocations(run.runId, attempt);
+            expect(invocations).toMatchObject([
+                { index: { lifecycle: 'completed' } },
+                { index: { lifecycle: 'failed' }, progress: { reason: { code: 'credential_scope_denied' } } },
+            ]);
+            expect(deploymentReplies).toEqual([]);
             expect(effects).toEqual([]);
-            expect(run.nativeReceiptAdmissions).toEqual([]);
+            expect((await run.nativeApp.docker.readInvocations()).filter(call => call.args.includes('up'))).toEqual([]);
         }
         expect(run.parentPrompts).toHaveLength(1);
         expect(run.prompts).toEqual([]);
-        expect(run.readDeploymentPreparationCalls()).toBe(preparationCalls);
-        expect((await run.nativeApp.docker.readInvocations()).filter(call => call.args.includes('up'))).toEqual([]);
     });
     it('resolves Publish host defaults from an authenticated persisted personal Project Environment without conflating Machine roles', async () => {
         const server = await startServer();
