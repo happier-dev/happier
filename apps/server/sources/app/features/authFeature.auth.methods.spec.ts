@@ -123,9 +123,11 @@ describe("resolveAuthFeature (auth.methods)", () => {
         );
     });
 
-    it("reports a misconfig when mTLS is enabled but keyless accounts are unavailable due to required_e2ee storage policy", () => {
+    it("keeps encrypted certificate restore available without recommending plaintext", () => {
         const feature = resolveAuthFeature({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "0",
             HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
             HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
             HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
@@ -135,8 +137,13 @@ describe("resolveAuthFeature (auth.methods)", () => {
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "e2ee",
         } as NodeJS.ProcessEnv);
 
+        expect(getMethod(feature, "mtls").actions).toEqual(expect.arrayContaining([
+            { id: "connect", enabled: true, mode: "either" },
+            { id: "provision", enabled: false, mode: "keyed" },
+            { id: "login", enabled: false, mode: "keyless" },
+        ]));
         const misconfig = feature?.capabilities?.auth?.misconfig ?? [];
-        expect(misconfig).toEqual(expect.arrayContaining([expect.objectContaining({ code: "auth_mtls_keyless_unavailable" })]));
+        expect(misconfig).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: "auth_mtls_keyless_unavailable" })]));
     });
 
     it("enables keyless OAuth provisioning on optional servers regardless of DEFAULT_ACCOUNT_MODE", () => {
