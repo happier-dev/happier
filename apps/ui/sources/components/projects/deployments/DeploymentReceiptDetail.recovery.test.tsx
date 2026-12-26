@@ -219,6 +219,66 @@ describe('failed deployment migration recovery', () => {
     }
   });
 
+  it.each([['incumbent', 'c', true], ['newer', 'b', false]] as const)(
+    'a failed deploy with the %s release serving now leads back to %s: %s', async (servingNow, previous, offered) => {
+      const { t } = await import('@/text');
+      const homeId = `srv_${'a'.repeat(32)}`;
+      const serverId = await homes.addHome({ name: 'Superseded', serverUrl: 'https://receipt-superseded.test',
+        serverIdentityId: homeId, accountId: 'account-owner', currentAccount: true });
+      const base = createDeploymentReceiptDetailV1();
+      if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+      const { sourceIntent } = base.content;
+      const release = (id: string, sha: string, requestedAtMs: number) => createDeploymentReceiptDetailV1({
+        deployment: createOpenedReceiptHeaderV1({ id, requestedAtMs, startedAtMs: requestedAtMs + 1, settledAtMs: requestedAtMs + 2 }),
+        content: { ...base.content, sourceIntent: { ...sourceIntent, sha: sha.repeat(40) } } });
+      const older = release('older', 'c', 500);
+      const incumbent = release('incumbent', 'b', 1000);
+      const newer = release('newer', 'd', 3000);
+      const failed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'failed', state: 'failed',
+        requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002, predecessorDeploymentId: 'incumbent' }),
+        content: DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure: { code: 'native_activate_failed', phase: 'activate' } }) });
+      const read = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+      const environment = { ...read, targetLinks: read.targetLinks.map(link => ({ ...link,
+        targetLink: { ...link.targetLink, activeDeploymentId: servingNow } })) };
+      const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId: 'account-owner', projectSourceId: 'source-app' }, transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: environment }),
+        listHistory: async () => ({ ok: true, value: { ok: true, items: (servingNow === 'newer' ? [newer, failed, incumbent, older] : [failed, incumbent, older])
+          .map(row => ({ ...row.deployment, source: projectDeploymentReceiptFactsV1(row).source })), nextCursor: null } }),
+        readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: id === 'newer' ? newer : id === 'incumbent' ? incumbent : id === 'older' ? older : failed }),
+      } });
+      try {
+        const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+          deploymentId="failed" environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+          accountId="account-owner" serverId={serverId} readLogs={null} onBack={() => {}}
+          rollback={async () => ({ ok: false, error: 'deployment_conflict' })}
+          cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+        // What serves now is named from History, which answers after the receipt.
+        await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.getTextContent().includes(t('projects.deployments.servingNow')) || null, value => value !== null); });
+        expect(screen.findByTestId('project-deployments.receipt.outcome.failed')).not.toBeNull();
+        // Once a later release serves, going back from this page would undo that one.
+        const back = t('projects.deployments.rollbackTo', { version: previous.repeat(7) });
+        expect(screen.getTextContent().includes(back) || screen.findByTestId('project-deployments.receipt.rollback') !== null).toBe(offered);
+        await screen.unmount();
+      } finally { controller.retire(); }
+    });
+
+  it.each([['b', false], ['e', true]] as const)('names the kept version on the serving card only when it is another one (%s)', async (kept, named) => {
+    const { t } = await import('@/text');
+    const { DeploymentServingReceipt } = await import('./DeploymentServingReceipt');
+    const base = createDeploymentReceiptDetailV1();
+    if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1(),
+      content: { ...base.content, sourceIntent: { ...base.content.sourceIntent, sha: 'b'.repeat(40) } } });
+    const facts = { ...projectDeploymentReceiptFactsV1(receipt),
+      retainedRollbackTarget: { deploymentId: 'previous', revision: { kind: 'repository', sha: kept.repeat(40) } } };
+    const screen = await renderScreen(<DeploymentServingReceipt receipt={{ ...receipt, facts } as React.ComponentProps<typeof DeploymentServingReceipt>['receipt']}
+      still={false} address={null} byYou phone={false} onOpenReceipt={() => {}} serverId="home" />);
+    expect(screen.getTextContent()).toContain('b'.repeat(7));
+    expect(screen.getTextContent().includes(t('projects.deployments.overviewStatus.keptVersion', { version: kept.repeat(7) }))).toBe(named);
+    await screen.unmount();
+  });
+
   it.each([
     { policy: 'restoreBackupAndRollbackCode', capture: true, choice: 'restore' },
     { policy: 'ask', capture: true, choice: 'restore' },

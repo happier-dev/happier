@@ -69,7 +69,7 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     const failed = input.receipt.state === 'failed' || input.receipt.state === 'outcome_unknown';
     // The target's serving settlement decides what is serving now. History only supplies its revision label.
     const servingVersion = failed && active?.source && active.id !== input.receipt.id
-        ? { deploymentId: active.id, revision: active.source } : undefined;
+        ? { deploymentId: active.id, revision: active.source, requestedAtMs: active.requestedAtMs } : undefined;
     const usesPrevious = input.receipt.id === input.runtime.activeDeploymentId || !released;
     const candidate = usesPrevious ? previous : retained.find(row => row.id === input.receipt.id);
     const source = candidate?.source;
@@ -125,7 +125,7 @@ export type DeploymentReceiptFactsV1 = Readonly<{
     rollbackTarget: Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 }> | null | undefined;
     previousVersion: Version | null | undefined;
     /** The target's currently serving release beside a failed attempt, when its revision is available. */
-    servingVersion?: Version;
+    servingVersion?: Version & Readonly<{ requestedAtMs: number }>;
     retainedPreviousCount: number | null;
     retainedRollbackTarget: Version | null;
     /** Complete Machine history places this previous receipt outside the retention policy. */

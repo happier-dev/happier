@@ -494,6 +494,9 @@ export const DeploymentReceiptDetail = React.memo(
     // A failed deploy's way back is the incumbent it recorded; the rollback Action decides admission at the press.
     const target = facts.rollbackTarget;
     const restored = facts.restoration.kind === 'succeeded';
+    // A release started after this failed attempt serves now: the page is history, and going back from here would undo it.
+    const laterReleaseServes = deployment.state === 'failed' && facts.servingVersion !== undefined
+      && facts.servingVersion.requestedAtMs > deployment.requestedAtMs;
     const migrationRan = content.steps.some(step => step.id === 'own-server-migration' && step.state !== 'skipped');
     const migrationPolicy = content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
     const backupCopy = content.ownServer?.preMigrationBackup;
@@ -504,15 +507,15 @@ export const DeploymentReceiptDetail = React.memo(
     const needsBackupChoice = migrationRan && (migrationPolicy === 'ask' || migrationPolicy === 'restoreBackupAndRollbackCode');
     // Restoring code does not restore migrated data, even when the incumbent is already serving again.
     const missingRollbackContent = facts.retainedRollbackContentMissing;
-    const backupTarget = needsBackupChoice && backupId && deployment.state === 'failed' && rollback !== null
+    const backupTarget = needsBackupChoice && backupId && deployment.state === 'failed' && !laterReleaseServes && rollback !== null
       && target?.deploymentId !== missingRollbackContent ? target : null;
     const codeTarget = (!migrationRan || backupLeftBehind || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
-      && deployment.state === 'failed' && rollback !== null && !restored ? facts.retainedRollbackTarget : null;
+      && deployment.state === 'failed' && !laterReleaseServes && rollback !== null && !restored ? facts.retainedRollbackTarget : null;
     const rollbackTarget = backupTarget ?? codeTarget;
-    const retryRollbackTo = deployment.state === 'failed' && deployment.operation === 'rollback' && rollback !== null
+    const retryRollbackTo = deployment.state === 'failed' && !laterReleaseServes && deployment.operation === 'rollback' && rollback !== null
       && !rollbackTarget && deployment.rollbackOfDeploymentId !== missingRollbackContent
       ? deployment.rollbackOfDeploymentId ?? null : null;
-    const rollbackUnavailable = rollback !== null && !rollbackTarget && !retryRollbackTo && missingRollbackContent
+    const rollbackUnavailable = rollback !== null && !laterReleaseServes && !rollbackTarget && !retryRollbackTo && missingRollbackContent
       ? readDeploymentRefusalRecovery('deployment_content_unavailable')?.remedy : null;
     // Deploy again leads the failure when nothing better does; a phone already holds it in its pinned bar.
     const bannerAgain = deployment.state === 'failed' && !rollbackTarget && !retryRollbackTo && againTarget !== null && !phone;
@@ -587,8 +590,8 @@ export const DeploymentReceiptDetail = React.memo(
     // A native removal records its settled steps as signed proofs, not deploy steps (R21-D4).
     const removalSteps = deployment.operation === 'teardown' && content.steps.length === 0
       ? deploymentRemovalSteps(content.teardown, machineName) : [];
-    // A failure that put the previous version back needs no rollback from its header: an older release is History's.
-    const restoredAfterFailure = deployment.state === 'failed' && restored;
+    // A failure whose Environment serves again needs no rollback from its header: an older release is History's.
+    const restoredAfterFailure = deployment.state === 'failed' && (restored || laterReleaseServes);
     // While the Machine is not answering a rollback could only wait for it, so it is not this page's lead.
     const machineUnreachable = singleMachineId !== null && singleMachineOnline === false;
     const canDeployExactImage = rollback !== null && !machineUnreachable && isDeploymentRollbackSourceEligibleV1(deployment.state)
@@ -781,7 +784,8 @@ export const DeploymentReceiptDetail = React.memo(
                 // the logs and fix the cause gives way to it, since that log opens on it below.
                 description={[causeInLog ? causeFromLog : recordedCause, ...(facts.failure?.validation?.issues.map(issue =>
                   issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
-                  failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
+                  // What it left behind is over once a later release serves; the facts below name that one.
+                  laterReleaseServes ? null : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
                   causeInLog ? null : recovery?.remedy, rollbackUnavailable]
                   .filter((line, index, lines) => Boolean(line) && lines.indexOf(line) === index).join('\n')}
                 // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.

@@ -589,7 +589,8 @@ function servingCells(
 ): HappierFactStripFact[] {
   const { content, deployment, facts } = receipt;
   const revision = facts.source ? deploymentRevisionLabel(facts.source) : null;
-  const kept = facts.retainedRollbackTarget;
+  // A redeploy of the same version keeps a release of the same name: naming it again would tell nothing apart.
+  const keptVersion = facts.retainedRollbackTarget ? deploymentRevisionLabel(facts.retainedRollbackTarget.revision) : null;
   const cells: HappierFactStripFact[] = [];
   if (revision)
     cells.push({
@@ -598,12 +599,8 @@ function servingCells(
       label: t('projects.deployments.overviewStatus.cellVersion'),
       value: revision,
       ...(framed ? { mono: true } : {}),
-      ...(kept
-        ? {
-            detail: t('projects.deployments.overviewStatus.keptVersion', {
-              version: deploymentRevisionLabel(kept.revision),
-            }),
-          }
+      ...(keptVersion && keptVersion !== revision
+        ? { detail: t('projects.deployments.overviewStatus.keptVersion', { version: keptVersion }) }
         : {}),
     });
   if (facts.commitSubject)
