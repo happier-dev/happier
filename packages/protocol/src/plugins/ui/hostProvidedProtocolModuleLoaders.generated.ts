@@ -3274,6 +3274,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/readState/api': () => require('@happier-dev/protocol/sessions/readState/api'),
     '@happier-dev/protocol/sessions/readState/idsV1': () => require('@happier-dev/protocol/sessions/readState/idsV1'),
     '@happier-dev/protocol/sessions/readState/index': () => require('@happier-dev/protocol/sessions/readState/index'),
+    '@happier-dev/protocol/sessions/relations/classifyWorkerUpdateEventV1': () => require('@happier-dev/protocol/sessions/relations/classifyWorkerUpdateEventV1'),
     '@happier-dev/protocol/sessions/relations/workerUpdateV1': () => require('@happier-dev/protocol/sessions/relations/workerUpdateV1'),
     '@happier-dev/protocol/sessions/replay-seed-budget': () => require('@happier-dev/protocol/sessions/replay-seed-budget'),
     '@happier-dev/protocol/sessions/replaySeedBudget': () => require('@happier-dev/protocol/sessions/replaySeedBudget'),
