@@ -9476,6 +9476,7 @@ const zhHans: typeof en = {
         irohActive: '已启用 · 设备在可行时点对点连接',
         irohStarting: '正在启动…',
         irohOff: '已关闭 · 设备通过公开地址连接',
+        irohRetirementFailed: '无法完全关闭直连。',
         irohFailed: '未在这台机器上运行。设备通过公开地址连接。',
         irohChangeUnavailable: '这里无法更改此 Home 的直连设置。',
         irohNotAvailable: '此部署不可用。设备通过公开地址连接。',

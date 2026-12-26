@@ -734,6 +734,7 @@ export const en = {
         irohActive: 'Active · devices connect peer-to-peer when they can',
         irohStarting: 'Starting…',
         irohOff: 'Off · devices connect through the public address',
+        irohRetirementFailed: 'Could not finish turning off direct connections.',
         irohFailed: 'Not running on this machine. Devices connect through the public address.',
         irohChangeUnavailable: 'This Home can’t change direct connections here.',
         irohNotAvailable: 'Not available on this deployment. Devices connect through the public address.',

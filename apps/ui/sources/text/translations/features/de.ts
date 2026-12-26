@@ -9588,6 +9588,7 @@ const de: typeof en = {
         irohActive: 'Aktiv · Geräte verbinden sich direkt, wenn möglich',
         irohStarting: 'Wird gestartet …',
         irohOff: 'Aus · Geräte verbinden sich über die öffentliche Adresse',
+        irohRetirementFailed: 'Direktverbindungen konnten nicht vollständig deaktiviert werden.',
         irohFailed: 'Läuft auf diesem Rechner nicht. Geräte verbinden sich über die öffentliche Adresse.',
         irohChangeUnavailable: 'Bei diesem Home lassen sich direkte Verbindungen hier nicht ändern.',
         irohNotAvailable: 'Auf dieser Bereitstellung nicht verfügbar. Geräte verbinden sich über die öffentliche Adresse.',

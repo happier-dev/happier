@@ -9607,6 +9607,7 @@ const pl: typeof en = {
         irohActive: 'Aktywne · urządzenia łączą się peer-to-peer, gdy mogą',
         irohStarting: 'Uruchamianie…',
         irohOff: 'Wyłączone · urządzenia łączą się przez adres publiczny',
+        irohRetirementFailed: 'Nie udało się całkowicie wyłączyć połączeń bezpośrednich.',
         irohFailed: 'Nie działa na tej maszynie. Urządzenia łączą się przez adres publiczny.',
         irohChangeUnavailable: 'Tutaj nie można zmienić ustawienia połączeń bezpośrednich tego Home.',
         irohNotAvailable: 'Niedostępne w tym wdrożeniu. Urządzenia łączą się przez adres publiczny.',

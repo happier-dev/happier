@@ -9573,6 +9573,7 @@ const pt: typeof en = {
         irohActive: 'Ativas · os dispositivos se conectam ponto a ponto quando podem',
         irohStarting: 'Iniciando…',
         irohOff: 'Desativadas · os dispositivos se conectam pelo endereço público',
+        irohRetirementFailed: 'Não foi possível desativar completamente as conexões diretas.',
         irohFailed: 'Não está em execução nesta máquina. Os dispositivos se conectam pelo endereço público.',
         irohChangeUnavailable: 'Não é possível alterar as conexões diretas deste Home aqui.',
         irohNotAvailable: 'Indisponível nesta implantação. Os dispositivos se conectam pelo endereço público.',

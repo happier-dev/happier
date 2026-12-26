@@ -9536,6 +9536,7 @@ const ja: typeof en = {
         irohActive: '有効 · デバイスは可能なときピアツーピアで接続',
         irohStarting: '起動中…',
         irohOff: 'オフ · デバイスは公開アドレス経由で接続',
+        irohRetirementFailed: 'ダイレクト接続を完全にオフにできませんでした。',
         irohFailed: 'このマシンでは動作していません。デバイスは公開アドレス経由で接続します。',
         irohChangeUnavailable: 'この Home の直接接続は、ここからは変更できません。',
         irohNotAvailable: 'このデプロイでは利用できません。デバイスは公開アドレス経由で接続します。',

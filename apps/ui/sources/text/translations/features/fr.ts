@@ -9612,6 +9612,7 @@ const fr: typeof en = {
         irohActive: 'Actives · les appareils se connectent en pair-à-pair quand ils le peuvent',
         irohStarting: 'Démarrage…',
         irohOff: 'Désactivées · les appareils passent par l’adresse publique',
+        irohRetirementFailed: 'Impossible de désactiver complètement les connexions directes.',
         irohFailed: 'Ne fonctionne pas sur cette machine. Les appareils passent par l’adresse publique.',
         irohChangeUnavailable: 'Les connexions directes de ce Home ne peuvent pas être modifiées ici.',
         irohNotAvailable: 'Indisponible sur ce déploiement. Les appareils passent par l’adresse publique.',

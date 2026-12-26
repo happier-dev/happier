@@ -3,6 +3,7 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HomeReachabilityV1 } from '@happier-dev/protocol/home/governance';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
@@ -17,7 +18,9 @@ import { reachCanRetireIroh } from './homeReachPresentation';
 
 export function homeIrohStateCaption(reach: HomeReachabilityV1): string {
     if (reach.iroh.availability === 'not_available') return t('homeGovernance.reach.irohNotAvailable');
-    if (reach.iroh.mode === 'disabled') return t('homeGovernance.reach.irohOff');
+    if (reach.iroh.mode === 'disabled') return t(reach.iroh.state === 'failed'
+        ? 'homeGovernance.reach.irohRetirementFailed'
+        : 'homeGovernance.reach.irohOff');
     switch (reach.iroh.state) {
         case 'active':
             return t('homeGovernance.reach.irohActive');
@@ -80,6 +83,7 @@ export const HomeIrohModeRow = React.memo(function HomeIrohModeRow(props: Readon
         }
     }, [adoptReach, context, reload]);
 
+    const canRetry = available && reach.iroh.state === 'failed' && !locked && context.mutationsAvailable && !props.blockedReason;
     const caption = homeIrohStateCaption(reach);
     const subtitle = props.blockedReason
         ? `${caption} · ${props.blockedReason}`
@@ -98,6 +102,17 @@ export const HomeIrohModeRow = React.memo(function HomeIrohModeRow(props: Readon
             showChevron={false}
             showDivider={props.showDivider}
             mode={available ? undefined : 'info'}
+            bottomElement={canRetry ? (
+                <RoundButton
+                    testID={`${props.testID}-retry`}
+                    title={t('common.retry')}
+                    size="small"
+                    display="secondary"
+                    disabled={busy}
+                    onPress={() => { void setMode(on); }}
+                />
+            ) : undefined}
+            bottomElementInset="text"
             rightElement={available ? (
                 <Switch
                     testID={`${props.testID}-switch`}

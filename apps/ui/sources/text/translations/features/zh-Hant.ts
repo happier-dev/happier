@@ -9496,6 +9496,7 @@ const zhHant: typeof en = {
         irohActive: '已啟用 · 裝置在可行時點對點連線',
         irohStarting: '正在啟動…',
         irohOff: '已關閉 · 裝置透過公開位址連線',
+        irohRetirementFailed: '無法完全關閉直接連線。',
         irohFailed: '未在這台機器上執行。裝置透過公開位址連線。',
         irohChangeUnavailable: '這裡無法變更此 Home 的直連設定。',
         irohNotAvailable: '此部署無法使用。裝置透過公開位址連線。',

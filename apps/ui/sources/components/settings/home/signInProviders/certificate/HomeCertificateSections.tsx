@@ -275,7 +275,7 @@ function GatewaySection(props: SectionProps) {
         <>
             <GatewayReadyPart {...props} />
             <GatewayTrustPart {...props} />
-            {reach?.reach ? (
+            {reach?.reach && !reach.failure ? (
                 <View style={styles.group}>
                     <ItemGroup header="none">
                         <HomeIrohModeRow

@@ -9579,6 +9579,7 @@ const ca: typeof en = {
         irohActive: 'Actives · els dispositius es connecten d’igual a igual quan poden',
         irohStarting: 'S’està iniciant…',
         irohOff: 'Desactivades · els dispositius es connecten per l’adreça pública',
+        irohRetirementFailed: 'No s’han pogut desactivar del tot les connexions directes.',
         irohFailed: 'No s’executa en aquesta màquina. Els dispositius es connecten per l’adreça pública.',
         irohChangeUnavailable: 'Aquest Home no pot canviar les connexions directes des d’aquí.',
         irohNotAvailable: 'No disponible en aquest desplegament. Els dispositius es connecten per l’adreça pública.',

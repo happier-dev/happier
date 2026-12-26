@@ -285,6 +285,27 @@ describe('HomeAdministrationReachScreen', () => {
         expect(screen.findByTestId('home-reach-iroh-switch')?.props.value).toBe(true);
     });
 
+    it('shows a failed shutdown and can retry the saved off mode', async () => {
+        const home = await addHome();
+        const reach = homeReachabilityFixture();
+        const retired = { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } as const;
+        harness.answer(home, SETTINGS_GET, { body: reachSettings() });
+        harness.answer(home, REACH_GET, { body: homeReachabilityFixture({
+            iroh: { ...retired, state: 'failed', failureReason: 'endpoint_cleanup_pending' },
+        }) });
+        harness.answer(home, IROH_SET, { body: homeReachabilityFixture({ iroh: retired }) });
+        const screen = await renderReach(home);
+
+        expect(screen.findByTestId('home-reach-iroh-switch')?.props.value).toBe(false);
+        expect(screen.getTextContent()).not.toContain('homeGovernance.reach.irohOff');
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync('home-reach-iroh-retry');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(IROH_SET)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.reach.irohOff'));
+        expect(harness.requestsFor(IROH_SET).map(({ input }) => input)).toEqual([{ mode: 'disabled' }]);
+    });
+
     it('confirms an explicit Ask policy locally before retiring direct connections', async () => {
         const home = await addHome();
         await harness.requireUiApproval(home, 'home.reachability.iroh.set');
