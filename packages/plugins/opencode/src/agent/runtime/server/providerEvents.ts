@@ -59,13 +59,17 @@ export function attachOpenCodeProviderEventSubscriptionIfNeeded(params: Readonly
         const handler = delivery.provenance === 'untrusted-observation'
           ? params.handleProviderObservation
           : params.handleProviderEvent;
+        const nativeOutputMayStart = !params.state.turnInFlight
+          && (eventType === 'message.part.delta' || eventType.startsWith('session.next.text.')
+            || eventType.startsWith('session.next.reasoning.'));
+        const busy = eventType === 'session.status' ? readProviderEvent(event) : null;
+        const providerIsStartingWork = busy !== null && busy.sessionId === params.state.providerSessionId
+          && readStatusType(busy.properties.status) === 'busy';
+        const orderedPromptEvent = delivery.provenance !== 'untrusted-observation'
+          && (eventType === 'session.inbox.delivered' || providerIsStartingWork || nativeOutputMayStart);
         const work = handler(event).catch((error: unknown) => {
           params.ctx.logger.debug('[OpenCodeServer] failed to handle provider event (non-fatal)', { error });
         });
-        const orderedPromptEvent = delivery.provenance !== 'untrusted-observation'
-          && (eventType === 'session.inbox.delivered'
-            || (eventType === 'session.status' && !params.state.turnInFlight
-              && readStatusType(readProviderEvent(event).properties.status) === 'busy'));
         // Prompt and catalog observations must settle in stream order, but a human decision
         // must not hold the stream open and block unrelated observations.
         if (orderedPromptEvent || eventType === 'server.connected' || eventType === 'provider.updated' || eventType === 'model.updated'

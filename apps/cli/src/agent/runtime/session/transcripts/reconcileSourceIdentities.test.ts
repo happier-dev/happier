@@ -22,8 +22,9 @@ import { createRuntimeTranscriptProjector, type RuntimeTranscriptProjectionSessi
 import { createRuntimeFailureTranscriptProjector } from './runtimeFailureTranscript';
 
 describe('OpenCode native transcript order', () => {
-  it.each(['slow', 'instant', 'tool', 'quota', 'multipart-v1', 'happier'] as const)('stores input before %s output', async (scenario) => {
-    const dialect = scenario === 'multipart-v1' ? 'v1' : 'v2';
+  it.each(['slow', 'instant', 'tool', 'quota', 'multipart-v1', 'second-prompt-while-busy-v1', 'happier', 'delivery-read-unavailable', 'before-subscription'] as const)(
+    'stores input before %s output', async (scenario) => {
+    const dialect = scenario === 'multipart-v1' || scenario === 'second-prompt-while-busy-v1' ? 'v1' : 'v2';
     const sessionId = 'happy_native';
     const providerSessionId = 'ses_native';
     const user = (id: string, text: string, created: number) => ({
@@ -31,6 +32,12 @@ describe('OpenCode native transcript order', () => {
     });
     const messages = new Map<string, unknown>([['existing', dialect === 'v2' ? user('existing', 'earlier prompt', 1)
       : { info: { ...user('existing', 'earlier prompt', 1), role: 'user' }, parts: [{ type: 'text', text: 'earlier prompt' }] }]]);
+    const beforeSubscription = scenario === 'before-subscription';
+    if (beforeSubscription) {
+      messages.clear();
+      messages.set('prompt-1', user('prompt-1', 'first prompt', 1));
+    }
+    let historyReads = 0;
     const stored = new Map<string, { role: 'user' | 'agent'; text: string }>();
     const liveOrder: string[] = [];
     const messageReads: string[] = [];
@@ -66,6 +73,12 @@ describe('OpenCode native transcript order', () => {
       }
       const messageId = pathname.split('/message/')[1];
       if (messageId) messageReads.push(messageId);
+      const historyRead = request.method === 'GET' && pathname.endsWith('/message');
+      if ((historyRead && ++historyReads === 1 && beforeSubscription)
+        || (scenario === 'delivery-read-unavailable' && messageId === 'prompt-1')) {
+        return { ok: false, status: 503, statusText: 'Service Unavailable', headers: {},
+          body: new Response('Unavailable').body };
+      }
       if (request.method === 'POST' && pathname.endsWith('/prompt') && request.body) {
         const prompt = JSON.parse(new TextDecoder().decode(request.body)) as { text: string };
         const id = 'host-provider-user';
@@ -109,7 +122,8 @@ describe('OpenCode native transcript order', () => {
     });
     try {
       await operations.openSession({ kind: 'create' });
-      await expect.poll(() => liveOrder).toEqual(['earlier prompt']);
+      if (beforeSubscription) await expect.poll(() => historyReads).toBe(1);
+      else await expect.poll(() => liveOrder).toEqual(['earlier prompt']);
       const emit = (type: string, data: Record<string, unknown> = {}) => publish(type, { sessionID: providerSessionId, ...data });
       const sendNative = (id: string, text: string) => {
         emit('session.inbox.enqueued', { inboxID: id, item: { type: 'user', payload: { text } } });
@@ -126,22 +140,39 @@ describe('OpenCode native transcript order', () => {
           delivery: { kind: 'newTurn', turnId: 'host-turn' } })).resolves.toMatchObject({ status: 'admitted' });
       }
       if (dialect === 'v1') {
-        const info = { id: 'prompt-1', role: 'user', sessionID: providerSessionId, time: { created: 2 } };
-        emit('message.updated', { info });
-        const parts = ['first', 'prompt'].map((text, index) => ({
-          id: `part-${index}`, type: 'text', messageID: info.id, sessionID: providerSessionId, text,
-        }));
-        for (const part of parts) emit('message.part.updated', { part });
-        messages.set(info.id, { info, parts });
-        emit('session.status', { status: { type: 'busy' } });
-        emit('message.updated', { info: { id: 'answer-1', role: 'assistant', sessionID: providerSessionId, parentID: info.id } });
-        emit('message.part.updated', { part: { type: 'text', id: 'answer-part', messageID: 'answer-1', sessionID: providerSessionId, text: '' } });
-        emit('message.part.delta', { partID: 'answer-part', messageID: 'answer-1', field: 'text', delta: 'first answer' });
+        const sendV1Native = (promptId: string, lines: string[], answerId: string, answerText: string) => {
+          const info = { id: promptId, role: 'user', sessionID: providerSessionId, time: { created: messages.size + 1 } };
+          emit('message.updated', { info });
+          const parts = lines.map((text, index) => ({
+            id: `${promptId}-part-${index}`, type: 'text', messageID: promptId, sessionID: providerSessionId, text,
+          }));
+          for (const part of parts) emit('message.part.updated', { part });
+          messages.set(promptId, { info, parts });
+          emit('session.status', { status: { type: 'busy' } });
+          const assistant = { id: answerId, role: 'assistant', sessionID: providerSessionId, parentID: promptId };
+          const answerPart = { type: 'text', id: `${answerId}-part`, messageID: answerId, sessionID: providerSessionId };
+          emit('message.updated', { info: assistant });
+          emit('message.part.updated', { part: { ...answerPart, text: '' } });
+          emit('message.part.delta', { partID: answerPart.id, messageID: answerId, field: 'text', delta: answerText });
+          messages.set(answerId, { info: { ...assistant, finish: 'stop', time: { created: messages.size + 1, completed: 10 } },
+            parts: [{ ...answerPart, text: answerText }] });
+        };
+        sendV1Native('prompt-1', ['first', 'prompt'], 'answer-1', 'first answer');
         await expect.poll(() => liveOrder.slice(1)).toEqual(['first\n\nprompt', 'first answer']);
+        if (scenario === 'second-prompt-while-busy-v1') {
+          // A queued TUI prompt starts inference before the prior provider loop reports idle.
+          sendV1Native('prompt-2', ['second prompt'], 'answer-2', 'second answer');
+          emit('session.status', { status: { type: 'idle' } });
+          await expect.poll(() => events.some(event => event.kind === 'turn-complete')).toBe(true);
+          await writes;
+          expect([...stored.values()].map(row => row.text).slice(1)).toEqual([
+            'first\n\nprompt', 'first answer', 'second prompt', 'second answer',
+          ]);
+        }
         expect(messageReads).toEqual(['prompt-1']);
         return;
       }
-      if (scenario !== 'happier') sendNative('prompt-1', 'first prompt');
+      if (scenario !== 'happier' && !beforeSubscription) sendNative('prompt-1', 'first prompt');
       if (scenario === 'tool') {
         emit('session.tool.called', { id: 'call-1', assistantMessageID: 'answer-1', name: 'bash', input: { command: 'pwd' } });
         emit('session.tool.success', { id: 'call-1', assistantMessageID: 'answer-1', name: 'bash', content: [{ type: 'text', text: '/repo' }] });
@@ -171,7 +202,23 @@ describe('OpenCode native transcript order', () => {
       }
       expect(visible().filter(text => text === 'first prompt' || text === 'first answer')).toEqual(['first prompt', 'first answer']);
       expect(liveOrder.filter(text => text === 'first prompt')).toEqual(['first prompt']);
-      if (scenario !== 'happier') expect(messageReads).toEqual(scenario === 'quota' ? ['prompt-1', 'prompt-2'] : ['prompt-1']);
+      if (beforeSubscription || scenario === 'delivery-read-unavailable') {
+        sendNative('prompt-2', 'second prompt');
+        answer('answer-2', 'second answer');
+        messages.set('answer-2', { id: 'answer-2', type: 'assistant', sessionID: providerSessionId, parentID: 'prompt-2',
+          content: [{ type: 'text', text: 'second answer' }], time: { created: 4, completed: 5 }, finish: 'stop' });
+        emit('session.execution.succeeded');
+        await expect.poll(() => events.filter(event => event.kind === 'turn-complete')).toHaveLength(2);
+        await writes;
+        expect(visible().filter(text => text !== 'earlier prompt')).toEqual([
+          'first prompt', 'first answer', 'second prompt', 'second answer',
+        ]);
+      }
+      if (scenario !== 'happier') {
+        const expectedReads = scenario === 'quota' || scenario === 'delivery-read-unavailable' ? ['prompt-1', 'prompt-2']
+          : beforeSubscription ? ['prompt-2'] : ['prompt-1'];
+        expect(messageReads).toEqual(expectedReads);
+      }
     } finally {
       await runtime.dispose();
       await writes;

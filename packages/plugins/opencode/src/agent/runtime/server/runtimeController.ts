@@ -215,7 +215,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     ctx: params.ctx,
     readProviderSessionId: () => state.providerSessionId,
   });
-  let passiveTranscriptProjectionInFlight = false;
+  let passiveTranscriptProjectionInFlight: Promise<boolean> | null = null;
   let passiveTranscriptProjectionRerunRequested = false;
   let historicalIdentityReconciliationPending = false;
   let promptModel: OpenCodePromptModel | null = null;
@@ -247,6 +247,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   let pendingCancellation: Readonly<{ turnId: string; completion: Promise<void> }> | null = null;
   let nativeCommandTurnId: string | null = null;
   let nativeCommandResponsePending = false;
+  let deliveredNativePromptProjected = false;
+  let nativeLiveTranscriptReady = true;
   let pendingPromptAcceptance: PendingPromptAcceptance | null = null;
   const liveMessageProjectionById = new Map<string, 'assistant' | 'suppressed'>();
   const livePartTypes = new Map<string, string>();
@@ -664,6 +666,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
   const resetCurrentTurnObservations = (): void => {
     lastLiveReasoningPartId = null;
+    nativeLiveTranscriptReady = true;
     turnCompletionReadAbort?.abort();
     turnCompletionReadAbort = null;
     activeInventorySettlement?.abortController.abort();
@@ -1175,47 +1178,63 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const projectDeliveredUserMessageBestEffort = async (sessionId: string, messageId: string): Promise<void> => {
-    if (happierAuthoredProviderUserMessageIds.has(messageId)
-      || observedExternalUserMessageIds.has(buildOpenCodeProviderSessionMessageKey(sessionId, messageId))) return;
+    if (happierAuthoredProviderUserMessageIds.has(messageId)) return;
+    const messageKey = buildOpenCodeProviderSessionMessageKey(sessionId, messageId);
+    if (observedExternalUserMessageIds.has(messageKey)) {
+      if (!state.turnInFlight) deliveredNativePromptProjected = true;
+      return;
+    }
     const isCurrent = () => !state.disposed && state.providerSessionId === sessionId;
+    if (nativeCommandTurnId !== null && nativeCommandTurnId === state.activeTurnId) {
+      // The provider can accept its next input while Happier still follows the
+      // previous turn. Persist the earlier answer before the newly accepted input.
+      const turnId = nativeCommandTurnId;
+      await projectExternalSessionMessagesBestEffort(turnId);
+      if (isCurrent() && state.activeTurnId === turnId && !observedExternalUserMessageIds.has(messageKey)
+        && !happierAuthoredProviderUserMessageIds.has(messageId)) nativeLiveTranscriptReady = false;
+      return;
+    }
     try {
       const message = await client.sessionMessage({
         directory: params.directory, sessionId, messageId, signal: params.ctx.abort.signal,
       });
       if (!isCurrent()) return;
       const projection = classifyOpenCodeMessageForProjection(message);
-      if (projection.kind !== 'user_transcript' || projection.messageId !== messageId) return;
-      const text = readProjectedTranscriptText(message);
-      if (text) await projectExternalUserMessage({ sessionId, messageId, text, createdAtMs: projection.createdAtMs, isCurrent });
+      const text = projection.kind === 'user_transcript' && projection.messageId === messageId
+        ? readProjectedTranscriptText(message) : '';
+      if (!text) return;
+      const origin = await projectExternalUserMessage({ sessionId, messageId, text, createdAtMs: projection.createdAtMs, isCurrent });
+      if (origin === 'external' && isCurrent() && !state.turnInFlight) deliveredNativePromptProjected = true;
     } catch (error) {
       params.ctx.logger.warn('opencode_native_prompt_projection_failed', { sessionId, messageId });
       params.ctx.logger.debug('[OpenCodeServer] native prompt projection failed (non-fatal)', { error });
     }
   };
 
-  // Recover committed user messages and successfully settled answers while the host is idle.
-  const projectExternalSessionMessagesBestEffort = async (): Promise<void> => {
-    if (state.turnInFlight || !state.providerSessionId) return;
+  // Recover committed user messages and successfully settled answers in provider order.
+  const projectExternalSessionMessagesBestEffort = async (followingTurnId: string | null = null): Promise<boolean> => {
+    const canProject = () => !state.disposed && (!state.turnInFlight
+      || (followingTurnId !== null && state.activeTurnId === followingTurnId && nativeCommandTurnId === followingTurnId));
+    if (!canProject() || !state.providerSessionId) return false;
     if (passiveTranscriptProjectionInFlight) {
       passiveTranscriptProjectionRerunRequested = true;
-      return;
+      return passiveTranscriptProjectionInFlight;
     }
-    passiveTranscriptProjectionInFlight = true;
-    try {
+    const projection = (async (): Promise<boolean> => {
       do {
         passiveTranscriptProjectionRerunRequested = false;
-        if (state.turnInFlight || !state.providerSessionId) return;
+        if (!canProject() || !state.providerSessionId) return false;
         const projectionSessionId = state.providerSessionId;
-        const scopeCurrent = (): boolean => !state.disposed && !state.turnInFlight && state.providerSessionId === projectionSessionId;
+        const scopeCurrent = (): boolean => canProject() && state.providerSessionId === projectionSessionId;
         let messages: readonly unknown[];
         try {
           messages = await client.sessionMessages({ sessionId: projectionSessionId });
         } catch (error) {
           params.ctx.logger.warn('opencode_passive_transcript_projection_failed', { phase: 'history_read' });
           params.ctx.logger.debug('[OpenCodeServer] passive transcript projection: history read failed (non-fatal)', { error });
-          return;
+          return false;
         }
-        if (!scopeCurrent()) return;
+        if (!scopeCurrent()) return false;
         observeNativeModelFromHistory(messages);
         for (const message of messages) publishPaidUsage(asRecord(asRecord(message)?.info));
         if (historicalIdentityReconciliationPending) {
@@ -1235,9 +1254,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
                 localId: buildOpenCodeRuntimeTranscriptLocalId(projectionSessionId, projection.messageId),
                 ...(hostAuthored ? { hostAuthored } : {}) });
             }
-            if (!scopeCurrent()) return;
+            if (!scopeCurrent()) return false;
             const reconciliation = await transcripts.reconcileSourceIdentities({ providerSessionId: projectionSessionId, facts });
-            if (!scopeCurrent()) return;
+            if (!scopeCurrent()) return false;
             happierAuthoredProviderUserMessageIds.hydrateCommittedIdentities(reconciliation.hostAuthoredUserMessageIds);
             const committed = new Set(reconciliation.committedSourceMessageIds);
             for (const fact of facts) {
@@ -1250,19 +1269,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
               params.ctx.logger.warn('opencode_history_reconciliation_incomplete', { phase: 'committed_identity_baseline',
                 unmappedUsers: reconciliation.coverage.unmappedUsers, unmappedAgents: reconciliation.coverage.unmappedAgents });
               await transcripts.publishSessionEvent({ type: 'message', message: 'Some earlier OpenCode messages could not be reconciled safely because their saved message identities are incomplete. New messages will continue to sync.' });
-              if (!scopeCurrent()) return;
+              if (!scopeCurrent()) return false;
             }
             historicalIdentityReconciliationPending = false;
           } catch (error) {
-            if (!scopeCurrent()) return;
+            if (!scopeCurrent()) return false;
             params.ctx.logger.warn('opencode_history_reconciliation_incomplete', { phase: 'baseline_read' });
             params.ctx.logger.debug('[OpenCodeServer] committed transcript identities unavailable (non-fatal)', { error });
-            return;
+            return false;
           }
         }
         let latestUserMessageOrigin: 'external' | 'happier_authored' | null = null;
         for (const message of messages) {
-          if (!scopeCurrent()) return;
+          if (!scopeCurrent()) return false;
           const projection = classifyOpenCodeMessageForProjection(message);
           const messageId = projection.messageId;
           if (!messageId) continue;
@@ -1270,7 +1289,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             const parts = asRecord(message)?.parts;
             if (Array.isArray(parts)) {
               for (const rawPart of parts) {
-                if (!scopeCurrent()) return;
+                if (!scopeCurrent()) return false;
                 const part = readOpenCodeToolPart(rawPart);
                 if (!part?.nativeChildLaunch || part.sessionID !== projectionSessionId || part.messageID !== messageId
                   || !isTerminalOpenCodeToolPartStatus(part.state.status)) continue;
@@ -1288,7 +1307,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
               }
             }
           }
-          if (!scopeCurrent()) return;
+          if (!scopeCurrent()) return false;
           const text = readProjectedTranscriptText(message);
           if (!text) continue;
           if (projection.kind === 'user_transcript') {
@@ -1323,11 +1342,17 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           });
         }
       } while (passiveTranscriptProjectionRerunRequested);
-    } catch (error) {
+      return true;
+    })().catch((error: unknown) => {
       params.ctx.logger.warn('opencode_passive_transcript_projection_failed', { phase: 'history_commit' });
       params.ctx.logger.debug('[OpenCodeServer] passive transcript projection failed (non-fatal)', { error });
+      return false;
+    });
+    passiveTranscriptProjectionInFlight = projection;
+    try {
+      return await projection;
     } finally {
-      passiveTranscriptProjectionInFlight = false;
+      passiveTranscriptProjectionInFlight = null;
     }
   };
 
@@ -2301,7 +2326,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       observeCurrentTurnMessageId(messageId);
       if (messageId && (type.startsWith('session.next.text.') || type.startsWith('session.next.reasoning.'))) {
         if (!liveMessageProjectionById.has(messageId)) liveMessageProjectionById.set(messageId, 'assistant');
-        if (liveMessageProjectionById.get(messageId) === 'assistant') beginProviderTurnIfNeeded();
+        if (liveMessageProjectionById.get(messageId) === 'assistant' && !state.turnInFlight) await beginProviderTurnIfNeeded();
       }
       if (
         type === 'session.next.compaction.started'
@@ -2512,7 +2537,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       publishPaidUsage(info);
       const messageId = readNonBlankOpaqueIdentifier(info?.id) ?? '';
       const messageProjection = classifyOpenCodeMessageForProjection({ info });
-      if (params.dialect !== 'v2' && !state.turnInFlight && eventSessionId === state.providerSessionId
+      const followsNativeTurn = !state.turnInFlight || state.activeTurnId === nativeCommandTurnId;
+      if (dialect === 'v1' && followsNativeTurn && eventSessionId === state.providerSessionId
         && messageId && messageProjection.kind === 'user_transcript') {
         pendingV1NativeUserMessageIds.add(messageId);
       }
@@ -2574,7 +2600,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         publishLiveText(messageId, partId, partType, '', type, text.length, true);
         return;
       }
-      beginProviderTurnIfNeeded();
+      if (!state.turnInFlight) await beginProviderTurnIfNeeded();
       observeCurrentTurnMessageId(messageId);
       publishLiveText(messageId, partId, partType, text, type, text.length, false);
       if (partId) livePartTexts.set(partId, { text: (previous?.text ?? '') + text, finished: false });
@@ -2826,7 +2852,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
     if (statusType === 'busy') {
       if (!isPoll) {
-        beginProviderTurnIfNeeded();
+        if (!state.turnInFlight) await beginProviderTurnIfNeeded();
         retryProgress.observeProgress();
       }
       return;
@@ -2858,12 +2884,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
   };
 
-  const beginProviderTurnIfNeeded = (): void => {
+  const beginProviderTurnIfNeeded = async (): Promise<void> => {
     if (activeHostCompaction?.terminal) activeHostCompaction = null;
-    if (state.disposed || state.turnInFlight || activeHostCompaction || !state.providerSessionId) return;
+    const sessionId = state.providerSessionId;
+    if (state.disposed || state.turnInFlight || activeHostCompaction || !sessionId) return;
+    // OpenCode's live stream does not replay delivery. Close a missed or unreadable
+    // input from the ordered history before a native frame can publish its reply.
+    const inputProjected = deliveredNativePromptProjected || await projectExternalSessionMessagesBestEffort();
+    if (state.disposed || state.turnInFlight || activeHostCompaction || state.providerSessionId !== sessionId) return;
+    deliveredNativePromptProjected = false;
     state.activeTurnId = randomUUID();
     state.turnInFlight = true;
     resetCurrentTurnObservations();
+    nativeLiveTranscriptReady = inputProjected;
     nativeCommandTurnId = state.activeTurnId;
     nativeCommandResponsePending = false;
     managedServerTurnInterruptionSupervisor.captureTurnStartSnapshot();
@@ -2879,7 +2912,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       providerSessionId: state.providerSessionId, turnId: state.activeTurnId, messageId, partId, partType, frame,
       frameLength, publishedLength: text.length, finished, ...(publicationId ? { publicationId } : {}),
     });
-    if (!text) return;
+    if (!text || !nativeLiveTranscriptReady
+      || state.emittedAssistantMessageIds.has(buildOpenCodeProviderSessionMessageKey(state.providerSessionId, messageId))) return;
     if (partType === 'reasoning') {
       if (partId && lastLiveReasoningPartId && partId !== lastLiveReasoningPartId) {
         const previous = livePartTexts.get(lastLiveReasoningPartId);
@@ -3044,6 +3078,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       liveMessagesWithText.clear();
       state.emittedAssistantMessageIds.clear();
       observedExternalUserMessageIds.clear();
+      deliveredNativePromptProjected = false;
       pendingV1NativeUserMessageIds.clear();
       historicalIdentityReconciliationPending = request.kind === 'resume';
       observedAutomaticCompactionMessageIds.clear();

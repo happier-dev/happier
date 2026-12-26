@@ -388,12 +388,14 @@ describe('native V2 terminal transcript through the server runtime', () => {
         expect.objectContaining({ messageId: `opencode:${nativeSessionId}:msg_native_user`, role: 'user', text: 'native prompt' }),
         expect.objectContaining({ messageId: `opencode:${nativeSessionId}:msg_native_assistant`, role: 'assistant', text: 'native answer' }),
       ]);
-      expect(messageReads).toBe(initialReads + 1);
-      emit('session.execution.succeeded');
+      // No live prompt delivery was seen. The first read repairs that gap at busy,
+      // and the usual settlement read leaves the transcript unchanged.
       await expect.poll(() => messageReads).toBe(initialReads + 2);
+      emit('session.execution.succeeded');
+      await expect.poll(() => messageReads).toBe(initialReads + 3);
       disconnectEvents();
       await expect.poll(() => connections).toBe(2);
-      await expect.poll(() => messageReads).toBe(initialReads + 3);
+      await expect.poll(() => messageReads).toBe(initialReads + 4);
       expect(transcript()).toHaveLength(2);
 
       historyUnavailable = true;
