@@ -99,6 +99,7 @@ async function render(
   review: MachineNetworkReview = { kind: 'idle' },
   controls: Partial<Record<'onApply' | 'onPrepare' | 'onCancel', () => void> & {
     onPrepareChange: (change: unknown) => void;
+    onPrepareObserved: () => void;
     onDraft: (next: MachineReachabilityPostureV1 | null) => void;
   }> = {},
   onOpenSecurity = vi.fn(),
@@ -157,7 +158,7 @@ describe('Machine → Network page', () => {
     }) };
     const read = { kind: 'settled' } as const;
     const screen = await render({ ...model(read, true), ...presentMachineNetwork({ facts, read, reachable: true }) }, true,
-      { kind: 'idle' }, { onPrepareObserved } as never);
+      { kind: 'idle' }, { onPrepareObserved });
     const line = findTestInstanceByTypeWithProps(screen, SurfaceFreshnessLine, { testID: 'machine-network-native-unavailable' });
     expect(line?.props.reason).toBe('Needs review to read');
     expect(line?.props.action?.onPress).toBeDefined();

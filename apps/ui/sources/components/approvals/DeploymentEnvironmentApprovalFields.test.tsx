@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { expect, it, vi } from 'vitest';
 import { act, renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -21,7 +22,7 @@ it('names the Project and the new Environment an Agent asks to create, keeping t
   homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
     id: projectSourceId, revision: 1, name: 'storefront', owner: { kind: 'account', accountId: 'alice' }, audience: [],
     createdByAccountId: 'alice', defaultRef: 'main' } } });
-  const request = { actionId: 'deployments.environments.create', actionArgs: { serverId, projectSourceId,
+  const request = { actionId: DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, actionArgs: { serverId, projectSourceId,
     contentArtifactId: 'staging-content', contentHeaderVersion: 1, contentBodyVersion: 1,
     requestKey: 'create-staging', protection: 'nonProduction', purpose: 'standard',
     deployerMode: 'managers', controllerMachineId: 'machine-a', intendedPlatform: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },

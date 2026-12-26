@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1 as contextAction, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TEAM_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -22,7 +22,6 @@ const team = { kind: 'team', teamId: '3d703df7-5a51-4be7-91ec-dc877ae861ab', nam
 const person = { kind: 'account', accountId: 'f20c797b-449f-4aa6-8b89-01fcfcaed022', name: 'Ada Lovelace',
     firstName: null, lastName: null, username: 'ada', avatarUrl: null };
 const sessionId = '67cffe92-bd4e-4b28-8512-706b1cc4ab77';
-const contextAction = 'session.access.context.set';
 const ownerInput = { v: 1, name: 'Research team', initialOwnerAccountId: person.accountId, requestKey: 'create-research' };
 const homeAccount = homeAccountDetailFixture(person.accountId, { profile: accountDisplayProfileFixture(person.name, { username: 'ada' }) });
 const unnamedAccount = homeAccountDetailFixture(person.accountId, { profile: { ...accountDisplayProfileFixture('x'), name: null, firstName: null } });

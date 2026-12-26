@@ -259,7 +259,7 @@ it.each(zeroDefectCases)('keeps $actionId free of technical operands and untrans
         const batch = scenarios.slice(offset, offset + 12);
         const screen = await renderScreen(<>{batch.map(({ actionArgs, summary }, index) => (
             <View key={index} testID={`catalog-case-${index}`}>
-                <ApprovalReviewFacts actionId={actionId} status="open" actionArgs={actionArgs}
+                <ApprovalReviewFacts actionId={spec.id} status="open" actionArgs={actionArgs}
                     preview={{ summary }} serverId={serverId} testID={`catalog-review-${index}`} />
             </View>
         ))}</>);

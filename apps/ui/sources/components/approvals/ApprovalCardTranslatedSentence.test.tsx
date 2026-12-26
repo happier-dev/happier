@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
@@ -71,7 +72,7 @@ it.each([
     setPreferredLanguageFromSettings('de');
     expect(readApprovalPreviewSummary({ summary: stored }, request)).toBe(german);
 });
-const domainRequest = (content: unknown) => ({ actionId: 'deployments.domains.add', status: 'open' as const, actionArgs: { serverId: 'home',
+const domainRequest = (content: unknown) => ({ actionId: DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, status: 'open' as const, actionArgs: { serverId: 'home',
     environmentId: 'environment', expectedRevision: 1, domainId: 'domain', targetLinkId: 'runtime', expectedTargetLinkRevision: 1, requestKey: 'request', content } });
 const domainTarget = { service: 'app', containerPort: 8080 };
 const temporaryAddress = (id: string) => ({ hostname: null, target: domainTarget,
