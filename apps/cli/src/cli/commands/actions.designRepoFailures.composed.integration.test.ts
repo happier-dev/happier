@@ -13,7 +13,10 @@ import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
@@ -25,6 +28,7 @@ import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import { executeAppliedDaemonPluginActionWithController } from '@/plugins/daemon/controlRoutes';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -75,6 +79,8 @@ beforeAll(async () => {
 });
 
 it('preserves repo failures and admits retained Explore and Keep best through public Design Actions and CLI JSON', async () => {
+    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', undefined);
+    onTestFinished(() => vi.unstubAllEnvs());
     const root = await mkdtemp(join(tmpdir(), 'happier-design-cli-'));
     const app = fastify();
     const serverId = 'srv_design_cli';
@@ -168,8 +174,14 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
     const readGrantedMachine = (authorization: string | undefined) =>
         authorization === `Bearer ${decidingCredentials.token}` || authorization === `Bearer ${installedCredentials.token}`;
     app.get('/v1/machines', async request => readGrantedMachine(request.headers.authorization) ? [machine] : []);
-    app.get(`/v1/machines/${machineId}`, async (request, reply) => readGrantedMachine(request.headers.authorization)
-        ? { machine } : reply.code(404).send({ error: 'not_found' }));
+    app.get(`/v1/machines/${machineId}`, async (request, reply) => {
+        // Replay reads the same Machine publication through the admitted approval carrier.
+        const signedApprovalRead = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]
+            && request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+            && request.headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER] === encodeExternalActionResolvedTargetV1({ kind: 'machine', machineId });
+        if (readGrantedMachine(request.headers.authorization) || signedApprovalRead) return { machine };
+        return reply.code(404).send({ error: 'not_found' });
+    });
     const createDecisionReceiver = (credentialsToUse: StoredCredentials) => {
         const approvalStore = createCliApprovalsArtifactStore({ credentials: credentialsToUse,
             serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin, retainTargetDecisionBasis: true });
@@ -250,6 +262,8 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
                 resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
                 subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
             });
+            // This injected receiver bypasses the normal Account settings publication.
+            publishAccountActionSettings(credentials(requesterId).token, settings.actionsSettingsV1);
             return handler(request.request, { signal: new AbortController().signal, verifyMachineAdmissionCurrent: async () => true,
                 callerInputAuthorization: authorization,
                 machineAdmission: { actorAccountId: requesterId, custodianAccountId: installedId, machineId,
