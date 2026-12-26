@@ -12,6 +12,9 @@ import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE } fr
 import type { ConnectedAccountPurposeSetupRequest } from '@/sync/domains/connectedServices/connectedAccountPurposeSetup';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { PLUGIN_MANIFEST as MODAL_MANIFEST } from '../../../../../../../packages/plugins/machine-modal/src/manifest';
+import { MODAL_ACCOUNT_ID, MODAL_ACCOUNT_PURPOSE } from '../../../../../../../packages/plugins/machine-modal/src/machine/connectedAccount';
+import { MODAL_CONTRIBUTION_REF } from '../../../../../../../packages/plugins/machine-modal/src/machine/roles';
 import { PLUGIN_MANIFEST as GITLAB_MANIFEST } from '../../../../../../../packages/plugins/scm-gitlab/src/manifest';
 import { GITLAB_CONNECTED_ACCOUNT_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE, GITLAB_TRIAGE_ACTION_IDS } from '../../../../../../../packages/plugins/scm-gitlab/src/triage/contribution';
 
@@ -29,6 +32,9 @@ const { resetConnectedAccountCatalogEngineForTests } = await import('@/sync/engi
 const { resetConnectedAccountCatalogSnapshotsForTests } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
 const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
 const gitlab = PluginPortableReleaseManifestV1Schema.parse(GITLAB_MANIFEST);
+const modal = PluginPortableReleaseManifestV1Schema.parse(MODAL_MANIFEST);
+const modalDeclaration = { pluginId: modal.id, pluginVersion: modal.version, packageName: '@happier-dev/plugins-machine-modal',
+    displayName: 'Modal Machines', entriesById: {}, normalizedManifest: modal };
 function installPurposeDeclarations() {
     return installBundledPluginUiDeclarationsForTests([
         { pluginId: manifest.id, pluginVersion: manifest.version, packageName: '@happier-dev/plugins-scm-github',
@@ -54,6 +60,7 @@ it('keeps an Account purpose loading until its declaration arrives and distingui
         { ...declaration, normalizedManifest: undefined, presentationManifest: manifest, loadDeclaration: () => pending.promise },
         { pluginId: gitlab.id, pluginVersion: gitlab.version, packageName: '@happier-dev/plugins-scm-gitlab',
             displayName: 'GitLab', entriesById: {}, normalizedManifest: gitlab },
+        modalDeclaration,
     ]));
     const scope = await account.restore({ machines: [] });
     replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
@@ -80,6 +87,26 @@ it('keeps an Account purpose loading until its declaration arrives and distingui
         expect(rpc.state.requests).toHaveLength(0);
     } finally {
         pending.resolve(declaration);
+        await hook.unmount();
+    }
+});
+
+it('opens Modal’s Account credential setup when the Account has no Machine', async () => {
+    onTestFinished(installBundledPluginUiDeclarationsForTests([modalDeclaration]));
+    const scope = await account.restore({ machines: [] });
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    const admission = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(modal.id);
+    expect(admission.kind).toBe('available');
+    const purpose = { consumer: MODAL_CONTRIBUTION_REF, purpose: MODAL_ACCOUNT_PURPOSE };
+    const hook = await renderHook(() => useConnectedAccountPurposeSetup({ request: { scope, purpose }, onSelected() {}, onClose() {} }));
+    try {
+        expect(hook.getCurrent().unavailableReason).toBeNull();
+        expect(hook.getCurrent().declaration).toMatchObject({
+            consumerKind: 'machineProvisioner', serviceRefs: [{ pluginId: modal.id, localId: MODAL_ACCOUNT_ID }],
+        });
+        expect(hook.getCurrent().registry?.entries.some(entry => entry.service?.localId === MODAL_ACCOUNT_ID)).toBe(true);
+        expect(rpc.state.requests).toHaveLength(0);
+    } finally {
         await hook.unmount();
     }
 });

@@ -26,6 +26,13 @@ export function resolveConnectedAccountPurposeSetupPlacement(request: ConnectedA
     const declaration = readDeclaredConnectedAccountPurposeV1({ purpose: request.purpose, accountSelection: selection });
     if (!declaration) return requested;
     const contributions = selection.manifest.contributes;
+    // A provisioner can require a Machine to acquire while its credential setup runs on the Account.
+    if (declaration.consumerKind === 'machineProvisioner' && request.machineId === undefined
+        && declaration.serviceRefs.some(service => service.pluginId === selection.manifest.id
+            && contributions.connectedAccountDescriptors.some(descriptor =>
+                descriptor.id === service.localId && descriptor.authentication.account))) {
+        return requested;
+    }
     const consumerId = request.purpose.consumer.localId;
     const actionId = declaration.consumerKind === 'machineProvisioner'
         ? contributions.machineProvisioners.find(entry => entry.id === consumerId)?.actions.acquire : consumerId;
