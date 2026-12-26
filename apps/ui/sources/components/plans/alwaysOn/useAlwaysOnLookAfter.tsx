@@ -29,7 +29,8 @@ import {
     setMachineLookedAfterByHome,
     type AlwaysOnLookAfterOutcome,
 } from '@/sync/ops/plans/alwaysOnLookAfter';
-import { getPreferredLanguage, t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 const selectAccountPlan = (entry: AccountPlanEntry) => entry.data;
 const selectHomeHasNoPlans = (entry: AccountPlanEntry) => entry.status === 'unavailable';
@@ -44,13 +45,15 @@ export function useAlwaysOnOffer(serverId: string, options?: Readonly<{ enabled?
     const plan = useAccountPlan(selectAccountPlan, { enabled, serverId });
     const homeHasNoPlans = useAccountPlan(selectHomeHasNoPlans, { enabled, serverId });
     const homeName = options?.homeName ?? readHomeName(serverId);
+    usePreferredLanguage(enabled);
+    const locale = getAppFormattingLocale();
     return React.useMemo(
         () => {
             if (!enabled) return ALWAYS_ON_OFFER_UNAVAILABLE;
             return homeHasNoPlans ? { kind: 'selfHosted', homeName }
-                : resolveAlwaysOnOffer({ plan, homeName, locale: getPreferredLanguage() });
+                : resolveAlwaysOnOffer({ plan, homeName, locale });
         },
-        [enabled, plan, homeHasNoPlans, homeName],
+        [enabled, plan, homeHasNoPlans, homeName, locale],
     );
 }
 
@@ -244,7 +247,7 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     // A purchase this app cannot make shows no price: the notice says what the Home needs instead.
     const billingBlock = billing && billing.kind !== 'none' && offer.kind === 'hosted' && !waitsForPurchase ? (
         <CorePluginUiPresentationScope>
-            <ManagedServerBillingBlock offer={offer} locale={getPreferredLanguage()} testID={`${testID}.billing`} />
+            <ManagedServerBillingBlock offer={offer} locale={getAppFormattingLocale()} testID={`${testID}.billing`} />
         </CorePluginUiPresentationScope>
     ) : null;
     const field = offer.kind === 'unavailable' || machine === null ? null : params.presentation === 'rows' ? (

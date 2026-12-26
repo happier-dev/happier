@@ -41,6 +41,7 @@ import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { homePlansEditorRead } from '@/sync/engine/home/governance/homePlansEditorRead';
 import { t, usePreferredLanguage } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { joinList } from '@/utils/text/joinList';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -101,7 +102,8 @@ function PlansEditor(
 ) {
   const { binding } = props;
   const features = useHomeConsoleFeatures(props.serverId);
-  const locale = usePreferredLanguage();
+  usePreferredLanguage();
+  const locale = getAppFormattingLocale();
   const governance =
     binding.kind === 'bound' && binding.state.kind === 'ready'
       ? binding.state

@@ -19,7 +19,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { fetchHomeEconomicsPeriod } from '@/sync/api/home/apiHomeEconomics';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { getAppFormattingLocale, getCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { useHomeEconomicsRead, type HomeEconomicsPeriodRequest } from './useHomeEconomicsRead';
@@ -61,6 +61,7 @@ export function HomeEconomicsAccounts(props: Readonly<{
 }>) {
     const { analysis, context, month, onOpenAccount } = props;
     const phone = useDeviceType() === 'phone';
+    usePreferredLanguage();
     const locale = getAppFormattingLocale();
     const [filter, setFilter] = React.useState<AccountFilter>('all');
     const [showAll, setShowAll] = React.useState(false);
@@ -181,6 +182,7 @@ function AccountTable(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
+    usePreferredLanguage();
     const locale = getAppFormattingLocale();
     const columns = React.useMemo<HappierDataColumn[]>(() => [
         { label: t('homeGovernance.economics.colAccount') },
