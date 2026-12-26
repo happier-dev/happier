@@ -44,7 +44,7 @@ it('stays stopped when the person stops the Session while the idle stop is endin
   });
   try {
     sessionId = await startSession('IDLE_STOP_OWN_FIRST');
-    await vi.waitFor(() => expect(acted, 'idle stop').toBeDefined(), { timeout: 150_000, interval: 250 });
+    await computer.waitForIdleStop(sessionId, () => acted !== undefined);
     const results = await acted;
     expect(results, JSON.stringify(results)).toMatchObject([200, { ok: true }]);
     // Longer than the answered case above needs to start and finish its turn.

@@ -10,6 +10,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { MachineGuardViewV1Schema } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import { MachineResourcesPolicyGetResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { decrypt, encrypt } from '@/api/encryption';
@@ -159,6 +160,32 @@ export async function startIdleStopComputer(options: Readonly<{ encrypted?: true
         if (message === '[DAEMON STOP] Runner exit proven') act(detail.sessionId, 'exit');
       });
     },
+    async waitForIdleStop(sessionId: string, observedStop: () => boolean) {
+      try {
+        await vi.waitFor(() => expect(observedStop(), 'idle stop signal').toBe(true), { timeout: 150_000, interval: 250 });
+      } catch (error) {
+        try {
+          const result = await app.execute('machines.guard.get', { machineId: fixture.machineId });
+          if (result.ok) {
+            const guard = MachineGuardViewV1Schema.parse(result.result);
+            const idle = guard.idle.find(item => item.sessionRef === sessionId);
+            const activity = guard.recentActivity.filter(item =>
+              item.rule === 'idle_sessions' && item.subject?.kind === 'session' && item.subject.sessionId === sessionId)
+              .map(({ kind, outcome, note }) => ({ kind, outcome, note }));
+            console.error('Guard after missing idle stop signal', {
+              policy: guard.policy.idleSessions,
+              session: idle ? { status: idle.status, reason: idle.reason, idleMs: idle.idleMs } : null,
+              activity,
+            });
+          } else {
+            console.error('Guard view refused after missing idle stop signal', result.errorCode);
+          }
+        } catch {
+          console.error('Guard view unavailable after missing idle stop signal');
+        }
+        throw error;
+      }
+    },
     async readNative() {
       return (await readFile(capturePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as {
         open: { kind: string }; inputIds: string[]; input: string;
@@ -185,7 +212,7 @@ export async function answersMessageSentDuringIdleStop(computer: Awaited<ReturnT
   });
   try {
     sessionId = await computer.startSession('IDLE_STOP_FIRST');
-    await vi.waitFor(() => expect(sent, 'idle stop').toBeDefined(), { timeout: 150_000, interval: 250 });
+    await computer.waitForIdleStop(sessionId, () => sent !== undefined);
     const accepted = await sent;
     expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
     await vi.waitFor(async () => expect((await computer.readSession(sessionId)).turns)
