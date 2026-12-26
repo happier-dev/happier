@@ -1,4 +1,9 @@
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
+import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+
+import type { AgentMessage } from '@/agent/core/AgentMessage';
+
 
 import { withCodexEngine } from './codex';
 import recording from './recordings/codex.json';
@@ -13,6 +18,103 @@ vi.mock('node:os', async importOriginal => {
 });
 
 describeEngine('Codex', withCodexEngine, recording);
+
+describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => {
+  const parent = { threadId: '$conversation', turnId: '$turn' };
+
+  it('shows an activity-only child and sends the person’s approval back to Codex', async () => {
+    await withCodexEngine(async engine => {
+      const { vendor } = engine;
+      const events: AgentMessage[] = [];
+      const conversation = surface === 'Session' ? await openSession(engine, 'First message')
+        : await startRun(engine, 'First message', { observeMessage: event => { events.push(event); } });
+      const custody = surface === 'Session' ? installChildCustodyHttpBoundary() : undefined;
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+        // Codex 0.156.1, subagent_v2_approval recording, with local identifiers and paths.
+        const child = { threadId: 'child-thread', turnId: 'child-turn' };
+        const shell = ['/bin/bash', '-lc', "printf 'subagent approval fixture' > subagent-approval.txt"];
+        const request = { ...child, kind: 'command', itemId: 'child-command', environmentId: 'local',
+          command: `${shell[0]} ${shell[1]} "${shell[2]}"`, cwd: engine.cwd,
+          availableDecisions: ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: shell } }, 'cancel'] };
+        expect(await vendor.requestCommandApproval({ ...request, itemId: 'foreign-command', threadId: 'foreign-thread' })).toBe('decline');
+        expect(conversation.asked).toBe(0);
+
+        const activity = { id: 'child-activity', type: 'subAgentActivity', kind: 'started',
+          agentThreadId: child.threadId, agentPath: '/root/fixture_writer' };
+        const command = { id: request.itemId, type: 'commandExecution', command: request.command, cwd: request.cwd, source: 'agent' };
+        await vendor.replay!([
+          { method: 'item/started', params: { ...parent, item: activity } },
+          { method: 'item/completed', params: { ...parent, item: activity } },
+          { method: 'turn/started', params: { threadId: child.threadId, turn: { id: child.turnId, status: 'inProgress' } } },
+          { method: 'item/started', params: { ...child, item: { ...command, status: 'inProgress' } } },
+        ]);
+        const reply = vendor.requestCommandApproval(request);
+        await expect(Promise.race([
+          reply,
+          vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 5_000 }).then(() => 'asked'),
+        ])).resolves.toBe('asked');
+        await conversation.answer('approved');
+        expect(await reply).toBe('accept');
+        await vendor.replay!([
+          { method: 'item/completed', params: { ...child, item: { ...command, status: 'completed', exitCode: 0 } } },
+          { method: 'item/agentMessage/delta', params: { ...child, itemId: 'child-message', delta: 'Written.' } },
+          { method: 'item/completed', params: { ...child, item: { type: 'agentMessage', id: 'child-message', text: 'Written.', phase: 'final_answer' } } },
+          { method: 'turn/completed', params: { threadId: child.threadId, turn: { id: child.turnId, status: 'completed' } } },
+        ]);
+        await vendor.say('The parent answer');
+        await vendor.finishTurn();
+        expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+        expect(conversation.asked).toBe(1);
+        if (surface === 'Session') {
+          expect(custody?.writes.at(-1)).toMatchObject({ status: 'completed',
+            content: { t: 'plain', v: { nativeChild: { vendorSessionId: child.threadId, sidechainId: child.threadId } } } });
+          expect(conversation.shown()).toContain('"name":"SubAgent"');
+          expect(conversation.shown()).toContain('"sidechainId":"child-thread"');
+          expect(conversation.shown()).toContain('Written.');
+        } else {
+          expect(events).toContainEqual(expect.objectContaining({ type: 'tool-call', toolName: 'SubAgent',
+            args: expect.objectContaining({ sidechainId: child.threadId }) }));
+          expect(events).toContainEqual(expect.objectContaining({ type: 'native-subagent-chunk',
+            launchToolCallId: child.threadId, text: 'Written.' }));
+        }
+      } finally {
+        custody?.restore();
+        await conversation.dispose();
+      }
+    });
+  });
+});
+
+/** Extend the Session test Home with the HTTP routes used to store its native child. */
+function installChildCustodyHttpBoundary() {
+  const get = vi.mocked(axios.get);
+  const post = vi.mocked(axios.post);
+  const originalGet = get.getMockImplementation()!;
+  const originalPost = post.getMockImplementation()!;
+  const writes: ReturnType<typeof SessionSubagentCustodyMutationRequestV1Schema.parse>[] = [];
+  get.mockImplementation(async (url, config) => {
+    if (url.endsWith('/sessions/engine-session/subagents/custody/capability')) {
+      return { status: 200, data: { capability: 'session.subagents.durable-custody.v1', summaryPageSize: 256,
+        receiptRetentionMs: 86_400_000 } };
+    }
+    if (url.endsWith('/sessions/engine-session')) {
+      return { status: 200, data: { session: { id: 'engine-session', seq: 1, createdAt: 10, updatedAt: 20,
+        active: true, activeAt: 20, archivedAt: null, encryptionMode: 'plain', metadata: '{}',
+        metadataVersion: 1, agentState: null, agentStateVersion: 1, dataEncryptionKey: null } } };
+    }
+    return originalGet(url, config);
+  });
+  post.mockImplementation(async (url, body, config) => {
+    if (!url.endsWith('/sessions/engine-session/subagents/custody/mutations')) return originalPost(url, body, config);
+    const input = SessionSubagentCustodyMutationRequestV1Schema.parse(body);
+    writes.push(input);
+    const { subagentId, groupId, status, expectedRevision } = input;
+    return { status: 200, data: { record: { subagentId, groupId, status, revision: (expectedRevision ?? -1) + 1,
+      updatedAt: 300 }, replayed: false } };
+  });
+  return { writes, restore() { get.mockImplementation(originalGet); post.mockImplementation(originalPost); } };
+}
 
 it('keeps the typed start refusal on the failed background Run, which the App reads instead of the text', async () => {
   await withCodexEngine(async engine => {

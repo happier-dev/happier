@@ -6,15 +6,21 @@ import { vi } from 'vitest';
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { fillRecording } from './recordings/fill';
-import type { VendorPrompt, WithSimulatedEngine } from './types';
+import type { SimulatedEngine, VendorPrompt, WithSimulatedEngine } from './types';
 
 const MODEL = 'gpt-6.2-sol';
 const DEFAULT_EFFORT = 'medium';
 const readText = (input: unknown) => (Array.isArray(input) ? input : [])
   .flatMap((item: { type?: string; text?: string }) => item.type === 'text' ? [item.text ?? ''] : []).join('');
 
+type CodexEngine = SimulatedEngine & {
+  vendor: {
+    requestCommandApproval(params: Record<string, unknown>): Promise<unknown>;
+  };
+};
+
 /** Codex's app server, its default route, over its own JSON-RPC socket. */
-export const withCodexEngine = (async (run, observeThreadStart?: (params: Record<string, unknown>) => void) => {
+export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;
@@ -29,6 +35,20 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
       agent: { id: 'codex' }, signal: new AbortController().signal });
     const sent = (method: string) => requests.filter(request => request.method === method).map(request => request.params);
     const readNative = () => { if (!native) throw new Error('Codex has not started a turn'); return native; };
+    const requestApproval = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+      const { socket } = readNative();
+      const id = `approval-${++calls}`;
+      return new Promise(resolve => {
+        const listen = (payload: unknown) => {
+          const reply = JSON.parse(String(payload)) as { id?: unknown; result?: { decision?: unknown } };
+          if (reply.id !== id) return;
+          socket.off('message', listen);
+          resolve(reply.result?.decision);
+        };
+        socket.on('message', listen);
+        socket.send(JSON.stringify({ id, method, params }));
+      });
+    };
     const endTurn = (turn: object) => {
       const [threadStart] = sent('thread/start');
       if (threadStart) observeThreadStart?.(threadStart);
@@ -91,29 +111,25 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
           emitNotification('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { total: usage, last: usage, modelContextWindow: 200_000 } });
         },
         async finishTurn() { endTurn({ status: 'completed' }); },
-        askForTool({ name, input }) {
-          const { socket, threadId, turnId } = readNative();
-          const id = `approval-${++calls}`;
-          return new Promise(resolve => {
-            const listen = (payload: unknown) => {
-              const reply = JSON.parse(String(payload)) as { id?: unknown; result?: { decision?: unknown } };
-              if (reply.id !== id) return;
-              socket.off('message', listen);
-              // `decline` leaves the turn running; `cancel` interrupts it.
-              if (reply.result?.decision === 'cancel') endTurn({ status: 'interrupted' });
-              resolve(reply.result?.decision === 'acceptForSession' ? 'allowed from now on' : reply.result?.decision === 'accept' ? 'allowed' : 'refused');
-            };
-            socket.on('message', listen);
-            if (name === 'Patch') {
-              const itemId = `change-${calls}`;
-              emitNotification('item/started', { threadId, turnId, item: { id: itemId, type: 'fileChange', status: 'inProgress',
-                changes: [{ path: input.path, kind: { type: 'update' }, diff: itemId }] } });
-              socket.send(JSON.stringify({ id, method: 'item/fileChange/requestApproval', params: { threadId, turnId, itemId } }));
-            } else socket.send(JSON.stringify({ id, method: 'item/commandExecution/requestApproval', params: { threadId, turnId,
-              itemId: `command-${calls}`, command: input.command, cwd: directory,
+        async askForTool({ name, input }) {
+          const { threadId, turnId } = readNative();
+          const itemId = `${name === 'Patch' ? 'change' : 'command'}-${calls + 1}`;
+          if (name === 'Patch') {
+            emitNotification('item/started', { threadId, turnId, item: { id: itemId, type: 'fileChange', status: 'inProgress',
+              changes: [{ path: input.path, kind: { type: 'update' }, diff: itemId }] } });
+          }
+          const decision = await (name === 'Patch'
+            ? requestApproval('item/fileChange/requestApproval', { threadId, turnId, itemId })
+            : requestApproval('item/commandExecution/requestApproval', { threadId, turnId, itemId,
+              command: input.command, cwd: directory,
               // What Codex 0.180.0 lists for a command; it takes `decline` all the same.
-              availableDecisions: ['accept', 'cancel'] } }));
-          });
+              availableDecisions: ['accept', 'cancel'] }));
+          // `decline` leaves the turn running; `cancel` interrupts it.
+          if (decision === 'cancel') endTurn({ status: 'interrupted' });
+          return decision === 'acceptForSession' ? 'allowed from now on' : decision === 'accept' ? 'allowed' : 'refused';
+        },
+        requestCommandApproval(params) {
+          return requestApproval('item/commandExecution/requestApproval', params);
         },
         refuseStart(reason) { refusal = reason; },
         loseNextAnswer() { answerLost = true; },

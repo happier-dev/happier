@@ -85,19 +85,33 @@ export function createCodexNativeChildObserver(params: Readonly<{
       throw error;
     }
   };
-  const registerProvenance = (notificationParams: unknown): void => {
-    const nativeThread = readRecord(readRecord(notificationParams)?.thread);
-    const childThreadId = readExactCodexProviderSessionId(nativeThread?.id);
-    const source = readRecord(readRecord(nativeThread?.source)?.subAgent);
-    const spawn = readRecord(source?.thread_spawn);
-    const parentThreadId = readExactCodexProviderSessionId(nativeThread?.parentThreadId)
-      ?? readExactCodexProviderSessionId(spawn?.parent_thread_id);
+  const registerProvenance = (method: string, notificationParams: unknown): void => {
+    let childThreadId: string | null;
+    let parentThreadId: string | null;
+    let nickname = '';
+    let model: unknown;
+    if (method === 'thread/started') {
+      const nativeThread = readRecord(readRecord(notificationParams)?.thread);
+      childThreadId = readExactCodexProviderSessionId(nativeThread?.id);
+      const source = readRecord(readRecord(nativeThread?.source)?.subAgent);
+      const spawn = readRecord(source?.thread_spawn);
+      parentThreadId = readExactCodexProviderSessionId(nativeThread?.parentThreadId)
+        ?? readExactCodexProviderSessionId(spawn?.parent_thread_id);
+      model = nativeThread?.model;
+      nickname = typeof nativeThread?.agentNickname === 'string' ? nativeThread.agentNickname.trim() : '';
+    } else if (method === 'item/started' || method === 'item/completed') {
+      const item = readProviderEventItemRecord(notificationParams);
+      if (item?.type !== 'subAgentActivity' || item.kind !== 'started') return;
+      childThreadId = readExactCodexProviderSessionId(item.agentThreadId);
+      parentThreadId = readThreadId(notificationParams);
+    } else {
+      return;
+    }
     if (!childThreadId || !parentThreadId || childThreadId === parentThreadId) return;
     if (parentThreadId !== params.parentThreadId() && !nativeChildren.has(parentThreadId)) return;
-    observeChildModel(childThreadId, nativeThread?.model);
+    if (method === 'thread/started') observeChildModel(childThreadId, model);
     const existing = nativeChildren.get(childThreadId);
-    if (existing && (existing.parentThreadId !== parentThreadId || existing.nickname !== undefined)) return;
-    const nickname = typeof nativeThread?.agentNickname === 'string' ? nativeThread.agentNickname.trim() : '';
+    if (existing && (existing.parentThreadId !== parentThreadId || existing.nickname !== undefined || !nickname)) return;
     nativeChildren.set(childThreadId, { parentThreadId, ...(nickname ? { nickname } : {}) });
   };
   const observe = (method: string, notificationParams: unknown): Promise<void> | null => {

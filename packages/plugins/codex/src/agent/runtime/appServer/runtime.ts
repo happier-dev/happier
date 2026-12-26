@@ -1960,7 +1960,8 @@ export function createCodexAppServerRuntime(
     parentThreadId: () => threadId,
     subagents: params.host.subagents,
     logger: params.host.logger,
-    publish: publishRuntimeEvent,
+    // Runs deliver child transcript events under the host's active parent turn.
+    publish: (event) => publishRuntimeEvent(pendingTurn ? { ...event, turnId: pendingTurn.sessionTurnId } : event),
     observeReasoning: observeAssistantReasoningNotification,
     readFailureMessage: (notificationParams) => createErrorFromAppServerNotification(notificationParams, null).message,
   });
@@ -2411,7 +2412,7 @@ export function createCodexAppServerRuntime(
         adoptProviderTurnFromActivity(notificationParams, { allowUnownedAdoption: false });
       }
       // A child's request does not wait for the queued notifications before it.
-      if (method === 'thread/started') nativeChildren.registerProvenance(notificationParams);
+      nativeChildren.registerProvenance(method, notificationParams);
     });
     nextClient.onExit((result) => {
       if (disposed || unexpectedExitPublished) return;
