@@ -233,9 +233,9 @@ export function createExtensionBridgeActionHandler(
           input.extensionIds && input.extensionIds.length > 0
             ? input.extensionIds
             : (options.defaultExtensionIds ?? resolveDefaultNativeHostExtensionIds({ processEnv: options.processEnv, browsers }));
-        const hostExecutablePath =
-          options.hostExecutablePath ?? resolveDefaultNativeHostExecutablePath({ processEnv: options.processEnv });
         try {
+          const hostExecutablePath =
+            options.hostExecutablePath ?? resolveDefaultNativeHostExecutablePath({ processEnv: options.processEnv });
           const installed = await installHost({
             hostExecutablePath,
             extensionIds,

@@ -229,22 +229,25 @@ describe('extensionBridge installNativeHost', () => {
     expect(winManifest).not.toHaveProperty('allowed_origins');
   });
 
-  it('finds a binary-safe executable and uses deliberately configured extension IDs', () => {
+  it('requires an existing binary-safe executable and uses deliberately configured extension IDs', () => {
     const tempHome = mkdtempSync(join(tmpdir(), 'happier-nm-defaults-'));
     tempDirs.push(tempHome);
+    const processEnv = { HAPPIER_HOME_DIR: join(tempHome, '.happier') };
 
-    const execPath = resolveDefaultNativeHostExecutablePath({
-      execPath: '/usr/bin/node',
-      processEnv: { HAPPIER_HOME_DIR: join(tempHome, '.happier') },
-    });
-    expect(execPath).not.toMatch(/(?:^|[\\/])node(?:\.exe)?$/i);
-    expect(execPath).toContain('.happier');
+    expect(() => resolveDefaultNativeHostExecutablePath({
+      execPath: join(tempHome, process.platform === 'win32' ? 'happier.exe' : 'happier'),
+      processEnv,
+    })).toThrow();
+
+    const executable = join(tempHome, process.platform === 'win32' ? 'happier.exe' : 'happier');
+    writeFileSync(executable, '', { mode: 0o755 });
+    expect(resolveDefaultNativeHostExecutablePath({ execPath: executable, processEnv })).toBe(executable);
 
     expect(resolveDefaultNativeHostExtensionIds({ processEnv: {} })).toEqual([]);
 
-    const processEnv = { HAPPIER_BROWSER_EXTENSION_IDS: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, custom@happier.dev' };
-    expect(resolveDefaultNativeHostExtensionIds({ processEnv })).toEqual(['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']);
-    expect(resolveDefaultNativeHostExtensionIds({ processEnv, browsers: ['firefox'] })).toContain('custom@happier.dev');
+    const extensionEnv = { HAPPIER_BROWSER_EXTENSION_IDS: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, custom@happier.dev' };
+    expect(resolveDefaultNativeHostExtensionIds({ processEnv: extensionEnv })).toEqual(['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']);
+    expect(resolveDefaultNativeHostExtensionIds({ processEnv: extensionEnv, browsers: ['firefox'] })).toContain('custom@happier.dev');
   });
 
   it('repairs the existing profile launch without copying its allowlist to other browsers', async () => {

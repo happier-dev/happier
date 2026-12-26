@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
@@ -85,6 +85,17 @@ function assertBinarySafeHostPath(hostExecutablePath: string): void {
   }
 }
 
+function isLaunchableHostPath(path: string): boolean {
+  if (!isBinarySafeHostPath(path)) return false;
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveDefaultNativeHostExecutablePath(options?: Readonly<{
   processEnv?: NodeJS.ProcessEnv;
   execPath?: string;
@@ -97,15 +108,11 @@ export function resolveDefaultNativeHostExecutablePath(options?: Readonly<{
     channel,
     processEnv,
   });
-  for (const candidate of [...installed.shimPaths, installed.binaryPath]) {
-    if (candidate && isBinarySafeHostPath(candidate) && existsSync(candidate)) {
-      return candidate;
-    }
+  if (isLaunchableHostPath(installed.resolvedBinaryPath ?? installed.binaryPath)) {
+    return installed.shimPaths.find(isLaunchableHostPath) ?? installed.binaryPath;
   }
-  if (execPath && isBinarySafeHostPath(execPath)) {
-    return execPath;
-  }
-  return installed.shimPaths[0] ?? installed.binaryPath;
+  if (isLaunchableHostPath(execPath)) return execPath;
+  throw new Error('Install Happier CLI');
 }
 
 export function resolveDefaultNativeHostExtensionIds(options?: Readonly<{

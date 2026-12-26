@@ -1,9 +1,11 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { resolveInstalledFirstPartyComponentPaths, resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import { FeaturesResponseSchema, type RuntimeActionExecuteArgs } from '@happier-dev/protocol';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1069,6 +1071,12 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const tempHome = await mkdtemp(join(tmpdir(), 'happier-bridge-fresh-install-'));
     tempDirs.push(tempHome);
 
+    const processEnv = { HAPPIER_HOME_DIR: join(tempHome, '.happier') };
+    const installed = resolveInstalledFirstPartyComponentPaths({
+      componentId: 'happier-cli',
+      channel: resolveManagedCliReleaseChannelSync({ processEnv }).ringId,
+      processEnv,
+    });
     const custodianAccountId = 'acct-custodian-fresh-install';
     const bridge = createExtensionCdpControlTransport({ custodianAccountId });
     const handler = createExtensionBridgeActionHandler({
@@ -1076,7 +1084,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       custodianAccountId,
       homeDir: tempHome,
       platform: 'linux',
-      processEnv: { HAPPIER_HOME_DIR: join(tempHome, '.happier') },
+      processEnv,
     });
 
     try {
@@ -1092,9 +1100,16 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       // The App's Connect names only the Machine. What Chrome calls the extension follows from its own manifest.
       const shipped = JSON.parse(await readFile(new URL('../../../../../browser-extension/manifest.json', import.meta.url), 'utf8')) as { key: string };
       const shippedId = extensionIdFromPublicKey(Buffer.from(shipped.key, 'base64'));
+      const chromePath = resolveNativeHostManifestTargets({ platform: 'linux', homeDir: tempHome, browsers: ['chrome'] })[0]!.manifestPath;
+      expect(await handler.execute('browser.bridge.installHost', {}, context)).toMatchObject({
+        status: 'unavailable', code: 'install_failed',
+      });
+      await expect(readFile(chromePath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await mkdir(dirname(installed.binaryPath), { recursive: true });
+      await writeFile(installed.binaryPath, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
       const connected = await handler.execute('browser.bridge.installHost', {}, context) as { status: string; writtenPaths: string[] };
       expect(connected.status).toBe('installed');
-      const chromePath = resolveNativeHostManifestTargets({ platform: 'linux', homeDir: tempHome, browsers: ['chrome'] })[0]!.manifestPath;
       expect(connected.writtenPaths).toContain(chromePath);
       expect(JSON.parse(await readFile(chromePath, 'utf8'))).toMatchObject({ allowed_origins: [`chrome-extension://${shippedId}/`] });
 
@@ -1123,6 +1138,11 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       const wrapperContent = await readFile(chromeManifest.path, 'utf8');
       expect(wrapperContent).not.toMatch(/\/node['"\s]/);
       expect(wrapperContent).toContain('browser native-host');
+      if (process.platform !== 'win32') {
+        expect(execFileSync(chromeManifest.path, ['from-browser'], { encoding: 'utf8' }).trim().split('\n')).toEqual([
+          'browser', 'native-host', 'from-browser',
+        ]);
+      }
     } finally {
       handler.dispose();
       bridge.dispose();
