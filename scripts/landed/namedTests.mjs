@@ -1,6 +1,9 @@
 // A Vitest reporter. The launcher adds it to every `vitest run`: Vitest itself ends green when it left out a file
 // that was named, or when no test has the name asked for with -t.
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 /** Whether no case of a file ran. A file that failed to load has no cases and counts as failed, not here. */
 export const noneRan = states => !states.some(state => state === 'passed' || state === 'failed');
@@ -28,8 +31,13 @@ export default class NamedTests {
     this.vitest = vitest;
     // Naming a reporter on the command line turns the usual one off. This is the one Vitest would have taken.
     if (vitest.reporters.length > 1) return;
-    const [{ configDefaults }, { ReportersMap }] = await Promise.all([import('vitest/config'), import('vitest/node')]);
-    const usual = configDefaults.reporters.map(name => new ReportersMap[name]({}));
+    // Its version is the tested project's, not that of the folder this file is in: another branch may use an older one.
+    const project = createRequire(join(vitest.config.root, 'package.json'));
+    const load = name => import(pathToFileURL(project.resolve(name)).href);
+    const [{ configDefaults }, node] = await Promise.all([load('vitest/config'), load('vitest/node')]);
+    // Vitest 3 keeps the reporters elsewhere and fills in the name of the usual one later.
+    const { ReportersMap } = node.ReportersMap ? node : await load('vitest/reporters');
+    const usual = (configDefaults.reporters.length ? configDefaults.reporters : ['default']).map(name => new ReportersMap[name]({}));
     vitest.reporters.push(...usual);
     await Promise.all(usual.map(reporter => reporter.onInit?.(vitest)));
   }

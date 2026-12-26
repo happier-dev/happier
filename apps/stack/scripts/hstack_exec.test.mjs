@@ -7,7 +7,7 @@ import { freemem, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const launcher = fileURLToPath(new URL('../bin/hstack-exec', import.meta.url));
 const awk = execFileSync('sh', ['-c', 'command -v awk'], { encoding: 'utf8' }).trim();
@@ -477,6 +477,25 @@ test('a run is red when a test file it names was left out, or no test has the na
       assert.match(good.stdout, /1 passed/u);
     }
   }
+});
+
+test('a named test run of a branch with Vitest 3 still prints its results', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hstack-exec-vitest-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'node_modules/vitest'), { recursive: true });
+  // What Vitest 3.2.4 exports: no names in the defaults, and the reporters in an entry of their own.
+  for (const [name, text] of Object.entries({
+    'package.json': '{"name":"vitest","type":"module","exports":{"./config":"./config.js","./node":"./node.js","./reporters":"./reporters.js"}}',
+    'config.js': 'export const configDefaults = { reporters: [] };', 'node.js': 'export const version = "3.2.4";',
+    'reporters.js': 'export class DefaultReporter { onInit(vitest) { this.vitest = vitest; } } export const ReportersMap = { default: DefaultReporter };',
+  })) writeFileSync(join(root, 'node_modules/vitest', name), text);
+  const { default: NamedTests } = await import('../../../scripts/landed/namedTests.mjs');
+  const { DefaultReporter } = await import(pathToFileURL(join(root, 'node_modules/vitest/reporters.js')).href);
+  const reporter = new NamedTests();
+  const vitest = { config: { root }, reporters: [reporter] };
+  await reporter.onInit(vitest);
+  assert.ok(vitest.reporters[1] instanceof DefaultReporter);
+  assert.equal(vitest.reporters[1].vitest, vitest);
 });
 
 test('a run that lost a process to its memory limit says so instead of failing like a test', { skip }, t => {
