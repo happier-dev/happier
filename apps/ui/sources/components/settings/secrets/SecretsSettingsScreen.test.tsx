@@ -1392,8 +1392,11 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
         answerDisclosure(scope.serverId);
         const [grantee, unreadable] = entries;
         const shared: SavedSecretCatalogEntryV1[] = [
-            { ...grantee!, capabilities: { ...grantee!.capabilities, manageAccess: false } },
-            { ...unreadable!, materialStatus: 'preparing_encrypted_access' },
+            { ...grantee!, relationship: 'recipient', ownerAccountId: 'other-owner', audience: null,
+                accessSources: [{ kind: 'account' }],
+                capabilities: { use: true, reveal: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+            { ...unreadable!, encryptionMode: 'e2ee', materialStatus: 'recipient_mode_unsupported',
+                capabilities: { ...unreadable!.capabilities, use: false, reveal: false } },
         ];
         harness.answer(scope.serverId, '/v1/account/saved-secrets/resources', { body: { resources: shared } });
         await act(async () => applySavedSecretCatalogPage({ scope, observedAt: 2, entries: shared }));
@@ -1402,7 +1405,9 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
         expect(screen.findByTestId(`saved-secret:${grantee!.ref}:history`)).toBeNull();
         await openSecretPage(unreadable!.ref);
         expect(screen.findByTestId(`saved-secret:${unreadable!.ref}:value-reveal`)).toBeNull();
-        expect(screen.findByTestId(`saved-secret:${unreadable!.ref}:value-unavailable`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('secrets.catalog.status.recipient_mode_unsupported');
+        expect(screen.getTextContent()).not.toContain('test-secret');
+        expect(screen.findByTestId(`saved-secret:${unreadable!.ref}:value-copy`)).toBeNull();
         expect(confirm).not.toHaveBeenCalled();
         expect(harness.requestsFor(activityPath)).toHaveLength(0);
         // History remains owner-only even when a grantee can Reveal.

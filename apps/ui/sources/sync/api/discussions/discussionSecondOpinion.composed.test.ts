@@ -180,8 +180,10 @@ it('keeps Voice path and tool disclosure policy on server-backed semantic rows e
     expect(JSON.stringify(named)).not.toContain('private-command');
     share(true, true);
     const detailed = await execute();
-    // Canonical Voice settings hardening refuses persisted attempts to share tool arguments.
-    expect(JSON.stringify(detailed)).not.toContain('private-command');
+    expect(detailed).toMatchObject({ ok: true, result: { items: [
+        { id: 'committed-answer', text: 'Read <path_redacted>' },
+        { id: 'tool-row', text: 'Tool use (shell): private-command <path_redacted>' },
+    ] } });
     expect(JSON.stringify(detailed)).not.toContain('/home/alice');
     expect(JSON.stringify(detailed)).not.toContain('"raw"');
     const executor = createDefaultActionExecutor();

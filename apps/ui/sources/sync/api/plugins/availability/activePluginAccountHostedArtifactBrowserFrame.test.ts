@@ -160,7 +160,7 @@ describe('active Account browser Artifact-frame issuer', () => {
         ['plugin_release_content_conflict', 409, 'pluginRuntime.viewNotCurrent', 'managePlugin'],
         ['plugin_ui_artifact_invalid_content', 400, 'pluginRuntime.authorFailure', 'managePlugin'],
         ['plugin_account_not_found', 404, 'pluginRuntime.sourceUnavailable', 'retry'],
-        ['plugin_availability_authentication_required', 401, 'errors.authenticationFailed', null],
+        ['plugin_availability_authentication_required', 401, 'connectionStatus.summary.signInAgain', null],
         ['plugin_availability_invalid_request', 400, 'pluginRuntime.invalidParameters', null],
     ] as const)('preserves %s from HTTP refusal through the surface presentation', async (code, status, messageKey, recoveryKind) => {
         const { lifetime } = createLifetime();

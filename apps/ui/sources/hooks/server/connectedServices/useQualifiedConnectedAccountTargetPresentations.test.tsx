@@ -154,7 +154,7 @@ describe('captured Home qualified Account presentation', () => {
                     if (failCurrentnessRead) {
                         rejectedCurrentnessPaths.push(path);
                         if (failure === 'offline') throw transportError;
-                        return Response.json({ error: failure }, { status: failure === 'unauthorized' ? 401
+                        return Response.json({ error: failure === 'unauthorized' ? 'invalid_token' : failure }, { status: failure === 'unauthorized' ? 401
                             : failure === 'forbidden' ? 403 : 404 });
                     }
                     return Response.json({ mode: 'plain', version: 1,

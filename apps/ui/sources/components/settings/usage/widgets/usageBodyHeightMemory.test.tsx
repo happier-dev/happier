@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, standardCleanup } from '@/dev/testkit';

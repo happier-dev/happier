@@ -32,7 +32,7 @@ await import('./SessionHandoffSettingsView');
 
 describe('SessionHandoffSettingsView', () => {
     beforeEach(async () => {
-        await account.restore({ settings: { sessionHandoffDefaultsV1: {
+        await account.restore({ waivedActions: ['settings.set'], settings: { sessionHandoffDefaultsV1: {
             v: 1,
             workspaceSyncMode: 'keep_synced',
             includeIgnoredMode: 'include_selected',
@@ -65,12 +65,15 @@ describe('SessionHandoffSettingsView', () => {
         await act(async () => {
             advancedMode?.props.onChange('mirror_exactly');
         });
+        await vi.waitFor(() => expect(storage.getState().settings.sessionHandoffDefaultsV1.workspaceSyncMode).toBe('mirror_exactly'));
         await act(async () => {
             choice('session-handoff-ignored-mode')?.props.onChange('include_selected');
         });
         await act(async () => {
             choice('session-handoff-direct-target-mode')?.props.onChange('convert_to_persisted');
         });
+
+        await vi.waitFor(() => expect(storage.getState().settings.sessionHandoffDefaultsV1.directTargetMode).toBe('convert_to_persisted'));
 
         const globInput = screen.findAll((node) => String(node.type) === 'TextInput'
             && node.props?.accessibilityLabel === 'settingsSession.handoff.includeIgnoredMode.globsTitle')[0] ?? null;
@@ -82,13 +85,13 @@ describe('SessionHandoffSettingsView', () => {
             && node.props?.accessibilityLabel === 'settingsSession.handoff.includeIgnoredMode.globsTitle')[0] ?? null;
         await act(async () => editedGlobInput?.props.onBlur());
 
-        expect(storage.getState().settings.sessionHandoffDefaultsV1).toEqual({
+        await vi.waitFor(() => expect(storage.getState().settings.sessionHandoffDefaultsV1).toEqual({
             v: 1,
             workspaceSyncMode: 'mirror_exactly',
             includeIgnoredMode: 'include_selected',
             ignoredIncludeGlobs: ['dist/**', '.env.local'],
             directTargetMode: 'convert_to_persisted',
-        });
+        }));
     });
 
     it('keeps an unfinished comma while editing patterns and commits both entries on blur', async () => {
@@ -108,7 +111,7 @@ describe('SessionHandoffSettingsView', () => {
         const input = screen.findAll((node) => String(node.type) === 'TextInput'
             && node.props?.accessibilityLabel === 'settingsSession.handoff.includeIgnoredMode.globsTitle')[0];
         await act(async () => input?.props.onBlur());
-        expect(storage.getState().settings.sessionHandoffDefaultsV1.ignoredIncludeGlobs).toEqual(['dist/**', '.env.local']);
+        await vi.waitFor(() => expect(storage.getState().settings.sessionHandoffDefaultsV1.ignoredIncludeGlobs).toEqual(['dist/**', '.env.local']));
     });
 
     it('opens Advanced on arrival when "Include selected" needs its patterns, so the required field is never hidden', async () => {
