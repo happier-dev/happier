@@ -195,11 +195,12 @@ describe('Deploy an app: a Project that already has these Environments (finding 
     const lifetime = account.accountLifetime;
     const previous = storage.getState();
     const frames: DeploymentDraftFrame[] = [];
-    const existing = (['Production', 'Staging'] as const).map(name => {
-      const link = createDeploymentTargetLinkHeaderV1({ id: `link-${name}`, environmentId: `env-${name}`, source: { kind: 'host', id: 'own-server' },
+    const existing = (['Production', 'Staging', 'Staging copy'] as const).map(name => {
+      const key = name.replace(' ', '-');
+      const link = createDeploymentTargetLinkHeaderV1({ id: `link-${key}`, environmentId: `env-${key}`, source: { kind: 'host', id: 'own-server' },
         machines: ['runtime'], members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'active' }] });
-      const environment = createDeploymentEnvironmentHeaderV1({ id: `env-${name}`, projectSourceId: 'source-app', purpose: 'standard',
-        serverId: `srv_${'7'.repeat(32)}`, controllerMachineId: 'runtime', runtimeTargetLinkId: link.id, contentArtifactId: `content-${name}`,
+      const environment = createDeploymentEnvironmentHeaderV1({ id: `env-${key}`, projectSourceId: 'source-app', purpose: 'standard',
+        serverId: `srv_${'7'.repeat(32)}`, controllerMachineId: 'runtime', runtimeTargetLinkId: link.id, contentArtifactId: `content-${key}`,
         protection: name === 'Production' ? 'production' : 'nonProduction' });
       return { name, link, environment };
     });
@@ -230,6 +231,7 @@ describe('Deploy an app: a Project that already has these Environments (finding 
       const { ModalProvider } = await import('@/modal');
       const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
       const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      const { PageHeader } = await import('@/components/ui/layout/PageHeader');
       const { t } = await import('@/text');
       const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider>
         <DeploymentEnvironmentDraft lifetime={lifetime} sourceId="source-app" phone={false} initialMachineId="runtime"
@@ -258,6 +260,16 @@ describe('Deploy an app: a Project that already has these Environments (finding 
         expect(besideFrames.at(-1)?.source?.repository).toBeUndefined();
         expect(beside.findAllByType(FieldTextInput).find(node => node.props.testID === 'project-deployments.draft.nameField')!.props.value).toBe('PostgreSQL');
       } finally { await beside.unmount(); }
+      // A second copy of the same Environment never takes the first one's name.
+      const source = createDeploymentEnvironmentDetailV1();
+      const copy = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider>
+        <DeploymentEnvironmentDraft lifetime={lifetime} sourceId="source-app" phone={false} actions={actions}
+          copyFrom={{ ...source, content: { ...source.content, name: 'Staging' } }}
+          onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />
+      </ModalProvider></InjectedAuthProvider>);
+      try {
+        expect(copy.findAllByType(PageHeader)[0]!.props.titleEditor.value).toBe(`${t('projects.deployments.copy.name', { name: 'Staging' })} 2`);
+      } finally { await copy.unmount(); }
       try {
         await settle(() => expect(frame()?.primary.disabled).toBe(false));
         await act(async () => frame().press());

@@ -301,16 +301,17 @@ function shortImagePin(pin: string): string {
 
 /**
  * A name the Project's loaded Environments do not have yet (no request): Production, else Staging, Staging 2 and on. A
- * catalog app added to a Project that already runs something is not another stage of it, so it goes by its own name.
+ * catalog app added to a Project that already runs something is not another stage of it, so it goes by its own name. A
+ * copy is named after its source.
  */
-function suggestEnvironmentName(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string | null, catalogTitle: string | null): string {
+function suggestEnvironmentName(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string | null, catalogTitle: string | null, copyName?: string): string {
   const existing = (projectSourceId ? readLoadedProjectEnvironmentCollection(lifetime, projectSourceId)?.items ?? [] : [])
     .filter(({ environment }) => environment.projectSourceId === projectSourceId && environment.deletedAtMs === undefined
       && environment.purpose === 'standard');
   const isFree = (name: string) => !existing.some(({ title }) => title !== undefined && isSameDeploymentName(title, name));
   const production = t('newApp.deploy.defaultEnvironmentName');
-  if (!(existing.length > 0 && catalogTitle) && isFree(production) && !existing.some(({ environment }) => environment.protection === 'production')) return production;
-  const second = existing.length > 0 && catalogTitle ? catalogTitle : t('newApp.deploy.secondEnvironmentName');
+  if (!copyName && !(existing.length > 0 && catalogTitle) && isFree(production) && !existing.some(({ environment }) => environment.protection === 'production')) return production;
+  const second = copyName ?? (existing.length > 0 && catalogTitle ? catalogTitle : t('newApp.deploy.secondEnvironmentName'));
   let name = second;
   for (let count = 2; !isFree(name); count += 1) name = `${second} ${count}`;
   return name;
@@ -543,7 +544,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A stepped draft starts named and marked as production (journey-deploy cfgx); both stay one press away. A Project
     // that already has a production Environment gets a second, non-production one by default (UI-FIDELITY-R3 R3-16).
     const [typedName, setName] = React.useState<string | null>(() => props.copyFrom
-      ? t('projects.deployments.copy.name', { name: props.copyFrom.content?.name ?? props.copyFrom.environment.id })
+      ? suggestEnvironmentName(props.lifetime ?? null, sourceId, null,
+        t('projects.deployments.copy.name', { name: props.copyFrom.content?.name ?? props.copyFrom.environment.id }))
       : !stepped ? '' : null);
     // Until the person names it, the suggestion follows the Project: a door can open before its Project is known.
     const catalogTitle = props.catalogApp?.title ?? null;
