@@ -42,7 +42,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentReadOnlyCarrierAdmissionV1, usesManagedControllerExternalActionCodecV1, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
     type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -134,6 +134,8 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
     readWorkspaceSyncSource?: (machineId: string) => ReturnType<typeof createPlainMachineRowFixture> | undefined;
     actionId: ActionId;
     tokenEpoch: number;
+    /** The exact Managed Computer whose creator may read its operations. */
+    managedOperationResourceId?: string;
     /** Home's admitted Source fact for native candidate publication. */
     deploymentSource?: Readonly<{ id: string; revision: number }>;
     /** Real encrypted Account codec; plaintext Accounts never acquire key material. */
@@ -283,10 +285,20 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             const envelope = request?.envelope ?? ExternalActionRequestEnvelopeSchema.parse(body);
             const requesterOperationRead = envelope.v === 2 && envelope.requesterOperationRead
                 && isRequesterOperationActionIdV1(params.actionId);
+            const managedAdmission = envelope.v === 2 ? envelope.managedAdmission : undefined;
+            const managedOperation = params.managedOperationResourceId !== undefined
+                && (managedAdmission?.actionId === ACTION_OPERATION_LIST_ACTION_ID_V1
+                    || managedAdmission?.actionId === ACTION_OPERATION_GET_ACTION_ID_V1)
+                && managedAdmission.actionId === params.actionId
+                && managedAdmission.input.homeId === params.serverIdentityId
+                && managedAdmission.input.managedId === params.managedOperationResourceId ? managedAdmission : undefined;
+            if (params.managedOperationResourceId !== undefined && !managedOperation) {
+                return Response.json({ error: 'action_forbidden' }, { status: 403 });
+            }
             const plainDeploymentRead = envelope.v === 2 && !params.encryption && isDeploymentReadOnlyCarrierAdmissionV1(
                 projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: params.actionId, envelope }));
             // Requester operations and deployment reads seal to the installation on both Account modes.
-            if ((envelope.v === 2) !== Boolean(params.encryption || requesterOperationRead || plainDeploymentRead)) throw new Error('Unexpected external Action fixture Account mode');
+            if ((envelope.v === 2) !== Boolean(params.encryption || requesterOperationRead || managedOperation || plainDeploymentRead)) throw new Error('Unexpected external Action fixture Account mode');
             const target = envelope.target;
             if (!target || (request && request.machineId !== machine.id) || (target.kind === 'session'
                 ? !request || target.sessionId !== params.sessionId
@@ -350,6 +362,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         ...(contributedAction ? { contributedActionId: formatQualifiedPluginActionId(contributedAction) } : {}),
                         requestId: envelope.requestId, target,
                         ...(requesterOperationRead ? { requesterOperationRead: true } : {}),
+                        ...(managedOperation ? { managedAdmission: managedOperation } : {}),
                         ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
                         ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
                         ...(projectSourceCheckoutId !== undefined ? { projectSourceCheckoutId } : {}),
@@ -382,7 +395,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 authentication: { kind: 'account' as const, tokenEpoch: params.tokenEpoch },
                 actionId: params.actionId, target };
             // Another person's computer opens these requests with its own key only, e.g. a change to a Sync link.
-            const usesControllerCodec = requesterOperationRead || ((params.encryption !== undefined || plainDeploymentRead) && request?.executionAuthorization !== undefined
+            const usesControllerCodec = requesterOperationRead || ((params.encryption !== undefined || managedOperation || plainDeploymentRead) && request?.executionAuthorization !== undefined
                 && !request.executionAuthorization.invocationTransportKey && usesManagedControllerExternalActionCodecV1(request.executionAuthorization.binding));
             const controllerCodec = usesControllerCodec
                 ? openManagedControllerActionCodecV1({ authorization: request?.executionAuthorization,

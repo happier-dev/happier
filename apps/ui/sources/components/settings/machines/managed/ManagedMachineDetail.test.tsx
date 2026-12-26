@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createExternalActionAccountHttpBoundary, servedMachineActionRelayInstallationRecipient } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createServerAccountConnectionProbeHttpResponse, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -4162,11 +4162,10 @@ describe('managed Machine detail', () => {
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         storage.setState({ machineListByServerId: { [serverId]: [] }, machineListStatusByServerId: { [serverId]: 'idle' } });
         const controller = { machineId: 'company-controller', installationId: 'company-installation' };
-        await sodium.ready;
-        const installation = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(7));
+        const { installationPublicKey } = servedMachineActionRelayInstallationRecipient(controller.installationId);
         const machine: ManagedMachineFullV1 = { id: 'requester-rejected-resource', homeId, custodianAccountId: 'company', enrollmentAccountId: 'requester',
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Team sandbox', choices: {} },
-            controller, controllerAccess: { installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: 'company' } },
+            controller, controllerAccess: { installationPublicKey, custodian: { accountId: 'company' } },
             allocation: 'confirmed-absent', creationState, desired: creationState === 'canceled' ? 'delete' : 'start',
             desiredWhen: 'now', intentRevision: creationState === 'canceled' ? 1 : 0,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
@@ -4176,32 +4175,35 @@ describe('managed Machine detail', () => {
             domainRef: { kind: 'managedMachine', id: machine.id },
             error: { errorCode: 'provider_unavailable', error: 'provider_unavailable' } };
         const reads: { actionId: string; input: unknown }[] = [];
+        const operationTransport = { ...controller, serverUrl: target.serverUrl, serverIdentityId: homeId,
+            accountId: 'requester', custodian: { accountId: 'company', displayName: 'Company' },
+            managedOperationResourceId: machine.id, tokenEpoch: 0, requesterInvocation: 'optional' } as const;
+        const listOperations = await createExternalActionAccountHttpBoundary({ ...operationTransport,
+            actionId: 'action.operations.list', execute: input => {
+                reads.push({ actionId: 'action.operations.list', input });
+                return { items: [operation], nextCursor: null };
+            } });
+        const getOperation = await createExternalActionAccountHttpBoundary({ ...operationTransport,
+            actionId: 'action.operations.get', execute: input => {
+                reads.push({ actionId: 'action.operations.get', input });
+                return { kind: 'found', operation };
+            } });
         setRuntimeFetch(async (input, init) => {
-            const path = new URL(String(input)).pathname;
+            const url = new URL(String(input));
+            const path = url.pathname;
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (path === '/v1/machines/managed/actions/get') return Response.json(machine);
-            if (path.endsWith('/execution-authorization')) {
-                const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
-                const actionId = path.slice('/v1/actions/'.length, -'/execution-authorization'.length);
-                const managedAdmission = envelope.v === 1 ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-resource-root', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
-                    serverIdentityId: homeId, accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
-                    machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
-                    accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target: envelope.target,
-                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                    ...(managedAdmission ? { managedAdmission } : {}),
-                } }));
+            if (path.startsWith('/v1/actions/action.operations.')) {
+                const operationResponse = await listOperations.handle(url, init) ?? await getOperation.handle(url, init);
+                if (operationResponse) return operationResponse;
             }
-            if (path.startsWith('/v1/actions/')) {
+            if (path === '/v1/actions/machines.managed.get' || path === '/v1/actions/machines.managed.list') {
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
                 const actionId = path.slice('/v1/actions/'.length);
-                const body: unknown = JSON.parse(String(init?.body));
-                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body && typeof body === 'object' && 'envelope' in body ? body.envelope : body);
-                reads.push({ actionId, input: envelope.input });
                 return Response.json({ v: 1, requestId: envelope.requestId, actionId, execution: { ok: true,
-                    result: actionId === 'machines.managed.get' ? machine : actionId === 'action.operations.list' ? { items: [operation], nextCursor: null }
-                        : actionId === 'action.operations.get' ? { kind: 'found', operation } : { machines: [machine] } } });
+                    result: actionId === 'machines.managed.get' ? machine : { machines: [machine] } } });
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
@@ -4243,11 +4245,10 @@ describe('managed Machine detail', () => {
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         storage.setState({ machineListByServerId: { [serverId]: [] }, machineListStatusByServerId: { [serverId]: 'idle' } });
         const controller = { machineId: 'company-controller', installationId: 'company-installation' };
-        await sodium.ready;
-        const installation = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(7));
+        const { installationPublicKey } = servedMachineActionRelayInstallationRecipient(controller.installationId);
         const machine: ManagedMachineFullV1 = { id: 'requester-resource', homeId, custodianAccountId: 'company', enrollmentAccountId: 'requester',
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Team sandbox', choices: {} },
-            controller, controllerAccess: { installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: 'company' } },
+            controller, controllerAccess: { installationPublicKey, custodian: { accountId: 'company' } },
             allocation: 'bound', creationState: 'active', resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: {} },
             desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
         const { ManagedMachineReadV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
@@ -4297,42 +4298,45 @@ describe('managed Machine detail', () => {
                 ? { status: 403, body: { error: 'present_user_required' } } : { body: { success: true } };
         } });
         const answers = installationBoundary.answers;
+        const operationTransport = { ...controller, serverUrl: target.serverUrl, serverIdentityId: homeId,
+            accountId: 'requester', custodian: { accountId: 'company', displayName: 'Company' },
+            managedOperationResourceId: machine.id, tokenEpoch: 0, requesterInvocation: 'optional' } as const;
+        const listOperations = await createExternalActionAccountHttpBoundary({ ...operationTransport,
+            actionId: 'action.operations.list', execute: input => {
+                observed.push(input);
+                const listed = answered ? { ...operation, state: 'succeeded', settledAt: 3, revision: 3 }
+                    : mode === 'arriving' ? { ...operation, domainRef: { kind: 'managedMachine', id: machine.id,
+                        resource: machine.resource, controller, bootstrapTask: { id: 'requester-task', taskKind: 'remote.ssh.bootstrapMachine.v1' } } } : operation;
+                return { items: [listed], nextCursor: null };
+            } });
+        const getOperation = await createExternalActionAccountHttpBoundary({ ...operationTransport,
+            actionId: 'action.operations.get', execute: async (input, { signal }) => {
+                observed.push(input);
+                if (mode === 'arriving') {
+                    waitingSignal = signal ?? undefined;
+                    await awaitedQuestion.promise;
+                    return { kind: 'found', operation: { ...operation, revision: 2 } };
+                }
+                return { kind: 'found', operation };
+            } });
         setRuntimeFetch(async (input, init) => {
-            const path = new URL(String(input)).pathname;
+            const url = new URL(String(input));
+            const path = url.pathname;
             http.push(path);
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (path.startsWith('/v1/auth/') || path.startsWith('/v1/features')) return homes.request(input, init);
             if (path === '/v1/machines/managed/actions/get') return Response.json(read);
-            if (path.endsWith('/execution-authorization')) {
-                const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
-                const actionId = path.slice('/v1/actions/'.length, -'/execution-authorization'.length);
-                const managedAdmission = envelope.v === 1 ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-resource-root', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
-                    serverIdentityId: homeId, accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
-                    machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
-                    accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target: envelope.target,
-                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                    ...(managedAdmission ? { managedAdmission } : {}),
-                } }));
+            if (path.startsWith('/v1/actions/action.operations.')) {
+                const operationResponse = await listOperations.handle(url, init) ?? await getOperation.handle(url, init);
+                if (operationResponse) return operationResponse;
             }
-            if (path.startsWith('/v1/actions/')) {
+            if (path === '/v1/actions/machines.managed.get' || path === '/v1/actions/machines.managed.list') {
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
                 const actionId = path.slice('/v1/actions/'.length);
-                const body: unknown = JSON.parse(String(init?.body));
-                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body && typeof body === 'object' && 'envelope' in body ? body.envelope : body);
-                if (actionId === 'action.operations.list' || actionId === 'action.operations.get') observed.push(envelope.input);
-                if (actionId === 'action.operations.get' && mode === 'arriving') {
-                    waitingSignal = init?.signal ?? undefined;
-                    return awaitedQuestion.promise.then(() => Response.json({ v: 1, requestId: envelope.requestId, actionId,
-                        execution: { ok: true, result: { kind: 'found', operation: { ...operation, revision: 2 } } } }));
-                }
-                const listed = answered ? { ...operation, state: 'succeeded', settledAt: 3, revision: 3 }
-                    : mode === 'arriving' ? { ...operation, domainRef: { kind: 'managedMachine', id: machine.id,
-                        resource: machine.resource, controller, bootstrapTask: { id: 'requester-task', taskKind: 'remote.ssh.bootstrapMachine.v1' } } } : operation;
                 return Response.json({ v: 1, requestId: envelope.requestId, actionId, execution: { ok: true,
-                    result: actionId === 'machines.managed.get' ? read : actionId === 'action.operations.list' ? { items: [listed], nextCursor: null }
-                        : actionId === 'action.operations.get' ? { kind: 'found', operation } : { machines: [read] } } });
+                    result: actionId === 'machines.managed.get' ? read : { machines: [read] } } });
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
