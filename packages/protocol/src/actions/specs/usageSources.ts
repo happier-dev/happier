@@ -41,12 +41,13 @@ function projectDeletionReview(raw: unknown) {
     ...(dateRange?.startMs === undefined ? {} : { fromAtMs: dateRange.startMs }),
     ...(dateRange?.endMs === undefined ? {} : { untilAtMs: dateRange.endMs }) };
 }
+const removedFiles = "Days whose files the Agent has already removed can't be read again.";
 const deletionReview = sourceReview([
-  reviewLine('scope', 'Deletes', ['all', 'Everything collected from this source', 'approvals.usageReview.deletesAll'],
-    ['dates', 'Only usage from these dates', 'approvals.usageReview.deletesDates']),
+  reviewLine('scope', 'Deletes', ['all', `Everything collected from this source. ${removedFiles}`, 'approvals.usageReview.deletesAll'],
+    ['dates', `Only usage from these dates. ${removedFiles}`, 'approvals.usageReview.deletesDates']),
   { path: 'fromAtMs', title: 'From', widget: 'number' },
   { path: 'untilAtMs', title: 'Until', widget: 'number' },
-  reviewLine('keeps', 'Keeps', ['happier_sessions', "Usage from Happier sessions isn't affected. Days whose files the Agent has already removed can't be read again.", 'usage.board.sources.deleteKeeps']),
+  reviewLine('keeps', 'Keeps', ['happier_sessions', "Usage from Happier sessions isn't affected.", 'usage.board.sources.deleteKeeps']),
   reviewLine('collection', 'Collection', ['stops', 'Stops until you allow it again', 'approvals.usageReview.collectionStops']),
 ], { inputSchema: deletionReviewSchema, projectInput: projectDeletionReview });
 

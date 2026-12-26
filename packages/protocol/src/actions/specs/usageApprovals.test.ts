@@ -21,7 +21,8 @@ function describeRequest(actionId: string, actionArgs: unknown, status: 'open' |
 }
 const machine = { title: 'Machine', value: 'machine-1', reference: { kind: 'machine', id: 'machine-1' } };
 const collection = { title: 'Collection', value: 'Stops until you allow it again' };
-const keeps = { title: 'Keeps', value: "Usage from Happier sessions isn't affected. Days whose files the Agent has already removed can't be read again." };
+const fileLoss = " Days whose files the Agent has already removed can't be read again.";
+const keeps = { title: 'Keeps', value: "Usage from Happier sessions isn't affected." };
 const named = { title: 'Source', value: 'source-1', reference: { kind: 'usageSource', id: 'source-1', machineId: 'machine-1' } };
 const session = { title: 'Session', reference: { kind: 'session', id: 'session-1' } };
 
@@ -30,7 +31,7 @@ describe.each(['open', 'executed'] as const)('an %s usage approval', status => {
         const described = describeRequest(DELETE, source, status);
         expect(described.unrepresentable).toBeNull();
         expect(readable(described.rows)).toEqual([
-            named, machine, { title: 'Deletes', value: 'Everything collected from this source' }, keeps, collection,
+            named, machine, { title: 'Deletes', value: 'Everything collected from this source.' + fileLoss }, keeps, collection,
         ]);
     });
 
@@ -42,14 +43,14 @@ describe.each(['open', 'executed'] as const)('an %s usage approval', status => {
         const described = describeRequest(DELETE, { ...source, dateRange }, status);
         expect(described.unrepresentable).toBeNull();
         expect(readable(described.rows).slice(2)).toEqual([
-            { title: 'Deletes', value: 'Only usage from these dates' },
+            { title: 'Deletes', value: 'Only usage from these dates.' + fileLoss },
             ...dates.map(([title, at]) => ({ title, value: String(at), valueFormat: 'timestamp' })), keeps, collection,
         ]);
     });
 
     it('reads an empty date range as everything, as the deletion does', () => {
         expect(readable(describeRequest(DELETE, { ...source, dateRange: {} }, status).rows))
-            .toContainEqual({ title: 'Deletes', value: 'Everything collected from this source' });
+            .toContainEqual({ title: 'Deletes', value: 'Everything collected from this source.' + fileLoss });
     });
 
     it('says that allowing also reads the records already there, and what is stored', () => {

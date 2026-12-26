@@ -2437,8 +2437,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     confidentialSupplied: '已提供，內容保持隱藏',
     linkRemoved: '此連結已不存在',
     usageReview: {
-      deletesAll: "從此來源收集的所有內容",
-      deletesDates: "僅這些日期的用量",
+      deletesAll: "從此來源收集的所有內容。代理程式已刪除檔案的日期無法再次讀取。",
+      deletesDates: "僅這些日期的用量。代理程式已刪除檔案的日期無法再次讀取。",
       collectionStops: "停止，直到你再次允許",
       allowTitle: "允許收集用量",
       readsHistory: "已有但 Happier 尚未讀取的用量記錄，以及之後新增的記錄",
@@ -16020,6 +16020,7 @@ settingsSession: {
             tokensValue: ({ value }: { value: string | number }) => `${value} token`,
             periodTokens: ({ value,period }: { value: string | number; period: string | number }) => `${value} token · ${period}`,
         }, sources: {
+            deleteKeeps: "Happier 工作階段的用量不受影響。",
             quotaAutomationPartial: "部分方案帳戶的限額無法讀取",
             quotaAutomationSettingsUnavailable: "無法載入帳戶設定，配額自動化無法使用。",
             quotaAutomationHydrationFailed: "無法還原已儲存的帳戶用量，配額自動化無法使用。",

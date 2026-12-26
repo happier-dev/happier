@@ -173,8 +173,8 @@ describe('usage approvals through real storage', () => {
     });
 
     it.each([
-        ['everything', {}, ['Deletes', 'Everything collected from this source']],
-        ['dates with an absent end', { dateRange: { startMs: 1_797_000_000_000, endMs: undefined } }, ['Deletes', 'Only usage from these dates']],
+        ['everything', {}, ['Deletes', "Everything collected from this source. Days whose files the Agent has already removed can't be read again."]],
+        ['dates with an absent end', { dateRange: { startMs: 1_797_000_000_000, endMs: undefined } }, ['Deletes', "Only usage from these dates. Days whose files the Agent has already removed can't be read again."]],
     ] as const)('deletes what the stored request named: %s', async (_name, range, says) => {
         const host = createCoachHost();
         const input = { serverId: 'home', machineId: 'machine-1', sourceId: 'source-1', ...range };
