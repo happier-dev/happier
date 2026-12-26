@@ -3838,7 +3838,10 @@ describe('buildTargetActionInvocationRegistry', () => {
         expect(actionHandler).toHaveBeenCalledOnce();
     });
 
-    it.each(['cli', 'plugin'] as const)('refuses Analytics Views hosted consent at the %s target surface', async surface => {
+    it.each([
+        { surface: 'cli', invocationAuthority: 'present_user', status: 'unavailable', code: 'plugin_action_surface_unavailable' },
+        { surface: 'plugin', invocationAuthority: undefined, status: 'unavailable', code: 'present_user_required' },
+    ] as const)('refuses Analytics Views hosted consent at the $surface target surface with $code', async ({ surface, invocationAuthority, status, code }) => {
         const pluginManifest = normalizePluginManifestV2(analyticsViewsPlugin.manifest);
         const pluginId = pluginManifest.id;
         const localId = ANALYTICS_VIEW_ACTION_IDS.hostedConsent;
@@ -3854,13 +3857,12 @@ describe('buildTargetActionInvocationRegistry', () => {
                 targetActivationFacts: [fact({ pluginId, pluginVersion: pluginManifest.version,
                     required: [activation], bound: [activation] })],
             });
-            // Exercise the declared surface after satisfying the independent Person gate.
-            const result = await target.invoke({ pluginId, localId, surface, invocationAuthority: 'present_user', input: {
+            const result = await target.invoke({ pluginId, localId, surface, invocationAuthority, input: {
                 viewRef: { artifactId: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf', revision: { headerVersion: 1, bodyVersion: 1 } },
                 consent: { cloudMayReadSource: true },
             } });
             expect(result, result.status === 'executed' ? 'unexpected execution' : result.code)
-                .toMatchObject({ status: 'unavailable', code: 'plugin_action_surface_unavailable' });
+                .toMatchObject({ status, code });
         } finally {
             target?.dispose();
             await kit.dispose();
