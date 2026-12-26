@@ -176,6 +176,25 @@ function prepareRuntimeGenerationManifest(manifest, outputDir) {
   };
 }
 
+/**
+ * A type file keeps what bundled packages import from others (postcss, zod) as an import: many of those
+ * type files can't be merged into one, and nothing runs them. Pkgroll leaves a listed peer outside.
+ */
+function prepareDeclarationStageManifest(manifest, packageRoot) {
+  const peerDependencies = { ...manifest.peerDependencies };
+  for (const name of Object.keys(manifest.devDependencies ?? {}).filter((entry) => entry.startsWith('@happier-dev/'))) {
+    let root = packageRoot;
+    while (!existsSync(join(root, 'node_modules', name, 'package.json')) && dirname(root) !== root) root = dirname(root);
+    const manifestPath = join(root, 'node_modules', name, 'package.json');
+    if (!existsSync(manifestPath)) continue;
+    const { dependencies, optionalDependencies, peerDependencies: peers } = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    for (const [dependency, spec] of Object.entries({ ...peers, ...optionalDependencies, ...dependencies })) {
+      if (!dependency.startsWith('@happier-dev/')) peerDependencies[dependency] = spec;
+    }
+  }
+  return { ...manifest, peerDependencies };
+}
+
 function rebaseManifestOutputPathToStage(value, outputDir) {
   if (typeof value !== 'string') return value;
   const normalized = value.replace(/\\/g, '/').replace(/^\.\/+/, '');
@@ -414,6 +433,7 @@ async function runPkgrollBuildInStage(options = {}) {
         : srcdist;
       const pkgrollArgs = [pkgrollCliPath, '--packagejson=false', '--srcdist', groupSrcdist];
       if (declarationGroup) {
+        writeFileSync(stageManifestPath, `${JSON.stringify(prepareDeclarationStageManifest(stageManifest, packageRoot), null, 2)}\n`);
         pkgrollArgs.push('--tsconfig', prepareDeclarationBundlerConfig(packageRoot, sourceDir, declarationSourceDir));
       } else if (runtimeConfigPath) {
         pkgrollArgs.push('--tsconfig', runtimeConfigPath);

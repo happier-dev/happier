@@ -188,6 +188,42 @@ describe('runPkgrollBuild', () => {
     }
   });
 
+  it('keeps what a bundled package imports from others as an import in the public declarations', async () => {
+    const fixture = writeIsolatedPkgrollRepo('happier-cli-pkgroll-third-party-types-');
+    try {
+      const write = (path: string, contents: string | object) => {
+        const target = join(fixture.packageRoot, path);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, typeof contents === 'string' ? contents : JSON.stringify(contents));
+      };
+      write('package.json', { name: '@happier-dev/pkgroll-fixture', version: '0.0.0', module: './dist/index.mjs',
+        types: './dist/index.d.mts', dependencies: { '@happier-dev/styles': '0.0.0' }, bundledDependencies: ['@happier-dev/styles'] });
+      write('src/index.ts', 'export { sheet } from "@happier-dev/styles";\n');
+      write('checked/index.d.ts', 'export { sheet } from "@happier-dev/styles";\n');
+      write('node_modules/@happier-dev/styles/package.json', { name: '@happier-dev/styles', version: '0.0.0', type: 'module',
+        types: './index.d.ts', main: './index.js', dependencies: { stylesheets: '1.0.0' } });
+      write('node_modules/@happier-dev/styles/index.js', 'export const sheet = 1;\n');
+      write('node_modules/@happier-dev/styles/index.d.ts', 'import { Sheet } from "stylesheets";\nexport declare const sheet: Sheet;\n');
+      // Like postcss: valid for the compiler, but its files can't be merged into one.
+      write('node_modules/stylesheets/package.json', { name: 'stylesheets', version: '1.0.0', types: './index.d.ts' });
+      write('node_modules/stylesheets/index.d.ts', 'import { Options } from "./options";\nexport interface Sheet { options: Options }\n');
+      write('node_modules/stylesheets/options.d.ts', 'declare namespace options { interface Options { from: string } }\ndeclare const options: string;\nexport = options;\n');
+      symlinkSync(dirname(createRequire(import.meta.url).resolve('typescript/package.json')),
+        join(fixture.packageRoot, 'node_modules', 'typescript'), process.platform === 'win32' ? 'junction' : 'dir');
+      await runPkgrollBuild({
+        packageJsonPath: fixture.packageJsonPath,
+        outputDir: fixture.outputDir,
+        declarationSourceDir: join(fixture.packageRoot, 'checked'),
+        env: { ...process.env, HAPPIER_WORKSPACE_BUILD_MODE: 'qa-runtime', npm_lifecycle_event: 'prepack' },
+      });
+      const declarations = readFileSync(join(fixture.stagingDir, 'index.d.mts'), 'utf8');
+      expect(declarations).toMatch(/from ['"]stylesheets['"]/);
+      expect(declarations).not.toContain('@happier-dev/styles');
+    } finally {
+      rmSync(fixture.repoRoot, { recursive: true, force: true });
+    }
+  });
+
   it('bundles native-checked public declarations without reopening aliased TypeScript source', async () => {
     const fixture = writeIsolatedPkgrollRepo('happier-cli-pkgroll-public-types-');
     try {
