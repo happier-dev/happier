@@ -94,7 +94,6 @@ describe('plugin Review publication claim approval', () => {
                     correlationId: `claim-${decision}`, approvalContext: {
                         surface: 'plugin', authority: 'account_automation', runtimeAccountId: accountId,
                         serverId: 'review-claim-profile', serverIdentityId: 'srv_review-claim',
-                        externalActionTarget: { kind: 'machine', machineId: 'machine-1' },
                     } },
                 actionExecutor: executor, invokeContributedAction: async () => { throw new Error('Unexpected contributed Action'); },
             });
