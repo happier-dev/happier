@@ -65,8 +65,12 @@ jobs:
   smoke-test-linux:
     needs: [session-holders]
     if: ${{ !inputs.package_run_id }}
-    timeout-minutes: 120
+    # The build and the pack alone take up to 110 minutes here.
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
+    env:
+      # As in the CLI tests: without it, compiling the whole CLI used up this 16 GB machine and the job was lost.
+      GOMEMLIMIT: 9GiB
 
     steps:
     - name: Checkout code
