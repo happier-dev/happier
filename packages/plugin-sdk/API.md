@@ -1627,6 +1627,7 @@
 | `./agents/runtime` | `sanitizeOpenCodeStyleMcpName` | value | any |
 | `./agents/runtime` | `sessionRuntimeScheduledWakesEqual` | value | daemon |
 | `./agents/runtime` | `tailLiveToolOutput` | value | daemon |
+| `./agents/runtime` | `trimUtf8TextHeadToMaxBytes` | value | daemon |
 | `./async` | `CoalescedScheduler` | type | any |
 | `./async` | `MergedAbortSignals` | type | any |
 | `./async` | `RaceWithTimeoutResult` | type | any |
