@@ -17,6 +17,7 @@ import {
   type DesignCanvasEditorProps,
 } from './DesignCanvasEditor.js';
 import { duplicateDesignLayers } from './designLayerCommands.js';
+import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
 import { DESIGN_CODE_EXPORT_FORMATS, exportDesignCode } from '../../artifacts/designExport.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { addDesignProgressiveBlur, designMaskFadeOf, designProgressiveBlurOf } from './designEffects.js';
@@ -2929,6 +2930,34 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       await act(async () => ask!.click());
       expect(onAskAgent).toHaveBeenCalledWith({ frameId, nodeId: hero }, '', parent);
     } finally { await editor.unmount(); }
+  });
+
+  it('puts an open comment away while Export / Code is open and gives its typed reply back', async () => {
+    const work = createPricingWork();
+    const style = document.createElement('style');
+    style.textContent = DESIGN_EDITOR_CSS;
+    document.head.append(style);
+    const editor = await mount({ work, chrome: 'studio', onComment: async () => undefined, comments: [{
+      id: 'thread', frameId, nodeId: name(work, 'Hero'), where: 'Pricing › Hero', resolved: false, parent: null,
+      messages: [{ id: 'first', author: { name: 'Pat', initials: 'PA', color: '#446688' }, at: 'just now', text: 'A shorter headline?' }],
+    }] });
+    try {
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+      const thread = () => editor.container.querySelector<HTMLElement>('.dce-thread');
+      const reply = () => thread()!.querySelector<HTMLTextAreaElement>('textarea')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reply(), 'Review again in the morning');
+        reply().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const drawn = () => Boolean(thread()) && getComputedStyle(thread()!).display !== 'none';
+      expect(drawn()).toBe(true);
+      await act(async () => editor.button('Export / Code')!.click());
+      expect(editor.container.querySelector('[role="dialog"][aria-label="Export"]')).not.toBeNull();
+      expect(drawn()).toBe(false);
+      await act(async () => editor.button('Export / Code')!.click());
+      expect(drawn()).toBe(true);
+      expect(reply().value).toBe('Review again in the morning');
+    } finally { await editor.unmount(); style.remove(); }
   });
 
   it('F-C2: folds the right Inspector rail into a compact icon strip while Side Chat is docked without overwriting rightPinned', async () => {

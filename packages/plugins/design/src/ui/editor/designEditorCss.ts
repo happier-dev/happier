@@ -503,6 +503,8 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-dlmenu{width:248px}
 /* Export / Code holds code, previews and checks, not a file list: the lab popover's width, inside the window. */
 .dce-exportmenu{width:min(640px,calc(100vw - 24px))}
+/* One panel at a time: an open comment waits, its typed reply kept, while Export / Code stands over its place. */
+.dce:has(.dce-exportmenu) .dce-thread{display:none}
 .dce-playbar{left:50%;bottom:16px;transform:translateX(-50%);height:36px;border-radius:18px;display:flex;align-items:center;gap:8px;padding:0 8px 0 14px;font-size:var(--dce-body-size)}
 .dce-playbar:has(> .dce-ib){padding-left:4px}
 .dce-playbar b{font-weight:var(--dce-semi);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
