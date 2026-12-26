@@ -341,7 +341,7 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type WorkflowAcceptedOriginV1 = z.infer<typeof WorkflowAcceptedOriginV1Schema>;
 
-const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('automation'),
   automationId: asProtocolZod(AutomationIdV1Schema),
   definitionId: zMini.optional(WorkflowDefinitionIdV1Schema),

@@ -6735,6 +6735,21 @@ definition:
     },
   );
 
+  it('opens a Run whose steps the person wrote straight into its trigger', async () => {
+    const snapshot = runSnapshot();
+    const source = { kind: 'automation' as const, automationId: 'nightly', inlineSavedBy: { kind: 'person' as const, accountId: 'account-1' } };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: { source, inputs: {}, machineId: 'machine-a',
+      executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+      authorization: { principal: { kind: 'host' } } },
+    admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+    if (!accepted.ok) throw new Error('inline_trigger_fixture_failed');
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: accepted.snapshot }));
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => ({ ...snapshot, acceptedEnvelope }) }));
+    await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: {} }))
+      .resolves.toMatchObject({ acceptedContext: { source } });
+  });
+
   it('finds destination writes after nonmatching pages for both Account and Session triggers', async () => {
     const snapshot = runSnapshot();
     const scoped = await materializeWorkflowAcceptedSnapshotV1({ definition: { ...definition,

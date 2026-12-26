@@ -59,6 +59,7 @@ import {
   WorkflowRunStartedByV1Schema,
   WorkflowReplayAgentOverrideV1Schema,
   WorkflowAcceptedInlineSourceV1Schema,
+  WorkflowAcceptedAutomationSourceV1Schema,
   WorkflowAcceptedDirectSourceV1Schema,
   WorkflowAcceptedSnapshotV1Schema,
   WorkflowRunMockOutputsV1Schema,
@@ -576,16 +577,9 @@ export const WorkflowRunSummariesResultV1Schema = lazyZodSchema(() => z.union([
   WorkflowRunSourceSummariesResultV1Schema, WorkflowRunAutomationSummariesResultV1Schema, WorkflowRunCombinedSummariesResultV1Schema,
 ]));
 export type WorkflowRunSummariesResultV1 = z.infer<typeof WorkflowRunSummariesResultV1Schema>;
-const WorkflowRunAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('automation'),
-  automationId: asProtocolZod(AutomationIdV1Schema),
-  definitionId: zMini.optional(WorkflowDefinitionIdV1Schema),
-  revision: zMini.optional(WorkflowArtifactRevisionV1Schema),
-  savedBy: zMini.optional(zMini.nullable(WorkflowDefinitionSavedByV1Schema)),
-}));
 const WorkflowRunAcceptedCloudContextV1Schema = lazyZodSchema(() => z.strictObject({
   startedBy: WorkflowRunStartedByV1Schema,
-  source: WorkflowRunAcceptedAutomationSourceV1Schema,
+  source: WorkflowAcceptedAutomationSourceV1Schema,
   metadata: z.optional(WorkflowDefinitionMetadataV1Schema),
   inputs: WorkflowInputsV1Schema,
   machineId: z.null(),
@@ -598,7 +592,7 @@ const WorkflowRunAcceptedCloudContextV1Schema = lazyZodSchema(() => z.strictObje
 export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     z.ZodMiniObject<{
         startedBy: typeof WorkflowRunStartedByV1Schema;
-        source: typeof WorkflowRunAcceptedAutomationSourceV1Schema;
+        source: typeof WorkflowAcceptedAutomationSourceV1Schema;
         metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
         inputs: typeof WorkflowInputsV1Schema;
         machineId: typeof WorkflowMachineIdV1Schema;
@@ -610,7 +604,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     }, z.core.$strict>,
     z.ZodMiniObject<{
         startedBy: typeof WorkflowRunStartedByV1Schema;
-        source: z.ZodMiniUnion<readonly [typeof WorkflowRunAcceptedAutomationSourceV1Schema, typeof WorkflowAcceptedDirectSourceV1Schema]>;
+        source: z.ZodMiniUnion<readonly [typeof WorkflowAcceptedAutomationSourceV1Schema, typeof WorkflowAcceptedDirectSourceV1Schema]>;
         metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
         inputs: typeof WorkflowInputsV1Schema;
         machineId: typeof WorkflowMachineIdV1Schema;
@@ -629,7 +623,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
 ]> = lazyZodSchema(() => z.union([
   z.strictObject({
     startedBy: WorkflowRunStartedByV1Schema,
-    source: WorkflowRunAcceptedAutomationSourceV1Schema,
+    source: WorkflowAcceptedAutomationSourceV1Schema,
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
     inputs: WorkflowInputsV1Schema,
     machineId: WorkflowMachineIdV1Schema,
@@ -642,7 +636,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
   z.strictObject({
     startedBy: WorkflowRunStartedByV1Schema,
     source: z.union([
-      WorkflowRunAcceptedAutomationSourceV1Schema,
+      WorkflowAcceptedAutomationSourceV1Schema,
       WorkflowAcceptedDirectSourceV1Schema,
     ]),
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
