@@ -1746,6 +1746,31 @@ describe('target action invocation registry', () => {
             expect(handler).not.toHaveBeenCalled();
         } finally { registry.dispose(); }
     });
+    it.each([
+        { setting: 'allows' as const, decider: undefined },
+        { setting: 'asks' as const, decider: undefined },
+        { setting: 'unreadable' as const, decider: 'person' as const },
+    ])('asks for saved data and lets the saved approval settings say who answers ($setting)', async ({ setting, decider }) => {
+        const handler = vi.fn(async () => ({ echoed: 'executed' }));
+        const registry = createRegistry({ actions: [{ ...action({ dangerLevel: 'safe', surfaces: ['agent'] }), handler }] });
+        const requestCurrentIntent = vi.fn(async (_request: TargetActionCurrentIntentRequest) => (
+            { status: 'deferred', artifactId: 'saved-data' } as const
+        ));
+        try {
+            await expect(registry.invoke({
+                pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'agent', askedForSavedData: true,
+                isApprovalRequiredByActionSettings: () => {
+                    if (setting === 'unreadable') throw new Error('settings unreadable');
+                    return setting === 'asks' ? true : 'answeredBySavedAllow';
+                },
+                requestCurrentIntent,
+            })).resolves.toEqual({ status: 'deferred', artifactId: 'saved-data' });
+            const asked = requestCurrentIntent.mock.calls[0]?.[0].action;
+            expect(asked).toMatchObject({ askedForSavedData: true, approvalRequiredByActionSettings: true });
+            expect(asked?.deciderRequirement).toBe(decider);
+            expect(handler).not.toHaveBeenCalled();
+        } finally { registry.dispose(); }
+    });
     it('keeps a prepared handler inert when retirement occurs during host custody admission', async () => {
         const handler = vi.fn(async () => ({ echoed: 'value' }));
         let transitions = 0;

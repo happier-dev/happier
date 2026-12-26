@@ -1447,7 +1447,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 });
                 let approvalByActionSettings: ReturnType<NonNullable<InvokeTargetActionParams['isApprovalRequiredByActionSettings']>> | undefined;
                 try {
-                    approvalByActionSettings = invocation.askedForSavedData ? 'person' : invocation
+                    approvalByActionSettings = invocation
                         .isApprovalRequiredByActionSettings?.(pluginActionRequiresPresentUserIntent(
                             registration.definition,
                             invocation.invocationSurface ?? invocation.surface,
@@ -1458,6 +1458,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     // A missing settings decision cannot let automation decide the approval.
                     approvalByActionSettings = 'person';
                 }
+                // The data has to be asked for. The person's saved Allow may answer it, through their App.
+                if (invocation.askedForSavedData && approvalByActionSettings !== 'person') approvalByActionSettings = true;
                 return Object.freeze({
                     qualifiedId: `${registration.pluginId}/actions/${registration.localId}`,
                     pluginId: registration.pluginId, localId: registration.localId,
