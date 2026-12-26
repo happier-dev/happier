@@ -123,7 +123,8 @@ function managedTarget(handle: ProjectManagedServiceHandle): LocalServiceLaunchT
     if (snapshot.state === 'failed' || snapshot.state === 'unhealthy') {
         // The supervisor owns sanitization and retention bounds for process output.
         for (const { code, severity, message, details } of snapshot.diagnostics) {
-            const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(details?.establishmentFailure);
+            const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(
+                details && typeof details === 'object' && 'establishmentFailure' in details ? details.establishmentFailure : undefined);
             diagnostics.push({ code, severity, ...(message !== undefined ? { message } : {}),
                 ...(failure.success ? { establishmentFailure: failure.data } : {}) });
         }

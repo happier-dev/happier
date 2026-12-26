@@ -125,7 +125,7 @@ describe('daemon service refusal cause', () => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
       if (scenario === 'runner service preparation 500') {
-        const failure = await prepareRunnerDaemonPluginServices({ invocationId: 'invocation-1',
+        const failure = await prepareRunnerDaemonPluginServices({ invocationId: 'invocation-1', signal: new AbortController().signal,
           local: createUnavailablePluginServices(),
           dispatch: (operation, options) => dispatchCurrentRunnerDaemonPluginService({ authority, operation, ...options }),
         }).then(() => null, (error: unknown) => sanitizeNativeAgentSessionBoundaryError(error, true));

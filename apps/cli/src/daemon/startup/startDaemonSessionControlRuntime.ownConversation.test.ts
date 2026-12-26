@@ -97,7 +97,7 @@ describe('daemon own_conversation where Agents run as a separate user', () => {
     const trackedSessionsByKey = new Map([
       [trackedSession.trackingKey, trackedSession],
     ]);
-    const materialization = scoped ? undefined : { v: 1 as const, id: 'guest-conversation-home' };
+    const materialization = scoped ? undefined : { v: 1 as const, id: 'guest-conversation-home', createdAt: 1 };
     const materializationBaseDir = resolveConnectedServicesMaterializationBaseDir(home);
     const retainedAgent = createAgentSessionRunnerFactoryBinding({
       v: 1,

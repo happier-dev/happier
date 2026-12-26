@@ -138,7 +138,7 @@ function emptyMachineRpcLifecycleRegistration(
     const createTransfers = () => ({ transferSessionStore: new TransferSessionStore({ ttlMs: 1 }),
         downloadStore: new TransferSessionStore({ ttlMs: 1 }), dispose: async () => {} });
     return {
-        restoreSessionAccountUsageLimitRecovery: async () => {}, probeInactiveUsageLimitRecovery: unreached,
+        restoreSessionAccountUsageLimitRecovery: async () => {}, disposeTerminalSessions: async () => {}, probeInactiveUsageLimitRecovery: unreached,
         hostCapabilities: { invokeRpc: unreached, invoke: unreached },
         retireFiniteExecution: async () => {}, cleanupRequesterMachineTerminals: async () => ({ kind: 'settled' }),
         getFiniteTerminalSessions: unreached, readRecordedProgramFailures: unreached, projectFiniteExecutionInstalled: false,

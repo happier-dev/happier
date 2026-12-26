@@ -3345,7 +3345,7 @@ describe('automationWorker', () => {
       const host = createAdmittedWorkflowSessionHost({ credentials, serverId: 'server-1', machineId, workDepth: 0, originRunId: ids[index]!,
         machineAdmissionTransport: async () => { throw new Error('unexpected_message_admission'); } });
       const asks = createActionExecutor({ ...createUnavailableActionTransportDeps(),
-        readApprovalProfile: id => bindApprovalProfileV1([{ id: 'ask-list', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+        readApprovalProfile: id => bindApprovalProfileV1([{ id: 'ask-list',
           profile: ApprovalProfileV1Schema.parse({ id: 'ask-list', name: 'Ask before listing',
             actions: { 'machines.list': { approvalRequiredSurfaces: ['agent'] } } }) }], id),
         approvalsCreate: async () => ({ artifactId: `approval-${index}` }),
