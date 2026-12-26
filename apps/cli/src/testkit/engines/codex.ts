@@ -27,6 +27,9 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   let calls = 0;
   let refusal: string | null = null;
   let answerLost = false;
+  let activityBeforeRefusalAt = -1;
+  let readTurnStarts: () => readonly Record<string, unknown>[] = () => [];
+  let publishBeforeRefusal: () => void = () => {};
   let running = 0;
   let recordedApproval: { reply?: unknown } | undefined;
   const unreadEvents = createUnreadEventReport('Codex');
@@ -37,6 +40,10 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
     const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
       agent: { id: 'codex' }, signal: new AbortController().signal });
     const sent = (method: string) => requests.filter(request => request.method === method).map(request => request.params);
+    readTurnStarts = () => sent('turn/start');
+    publishBeforeRefusal = () => emitNotification('turn/completed', {
+      threadId: readTurnStarts().at(-1)?.threadId, turn: { id: 'unacknowledged-turn', status: 'completed' },
+    });
     const readNative = () => { if (!native) throw new Error('Codex has not started a turn'); return native; };
     const requestApproval = (method: string, params: Record<string, unknown>): Promise<unknown> => {
       const { socket } = readNative();
@@ -135,7 +142,10 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
           return requestApproval('item/commandExecution/requestApproval', params);
         },
         refuseStart(reason) { refusal = reason; },
-        loseNextAnswer() { answerLost = true; },
+        loseNextAnswer(activityBeforeRefusal) {
+          if (activityBeforeRefusal) activityBeforeRefusalAt = readTurnStarts().length + 1;
+          else answerLost = true;
+        },
         async replay(frames, onStop) {
           unreadEvents.start();
           if (recordedApproval) {
@@ -181,6 +191,15 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: '' })) }], nextCursor: null },
     get threadStartFailure() { return refusal === null ? undefined : { code: -32000, message: refusal }; },
     get disconnectBeforeTurnStartResponse() { const lost = answerLost; answerLost = false; return lost; },
+    async beforeTurnStartResponse() {
+      if (readTurnStarts().length === activityBeforeRefusalAt) publishBeforeRefusal();
+    },
+    get turnStartFailure() {
+      // The pre-ack frame and RPC error pair from runtime.temporaryRecoverable.test.ts.
+      if (readTurnStarts().length === activityBeforeRefusalAt) {
+        return { code: -32000, message: "model 'gpt-6.1-sol' is not enabled in rustponsesapi" };
+      }
+    },
     // The app server confirms a steer with the message it added to the turn.
     beforeTurnSteerResponse: ({ socket, params }) => { socket.send(JSON.stringify({ method: 'item/completed', params: {
       threadId: params.threadId, turnId: params.expectedTurnId, item: { id: `steer-${++calls}`, type: 'userMessage',

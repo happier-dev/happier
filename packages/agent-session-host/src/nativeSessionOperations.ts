@@ -618,7 +618,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const settleUnstartedUnknownSend = (inputId: string): void => {
         const completion = turnCompletion;
         if (!completion || completion.settled || completion.observedTurnIds.size > 0
-            || completion.dispatchedInput?.inputId !== inputId || !completion.dispatchedInput.admitted
+            || completion.dispatchedInput?.inputId !== inputId
+            || (!completion.dispatchedInput.admitted && !completion.cancelRequested)
             || !uncertainInputIds.has(inputId) || acceptedInputIds.has(inputId)) return;
         settleUnstartedTurn();
     };
@@ -2278,6 +2279,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             },
                         });
                     }
+                    settleUnstartedUnknownSend(correlation.inputId);
                     throw error;
                 }
                 if (result.status === 'admitted') {
@@ -2576,6 +2578,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             if (!turnId) {
                 compactionStop.abort();
                 compactionStop = new AbortController();
+                const dispatchedInput = turnCompletion?.dispatchedInput;
+                if (dispatchedInput) settleUnstartedUnknownSend(dispatchedInput.inputId);
                 return;
             }
             const pendingAdmission = [...inputCorrelations.values()]

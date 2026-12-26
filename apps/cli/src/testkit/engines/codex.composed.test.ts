@@ -286,3 +286,36 @@ describe('Codex automatic review in a Session', () => {
     });
   });
 });
+
+it('continues the same Session after Stop releases an uncertain delivery', async () => {
+  await withCodexEngine(async engine => {
+    const { vendor } = engine;
+    const conversation = await openSession(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+
+      vendor.loseNextAnswer('before-refusal');
+      await conversation.send('Send this once');
+      await vi.waitFor(() => expect(conversation.readOutcomes()).toContainEqual({
+        status: 'failed', reason: 'It is unknown whether the message arrived',
+      }));
+      expect(vendor.running).toBe(1);
+
+      await conversation.send('Next message');
+      await conversation.stop();
+      await vi.waitFor(() => expect(vendor.prompts.map(({ text }) => text)).toEqual([
+        expect.stringContaining('First message'), expect.stringContaining('Send this once'), expect.stringContaining('Next message'),
+      ]));
+      expect(new Set(vendor.prompts.map(prompt => prompt.conversation)).size).toBe(1);
+      expect(vendor.stops).toBe(0);
+
+      await vendor.finishTurn();
+      await vi.waitFor(() => expect(conversation.readOutcomes().at(-1)).toEqual({ status: 'completed', reason: '' }));
+      expect(conversation.readOutcomes().filter(({ reason }) => reason === 'It is unknown whether the message arrived')).toHaveLength(1);
+    } finally {
+      await conversation.dispose();
+    }
+  });
+});

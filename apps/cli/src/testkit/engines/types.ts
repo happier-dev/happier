@@ -63,7 +63,7 @@ export interface SimulatedVendor {
   /** From now on the vendor starts nothing and says why. */
   refuseStart(reason: string, acpCode?: number): void;
   /** Take the next message, but break the connection instead of confirming it. */
-  loseNextAnswer(): void;
+  loseNextAnswer(activityBeforeRefusal?: 'before-refusal'): void;
   /** Refuses the next message before any work, where the vendor's protocol can do so after taking it. */
   refuseNextMessage?(reason: string): void;
 }

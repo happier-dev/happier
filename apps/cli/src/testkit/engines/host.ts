@@ -270,6 +270,7 @@ const MCP_TOOLS: McpToolPolicyContext = {
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
 export async function openSession(engine: SimulatedEngine, text: string | null, stored?: Metadata): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
+  readOutcomes(): readonly Awaited<ReturnType<EngineConversation['outcome']>>[];
   /** What the App builds this Session's transcript from. */
   readTranscriptSources(): Readonly<{ rows: NormalizedMessage[]; agentState: AgentState }>;
   /** Answers the one open question form with a choice for each of its questions, as the App sends it. */
@@ -443,6 +444,7 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
       return await openSession(engine, message, session.getMetadataSnapshot() as Metadata);
     },
     shown: () => JSON.stringify(written),
+    readOutcomes: () => outcomes.slice(),
     readMetadata: () => session.getMetadataSnapshot(),
     readTranscriptSources: () => ({ agentState: structuredClone(readState()), rows: written.flatMap((row, index) => {
       if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1] || typeof row[1] !== 'object') return [];
