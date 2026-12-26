@@ -49,6 +49,7 @@ import { createDaemonPluginDevelopmentReviewApprovalPublisher } from '@/plugins/
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { updateSettings, writeCredentialsDataKey, writeCredentialsTokenOnly } from '@/persistence';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -621,10 +622,19 @@ describe('plugin install approval Artifact rejoin', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-saved-home-install-'));
     const happyHomeDir = join(root, 'home');
     const source = join(root, entry === 'archive' ? 'plugin.tgz' : 'plugin.mjs');
-    const publicationErrors: unknown[] = [];
+    const publicationErrors: Array<{ code?: string; branch?: string }> = [];
     const homeActions: Array<{ path: string; status?: number; error?: string }> = [];
     const controlPaths: string[] = [];
-    onTestFailed(() => console.info({ homeActions, controlPaths, approvals: rows.size }));
+    const settingsLog = vi.spyOn(logger, 'infoFile');
+    let settingsScopeRefusals: string[] = [];
+    onTestFinished(() => {
+      // The CLI envelope omits the Settings owner's internal refusal branch.
+      settingsScopeRefusals = settingsLog.mock.calls.flatMap(([message, details]) =>
+        message === '[accountSettings] Scope refused' && details && typeof details === 'object'
+          && 'branch' in details && typeof details.branch === 'string' ? [details.branch] : []);
+      settingsLog.mockRestore();
+    });
+    onTestFailed(() => console.info({ settingsScopeRefusals, publicationErrors, homeActions, controlPaths, approvals: rows.size }));
     let publications = 0;
     const pluginId = 'acme.saved-home-review';
     await mkdir(happyHomeDir, { recursive: true });
@@ -741,7 +751,17 @@ describe('plugin install approval Artifact rejoin', () => {
           await createDaemonPluginDevelopmentReviewApprovalPublisher({ credentials: storedCredentials, happyHomeDir, serverId: 'home-1',
             resolveCurrentMachineExecutionOriginContext: async () => origin })(input);
           publications += 1;
-        } catch (error) { publicationErrors.push(error); throw error; }
+        } catch (error) {
+          if (error && typeof error === 'object') {
+            publicationErrors.push({
+              code: 'code' in error && typeof error.code === 'string' ? error.code : undefined,
+              branch: 'branch' in error && typeof error.branch === 'string' ? error.branch : undefined,
+            });
+          } else {
+            publicationErrors.push({});
+          }
+          throw error;
+        }
       } } : {}) });
     const isApprovalExecutionOriginCurrent = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
       credentials: storedCredentials, machineId: origin.machineId, serverId: 'home-1',
