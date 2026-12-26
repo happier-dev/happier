@@ -6,6 +6,8 @@ import type { TeamSettingBindingV1 } from './settingsOwnerActions.js';
 import { readPortableAccountSettingBindingV1 } from './accountSettingBindings.js';
 import { applyAtmosphereLayoutDefault, type HomeAtmosphere } from '../../account/settings/homeAtmosphere.js';
 import { readCollectionSpaceDeletionApprovalV1 } from './collectionSpaceApproval.js';
+import { phrase } from '../specs/approvalPhrase.js';
+import type { ApprovalPresentationContext } from '../specs/definition.js';
 import { getFeatureAliases, isFeatureId } from '../../features/catalog.js';
 import type { SettingNumberDisplayV1 } from './settingNumberDisplay.js';
 import { lazyActionSpecArray, memoizeActionSpecValue } from '../lazyActionSpecValue.js';
@@ -183,38 +185,38 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 }
 
-const THEME_MODE_PHRASES: Readonly<Record<string, string>> = {
-  adaptive: 'Follow the system appearance', light: 'Switch to light mode', dark: 'Switch to dark mode',
-};
-
 /** A preset id such as `premiumDark` reads as "Premium dark" when the value carries no profile name. */
 function humanizeThemeProfileId(id: string): string {
   const words = id.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase();
   return words ? `${words[0]!.toUpperCase()}${words.slice(1)}` : id;
 }
 
-function describeThemeModeValue(value: unknown): string | null {
-  if (typeof value === 'string') return THEME_MODE_PHRASES[value] ?? null;
+function describeThemeModeValue(value: unknown, context?: ApprovalPresentationContext): string | null {
   const record = readRecord(value);
-  if (!record) return null;
-  const activation = readRecord(record.activation);
+  const activation = readRecord(record?.activation);
   if (activation) {
     const profile = readRecord(activation.profile);
     const profileId = typeof activation.profileId === 'string' ? activation.profileId : null;
     const name = typeof profile?.name === 'string' && profile.name.trim() ? profile.name.trim()
       : profileId ? humanizeThemeProfileId(profileId) : 'Default';
-    const scope = activation.profileMode === 'light' ? ' for light mode' : activation.profileMode === 'dark' ? ' for dark mode'
-      : ' for light and dark mode';
-    return `Use “${name}”${scope}`;
+    if (activation.profileMode === 'light') return phrase(context, 'Use “{name}” for light mode', { name });
+    if (activation.profileMode === 'dark') return phrase(context, 'Use “{name}” for dark mode', { name });
+    return phrase(context, 'Use “{name}” for light and dark mode', { name });
   }
-  return typeof record.themePreference === 'string' ? THEME_MODE_PHRASES[record.themePreference] ?? null : null;
+  switch (typeof value === 'string' ? value : record?.themePreference) {
+    case 'adaptive': return phrase(context, 'Follow the system appearance');
+    case 'light': return phrase(context, 'Switch to light mode');
+    case 'dark': return phrase(context, 'Switch to dark mode');
+    default: return null;
+  }
 }
 
 /**
  * A device-owned compound value (a theme selection carries profile ids, timestamps and schema versions)
  * reads as the choice it makes. Declarations whose value is already a short scalar need no description.
  */
-export function describeSettingsDeclarationValueV1(declaration: PortableSettingDeclarationV1, value: unknown): string | null {
+export function describeSettingsDeclarationValueV1(declaration: PortableSettingDeclarationV1, value: unknown,
+  context?: ApprovalPresentationContext): string | null {
   if (declaration.numberDisplay && typeof value === 'number') {
     // Intl formats decimal percentages without exposing binary multiplication artifacts.
     if (declaration.numberDisplay.unit === '%') {
@@ -224,8 +226,10 @@ export function describeSettingsDeclarationValueV1(declaration: PortableSettingD
     return `${value / declaration.numberDisplay.divisor} ${declaration.numberDisplay.unit}`;
   }
   // This host-private compound edit has no public replacement value to review.
-  if (declaration.storage?.owner === 'voiceSettingsEditBinding' && value === null) return `Change “${declaration.title}”`;
-  return declaration.storage?.owner === 'themeModeStorageBinding' ? describeThemeModeValue(value) : null;
+  if (declaration.storage?.owner === 'voiceSettingsEditBinding' && value === null) {
+    return phrase(context, 'Change “{setting}”', { setting: declaration.title });
+  }
+  return declaration.storage?.owner === 'themeModeStorageBinding' ? describeThemeModeValue(value, context) : null;
 }
 
 /** The review shows a described value in place of its raw members; other inputs pass through unchanged. */
@@ -240,7 +244,8 @@ export function projectSettingsDeclarationApprovalInputV1(actionId: SettingsDecl
 
 /** Approval copy consumes the same declaration that names the setting on its page and in discovery. */
 export function describeSettingsDeclarationApprovalSummaryV1(actionId: SettingsDeclarationActionIdV1, input: unknown,
-  readDeclaration: (anchor: string) => PortableSettingDeclarationV1 | null = readBuiltInSettingDeclarationV1): string | null {
+  readDeclaration: (anchor: string) => PortableSettingDeclarationV1 | null = readBuiltInSettingDeclarationV1,
+  context?: ApprovalPresentationContext): string | null {
   const parsed = SettingsDeclarationActionInputSchemasV1[actionId].safeParse(input);
   if (!parsed.success || !('anchor' in parsed.data)) return null;
   const declaration = readDeclaration(parsed.data.anchor);
@@ -251,14 +256,27 @@ export function describeSettingsDeclarationApprovalSummaryV1(actionId: SettingsD
     const collectionDeletion = readCollectionSpaceDeletionApprovalV1(parsed.data);
     if (collectionDeletion) return collectionDeletion.summary;
   }
-  const name = `“${declaration.title}”`;
-  const described = actionId === 'settings.set' && 'value' in parsed.data ? describeSettingsDeclarationValueV1(declaration, parsed.data.value) : null;
-  const effect = described !== null ? declaration.numberDisplay ? `Change ${name} to ${described}.` : `${described}.` : actionId === 'settings.set'
-    ? `Change ${name}${!declaration.sensitive && 'value' in parsed.data && (parsed.data.value === null || typeof parsed.data.value !== 'object')
-      ? ` to ${JSON.stringify(parsed.data.value)}` : ''}.`
-    : actionId === 'settings.reset' ? `Reset ${name} to its default.`
-      : actionId === 'settings.invoke' ? `Run ${name}.` : null;
-  return effect && declaration.description ? `${effect} ${declaration.description}` : effect;
+  const setting = declaration.title;
+  let effect: string;
+  if (actionId === 'settings.set' && 'value' in parsed.data) {
+    const value = parsed.data.value;
+    const described = describeSettingsDeclarationValueV1(declaration, value, context);
+    if (described !== null) {
+      effect = declaration.numberDisplay ? phrase(context, 'Change “{setting}” to {value}.', { setting, value: described })
+        : phrase(context, '{displayValue}.', { displayValue: described });
+    } else if (!declaration.sensitive && (value === null || typeof value !== 'object')) {
+      effect = phrase(context, 'Change “{setting}” to {value}.', { setting, value: JSON.stringify(value) });
+    } else {
+      effect = phrase(context, 'Change “{setting}”.', { setting });
+    }
+  } else if (actionId === 'settings.reset') {
+    effect = phrase(context, 'Reset “{setting}” to its default.', { setting });
+  } else if (actionId === 'settings.invoke') {
+    effect = phrase(context, 'Run “{setting}”.', { setting });
+  } else {
+    return null;
+  }
+  return declaration.description ? `${effect} ${declaration.description}` : effect;
 }
 
 /** No headless default: the current row's meaning depends on its observed UI platform. */

@@ -1,7 +1,8 @@
 import { workflowChangesAccount } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
-import type { PreNormalizedActionSpec } from './definition.js';
+import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
+import { phrase } from './approvalPhrase.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '../approvalProfileIdV1.js';
@@ -175,7 +176,8 @@ function workflowApprovalReferenceForField(actionId: WorkflowActionIdV1) {
 }
 
 /** What a yes to this trigger covers from then on, said only when that is what gets saved. */
-function describeTriggerStandingApproval(actionId: WorkflowActionIdV1, request: Readonly<Record<string, unknown>>): string | null {
+function describeTriggerStandingApproval(actionId: WorkflowActionIdV1, request: Readonly<Record<string, unknown>>,
+  context?: ApprovalPresentationContext): string | null {
   const values = { ...request, ...readRecord(request.patch) };
   const trigger = readRecord(values.trigger);
   // "Ask me before it changes something" on the trigger can still ask at the deploy.
@@ -184,7 +186,7 @@ function describeTriggerStandingApproval(actionId: WorkflowActionIdV1, request: 
   // Nothing named: a new deploy trigger starts on Automatic when the deploy is its Workflow's only Action.
   if (!named && !(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && values.actionApproval === undefined
     && trigger.kind === 'pluginEvent' && values.deployment)) return null;
-  const when = trigger.enabled === false || values.enabled === false ? ' once you switch it on' : '';
+  const disabled = trigger.enabled === false || values.enabled === false;
   const target = readRecord(values.target);
   const { blocks } = readRecord(target.definition);
   const steps = target.kind === 'inline' && Array.isArray(blocks)
@@ -193,12 +195,25 @@ function describeTriggerStandingApproval(actionId: WorkflowActionIdV1, request: 
     if (steps.length === 1 && steps[0]?.actionId === 'deployments.deploy') {
       const environment = readRecord(readRecord(steps[0].input).environmentId);
       const id = environment.kind === 'input' ? readRecord(values.inputs)[String(environment.name)] : environment.value;
-      return `Approving means this trigger deploys to ${typeof id === 'string' ? `Environment ${id}` : 'the Environment in this Workflow'} without asking again${when}.`;
+      if (typeof id === 'string') {
+        return disabled
+          ? phrase(context, 'Approving means this trigger deploys to Environment {environmentId} without asking again once you switch it on.', { environmentId: id })
+          : phrase(context, 'Approving means this trigger deploys to Environment {environmentId} without asking again.', { environmentId: id });
+      }
+      return disabled
+        ? phrase(context, 'Approving means this trigger deploys to the Environment in this Workflow without asking again once you switch it on.')
+        : phrase(context, 'Approving means this trigger deploys to the Environment in this Workflow without asking again.');
     }
     if (!named) return null;
   }
-  return named ? `Approving means this trigger runs these Actions without asking again${when}.`
-    : `Approving means this trigger deploys to the Environment in this Workflow without asking again${when}, if deploying is the Workflow's only Action.`;
+  if (named) {
+    return disabled
+      ? phrase(context, 'Approving means this trigger runs these Actions without asking again once you switch it on.')
+      : phrase(context, 'Approving means this trigger runs these Actions without asking again.');
+  }
+  return disabled
+    ? phrase(context, "Approving means this trigger deploys to the Environment in this Workflow without asking again once you switch it on, if deploying is the Workflow's only Action.")
+    : phrase(context, "Approving means this trigger deploys to the Environment in this Workflow without asking again, if deploying is the Workflow's only Action.");
 }
 
 export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => WORKFLOW_ACTION_IDS_V1.map((actionId): PreNormalizedActionSpec => {
@@ -295,21 +310,21 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       // Its saved revision only pins what was reviewed; the Workflow's name is the reading.
       ...(actionId === 'workflow.run.start' ? { technicalInputPaths: ['runId', 'source.revision'] } : {}),
       ...(isTriggerWrite ? {
-        summary: (input: unknown) => {
+        summary: (input: unknown, context) => {
           const request = readRecord(input);
           if (isPrivateSearchConsoleEnrollmentInputV1(actionId, input)) {
-            return 'Approving allows the private Broker to sync the reviewed Search Console property on this schedule.';
+            return phrase(context, 'Approving allows the private Broker to sync the reviewed Search Console property on this schedule.');
           }
           if (request.hostedDeliverySelection !== undefined) {
-            return 'Approving allows Happier Cloud to deliver this Data View on the chosen schedule to the selected destination.';
+            return phrase(context, 'Approving allows Happier Cloud to deliver this Data View on the chosen schedule to the selected destination.');
           }
           const trigger = readRecord(request.trigger ?? readRecord(request.patch).trigger);
           return [
-            describeTriggerStandingApproval(actionId, request),
+            describeTriggerStandingApproval(actionId, request, context),
             trigger.kind === 'pluginEvent' && trigger.defaultApprovalProfileId === null
-              ? 'Approving means this trigger runs by itself: its Runs act without asking first, even when strangers can write the text that starts them.' : null,
+              ? phrase(context, 'Approving means this trigger runs by itself: its Runs act without asking first, even when strangers can write the text that starts them.') : null,
             request.termsAcceptance === undefined ? null
-              : 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows this Automation to start machines on infrastructure Happier operates. Happier can run commands on those machines.',
+              : phrase(context, 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows this Automation to start machines on infrastructure Happier operates. Happier can run commands on those machines.'),
           ].filter((line) => line !== null).join(' ') || null;
         },
         technicalInputPaths: ['termsAcceptance', 'hostedDeliverySelection', 'privateGscEnrollment'],

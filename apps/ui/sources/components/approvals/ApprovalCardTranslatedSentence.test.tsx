@@ -47,12 +47,19 @@ it('translates a generated consequence sentence in the existing ordinary row', a
     expect(screen.getTextContent()).not.toContain('Clears');
     await screen.unmount();
 });
-it('names the copy an agent\'s restore removes, from the reviewed input', () => {
+it('names the copy an agent\'s restore removes, from the reviewed input', async () => {
     const actionArgs = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId: 'installation', targetLinkId: 'runtime',
         expectedRevision: 1, source: { kind: 'repository', snapshotId: 'b'.repeat(64) }, mode: 'confirm', prepareOperationId: 'prepared',
         earlierCopies: [{ name: 'happier_1_old', restoredAt: '2026-12-01T10:00:00.000Z' }] };
     const summary = readApprovalPreviewSummary({ summary: 'Stored by the host.' }, { actionId: 'deployments.backups.restore', actionArgs, status: 'open' });
     expect(summary).toContain('this removes happier_1_old, the copy kept by the restore of 2026-12-01T10:00:00.000Z. It holds what the app saved up to that restore.');
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const request = { actionId: 'deployments.backups.restore', actionArgs, status: 'open' as const };
+    expect(readApprovalPreviewSummary({ summary: 'Stored by the host.' }, request))
+        .toContain('Sobald die App wieder läuft, wird happier_1_old gelöscht. Diese Kopie stammt von der Wiederherstellung am 2026-12-01T10:00:00.000Z.');
+    expect(readApprovalPreviewSummary({ summary: 'Stored by the host.' },
+        { ...request, actionArgs: { ...actionArgs, earlierCopies: undefined } })).toBe('Stored by the host.');
 });
 it.each([
     [{}, 'Remove uisf.timer from this machine. Its data and connections are kept', 'uisf.timer wird von diesem Rechner entfernt. Daten und Verbindungen bleiben erhalten'],
@@ -95,3 +102,22 @@ it('translates a Browser approval without changing the host', async () => {
         .toBe('Im Browser zu shop.example.com wechseln.');
 });
 
+it('translates an approval to scaffold a plugin without interpreting the directory', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const request = { actionId: 'plugins.scaffold',
+        actionArgs: { targetDir: '/projects/sketch-{subject}', id: 'local.sketch', name: 'Sketch' } };
+    expect(readApprovalPreviewSummary({ summary: 'Create a new plugin in /projects/sketch-{subject}.' }, request))
+        .toBe('Ein neues Plugin in /projects/sketch-{subject} erstellen.');
+});
+
+it('translates the captured Crew changes and preserves a legacy preview', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const request = { actionId: 'crews.update', actionArgs: {} };
+    const summary = 'Update “Morning”. Remove Sam. Add Rose.';
+    expect(readApprovalPreviewSummary({ summary, crewUpdate: { name: 'Morning',
+        changes: [{ kind: 'removed', name: 'Sam' }, { kind: 'new', name: 'Rose' }] } }, request))
+        .toBe('„Morning“ aktualisieren. Sam entfernen. Rose hinzufügen.');
+    expect(readApprovalPreviewSummary({ summary }, request)).toBe(summary);
+});

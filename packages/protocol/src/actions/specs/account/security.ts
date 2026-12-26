@@ -23,7 +23,8 @@ import { PluginAccountDataEraseActionInputV1Schema, PluginAccountDataEraseAction
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, AccountSessionsSignOutEverywhereActionInputV1Schema, AccountSessionsSignOutEverywhereActionOutputV1Schema } from '../../../auth/accountSessions.js';
 import { AccountEmailChangeRequestResponseV1Schema, AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordMutationResponseV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetRequestV1Schema, AccountSecurityGetResponseV1Schema } from '../../../auth/accountSecurity.js';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateEffectHttpInputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, projectAccountApiTokenCreationObservation, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokenApprovalProfileActionInputV1Schema, accountApiTokenApprovalProfileHttpInputSchemaV1 } from '../../../auth/accountApiTokens.js';
-import type { PreNormalizedActionSpec } from '../definition.js';
+import type { ApprovalPresentationContext, PreNormalizedActionSpec } from '../definition.js';
+import { phrase } from '../approvalPhrase.js';
 
 
 // The Inbox request carries an operation only. Account Security collects and
@@ -41,9 +42,11 @@ const inThePersonsApp = (ownSurfaces: readonly string[]) => ({
 });
 
 function describeTokenStandingDeploys(value: Readonly<{ deployment?: Readonly<{ environmentId: string; deployApproval?: string }> | null;
-  grant?: Readonly<{ deployApproval?: string }> | null }>, unnamed: 'automatic' | 'ask'): string | null {
+  grant?: Readonly<{ deployApproval?: string }> | null }>, unnamed: 'automatic' | 'ask', context?: ApprovalPresentationContext): string | null {
   if ((value.deployment?.deployApproval ?? value.grant?.deployApproval ?? (value.deployment ? unnamed : 'ask')) !== 'automatic') return null;
-  return value.deployment ? `Deploys to Environment ${value.deployment.environmentId} without asking again.` : 'Deploys without asking again.';
+  return value.deployment
+    ? phrase(context, 'Deploys to Environment {environmentId} without asking again.', { environmentId: value.deployment.environmentId })
+    : phrase(context, 'Deploys without asking again.');
 }
 
 function createAccountSecurityActionSpecs() {
@@ -426,14 +429,15 @@ function createAccountSecurityActionSpecs() {
     // key, it stays on the admitted invocation and never in a durable Artifact.
     approvalResultCustody: 'live_only',
     inputSchema: AccountApiTokensCreateActionInputV1Schema,
-    approvalPresentation: { summary: (input: unknown) => {
+    approvalPresentation: { summary: (input: unknown, context) => {
       const value = AccountApiTokensCreateActionInputV1Schema.parse(input);
       return [
-        value.grant === undefined ? 'Full API-eligible access.' : 'Access is defined by the reviewed grant.',
-        describeTokenStandingDeploys(value, 'automatic'),
-        value.expiresAt ? `Expires ${value.expiresAt}.` : 'No expiry.',
-        `Encryption access: ${value.encryption ? 'yes' : 'no'}.`,
-        `Unattended Team access: ${value.authorizeUnattendedTeamAccess === true ? 'yes' : 'no'}.`,
+        value.grant === undefined ? phrase(context, 'Full API-eligible access.') : phrase(context, 'Access is defined by the reviewed grant.'),
+        describeTokenStandingDeploys(value, 'automatic', context),
+        value.expiresAt ? phrase(context, 'Expires {expiresAt}.', { expiresAt: value.expiresAt }) : phrase(context, 'No expiry.'),
+        value.encryption ? phrase(context, 'Encryption access: yes.') : phrase(context, 'Encryption access: no.'),
+        value.authorizeUnattendedTeamAccess === true
+          ? phrase(context, 'Unattended Team access: yes.') : phrase(context, 'Unattended Team access: no.'),
       ].filter(line => line !== null).join(' ');
     } },
     inputHints: {
@@ -491,9 +495,9 @@ function createAccountSecurityActionSpecs() {
     serverTransport: { method: 'POST', path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, inputSchema: AccountApiTokensUpdateEffectHttpInputV1Schema },
     outputSchema: AccountApiTokensUpdateActionOutputV1Schema,
     inputSchema: AccountApiTokensUpdateActionInputV1Schema,
-    approvalPresentation: { summary: (input: unknown) => {
-      const sentence = describeTokenStandingDeploys(AccountApiTokensUpdateActionInputV1Schema.parse(input), 'ask');
-      return sentence && `Update API token access. ${sentence}`;
+    approvalPresentation: { summary: (input: unknown, context) => {
+      const sentence = describeTokenStandingDeploys(AccountApiTokensUpdateActionInputV1Schema.parse(input), 'ask', context);
+      return sentence && `${phrase(context, 'Update API token access.')} ${sentence}`;
     } },
     inputHints: { title: 'Update API token access', fields: [
       { path: 'tokenId', title: 'Token id', widget: 'text', required: true },

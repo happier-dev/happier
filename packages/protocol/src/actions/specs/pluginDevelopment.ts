@@ -1,5 +1,6 @@
 import { PLUGIN_DEVELOPMENT_INPUT_FIELDS } from './pluginDevelopmentInputHints.js';
-import type { PreNormalizedActionSpec } from './definition.js';
+import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
+import { phrase } from './approvalPhrase.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PluginUpdatePolicyV1Schema } from '../../marketplace/pluginUpdatePolicyV1.js';
 import { PluginGitCommitV1Schema, PluginGitInstallSourceSchema, PluginGitSourceV1Schema } from '../../plugins/sourceSpecV1.js';
@@ -376,22 +377,23 @@ export const PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS: Readonly<Record<PluginDevLoopA
  * confirmation fell back to the Action title and asked "Submit plugin development snapshot." about
  * a folder it never named.
  */
-export const PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES: Readonly<Partial<Record<PluginDevLoopActionIdV1, (subject: string, input: unknown) => string>>> = Object.freeze({
-  'plugins.scaffold': (subject) => `Create a new plugin in ${subject}`,
+export const PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES: Readonly<Partial<Record<PluginDevLoopActionIdV1,
+  (subject: string, input: unknown, context?: ApprovalPresentationContext) => string>>> = Object.freeze({
+  'plugins.scaffold': (subject, _input, context) => phrase(context, 'Create a new plugin in {subject}', { subject }),
   'plugins.uninstall': (subject, input) => (input as Readonly<{ deleteData?: unknown }>).deleteData === true
     ? `Remove ${subject} and delete its data on this machine. This can't be undone`
     : `Remove ${subject} from this machine. Its data and connections are kept`,
-  'plugins.trust.forget': (subject) => `Forget this machine’s trust for ${subject}`,
-  'plugins.dev.submit': (subject) => `Build and run the plugin in ${subject}, and reload it whenever its files change`,
-  'plugins.dev.unregister': (subject) => `Stop developing the plugin in ${subject}`,
-  'plugins.dev.install': (subject) => `Install the dependencies of the plugin in ${subject}`,
-  'plugins.dev.typecheck': (subject) => `Typecheck the plugin in ${subject}`,
-  'plugins.dev.build': (subject) => `Build the plugin in ${subject}`,
-  'plugins.dev.test': (subject) => `Run the tests of the plugin in ${subject}`,
-  'plugins.dev.publish': (subject) => `Publish the reviewed plugin in ${subject} publicly to npm and perform the selected GitHub effects`,
-  'plugins.doctor': (subject) => `Diagnose the plugin in ${subject}`,
-  'plugins.pack': (subject) => `Package the plugin in ${subject} into an installable archive`,
-  'plugins.reload': (subject) => `Reload ${subject} so its latest changes take effect`,
+  'plugins.trust.forget': (subject, _input, context) => phrase(context, 'Forget this machine’s trust for {subject}', { subject }),
+  'plugins.dev.submit': (subject, _input, context) => phrase(context, 'Build and run the plugin in {subject}, and reload it whenever its files change', { subject }),
+  'plugins.dev.unregister': (subject, _input, context) => phrase(context, 'Stop developing the plugin in {subject}', { subject }),
+  'plugins.dev.install': (subject, _input, context) => phrase(context, 'Install the dependencies of the plugin in {subject}', { subject }),
+  'plugins.dev.typecheck': (subject, _input, context) => phrase(context, 'Typecheck the plugin in {subject}', { subject }),
+  'plugins.dev.build': (subject, _input, context) => phrase(context, 'Build the plugin in {subject}', { subject }),
+  'plugins.dev.test': (subject, _input, context) => phrase(context, 'Run the tests of the plugin in {subject}', { subject }),
+  'plugins.dev.publish': (subject, _input, context) => phrase(context, 'Publish the reviewed plugin in {subject} publicly to npm and perform the selected GitHub effects', { subject }),
+  'plugins.doctor': (subject, _input, context) => phrase(context, 'Diagnose the plugin in {subject}', { subject }),
+  'plugins.pack': (subject, _input, context) => phrase(context, 'Package the plugin in {subject} into an installable archive', { subject }),
+  'plugins.reload': (subject, _input, context) => phrase(context, 'Reload {subject} so its latest changes take effect', { subject }),
 });
 
 export function readPluginDevLoopApprovalSubject(input: unknown): string | null {
@@ -483,9 +485,9 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
           // A finished request still names the source and Machine the person reviewed.
           approvalPresentation: { retainInputOnSettlement: true as const } } : {}),
     description: PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS[actionId],
-    ...(describeApproval ? { approvalPresentation: { summary: (input: unknown) => {
+    ...(describeApproval ? { approvalPresentation: { summary: (input: unknown, context) => {
       const subject = readPluginDevLoopApprovalSubject(input);
-      return subject ? describeApproval(subject, input) : null;
+      return subject ? describeApproval(subject, input, context) : null;
     } } } : {}),
     safety: isRead || isPreparation || isDecline ? 'safe' : 'danger',
     placements: [],

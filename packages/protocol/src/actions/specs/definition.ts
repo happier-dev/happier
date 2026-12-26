@@ -34,6 +34,7 @@ import type { TeamMemberApprovalPresentation, TeamMemberSeatApproval } from './t
 import type { ScmApprovalRepository } from './scmApproval.js';
 import type { HomeLayoutApprovalEffect } from './homeHub.js';
 import type { PortableSettingDeclarationV1 } from '../settings/settingsDeclarations.js';
+import { phrase } from './approvalPhrase.js';
 
 export type SessionVisualCopyApprovalSummaryInput = Readonly<{
   source: string;
@@ -63,6 +64,8 @@ export function formatGovernanceApprovalSummary(context: ApprovalPresentationCon
 export type ApprovalPresentationContext = Readonly<{
   /** Localize a template while keeping its reviewed values intact. */
   phrase?: (template: string, values: import('./approvalPhrase.js').ApprovalPhraseValues) => string;
+  /** Crew name and member changes captured against the admitted revision. */
+  crewUpdate?: import('./crews.js').CrewUpdateApprovalFacts;
   /** The host's existing choice-label owner; never changes the reviewed input. */
   formatFieldChoice?: (key: string, value: unknown) => Readonly<{ label: string; note?: string }> | null;
   /** Resolve the localized copy authored for a plugin confirmation. */
@@ -82,6 +85,8 @@ export type ApprovalPresentationContext = Readonly<{
   teamMemberSeat?: TeamMemberSeatApproval;
   /** The repository a Git question is about, read when the question was asked. */
   scmRepository?: ScmApprovalRepository;
+  /** The restore preview's captured reason a Machine snapshot is unavailable. */
+  deploymentRestoreSnapshotUnavailable?: import('../../deployments/deploymentBackupRestoreV1.js').DeploymentNativeSnapshotUnavailableV1;
   /** The package script a terminal runs, read by the computer that asks: the request carries only its id. */
   packageScript?: string;
   /** The listener isn't given file names: a Git question counts the files instead. */
@@ -191,19 +196,28 @@ export function describeSessionVisualApprovalSummary(input: unknown, context?: A
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const value = input as Record<string, unknown>;
   const item = value.item && typeof value.item === 'object' ? value.item as Record<string, unknown> : null;
-  const title = typeof item?.title === 'string' && item.title.trim() ? `“${item.title.trim()}”` : 'a visual';
-  const where = value.destination === 'board' ? 'on the Board'
-    : value.destination === 'both' ? 'in the conversation and on the Board' : 'in the conversation';
+  const destination = value.destination === 'board' || value.destination === 'both' ? value.destination : 'transcript';
+  const where = destination === 'board' ? 'on the Board'
+    : destination === 'both' ? 'in the conversation and on the Board' : 'in the conversation';
   if (value.copySource !== undefined && value.copySource !== null) {
     const parsedItem = SessionSurfaceItemV1Schema.safeParse(value.item);
     const network = parsedItem.success ? readSessionVisualCapabilitiesV1(parsedItem.data) : null;
     const disclosure = network?.network === 'origins' ? ` The copy keeps network access to ${network.networkOrigins.join(', ')}.`
       : network?.network === 'open' ? ' The copy keeps network access to any website.' : '';
     const source = `Copy a visual into this Session, ${where}.${disclosure}`;
-    return context?.formatSessionVisualCopySummary?.({ source, network,
-      destination: value.destination === 'board' || value.destination === 'both' ? value.destination : 'transcript' }) ?? source;
+    return context?.formatSessionVisualCopySummary?.({ source, network, destination }) ?? source;
   }
-  return `${typeof value.expectedItemRevision === 'string' ? 'Update' : 'Show'} ${title} ${where}.`;
+  const title = typeof item?.title === 'string' ? item.title.trim() : '';
+  const updating = typeof value.expectedItemRevision === 'string';
+  if (!title) return `${updating ? 'Update' : 'Show'} a visual ${where}.`;
+  switch (destination) {
+    case 'board': return updating ? phrase(context, 'Update “{title}” on the Board.', { title })
+      : phrase(context, 'Show “{title}” on the Board.', { title });
+    case 'both': return updating ? phrase(context, 'Update “{title}” in the conversation and on the Board.', { title })
+      : phrase(context, 'Show “{title}” in the conversation and on the Board.', { title });
+    case 'transcript': return updating ? phrase(context, 'Update “{title}” in the conversation.', { title })
+      : phrase(context, 'Show “{title}” in the conversation.', { title });
+  }
 }
 
 /** Local declaration only; domain routes retain wire validation and authorization. */

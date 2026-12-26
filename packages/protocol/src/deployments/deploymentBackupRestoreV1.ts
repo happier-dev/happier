@@ -1,6 +1,8 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { phrase } from '../actions/specs/approvalPhrase.js';
+import type { ApprovalPresentationContext } from '../actions/specs/definition.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { DeploymentBackupNativeFailureV1Schema } from './deploymentBackupActionsV1.js';
 import { DeploymentBackupMissingServicesV1Schema } from './deploymentFailureFactsV1.js';
@@ -80,22 +82,39 @@ export const DeploymentBackupRestoreInputV1Schema = lazyZodSchema(() => z.discri
 ]));
 export type DeploymentBackupRestoreInputV1 = z.infer<typeof DeploymentBackupRestoreInputV1Schema>;
 /** One domain summary for present-user and agent approval of the exact reviewed restore. */
-export function summarizeDeploymentRestoreReviewV1(input: DeploymentBackupRestoreInputV1, unavailable?: DeploymentNativeSnapshotUnavailableV1 | null): string {
+export function summarizeDeploymentRestoreReviewV1(input: DeploymentBackupRestoreInputV1, unavailable?: DeploymentNativeSnapshotUnavailableV1 | null,
+  context?: ApprovalPresentationContext): string {
   if (input.destination?.kind === 'freshDatabase') {
-    if (input.mode === 'prepare') return 'Check the exact backup for recovery into a new private database.';
-    if (input.mode === 'confirm') return 'Restore and verify the backup in a new private database. Existing services keep their current database.';
+    if (input.mode === 'prepare') return phrase(context, 'Check the exact backup for recovery into a new private database.');
+    if (input.mode === 'confirm') return phrase(context, 'Restore and verify the backup in a new private database. Existing services keep their current database.');
   }
-  if (input.mode === 'prepare') return 'Check the backup and take a safety backup first. Nothing is replaced yet.';
-  if (input.mode === 'recover') return 'Reactivate the original volume preserved by this restore and check its services. The running code stays as it is.';
-  const removals = (input.earlierCopies ?? []).map(copy =>
-    `Once the app runs again, this removes ${copy.name}, the copy kept by the restore of ${copy.restoredAt}. It holds what the app saved up to that restore.`);
+  if (input.mode === 'prepare') return phrase(context, 'Check the backup and take a safety backup first. Nothing is replaced yet.');
+  if (input.mode === 'recover') return phrase(context, 'Reactivate the original volume preserved by this restore and check its services. The running code stays as it is.');
+  const removals = (input.earlierCopies ?? []).map(({ name: copyName, restoredAt }) => [
+    phrase(context, 'Once the app runs again, this removes {copyName}, the copy kept by the restore of {restoredAt}.', { copyName, restoredAt }),
+    phrase(context, 'It holds what the app saved up to that restore.'),
+  ].join(' '));
   const offer = input.snapshotReview;
-  if (!offer) return ["Replace this Environment's data with the checked backup. The running code stays as it is.",
-    ...(unavailable ? ["Machine snapshot is unavailable: this Environment's data runs on another Engine."] : []), ...removals].join('\n');
-  return [input.snapshot === false ? 'Replace data without a Machine snapshot.' : 'Take a Machine snapshot before replacing data.',
-    `Coverage: root disk ${offer.coverage.rootDisk ? 'included' : 'excluded'}; attached volumes ${offer.coverage.attachedVolumes ? 'included' : 'excluded'}.`,
-    `Provider billing: ${offer.cost.price ? `${offer.cost.price.amount} ${offer.cost.price.currency}/${offer.cost.price.unit}` : 'price not supplied'}. Source: ${offer.cost.source}.`,
-    `Machine consistency: ${offer.consistency}; no application quiescing is implied.`, ...removals].join('\n');
+  if (!offer) return [phrase(context, "Replace this Environment's data with the checked backup. The running code stays as it is."),
+    ...(unavailable ? [phrase(context, "Machine snapshot is unavailable: this Environment's data runs on another Engine.")] : []),
+    ...removals].join('\n');
+  const rootDisk = offer.coverage.rootDisk
+    ? phrase(context, 'Coverage: root disk included;') : phrase(context, 'Coverage: root disk excluded;');
+  const attachedVolumes = offer.coverage.attachedVolumes
+    ? phrase(context, 'attached volumes included.') : phrase(context, 'attached volumes excluded.');
+  const { price, source } = offer.cost;
+  const billing = price
+    ? phrase(context, 'Provider billing: {amount} {currency}/{unit}.', { amount: price.amount, currency: price.currency, unit: price.unit })
+    : phrase(context, 'Provider billing: price not supplied.');
+  const consistency = offer.consistency === 'running'
+    ? phrase(context, 'Machine consistency: running; no application quiescing is implied.')
+    : offer.consistency === 'stopped'
+      ? phrase(context, 'Machine consistency: stopped; no application quiescing is implied.')
+      : phrase(context, 'Machine consistency: unknown; no application quiescing is implied.');
+  return [input.snapshot === false
+    ? phrase(context, 'Replace data without a Machine snapshot.') : phrase(context, 'Take a Machine snapshot before replacing data.'),
+    `${rootDisk} ${attachedVolumes}`, `${billing} ${phrase(context, 'Source: {source}.', { source })}`,
+    consistency, ...removals].join('\n');
 }
 /** Native-owner presentation facts, never authority to repeat a restore effect. */
 export const DeploymentRestoreStepV1Schema = lazyZodSchema(() => z.strictObject({

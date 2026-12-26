@@ -57,12 +57,16 @@ describe('approval captured canonical context', () => {
     expect(stored?.actionArgs).toEqual(input);
     const summary = stored?.preview?.summary;
     if (revisionMatches) {
+      expect(stored?.preview?.crewUpdate).toEqual({ name: 'Release crew', changes: [
+        { kind: 'changed', name: 'Reviewer' }, { kind: 'new', name: 'Verifier' }, { kind: 'removed', name: 'Scout' },
+      ] });
       expect(summary).toEqual(expect.stringContaining('Release crew'));
       expect(summary).toEqual(expect.stringMatching(/Add.*Verifier/));
       expect(summary).toEqual(expect.stringMatching(/Change.*Reviewer/));
       expect(summary).toEqual(expect.stringMatching(/Remove.*Scout/));
       expect(summary).not.toContain(crewId);
     } else {
+      expect(stored?.preview?.crewUpdate).toBeUndefined();
       expect(summary).not.toMatch(/Verifier|Reviewer|Scout/);
     }
   });

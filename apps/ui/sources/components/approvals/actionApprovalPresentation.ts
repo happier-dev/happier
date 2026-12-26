@@ -22,6 +22,10 @@ import { describeTeamItemsLockedAfter } from '@/components/artifacts/teamArtifac
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { fillApprovalPhrase } from '@happier-dev/protocol/actions/specs/approvalPhrase';
 import type { ApprovalPresentationContext } from '@happier-dev/protocol/actions/specs/definition';
+import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { CrewUpdateApprovalFactsSchema } from '@happier-dev/protocol/actions/specs/crews';
+import { DeploymentBackupRestoreConfirmInputV1Schema, DeploymentNativeSnapshotUnavailableV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { formatGovernanceChange, formatGovernanceSummary, readGovernanceApprovalPhase, type GovernanceApprovalPhase } from './governanceApprovalSummary';
 import { appendTeamCredentialSourceSummary } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
@@ -34,7 +38,7 @@ import { describeApprovalActionFields, readPackageScriptApprovalName, readScmApp
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveApprovalPhrase, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
-import { t } from '@/text';
+import { getTranslationValue, t } from '@/text';
 import { describeBrowserAction } from '@/components/sessions/transcript/references/browserActionPhrase';
 import { resolveTranscriptBrowserActionReference } from '@/components/sessions/transcript/references/transcriptBrowserActionReference';
 import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
@@ -184,7 +188,11 @@ export function readApprovalPreviewSummary(preview: unknown, request?: ApprovalS
     if (WidgetLayoutFragmentActionIdV1Schema.safeParse(actionId.data).success
         && typeof libraryName === 'string' && libraryName.trim()) return storedSummary;
     const spec = getActionSpec(actionId.data);
-    const captured = readWidgetApprovalPresentationV1(preview) || readTeamCredentialApprovalSources(preview).length > 0;
+    // Confirm input carries the copy removals agreed at preparation, including an explicit empty list.
+    const restoreReview = actionId.data === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1
+        ? DeploymentBackupRestoreConfirmInputV1Schema.safeParse(request.actionArgs).data : undefined;
+    const captured = restoreReview?.earlierCopies !== undefined
+        || readWidgetApprovalPresentationV1(preview) || readTeamCredentialApprovalSources(preview).length > 0;
     let usesPhrase = false;
     const canonical = !captured && spec.approvalPresentation
         && (spec.inputSchema.safeParse(request.actionArgs).success || spec.approvalPresentation.inputSchema?.safeParse(request.actionArgs).success)
@@ -562,9 +570,15 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     let governanceSummary: string | null = null;
     let homeLayoutTitle: string | null = null;
     const phase = readGovernanceApprovalPhase(input);
+    const previewFacts = readRecord(input.preview);
+    const crewUpdate = spec.id === CREW_UPDATE_ACTION_ID_V1 ? CrewUpdateApprovalFactsSchema.safeParse(previewFacts.crewUpdate).data : undefined;
+    const deploymentRestoreSnapshotUnavailable = spec.id === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1
+        ? DeploymentNativeSnapshotUnavailableV1Schema.safeParse(previewFacts.snapshotUnavailable).data : undefined;
     let usesPhrase = false;
     const summaryContext: ApprovalPresentationContext = {
         readSettingDeclaration: readVoiceSettingsDeclaration,
+        ...(crewUpdate ? { crewUpdate } : {}),
+        ...(deploymentRestoreSnapshotUnavailable ? { deploymentRestoreSnapshotUnavailable } : {}),
         phrase: (template, values) => {
             usesPhrase = true;
             return fillApprovalPhrase(template, values);
@@ -601,7 +615,21 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const distinctAuthoredSummary = authoredSummary && !agentInstructions && authoredSummary !== generatedSummary
         && authoredSummary !== canonicalCopySummary ? authoredSummary : null;
     const translatedSummary = !english && !distinctAuthoredSummary
-        ? usesPhrase ? buildApprovalPreviewSummary(spec, input.actionArgs, { ...summaryContext, phrase: resolveApprovalPhrase })
+        ? usesPhrase ? buildApprovalPreviewSummary(spec, input.actionArgs, {
+            ...summaryContext,
+            phrase: resolveApprovalPhrase,
+            readSettingDeclaration: anchor => {
+                const declaration = readVoiceSettingsDeclaration(anchor);
+                if (!declaration) return null;
+                const title = getTranslationValue(declaration.titleKey);
+                const description = declaration.descriptionKey ? getTranslationValue(declaration.descriptionKey) : undefined;
+                return {
+                    ...declaration,
+                    title: typeof title === 'string' ? title : declaration.title,
+                    description: typeof description === 'string' ? description : declaration.description,
+                };
+            },
+        })
             : resolveActionSummary(spec.id, summarySource, input.actionArgs)
         : summarySource;
     const summary = distinctAuthoredSummary ? distinctAuthoredSummary

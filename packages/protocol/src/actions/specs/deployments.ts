@@ -1,4 +1,5 @@
 import { deploymentActionChangesAccount } from './deploymentAccountChanges.js';
+import { phrase } from './approvalPhrase.js';
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import * as deploymentActionIds from '../../deployments/deploymentActionIdsV1.js';
 import {
@@ -520,9 +521,9 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     // A restore is approved by its consequence; every id only correlates the request with the Environment, the
     // capture receipt and the prepared operation, so they read under Technical details. The Machine stays named.
     ...(id === deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 ? { approvalPresentation: {
-      summary: (input: unknown) => {
+      summary: (input: unknown, context) => {
         const parsed = DeploymentActionInputSchemasV1[deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1].safeParse(input);
-        return parsed.success ? summarizeDeploymentRestoreReviewV1(parsed.data) : null;
+        return parsed.success ? summarizeDeploymentRestoreReviewV1(parsed.data, context?.deploymentRestoreSnapshotUnavailable, context) : null;
       },
       technicalInputPaths: ['mode', 'serverId', 'environmentId', 'installationId', 'targetLinkId', 'deploymentId',
         'source', 'destination', 'snapshot', 'snapshotReview', 'earlierCopies', 'expectedRevision', 'prepareOperationId', 'operationId'] } } : {}),
@@ -727,11 +728,11 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     inputSchema: HostedAnalyticsDeleteActorInputV1Schema,
     outputSchema: HostedAnalyticsDeleteActorResultV1Schema,
     projectObservationInput: redactObservationInputPaths('input.actorId'),
-    approvalPresentation: { summary: input => {
+    approvalPresentation: { summary: (input, context) => {
       const { actorId, environmentId } = readRecord(readRecord(input).input);
       return typeof actorId === 'string' && typeof environmentId === 'string'
-        ? `Permanently erase all events for ${actorId} in Environment ${environmentId}.`
-        : 'Permanently erase the events for one actor in the selected Environment.';
+        ? phrase(context, 'Permanently erase all events for {actorId} in Environment {environmentId}.', { actorId, environmentId })
+        : phrase(context, 'Permanently erase the events for one actor in the selected Environment.');
     } },
     inputHints: { description: 'Permanently erase the selected person’s recorded Hosted Analytics events for this Environment.', fields: [
       { path: 'input.environmentId', title: 'Environment', widget: 'text', required: true },

@@ -2,6 +2,10 @@ import type { ApprovalPresentationContext } from './definition.js';
 
 export type ApprovalPhraseValues = Readonly<Record<string, string | number>>;
 
+export function sentenceTerminated(value: string): string {
+  return /[.!?\u2026\u3002\uff01\uff1f]$/u.test(value) ? value : `${value}.`;
+}
+
 export function fillApprovalPhrase(template: string, values: ApprovalPhraseValues): string {
   return template.replace(/\{([a-zA-Z]\w*)\}/g, (place, name: string) =>
     Object.hasOwn(values, name) ? String(values[name]) : place);

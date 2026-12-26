@@ -1,10 +1,26 @@
 import type { ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
-import { CREW_ACTION_IDS_V1, type CrewActionIdV1 } from '../../sessions/crews/crewActionIdsV1.js';
+import { CREW_ACTION_IDS_V1, CREW_UPDATE_ACTION_ID_V1, type CrewActionIdV1 } from '../../sessions/crews/crewActionIdsV1.js';
 import { CrewActionInputSchemasV1, CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
 import type { ActionInputFieldHint } from '../actionInputHints.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
-import type { PreNormalizedActionSpec } from './definition.js';
+import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { phrase, sentenceTerminated } from './approvalPhrase.js';
+
+export const CrewUpdateApprovalFactsSchema = lazyZodSchema(() => z.object({
+  name: z.string(),
+  changes: z.array(z.object({ kind: z.enum(['new', 'changed', 'removed']), name: z.string() })),
+}));
+export type CrewUpdateApprovalFacts = z.infer<typeof CrewUpdateApprovalFactsSchema>;
+
+function describeCrewUpdateApprovalSummary(facts: CrewUpdateApprovalFacts, context?: ApprovalPresentationContext): string {
+  const changes = facts.changes.map(({ kind, name: member }) => sentenceTerminated(kind === 'new'
+    ? phrase(context, 'Add {member}', { member })
+    : kind === 'changed' ? phrase(context, 'Change {member}', { member }) : phrase(context, 'Remove {member}', { member })));
+  return [phrase(context, 'Update “{crew}”.', { crew: facts.name }), ...changes].join(' ');
+}
 
 const copy = {
   'crews.list': ['List Crews', 'Find Crews you own or can access.'],
@@ -65,7 +81,8 @@ export const CREW_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze(CREW
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
     inputSchema: CrewActionInputSchemasV1[id],
     outputSchema: CrewActionOutputSchemasV1[id],
-    approvalPresentation: { summary: () => description },
+    approvalPresentation: { summary: (_input, context) => id === CREW_UPDATE_ACTION_ID_V1 && context?.crewUpdate
+      ? describeCrewUpdateApprovalSummary(context.crewUpdate, context) : description },
     inputHints: { title, description, fields },
     cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec;

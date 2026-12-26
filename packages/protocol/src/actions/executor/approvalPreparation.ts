@@ -82,6 +82,8 @@ import { CrewActionInputSchemasV1, CrewActionOutputSchemasV1 } from '../../sessi
 import { executeCrewActionV1 } from '../../sessions/crews/executeCrewActionV1.js';
 import { readCrewRowChangesV1 } from '../../sessions/crews/prepareCrewUpdateV1.js';
 import type { CrewArtifactV1 } from '../../sessions/crews/crewArtifactV1.js';
+import type { CrewUpdateApprovalFacts } from '../specs/crews.js';
+import { sentenceTerminated } from '../specs/approvalPhrase.js';
 
 export function mapApprovalCreatedBySurface(surface: ActionExecutorContext['surface']): ApprovalRequestV1['createdBy']['surface'] {
   if (surface === 'voice') return 'voice';
@@ -108,10 +110,6 @@ export function buildApprovalSummary(spec: ActionSpec, input?: unknown, preview?
   return disclosure ? `${summary}\n\n${disclosure.description}` : summary;
 }
 
-function sentenceTerminated(value: string): string {
-  return /[.!?\u2026\u3002\uff01\uff1f]$/u.test(value) ? value : `${value}.`;
-}
-
 /** One canonical summary source for every approval and present-user confirmation; domain presenters refine exact effects. */
 export function buildApprovalPreviewSummary(spec: ActionSpec, input: unknown, context?: ApprovalPresentationContext): string {
   let domainSummary: string | null = null;
@@ -124,11 +122,11 @@ export function buildApprovalPreviewSummary(spec: ActionSpec, input: unknown, co
   return appendTeamCredentialSourceSummary(sentenceTerminated(domainSummary ?? (fallback || String(spec.id))), context?.teamCredentialSources ?? []);
 }
 
-async function prepareCrewUpdateApprovalSummary(
+async function prepareCrewUpdateApprovalFacts(
   input: unknown,
   context: ActionExecutorContext,
   artifactAction: ActionExecutorDeps['artifactAction'],
-): Promise<string | undefined> {
+): Promise<CrewUpdateApprovalFacts | undefined> {
   const update = CrewActionInputSchemasV1[CREW_UPDATE_ACTION_ID_V1].safeParse(input);
   if (!update.success || !artifactAction) return;
   const { crewId, crew, expectedRevision } = update.data;
@@ -145,10 +143,9 @@ async function prepareCrewUpdateApprovalSummary(
       const row = change.kind === 'removed' ? change.previous : change.row;
       const name = row.label ?? (row.setup?.kind === 'preset' ? row.setup.presetName
         : row.setup?.kind === 'crew' ? row.setup.crewName : row.job.trim() || `a ${row.as}`);
-      const verb = change.kind === 'new' ? 'Add' : change.kind === 'changed' ? 'Change' : 'Remove';
-      return sentenceTerminated(`${verb} ${name}`);
+      return { kind: change.kind, name };
     });
-    return [`Update “${current.data.crew.name}”.`, ...changes].join(' ');
+    return { name: current.data.crew.name, changes };
   } catch {
     // The preview is optional. The Artifact writer owns permission and revision checks.
     context.signal?.throwIfAborted();
@@ -791,17 +788,18 @@ export async function prepareApprovalRequest(params: Readonly<{
     params.actionId === 'teams.members.add' ? prepareTeamMemberApprovalPresentation(params) : null,
     prepareTeamMemberSeatApproval(params),
   ]);
-  const crewUpdateSummary = params.actionId === CREW_UPDATE_ACTION_ID_V1
-    ? await prepareCrewUpdateApprovalSummary(params.input, params.context, params.deps.artifactAction) : undefined;
+  const crewUpdate = params.actionId === CREW_UPDATE_ACTION_ID_V1
+    ? await prepareCrewUpdateApprovalFacts(params.input, params.context, params.deps.artifactAction) : undefined;
   // A pressed contributed Action is reviewed by its own declaration, not by the generic `action.invoke` host Action.
   const defaultPreview = {
     actionId: params.actionId,
     ...(contributed ? { contributedAction: contributed.presentation } : {}),
     ...hostReviewed,
     actionArgs: observedInput,
-    summary: crewUpdateSummary ?? buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
+    summary: buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
       ...(teamMemberPresentation ? { teamMemberPresentation } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}),
-      ...(scmRepository ? { scmRepository } : {}), teamCredentialSources }),
+      ...(scmRepository ? { scmRepository } : {}), ...(crewUpdate ? { crewUpdate } : {}), teamCredentialSources }),
+    ...(crewUpdate ? { crewUpdate } : {}),
     ...(teamMemberPresentation ? { teamMemberPresentation } : {}),
     ...(teamMemberSeat ? { teamMemberSeat } : {}),
     ...(scmRepository ? { scmRepository } : {}),
