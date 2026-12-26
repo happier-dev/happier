@@ -94,6 +94,26 @@ export function VoicePrivacySection(props: { voice: VoiceSettings; setVoice: (ne
           )}
         />
         <SettingRow
+          setting={VOICE_PRIVACY_SETTINGS.settings.shareToolArgs}
+          rightElement={(
+            <Switch
+              accessibilityLabel={t(VOICE_PRIVACY_SETTINGS.settings.shareToolArgs.titleKey)}
+              value={privacy.shareToolArgs}
+              onValueChange={(v) => setPrivacy({ shareToolArgs: v })}
+            />
+          )}
+        />
+        <SettingRow
+          setting={VOICE_PRIVACY_SETTINGS.settings.shareFilePaths}
+          rightElement={(
+            <Switch
+              accessibilityLabel={t(VOICE_PRIVACY_SETTINGS.settings.shareFilePaths.titleKey)}
+              value={privacy.shareFilePaths}
+              onValueChange={(v) => setPrivacy({ shareFilePaths: v })}
+            />
+          )}
+        />
+        <SettingRow
           setting={VOICE_PRIVACY_SETTINGS.settings.sharePermissionRequests}
           rightElement={(
             <Switch

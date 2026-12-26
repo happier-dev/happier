@@ -87,7 +87,7 @@ const VoicePrivacySchema = z.object({
   // Allow voice tools to list non-sensitive device inventory (recent workspaces, machines, servers).
   // When disabled, inventory/discovery voice tools should fail closed.
   shareDeviceInventory: z._default(z.boolean(), true),
-  // Privacy hardening: do not share file paths or tool arguments with voice providers by default.
+  // Off until the person turns them on.
   shareFilePaths: z._default(z.boolean(), false),
   shareToolArgs: z._default(z.boolean(), false),
   // Current UI context has an independent disclosure policy. It must not be
@@ -133,11 +133,6 @@ export function voicePrivacySettingsParse(rawValue: unknown): VoiceSettings['pri
       privacy.currentUiContextMode = 'on_demand';
     }
   }
-
-  // Privacy hardening: never allow sharing file paths or tool args over voice transport.
-  // This is intentionally enforced even if a persisted config attempts to enable it.
-  privacy.shareFilePaths = false;
-  privacy.shareToolArgs = false;
 
   return privacy;
 }

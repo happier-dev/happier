@@ -395,12 +395,11 @@ describe('listSessionsForVoiceTool privacy', () => {
     expect(result.sessions[0]?.title).toBe('Confidential billing rewrite');
   });
 
-  it('omits the location label because shareFilePaths is hardened off for the voice transport', async () => {
-    seedSession({ shareSessionSummary: true, shareFilePaths: true });
+  it.each([true, false])('names the folder only when the person shares file paths: %s', async shareFilePaths => {
+    seedSession({ shareSessionSummary: true, shareFilePaths });
     const result = await listSessionsForVoiceTool({});
     if ('view' in result || !result.ok) throw new Error('Expected summary session list');
-    expect(result.sessions[0]).not.toHaveProperty('locationLabel');
-    expect(JSON.stringify(result)).not.toContain('payments');
+    expect(JSON.stringify(result).includes('payments')).toBe(shareFilePaths);
   });
 
   it('previews a tool call without its arguments and withholds conversation text the person does not share', async () => {

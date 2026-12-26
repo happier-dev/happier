@@ -180,6 +180,8 @@ export const VOICE_PRIVACY_SETTINGS = defineSettingsPage({
                 shareRecentMessages: { storage: voiceSettingBinding('privacy.shareRecentMessages') },
                 recentMessagesCount: { storage: voiceSettingBinding('privacy.recentMessagesCount') },
                 shareToolNames: { storage: voiceSettingBinding('privacy.shareToolNames') },
+                shareToolArgs: { storage: voiceSettingBinding('privacy.shareToolArgs') },
+                shareFilePaths: { storage: voiceSettingBinding('privacy.shareFilePaths') },
                 sharePermissionRequests: { storage: voiceSettingBinding('privacy.sharePermissionRequests') },
                 shareDeviceInventory: { storage: voiceSettingBinding('privacy.shareDeviceInventory') },
             },

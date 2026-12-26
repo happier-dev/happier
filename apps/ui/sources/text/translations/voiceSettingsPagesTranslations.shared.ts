@@ -152,6 +152,10 @@ export type VoiceSettingsPagesCopy = Readonly<{
       recentCountUnavailable: string;
       toolsTitle: string;
       toolsDescription: string;
+      toolDetailsTitle: string;
+      toolDetailsDescription: string;
+      filePathsTitle: string;
+      filePathsDescription: string;
       permissionsTitle: string;
       permissionsDescription: string;
       devicesTitle: string;
@@ -496,7 +500,11 @@ export const en: VoiceSettingsPagesCopy = {
       recentCountDescription: "",
       recentCountUnavailable: 'Turn on “Your recent messages” to change this.',
       toolsTitle: 'Tool names',
-      toolsDescription: 'Like “Edited file”. Arguments and file paths are never shared.',
+      toolsDescription: 'Like “Edited file”.',
+      toolDetailsTitle: 'Tool details',
+      toolDetailsDescription: 'Like the command it ran. May contain confidential data.',
+      filePathsTitle: 'File paths',
+      filePathsDescription: 'Folders and files on your computers.',
       permissionsTitle: 'Permission requests',
       permissionsDescription: "So it can read requests aloud and help you answer them.",
       devicesTitle: 'Your machines and devices',

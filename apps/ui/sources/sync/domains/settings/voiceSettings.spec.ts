@@ -838,10 +838,9 @@ describe('voiceSettings', () => {
     expect(parsed.ui.activityFeedEnabled).toBe(false);
   });
 
-  it('parses privacy booleans (including shareToolArgs)', () => {
-    const parsed = voiceSettingsParse({ privacy: { shareToolArgs: false, shareFilePaths: false } });
-    expect(parsed.privacy.shareToolArgs).toBe(false);
-    expect(parsed.privacy.shareFilePaths).toBe(false);
+  it.each([true, false])('keeps the choice to share file paths and tool details: %s', shared => {
+    const parsed = voiceSettingsParse({ privacy: { shareToolArgs: shared, shareFilePaths: shared } });
+    expect(parsed.privacy).toMatchObject({ shareToolArgs: shared, shareFilePaths: shared });
   });
 
   it('defaults include ElevenLabs TTS voice selection', () => {

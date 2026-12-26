@@ -76,7 +76,7 @@ describe('readVoicePrivacySettings', () => {
                 sharePermissionRequests: true,
                 shareDeviceInventory: true,
                 shareFilePaths: true,
-                shareToolArgs: true,
+                shareToolArgs: 'true',
                 recentMessagesCount: -2,
             } } })).toEqual({
                 currentUiContextMode: 'off',
@@ -85,7 +85,7 @@ describe('readVoicePrivacySettings', () => {
                 shareToolNames: false,
                 sharePermissionRequests: true,
                 shareDeviceInventory: true,
-                shareFilePaths: false,
+                shareFilePaths: true,
                 shareToolArgs: false,
                 recentMessagesCount: 0,
             });

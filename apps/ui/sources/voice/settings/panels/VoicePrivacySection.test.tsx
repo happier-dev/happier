@@ -52,6 +52,8 @@ describe('VoicePrivacySection', () => {
       t(settings.shareSessionSummary.titleKey),
       t(settings.shareRecentMessages.titleKey),
       t(settings.shareToolNames.titleKey),
+      t(settings.shareToolArgs.titleKey),
+      t(settings.shareFilePaths.titleKey),
       t(settings.sharePermissionRequests.titleKey),
       t(settings.shareDeviceInventory.titleKey),
     ];

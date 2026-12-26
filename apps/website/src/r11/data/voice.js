@@ -672,9 +672,9 @@ const POLICY_CODE = {
   }
 }
 
-<span class="c-dim"># Default privacy boundaries (always enforced)</span>
-File paths     : <span class="c-sun">never shared</span>
-Tool arguments : <span class="c-sun">never shared</span>
+<span class="c-dim"># Privacy defaults</span>
+File paths     : <span class="c-sun">off until you turn them on</span>
+Tool details   : <span class="c-sun">off until you turn them on</span>
 Happier Voice audio : <span class="c-sun">hosted bridge</span>
 External audio      : <span class="c-sun">provider connection</span>`,
 };
@@ -897,8 +897,8 @@ export default {
           label: 'Privacy',
           icon: 'lock',
           title: 'Privacy & hard exclusions',
-          text: 'File paths and tool arguments are never sent to a voice provider. Choose what else Voice may share, such as session summaries or recent messages, see where your voice goes for each provider, keep diagnostic audio off or delete it in one click, and keep your own keys as encrypted Saved Secrets.',
-          pic: { ...SETTINGS_PRIVACY, crop: CROP_PRIVACY, alt: 'Voice Privacy & data settings showing Where your voice goes now, hard-excluded file paths and tool arguments, and context controls.' },
+          text: 'File paths and tool details are not sent to a voice provider unless you turn them on. Choose what else Voice may share, such as session summaries or recent messages, see where your voice goes for each provider, keep diagnostic audio off or delete it in one click, and keep your own keys as encrypted Saved Secrets.',
+          pic: { ...SETTINGS_PRIVACY, crop: CROP_PRIVACY, alt: 'Voice Privacy & data settings showing Where your voice goes now, and context controls.' },
           cap: 'Where your voice goes for each provider, and what Voice may share.',
         },
       ],
@@ -960,9 +960,9 @@ export default {
         {
           title: 'Privacy and team controls',
           claim: 'Private by default, and admins can turn it off',
-          body: 'File paths and tool arguments are never sent to a voice provider. Happier Voice routes audio through its hosted bridge. Realtime providers you bring use their own connections.',
+          body: 'File paths and tool details are not sent to a voice provider unless you turn them on. Happier Voice routes audio through its hosted bridge. Realtime providers you bring use their own connections.',
           specs: [
-            ['Never shared by default', 'File paths and tool arguments'],
+            ['Not shared by default', 'File paths and tool details'],
             ['Happier Voice audio', 'Through the hosted bridge to speech providers'],
             ['External realtime audio', 'Through the provider connection'],
             ['Teams', 'Admins can turn voice off on managed computers'],
@@ -1007,7 +1007,7 @@ export default {
         ],
         [
           'Is Voice end-to-end encrypted?',
-          'A fully local on-device pipeline keeps all audio on your hardware. Happier Voice and external providers require a server-side speech processor to hear you and speak back. Happier’s voice orchestrator does not log your transcripts or tool results, and file paths and tool arguments stay filtered by your Voice privacy settings.',
+          'A fully local on-device pipeline keeps all audio on your hardware. Happier Voice and external providers require a server-side speech processor to hear you and speak back. Happier’s voice orchestrator does not log your transcripts or tool results, and file paths and tool details are filtered by your Voice privacy settings.',
         ],
         [
           'What happens if I switch voice engines?',
@@ -1051,7 +1051,7 @@ export default {
         ],
         [
           'What does Voice send to cloud speech providers?',
-          'File paths and tool arguments are never included in Voice context. You choose whether Voice may share session summaries, recent messages, tool names or permission requests. Happier Voice sends audio through the hosted bridge to its speech provider. Realtime providers you bring use their own connections. Voice settings show where each provider processes your audio. For no cloud audio at all, use fully local speech.',
+          'File paths and tool details stay out of Voice context unless you turn them on. You choose whether Voice may share session summaries, recent messages, tool names or permission requests. Happier Voice sends audio through the hosted bridge to its speech provider. Realtime providers you bring use their own connections. Voice settings show where each provider processes your audio. For no cloud audio at all, use fully local speech.',
         ],
         [
           'Can teams or admins turn Voice off, or use their own keys on any plan?',

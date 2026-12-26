@@ -698,8 +698,7 @@ describe('settings', () => {
                     },
                 },
             } as any);
-            // Privacy hardening: shareFilePaths is forced off even if persisted true.
-            expect((parsed1 as any).voice.privacy.shareFilePaths).toBe(false);
+            expect((parsed1 as any).voice.privacy.shareFilePaths).toBe(true);
 
             const parsed2 = settingsParse({} as any);
             // Defaults must remain stable across calls.
@@ -1611,13 +1610,6 @@ describe('settings', () => {
     });
 
     // Voice settings intentionally do not migrate legacy flat voice keys.
-
-    describe('voice privacy settings', () => {
-        it('forces voice.privacy.shareToolArgs to false even if persisted true', () => {
-            const parsed = settingsParse({ voice: { privacy: { shareToolArgs: true } } } as any);
-            expect((parsed as any).voice.privacy.shareToolArgs).toBe(false);
-        });
-    });
 
     describe('version-mismatch retry merging', () => {
         it('applies accumulated pending preferences over server values and defaults', () => {

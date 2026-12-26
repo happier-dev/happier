@@ -249,7 +249,10 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).not.toContainEqual(expect.stringContaining('do_not_leak'));
   });
 
-  it('still redacts tool args when a raw voice privacy blob tries to enable shareToolArgs', () => {
+  it('tells tool details only when the person shares them', () => {
+    const ask = (id: string) => (voiceHooks as any).onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's1' }, id, 'permission', 'execute', { command: 'run_the_tests' });
+    ask('r1');
+    expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).not.toContainEqual(expect.stringContaining('run_the_tests'));
     storage.setState((s: any) => ({
       ...s,
       settings: {
@@ -264,9 +267,8 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
       },
     }));
 
-    (voiceHooks as any).onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's1' }, 'r1', 'permission', 'execute', { secret: 'do_not_leak' });
-    expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).toContainEqual(expect.stringContaining('<tool_args_redacted>true</tool_args_redacted>'));
-    expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).not.toContainEqual(expect.stringContaining('do_not_leak'));
+    ask('r2');
+    expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).toContainEqual(expect.stringContaining('run_the_tests'));
   });
 
   it('forwards user-action requests with question details and answer guidance', () => {

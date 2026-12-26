@@ -34,9 +34,7 @@ export function readVoicePrivacySettings(settings: unknown): VoiceSettings['priv
         shareToolNames: explicitlyShares('shareToolNames'),
         sharePermissionRequests: explicitlyShares('sharePermissionRequests'),
         shareDeviceInventory: explicitlyShares('shareDeviceInventory'),
-        // These remain hard-disabled unless the canonical parser and raw value
-        // both explicitly admit sharing.
-        shareFilePaths: privacy.shareFilePaths && explicitlyShares('shareFilePaths'),
-        shareToolArgs: privacy.shareToolArgs && explicitlyShares('shareToolArgs'),
+        shareFilePaths: explicitlyShares('shareFilePaths'),
+        shareToolArgs: explicitlyShares('shareToolArgs'),
     };
 }
