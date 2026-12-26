@@ -113,6 +113,7 @@ import { pixiPlugin, pixiRuntime, pixiAdapter, importedPixiToolchain } from '../
 import * as processTreeBoundary from '@/processes/terminate/terminateProcessTree';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withSocketTempDir } from '@/testkit/fs/tempDir';
+import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 import { reloadConfiguration } from '@/configuration';
 import { updateSettings } from '@/persistence';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
@@ -463,7 +464,7 @@ describe('accepted Project Service declaration starter', () => {
     it('takes a Stop while the service is still starting as the end of its Start, not as a failure', async () => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
         // The program runs, never opens the port it declares, and takes its time to end.
-        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port: 45_551,
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port: await reserveEphemeralPort(),
             source: { kind: 'command', command: `${JSON.stringify(process.execPath)} -e "process.on('SIGTERM', () => {}); process.on('SIGINT', () => {}); setInterval(() => {}, 1000)"` } } } }));
         const review = await h.selectStart();
         const started = h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
@@ -498,7 +499,7 @@ describe('accepted Project Service declaration starter', () => {
         { name: 'nothing at all', command: 'exit 0', exitCode: 0, output: 'The command ended with code 0 and printed nothing.' },
     ])('fails a service whose shell ends at once with $name, and offers it again', async ({ command, exitCode, lastStderrLine, output }) => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
-        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port: 45_553,
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port: await reserveEphemeralPort(),
             source: { kind: 'command', command } } } }));
         const review = await h.selectStart();
         const result = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
@@ -519,14 +520,15 @@ describe('accepted Project Service declaration starter', () => {
 
     it.skipIf(process.platform === 'win32').each([
         { name: 'ends at once', waits: '' },
-        { name: 'ends after its program runs', waits: 'while [ ! -s "$PWD/pid" ]; do sleep 0.05; done' },
+        { name: 'ends after its program runs', waits: 'child=$!; while [ ! -s "$PWD/pid" ]; do kill -0 "$child" 2>/dev/null || { wait "$child"; exit 1; }; sleep 0.05; done' },
     ])('ends a program its command left in the background, and keeps saying so, when the command $name', async ({ waits }) => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
         const pidPath = join(h.root, 'pid');
         const server = join(h.root, 'server.cjs');
-        await writeFile(server, `require('node:http').createServer((request, response) => response.end('ok')).listen(45_552, '127.0.0.1');
-require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`);
-        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port: 45_552,
+        const port = await reserveEphemeralPort();
+        await writeFile(server, `require('node:http').createServer((request, response) => response.end('ok')).listen(${port}, '127.0.0.1', () =>
+    require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)));`);
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port,
             source: { kind: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(server)} > dev.log 2>&1 & ${waits}` } } } }));
         const review = await h.selectStart();
         const result = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
@@ -547,7 +549,7 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
     it.skipIf(process.platform === 'win32').each(['project', 'session'] as const)(
         'restarts a failed background command from %s with the corrected foreground declaration', async scope => {
             const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
-            const port = 45_552;
+            const port = await reserveEphemeralPort();
             const server = join(h.root, 'server.cjs');
             const ready = join(h.root, 'listening');
             await writeFile(server, `require('node:http').createServer((request, response) => {
@@ -561,7 +563,7 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
             const declare = (sourceCommand: string) => writeFile(join(h.root, '.happier/project.json'), JSON.stringify({
                 ...h.manifest, services: { worker: { port, source: { kind: 'command', command: sourceCommand } } },
             }));
-            await declare(`${command} > dev.log 2>&1 & while [ ! -s "${ready}" ]; do sleep 0.05; done`);
+            await declare(`${command} > dev.log 2>&1 & child=$!; while [ ! -s "${ready}" ]; do kill -0 "$child" 2>/dev/null || { wait "$child"; exit 1; }; sleep 0.05; done`);
             const firstReview = await h.selectStart();
             expect(await h.routes.startTarget!({ ...h.request, expectedEffectDigest: firstReview.reviewedEffectDigest }, h.ingress, h.context))
                 .toMatchObject({ status: 'failed', establishmentFailure: { cause: 'program_left_in_background' } });
