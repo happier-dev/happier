@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
@@ -7,7 +7,7 @@ import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduled
 
 import { ACCOUNT_SCOPED_KV_RESERVED_PREFIX } from '@/app/kv/accountScopedKv';
 import { acquireUserKvRowLockInTx } from '@/app/kv/kvMutate';
-import { assertUserKvKeyStorageAdmission } from '@/app/kv/userKvKeyStorage';
+import { assertUserKvKeyStorageAdmission, MYSQL_USER_KV_KEY_MAX_CHARACTERS } from '@/app/kv/userKvKeyStorage';
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
@@ -115,6 +115,28 @@ const namespace = `${ACCOUNT_SCOPED_KV_RESERVED_PREFIX}growth/v1/`;
 const encodeId = (id: string) => Buffer.from(id, 'utf8').toString('hex');
 const placementKey = (siteId: string) => `${namespace}placement/${encodeId(siteId)}`;
 const historyPrefix = (siteId: string) => `${namespace}history/${encodeId(siteId)}/`;
+const historyKindPrefix = (siteId: string, kind: GrowthRow['kind']) => `${historyPrefix(siteId)}${kind}/`;
+
+// Leave room for one marker and the SHA-256 hex digest. The leading hex
+// still orders different groups by ID and keeps ordinary history prefixes indexed.
+const historyKeyStemLength = MYSQL_USER_KV_KEY_MAX_CHARACTERS - 1 - (256 / 4);
+const historyKeyMarker = 'g'; // sorts after hex digits on each supported database
+const historyKeyGroup = (key: string, prefix: string) => {
+    const stemLength = Math.max(prefix.length, historyKeyStemLength);
+    return key.length > stemLength ? key.slice(0, stemLength) + historyKeyMarker : undefined;
+};
+
+function historyKey(prefix: string, id: string) {
+    const key = prefix + encodeId(id);
+    const group = historyKeyGroup(key, prefix);
+    return group ? group + createHash('sha256').update(id).digest('hex') : key;
+}
+
+function orderHistoryRows(rows: GrowthRow[]): GrowthRow[] {
+    return rows.map(row => ({ row, id: encodeId(row.id) }))
+        .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+        .map(({ row }) => row);
+}
 const hostedDeployReviewKey = (siteId: string) => `${namespace}deploy-review/${encodeId(siteId)}`;
 const scheduledSocialPrefix = `${namespace}scheduled-social/`;
 const scheduledSocialKey = (id: string) => `${scheduledSocialPrefix}${encodeId(id)}`;
@@ -309,7 +331,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
 
     function prepareRow(siteId: string, input: GrowthRow) {
         const row = rowSchema.parse(input);
-        const key = `${historyPrefix(siteId)}${row.kind}/${encodeId(row.id)}`;
+        const key = historyKey(historyKindPrefix(siteId, row.kind), row.id);
         assertUserKvKeyStorageAdmission(key, provider());
         return { key, row };
     }
@@ -403,26 +425,54 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         return storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(value)))).row;
     };
 
+    const findHistoryRange = (tx: Tx, startsWith: string, gt?: string, take?: number) =>
+        tx.userKVStore.findMany({ where: { accountId, key: { startsWith, gt } },
+            orderBy: { key: 'asc' }, take, select: { key: true, value: true } });
+
     async function listInTx(tx: Tx, prefix: string, page: GrowthSiteRowsSelection): Promise<GrowthRow[]> {
         if ('ids' in page) {
-            const keys = [...new Set(page.ids.map(id => prefix + encodeId(id)))].sort();
+            const keys = [...new Set(page.ids.map(id => historyKey(prefix, id)))].sort();
             const selected: GrowthRow[] = [];
             await runBatches(portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 1 }), async batch => {
                 const rows = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...batch] } },
                     orderBy: { key: 'asc' }, select: { key: true, value: true } });
                 selected.push(...rows.map(decodeHistoryRow));
             });
-            return selected;
+            return keys.some(key => historyKeyGroup(key, prefix)) ? orderHistoryRows(selected) : selected;
         }
-        const afterKey = page.afterId === undefined ? undefined : prefix + encodeId(page.afterId);
-        const rows = await tx.userKVStore.findMany({
-            where: { accountId, key: { startsWith: prefix + (page.idPrefix === undefined ? '' : encodeId(page.idPrefix)), gt: afterKey } },
-            orderBy: { key: 'asc' }, take: page.take, select: { key: true, value: true },
-        });
-        return rows.map(decodeHistoryRow);
-    }
+        const matchKey = prefix + encodeId(page.idPrefix ?? '');
+        let afterKey = page.afterId === undefined ? undefined : prefix + encodeId(page.afterId);
 
-    const list = (prefix: string, page: GrowthSiteRowsSelection) => inReadSnapshot(tx => listInTx(tx, prefix, page));
+        // A digest changes order only within its shared stem. Read the full
+        // group when a cursor, prefix or page boundary falls inside it.
+        const matchGroup = historyKeyGroup(matchKey, prefix);
+        const afterGroup = afterKey === undefined ? undefined : historyKeyGroup(afterKey, prefix);
+        if (matchGroup) {
+            return orderHistoryRows((await findHistoryRange(tx, matchGroup)).map(decodeHistoryRow).filter(row => {
+                const key = prefix + encodeId(row.id);
+                return key.startsWith(matchKey) && (afterKey === undefined || key > afterKey);
+            })).slice(0, page.take);
+        }
+        let leading: GrowthRow[] = [];
+        if (afterGroup?.startsWith(matchKey)) {
+            const cursor = afterKey!;
+            leading = orderHistoryRows((await findHistoryRange(tx, afterGroup)).map(decodeHistoryRow)
+                .filter(row => prefix + encodeId(row.id) > cursor)).slice(0, page.take);
+        }
+        if (afterGroup) afterKey = afterGroup + historyKeyMarker;
+        const remaining = page.take - leading.length;
+        if (!remaining) return leading;
+
+        const rows = await findHistoryRange(tx, matchKey, afterKey, remaining);
+        const last = rows.at(-1);
+        const lastGroup = last && historyKeyGroup(last.key, prefix);
+        const complete = lastGroup && rows.length === remaining
+            ? rows.concat(await findHistoryRange(tx, lastGroup, last.key))
+            : rows;
+        const decoded = complete.map(decodeHistoryRow);
+        return leading.concat(rows.some(row => historyKeyGroup(row.key, prefix))
+            ? orderHistoryRows(decoded).slice(0, remaining) : decoded);
+    }
 
     function beginMove(siteId: string, revision: number, requested: GrowthPlacementDestination,
         termsAcceptance?: HostedTermsAcceptance) {
@@ -483,7 +533,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
     const readPlacement = (siteId: string) => readGrowthPlacementInTx(db, accountId, siteId);
 
     const readSiteRowIn = async (client: Pick<Tx, 'userKVStore'>, siteId: string, kind: GrowthRow['kind'], id: string) => {
-        const key = `${historyPrefix(siteId)}${kind}/${encodeId(id)}`;
+        const key = historyKey(historyKindPrefix(siteId, kind), id);
         const record = await client.userKVStore.findUnique({
             where: { accountId_key: { accountId, key } }, select: { value: true },
         });
@@ -757,17 +807,22 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             await signalSeoRowsChanged(tx);
             return { ok: true };
         },
-        listSiteRows: (siteId, kind, page) => list(`${historyPrefix(siteId)}${kind}/`, page),
+        listSiteRows: (siteId, kind, page) => inReadSnapshot(tx => listInTx(tx, historyKindPrefix(siteId, kind), page)),
         listPlacedSiteRows: (siteId, kind, page) => inReadSnapshot(async tx => {
             const placement = await readGrowthPlacementInTx(tx, accountId, siteId);
             if (!growthPlacementHasCloudHistory(placement)) return null;
-            return listInTx(tx, `${historyPrefix(siteId)}${kind}/`, page);
+            return listInTx(tx, historyKindPrefix(siteId, kind), page);
         }),
         countPlacedSiteRows: (siteId, kind, idPrefix) => inReadSnapshot(async tx => {
             const placement = await readGrowthPlacementInTx(tx, accountId, siteId);
             if (!growthPlacementHasCloudHistory(placement)) return null;
-            return tx.userKVStore.count({ where: { accountId,
-                key: { startsWith: `${historyPrefix(siteId)}${kind}/${encodeId(idPrefix)}` } } });
+            const prefix = historyKindPrefix(siteId, kind);
+            const matchKey = prefix + encodeId(idPrefix);
+            const group = historyKeyGroup(matchKey, prefix);
+            if (group) {
+                return (await findHistoryRange(tx, group)).filter(record => decodeHistoryRow(record).id.startsWith(idPrefix)).length;
+            }
+            return tx.userKVStore.count({ where: { accountId, key: { startsWith: matchKey } } });
         }),
     };
 }
