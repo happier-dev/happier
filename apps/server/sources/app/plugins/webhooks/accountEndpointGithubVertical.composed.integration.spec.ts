@@ -1167,6 +1167,8 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             }
             expect(await loadOwnTriggers()).toEqual([expect.objectContaining({
                 id: triggerId, webhookRenewalWarning: "mcp_webhook_subscription_expiring_machine_required",
+                webhookSubscriptionExpiresAt: Date.parse(expiry),
+                observation: expect.objectContaining({ endpointMaterializationRef: expect.objectContaining({ machineId: MACHINE_ID }) }),
             })]);
             const firstRenewedExpiry = new Date(Date.now() + 120_000).toISOString();
             const refreshedExpiry = new Date(Date.now() + 3_600_000).toISOString();
@@ -1186,12 +1188,12 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                     data: { statusCode: 410, error: "machine_revoked" },
                 });
                 expect((await persisted()).routingPolicy).toHaveProperty("sep3415Subscription.expiresAt", expiry);
-                const connect = async (renewedExpiry: string) => {
+                const connect = async (renewedExpiry: string, truncated = false) => {
                     const client = await presence.connect(identity);
                     client.on(SOCKET_RPC_EVENTS.REQUEST, (packet: SocketRpcRequestPayload, acknowledge: (result: unknown) => void) => {
                         renewedOperations.push(packet);
                         acknowledge({ kind: "subscribedSep3415", subscription: {
-                            id: "sep3415-subscription", refreshBefore: renewedExpiry,
+                            id: "sep3415-subscription", refreshBefore: renewedExpiry, truncated,
                         }, requiresMachineOnlySecret: true });
                     });
                     await new Promise<void>(resolve => {
@@ -1202,7 +1204,10 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                         .toHaveProperty("sep3415Subscription.expiresAt", renewedExpiry));
                     return client;
                 };
-                const connected = await connect(firstRenewedExpiry);
+                const connected = await connect(firstRenewedExpiry, true);
+                expect(await loadOwnTriggers()).toEqual([expect.objectContaining({
+                    id: triggerId, webhookDeliveryAttention: "historyGap",
+                })]);
                 expect(renewedOperations).toEqual([expect.objectContaining({
                     method, params: expect.objectContaining({ kind: "subscribeSep3415",
                         endpointId: (await persisted()).id, publicUrl: callback.url, signingSecret: callback.secret,
@@ -1213,7 +1218,11 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 const reconnected = await connect(refreshedExpiry);
                 expect(renewedOperations).toHaveLength(2);
                 expect((await persisted()).routingPolicy).not.toHaveProperty("sep3415Subscription.warningCode");
-                expect(await loadOwnTriggers()).toEqual([expect.not.objectContaining({ webhookRenewalWarning: expect.anything() })]);
+                expect(await loadOwnTriggers()).toEqual([expect.objectContaining({
+                    id: triggerId, webhookDeliveryAttention: "historyGap",
+                })]);
+                expect((await loadOwnTriggers())?.[0]).not.toHaveProperty("webhookRenewalWarning");
+                expect((await loadOwnTriggers())?.[0]).not.toHaveProperty("webhookSubscriptionExpiresAt");
                 // A fresh subscription stays settled when the same live socket repeats its offer.
                 await new Promise<void>(resolve => {
                     reconnected.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve());

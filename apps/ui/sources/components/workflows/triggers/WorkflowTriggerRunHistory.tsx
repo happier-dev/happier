@@ -491,12 +491,19 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     });
 
     const sourceHomeId = read.accountLifetime?.scope.serverId ?? props.accountLifetime?.scope.serverId;
-    const machineIds = React.useMemo(() => [...new Set(read.rows.flatMap(row => row.summary?.where?.machineId ? [row.summary.where.machineId] : []))], [read.rows]);
-    const machineNames = useMachineDisplayNamesById(machineIds, { serverId: sourceHomeId });
     const automation = useAutomation(props.automationId, { serverId: sourceHomeId });
     const savedTrigger = automation?.triggers.find(trigger => trigger.id === props.triggerId);
     const eventTrigger = savedTrigger?.kind === 'pluginEvent' ? savedTrigger : undefined;
     const observation = eventTrigger?.observation;
+    const renewalMachineId = eventTrigger?.webhookRenewalWarning && observation?.kind === 'durablePush'
+        ? observation.endpointMaterializationRef?.machineId
+        : undefined;
+    const machineIds = React.useMemo(() => {
+        const ids = new Set(read.rows.flatMap(row => row.summary?.where?.machineId ? [row.summary.where.machineId] : []));
+        if (renewalMachineId) ids.add(renewalMachineId);
+        return [...ids];
+    }, [read.rows, renewalMachineId]);
+    const machineNames = useMachineDisplayNamesById(machineIds, { serverId: sourceHomeId });
     const observingMachineId = observation?.kind === 'checkpointedPull' || observation?.kind === 'socket'
         ? observation.watcher?.machineId
         : undefined;
@@ -508,10 +515,11 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         ? readMcpEventTriggerSourceV1(mcpCatalog.value, eventTrigger.eventRef.localId, mcpMachineId ?? '') : undefined;
     const mcpEventUnavailable = mcpSource === null || Boolean(mcpMachineId && mcpSource?.offered === false);
     // A computer that may no longer watch the event has nothing left to report it with, so the server's own row says it.
-    const observationWarning = mcpEventUnavailable && eventTrigger?.enabled && automation?.enabled
+    const webhookWarning = eventTrigger?.webhookRenewalWarning || eventTrigger?.webhookDeliveryAttention;
+    const observationWarning = !webhookWarning && mcpEventUnavailable && eventTrigger?.enabled && automation?.enabled
         ? [t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention'),
             formatAutomationSourceStatusCode(MCP_EVENT_SOURCE_UNAVAILABLE)].join(' · ')
-        : formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled);
+        : formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled, renewalMachineId ? machineNames[renewalMachineId] : undefined);
     const isCurrentRoute = useEventCallback(() => read.accountLifetime?.isCurrent() === true);
     const serverId = read.serverId;
     const nextRunAt = props.nextRunAt ?? null;

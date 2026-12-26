@@ -144,6 +144,7 @@ function triggerProjection(
         sourceCatalogStatus: status?.sourceCatalogStatus ?? null,
         ...(status?.webhookRenewalWarning ? { webhookRenewalWarning: status.webhookRenewalWarning } : {}),
         ...(status?.webhookDeliveryAttention ? { webhookDeliveryAttention: status.webhookDeliveryAttention } : {}),
+        ...(status?.webhookSubscriptionExpiresAt !== undefined ? { webhookSubscriptionExpiresAt: status.webhookSubscriptionExpiresAt } : {}),
         ...(includeDefinition ? { payloadSchema: status?.payloadSchema ?? null } : {}),
         ...(includeDefinition || includeObservationDisplayCarrier
             ? { triggerDefinitionEnvelope: required(trigger.definitionEnvelope, "definitionEnvelope") }

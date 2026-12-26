@@ -78,13 +78,23 @@ export function formatAutomationTriggerStatusLabel(
 export function formatAutomationTriggerObservationWarning(
     trigger: AutomationTriggerListItem | undefined,
     automationEnabled = true,
+    renewalMachineName?: string,
 ): string | null {
     if (!automationEnabled || !trigger?.enabled || trigger.kind !== 'pluginEvent') return null;
-    if (trigger.webhookDeliveryAttention === 'terminated') return t('automations.detail.event.webhookTerminated');
-    if (trigger.webhookDeliveryAttention === 'historyGap') return t('settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle');
-    return trigger.webhookRenewalWarning
-        ? t('automations.detail.event.webhookRenewalMachineNeeded')
-        : formatAutomationSourceStatusWarning(trigger.sourceStatus);
+    const deliveryWarning = trigger.webhookDeliveryAttention === 'terminated'
+        ? t('automations.detail.event.webhookTerminated')
+        : trigger.webhookDeliveryAttention === 'historyGap'
+            ? t('settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle')
+            : null;
+    if (!trigger.webhookRenewalWarning) return deliveryWarning ?? formatAutomationSourceStatusWarning(trigger.sourceStatus);
+    const expiry = trigger.webhookSubscriptionExpiresAt;
+    return [
+        deliveryWarning,
+        trigger.webhookDeliveryAttention === 'terminated' ? null : t('automations.detail.event.webhookRenewalMachineNeeded'),
+        expiry === undefined ? null
+            : `${t('connect.expiresAtLabel')} ${formatWithCachedDateTimeFormatter(expiry, undefined, LOCALE_DATE_TIME_OPTIONS)}`,
+        renewalMachineName,
+    ].filter(Boolean).join(' · ');
 }
 
 /** What a source's status or failure code means to the person, or null when it has no words of its own. */

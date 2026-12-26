@@ -22,6 +22,7 @@ export type AutomationEventStatusProjection = Readonly<{
     sourceCatalogStatus: AutomationEventSourceCatalogStatus | null;
     webhookRenewalWarning?: NonNullable<Sep3415StoredSubscriptionMetadataV1['warningCode']>;
     webhookDeliveryAttention?: AutomationWebhookDeliveryAttentionV1;
+    webhookSubscriptionExpiresAt?: number;
     durablePushEndpointMaterializationRef: PluginMachineMaterializationRefV1 | null;
 }>;
 
@@ -296,7 +297,7 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
     const catalogLookups = new Map<string, Omit<CatalogStatusLookup, "triggerId">>();
     const catalogLookupKeysByTriggerId = new Map<string, string>();
     const currentReporterByTriggerId = new Map<string, CurrentSourceReporter>();
-    const webhookHealthByTrigger = new Map<string, Pick<AutomationEventStatusProjection, "webhookRenewalWarning" | "webhookDeliveryAttention">>();
+    const webhookHealthByTrigger = new Map<string, Pick<AutomationEventStatusProjection, "webhookRenewalWarning" | "webhookDeliveryAttention" | "webhookSubscriptionExpiresAt">>();
     const durablePushEndpointMaterializationRefByTriggerId = new Map<
         string,
         PluginMachineMaterializationRefV1
@@ -338,7 +339,11 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
             const webhookDeliveryAttention = readStoredSep3415DeliveryAttention(endpoint.routingPolicy)
                 ?? (expiry !== undefined && expiry <= now ? "terminated" : undefined);
             if (webhookRenewalWarning || webhookDeliveryAttention) {
-                webhookHealthByTrigger.set(trigger.id, { webhookRenewalWarning, webhookDeliveryAttention });
+                webhookHealthByTrigger.set(trigger.id, {
+                    webhookRenewalWarning,
+                    webhookDeliveryAttention,
+                    ...(webhookRenewalWarning && expiry !== undefined ? { webhookSubscriptionExpiresAt: expiry } : {}),
+                });
             }
         }
         if (

@@ -105,6 +105,7 @@ export const AutomationPluginEventTriggerProjectionSchema = lazyZodSchema(() => 
   sourceStatus: z.nullable(AutomationEventSourceStatusV1Schema),
   sourceCatalogStatus: z.nullable(AutomationEventSourceCatalogStatusSchema),
   webhookRenewalWarning: z.optional(z.literal(AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1)),
+  webhookSubscriptionExpiresAt: z.optional(TIMESTAMP_SCHEMA),
   webhookDeliveryAttention: z.optional(AutomationWebhookDeliveryAttentionV1Schema),
   /** Private editor detail only; null when the current Event declaration is unavailable. */
   payloadSchema: z.optional(z.nullable(PluginJsonSchemaV2Schema)),
