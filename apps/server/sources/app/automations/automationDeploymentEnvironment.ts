@@ -291,12 +291,14 @@ export function isEnvironmentControllerBoundEvent(input: EnvironmentEventIdentit
     return !isSavedEnvironmentHealthStatusEvent(input);
 }
 
-/** Schedule-only definitions use the author's ordinary Workflow Machine admission. */
+/** Cloud crawl runs on Home. Schedule-only definitions use the author's ordinary Workflow Machine admission. */
 export function resolveEnvironmentAutomationPlacement(automation: Readonly<{
     templateCiphertext: string;
+    cloudJobKind: string | null;
     deploymentPreviewRole?: string | null;
     triggers: readonly Readonly<{ kind: string }>[];
-}>): 'observation' | 'machine' | 'controller' {
+}>): 'cloud' | 'observation' | 'machine' | 'controller' {
+    if (automation.cloudJobKind === 'seo_crawl') return 'cloud';
     if (parseAutomationObservationOnlyDefinitionV1(automation.templateCiphertext) !== null) return 'observation';
     return automation.deploymentPreviewRole == null
         && automation.triggers.length > 0
@@ -447,7 +449,7 @@ export async function admitAutomationDeploymentAssignmentsInTx(tx: Tx, input: Re
     assignments: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
 }>): Promise<boolean> {
     const automation = await tx.automation.findUnique({ where: { id: input.automationId },
-        select: { deploymentEnvironmentId: true, deploymentPreviewRole: true, templateCiphertext: true,
+        select: { deploymentEnvironmentId: true, deploymentPreviewRole: true, templateCiphertext: true, cloudJobKind: true,
             triggers: { where: { deletedAt: null }, select: { kind: true } } } });
     if (!automation?.deploymentEnvironmentId) return false;
     const serverId = await readCurrentServerIdentityId(process.env, tx);
@@ -459,6 +461,10 @@ export async function admitAutomationDeploymentAssignmentsInTx(tx: Tx, input: Re
     }
     const placement = resolveEnvironmentAutomationPlacement(automation);
     if (placement === 'machine') return false;
+    if (placement === 'cloud') {
+        if (input.assignments.length !== 0) throw new AutomationValidationError('Cloud Automations cannot have Machine assignments');
+        return true;
+    }
     await assertEnvironmentControllerPlacementInTx(tx, {
         owner: loaded.admission.owner, controllerMachineId: loaded.row.controllerMachineId,
     }, placement, input.assignments);

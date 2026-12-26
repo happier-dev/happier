@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, encodePlainMachineStoredContent,
+import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealEncryptedDataKeyEnvelopeV1,
+    sealSessionDataKeyBundleV0, WorkflowDefinitionV1Schema, ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER, computeDeploymentTransitionRequestDigestV1, readDeploymentAccountChangeV1,
     type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -12,6 +15,12 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } 
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
@@ -38,9 +47,11 @@ describe('admitted deployment settlement', () => {
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    async function fixture() {
-        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+    async function fixture(mode: 'plain' | 'e2ee' = 'plain', ownMachine = false) {
+        const contentKeys = mode === 'e2ee' ? nacl.box.keyPair() : null;
+        const requester = await db.account.create({ data: { encryptionMode: mode,
+            ...(contentKeys ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
+        const custodian = ownMachine ? requester : await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Deployment audience' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: requester.id, role: 'owner' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, requester.id, { serverId,
@@ -49,19 +60,33 @@ describe('admitted deployment settlement', () => {
         if (!source.ok) throw new Error(source.error);
         const keys = nacl.sign.keyPair();
         const machineId = crypto.randomUUID(), installationId = crypto.randomUUID();
+        const machineMetadata = { host: 'Settlement', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/settlement', happyHomeDir: '/home/settlement/.happier' };
+        const machineKey = contentKeys && ownMachine ? randomBytes(32) : null;
         await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey),
-            metadata: encodePlainMachineStoredContent({ host: 'Settlement', platform: 'linux', happyCliVersion: 'test',
-                homeDir: '/home/settlement', happyHomeDir: '/home/settlement/.happier' }),
-            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
-        await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: requester.id,
+            installationPublicKey: new Uint8Array(keys.publicKey), ...(ownMachine ? { pluginMaterializationRevision: 1n } : {}),
+            ...(machineKey && contentKeys ? {
+                metadata: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(machineMetadata, machineKey)),
+                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                    dataKey: machineKey, recipientPublicKey: contentKeys.publicKey, randomBytes }),
+            } : { metadata: encodePlainMachineStoredContent(machineMetadata),
+                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) }),
+        } });
+        if (!ownMachine) await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: requester.id,
             accessLevel: 'admin', createdByAccountId: custodian.id } });
         const artifact = async (kind: string) => {
+            const artifactKey = contentKeys ? randomBytes(32) : null;
+            const encode = async (value: object) => artifactKey
+                ? new Uint8Array(await sealSessionDataKeyBundleV0(value, artifactKey))
+                : privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
             const result = await createArtifact({ actorUserId: requester.id, artifactId: crypto.randomUUID(),
                 kind: `v1:other:${kind}`,
-                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Settlement' })),
-                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
-                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+                header: await encode({ kind, title: 'Settlement' }),
+                body: await encode({ body: '{}' }),
+                dataEncryptionKey: artifactKey && contentKeys
+                    ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy',
+                        dataKey: artifactKey, recipientPublicKey: contentKeys.publicKey, randomBytes })
+                    : privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
             if (!result.ok) throw new Error(result.error);
             return { contentArtifactId: result.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         };
@@ -122,6 +147,120 @@ describe('admitted deployment settlement', () => {
             expectedRevision: admitted.revision, expectedTargetLinkRevision: 2,
             requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID() }, 'deploy')))
             .toMatchObject({ ok: false, error: 'machine_unavailable' });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('enrolls a %s Cloud crawl and admits it once from the recorded deployment', async mode => {
+        const f = await fixture(mode, true);
+        const siteId = randomUUID();
+        await expect(createHostedGrowthStore(f.requester.id).createPlacement(siteId, { kind: 'cloud' }))
+            .resolves.toMatchObject({ ok: true });
+
+        const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+        const manifest = PluginManifestV2Schema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../cli/assets/bundled-plugin-manifests/machine-services.json', import.meta.url)));
+        const declaration = createReleaseLessDeclarationV1(manifest);
+        await db.accountPluginIntent.create({ data: { accountId: f.requester.id, pluginId: manifest.id,
+            enabled: true, writableCollections: [], releaseLessDeclaration: declaration } });
+        const materializationId = 'daemon-selected:happier.machine.services';
+        await db.pluginMachineMaterialization.create({ data: { accountId: f.requester.id, serverIdentityId: serverId,
+            machineId: f.machineId, materializationId, pluginId: manifest.id, version: manifest.version,
+            sourceClass: 'bundledFirstParty', portableRelease: false, archiveDigestSha256: declaration.manifestDigestSha256,
+            uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
+
+        const encryption = mode === 'plain'
+            ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } } as const
+            : { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: 'crawl-test-key' },
+                material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
+                    material: { type: 'legacy', secret: randomBytes(32) } }),
+                writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) } as const;
+        const trigger = { kind: 'pluginEvent', enabled: true, eventRef, sourceContractVersion: 1,
+            sourceInstanceId: 'private-watch-selector', displayLabel: 'Private deployment watcher',
+            sourceConfig: { v: 1, serverId, environmentId: f.environment.id, observingSince: 1 },
+            observationTransport: { kind: 'checkpointedPull',
+                watcherMaterializationRef: { machineId: f.machineId, pluginId: manifest.id, materializationId } },
+            filter: null, maximumObservationAgeMs: null } as const;
+        const input = {
+            project: { machineId: f.machineId, directory: '/workspace/site' }, executionTarget: { kind: 'detached_run' },
+            target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({
+                version: 1, inputs: ['serverId', 'environmentId'].map(name => ({ name, valueType: 'string', required: true })),
+                blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+                    input: { message: { kind: 'literal', value: 'Deploy recorded' } } }],
+            }) },
+            inputs: { serverId, environmentId: f.environment.id }, trigger,
+        } as const;
+        const cloud = { cloudGrowth: { jobKind: 'seo_crawl', siteId, baseUrl: 'https://site.example', maxPages: 2 },
+            deploymentEnvironment: { serverId, projectSourceId: f.source.id, environmentId: f.environment.id } } as const;
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const unused = async (): Promise<never> => { throw new Error('Unexpected Automation operation'); };
+            const headers = { 'x-test-user-id': f.requester.id };
+            const query = async (payload: object) => {
+                const response = await app.inject({ method: 'POST', url: '/v3/automations/query', headers, payload });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const actions = createAccountWorkflowTriggerActions({
+                resolveEncryption: async () => encryption, randomBytes, newId: () => randomUUID(), resolveWorkflow: unused,
+                automations: {
+                    list: async payload => AutomationDefinitionListResponseSchema.parse(await query(payload)),
+                    listDetails: async payload => AutomationDefinitionDetailsResponseSchema.parse(await query({ ...payload, details: true })),
+                    reconcile: unused, delete: unused, get: unused,
+                    create: async (request, beforeWrite) => {
+                        await beforeWrite?.();
+                        const body = request.triggers[0]?.trigger;
+                        expect(body).toMatchObject({ kind: 'pluginEvent', eventRef });
+                        if (mode === 'e2ee') {
+                            expect(body).toMatchObject({ triggerDefinitionEnvelope: { t: 'encrypted' } });
+                            for (const field of ['sourceConfig', 'sourceInstanceId', 'displayLabel', 'filter', 'maximumObservationAgeMs']) {
+                                expect(body).not.toHaveProperty(field);
+                            }
+                        } else {
+                            expect(body).toMatchObject({ sourceConfig: expect.objectContaining({ environmentId: expect.any(String) }) });
+                        }
+                        const response = await app.inject({ method: 'POST', url: '/v3/automations',
+                            headers, payload: request });
+                        if (response.statusCode !== 200) throw Object.assign(new Error(response.body), { status: response.statusCode });
+                        return AutomationDefinitionDetailSchema.parse(response.json());
+                    },
+                },
+            });
+            const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                runtimeAccountId: f.requester.id } as const;
+            const machine = await actions.add(input, caller);
+            const machineId = machine.set.automationId;
+            expect(await db.automation.findUniqueOrThrow({ where: { id: machineId }, include: { assignments: true } }))
+                .toMatchObject({ cloudJobKind: null, assignments: [{ machineId: f.machineId, enabled: true }] });
+            const hosted = await actions.add({ ...input, ...cloud }, caller);
+            const foreign = await fixture();
+            await expect(actions.add({ ...input, ...cloud,
+                inputs: { serverId, environmentId: foreign.environment.id },
+                trigger: { ...trigger, sourceInstanceId: 'foreign-environment-watch',
+                    sourceConfig: { ...trigger.sourceConfig, environmentId: foreign.environment.id } },
+                deploymentEnvironment: { serverId, projectSourceId: foreign.source.id, environmentId: foreign.environment.id },
+            }, caller)).rejects.toThrow(/Automation Environment.*unavailable/i);
+            expect(await db.automation.findMany({ where: { accountId: f.requester.id }, select: { id: true } }))
+                .toHaveLength(2);
+            const automationId = hosted.set.automationId;
+            expect(await db.automation.findUniqueOrThrow({ where: { id: automationId }, include: { assignments: true } }))
+                .toMatchObject({ deploymentEnvironmentId: f.environment.id, cloudSiteId: siteId,
+                    cloudJobKind: 'seo_crawl', assignments: [] });
+            const admitted = await f.create();
+            if (!admitted.ok || !('deploymentId' in admitted)) throw new Error(JSON.stringify(admitted));
+            const body = { serverId, environmentId: f.environment.id, deploymentId: admitted.deploymentId,
+                actionOperationId: f.input.actionOperationId, machineId: f.machineId, installationId: f.installationId };
+            await expect(inTx(tx => transitionDeploymentInTx(tx, f.requester.id,
+                f.sign({ ...body, expectedRevision: 1, kind: 'stage', state: 'running' })))).resolves.toMatchObject({ ok: true });
+            expect(await db.automationRun.count({ where: { automation: { accountId: f.requester.id } } })).toBe(0);
+            const settlement = f.sign({ ...body, expectedRevision: 2, kind: 'settle', state: 'succeeded', expectedTargetLinkRevision: 1 });
+            const settle = () => inTx(tx => transitionDeploymentInTx(tx, f.requester.id, settlement));
+            await expect(settle()).resolves.toMatchObject({ ok: true, state: 'succeeded' });
+            await expect(settle()).resolves.toMatchObject({ ok: true, state: 'succeeded' });
+            expect(await db.automationRun.findMany({ where: { automation: { accountId: f.requester.id } }, select: { automationId: true } }))
+                .toEqual([{ automationId }]);
+            await expect(claimNextCloudAutomationRun({ workerId: randomUUID() })).resolves.toMatchObject({
+                automationId, requesterAccountId: f.requester.id, jobKind: 'seo_crawl', siteId,
+                deployment: { environmentId: f.environment.id, deploymentId: admitted.deploymentId, receiptRevision: 3 },
+            });
+        });
     });
 
     it.each(['deploy', 'rollback', 'promote'] as const)('admits one Cloud Growth crawl from a successful %s when the site has no Machine assignment', async operation => {

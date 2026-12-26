@@ -5483,6 +5483,17 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
     }
 }
 
+function isHostedDeploymentReceiptTrigger(
+    trigger: AutomationPluginEventDefinitionTriggerInput,
+    environment: { serverId: string; environmentId: string; previewRole?: string },
+): boolean {
+    if (environment.previewRole !== undefined) return false;
+    // Home uses its own receipt for the admitted Environment. The Account's private watcher definition can stay opaque.
+    return 'triggerDefinitionEnvelope' in trigger
+        ? isSuccessfulDeploymentReceiptEventV1(trigger)
+        : isCloudDeploymentReceiptTriggerV1(trigger, environment);
+}
+
 function hasSavedCloudExecutionTarget(automation: Pick<AutomationListItem, 'cloudJobKind' | 'cloudSiteId' | 'cloudDataViewId'>) {
     return automation.cloudJobKind === 'workflow_template' || automation.cloudSiteId !== null || automation.cloudDataViewId !== null;
 }
@@ -5713,7 +5724,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         const deploymentEnvironment = currentUpsert?.executionRecipe?.v === 2 ? currentUpsert.executionRecipe.deploymentEnvironment : undefined;
         const hostedDeployment = schedule?.kind === 'pluginEvent' && deploymentEnvironment !== undefined
             && currentDefinition?.deploymentEnvironmentId === deploymentEnvironment.environmentId
-            && isCloudDeploymentReceiptTriggerV1(schedule, deploymentEnvironment);
+            && isHostedDeploymentReceiptTrigger(schedule, deploymentEnvironment);
         const validTriggers = cloudGrowth.jobKind === 'seo_crawl'
             ? readCloudSeoCrawlTarget(cloudGrowth) !== null
                 && (triggerInputs.length === 0 || (triggerInputs.length === 1 && (schedule?.kind === 'schedule' || hostedDeployment)))
@@ -6709,7 +6720,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 : trigger?.kind === 'schedule' && trigger.scheduleKind === 'once' ? trigger.scheduledAt?.getTime() : null;
             const deploymentEnvironment = params.input.executionRecipe?.v === 2 ? params.input.executionRecipe.deploymentEnvironment : undefined;
             const hostedDeployment = authoredTrigger?.kind === 'pluginEvent' && deploymentEnvironment !== undefined
-                && isCloudDeploymentReceiptTriggerV1(authoredTrigger, deploymentEnvironment);
+                && isHostedDeploymentReceiptTrigger(authoredTrigger, deploymentEnvironment);
             const retainedHostedDeployment = authoredTrigger === undefined && trigger?.kind === 'pluginEvent'
                 && existing.cloudJobKind === 'seo_crawl' && existing.deploymentEnvironmentId !== null
                 && (params.input.executionRecipe === undefined || deploymentEnvironment?.environmentId === existing.deploymentEnvironmentId)
