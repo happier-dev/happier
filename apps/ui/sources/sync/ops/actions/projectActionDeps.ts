@@ -48,6 +48,7 @@ export function createUiProjectAction(account?: LazyActionAccountContext): NonNu
                 if (!account || context.authority !== 'present_user' || !canUsePrivateProjectAccountAction(account, context)) {
                     return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
                 }
+                if (!executeCanonicalAction) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
                 account.assertCurrent();
                 const workspace = { ...request.data.workspace, serverId: account.serverId };
                 if (!areServerProfileIdentifiersEquivalent(account.serverId, request.data.workspace.serverId)) {

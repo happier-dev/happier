@@ -478,7 +478,7 @@ export type ScmActionExecute = (args: Readonly<{
    * second dispatcher, Session adapter, or execution-run service.
    */
   executeCanonicalAction: (
-    actionId: Extract<ActionId, 'execution.run.start' | 'execution.run.get' | 'execution.run.send' | 'execution.run.ensure' | 'session.message.send' | 'action.invoke' | 'scm.pullRequest.openCompose'>,
+    actionId: Extract<ActionId, 'execution.run.start' | 'execution.run.get' | 'execution.run.send' | 'execution.run.ensure' | 'session.message.send' | 'action.invoke' | 'action.operations.get' | 'scm.pullRequest.openCompose'>,
     input: unknown,
     options?: Readonly<{
       requiredContributedActionDangerLevel?: 'safe';
@@ -2421,8 +2421,8 @@ export type ActionExecutorDeps = Readonly<{
   /** Authenticated Project domain transport; human setup consent stays at its producer. */
   projectAction?: (args: Readonly<{
     actionId: Exclude<ProjectActionIdV1, 'projects.pages.list'>; input: unknown; context: ActionExecutorContext;
-    /** Reuse the current Action boundary for demanded placement reads, never a second dispatcher or admission proof. */
-    executeCanonicalAction?: ProjectPlacementActionExecutorV1;
+    /** Reuse the current Action boundary for demanded placement and operation reads, never a second dispatcher or admission proof. */
+    executeCanonicalAction?: (actionId: Parameters<ProjectPlacementActionExecutorV1>[0] | 'action.operations.get', input: unknown) => Promise<ActionExecuteResult>;
   }>) => Promise<unknown>;
   scmActionExecute?: ScmActionExecute;
   /** The admitted filesystem/transfer owner on the explicitly selected Machine. */
