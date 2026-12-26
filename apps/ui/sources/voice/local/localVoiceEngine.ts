@@ -92,7 +92,7 @@ import {
   resolveLocalVoiceAdapterSettings,
   resolveLocalConversationControlSessionId,
 } from './localVoiceSettings';
-import { resolveDirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
+import { isDirectedVoiceVisualStop, resolveDirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
 import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { prepareVoiceTextTurn, sendVoiceTextTurn as sendVoiceTextTurnImpl } from './sendVoiceTextTurn';
 import {
@@ -834,7 +834,8 @@ function handleRuntimeOwnedEndpointSignal(signal: TurnEndpointSignal): boolean {
             : !!resolveSpokenPermissionDecision(signal.transcript ?? '', { yes: t('common.yes'), no: t('common.no') }))
             && readLocalVoiceSpokenDecisionLedger(voiceAgentSessions)?.canAnswerPresentedRequest(admission.speechTurnSeq),
           onStopSharedWork: !captureAttempt.toComposer && !activeNativePermissionInput?.canAccept()
-            ? stopSpokenSharedWork : undefined,
+            ? control => control === 'stop' ? stopSpokenSharedWork() : stopVoiceSessionSharedWork(control)
+            : undefined,
           onHoldSharedWork: control => !captureAttempt.toComposer && !activeNativePermissionInput?.canAccept()
             ? holdSharedWork(admission, captureAttempt, control) : Promise.resolve(false),
         });
@@ -859,6 +860,15 @@ function handleRuntimeOwnedEndpointSignal(signal: TurnEndpointSignal): boolean {
   }
 
   const control = resolveDirectedVoicePlaybackControl(signal.transcript ?? '');
+  if (current.status === 'sending' && current.sessionId === signal.sessionId
+    && isEndpointDrivenCaptureProvider(provider) && !captureAttempt.toComposer && !activeNativePermissionInput?.canAccept()
+    && isDirectedVoiceVisualStop(control)) {
+    fireAndForget((async () => {
+      await stopVoiceSessionSharedWork(control);
+      await discardAndRestartEndpointCapture(admission, captureAttempt, provider);
+    })(), { tag: 'localVoiceEngine.endpointVisualStop' });
+    return true;
+  }
   if (current.status === 'sending' && current.sessionId === signal.sessionId
     && isEndpointDrivenCaptureProvider(provider) && !captureAttempt.toComposer && !activeNativePermissionInput?.canAccept()
     && (control === 'take_over' || control === 'pause')) {
@@ -1403,8 +1413,10 @@ async function stopAndSendRecordedTurn(
     }
     if (await deliverTranscriptToComposer(admission, captureAttempt, text)) return;
     const control = resolveDirectedVoicePlaybackControl(text);
+    const visualStop = isDirectedVoiceVisualStop(control);
     if (control === 'stop') stopSpokenSharedWork();
-    if (control === 'stop' || control === 'stop_speaking'
+    if (visualStop) await stopVoiceSessionSharedWork(control);
+    if (visualStop || control === 'stop' || control === 'stop_speaking'
       || ((control === 'take_over' || control === 'pause') && await holdSharedWork(admission, captureAttempt, control))) {
       if (isCaptureInputEnabled(admission, captureAttempt)) {
         transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
@@ -1500,8 +1512,10 @@ async function stopSttAndSend(
   const control = playbackInput === undefined
     ? resolveDirectedVoicePlaybackControl(endpointDecision.transcript)
     : null;
+  const visualStop = isDirectedVoiceVisualStop(control);
   if (control === 'stop') stopSpokenSharedWork();
-  if (playbackInput === 'stop_only' || control === 'stop' || control === 'stop_speaking'
+  if (visualStop) await stopVoiceSessionSharedWork(control);
+  if (playbackInput === 'stop_only' || visualStop || control === 'stop' || control === 'stop_speaking'
     || ((control === 'take_over' || control === 'pause') && await holdSharedWork(admission, captureAttempt, control))) {
     if (!await maybeRearmHandsFreeCapture(admission, endpointDecision.followUp)
       && isCaptureAttemptCurrent(admission, captureAttempt)) {

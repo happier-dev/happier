@@ -1,5 +1,6 @@
 import {
   DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES,
+  isDirectedVoiceVisualStop,
   isInProtectedSpeechHead,
   resolveBackchannelDecision,
   resolveDirectedVoicePlaybackControl,
@@ -457,7 +458,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       const control = keepsRequest ? 'stop' : directed;
       const isStop = control === 'stop' || control === 'stop_speaking';
       const hook = controlHook(control);
-      const endsSharedWork = control === 'stop_watching' || control === 'stop_sharing';
+      const endsSharedWork = isDirectedVoiceVisualStop(control);
       const holdsSharedWork = control === 'pause' || control === 'take_over';
       if (hook && !keepsRequest && (isStop || endsSharedWork || holdsSharedWork) && idleSpeech
         && (!idleSpeech.itemId || !event.itemId || idleSpeech.itemId === event.itemId)) {

@@ -1,8 +1,10 @@
 import {
     DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES,
+    isDirectedVoiceVisualStop,
     resolveBackchannelDecision,
     resolveDirectedVoicePlaybackControl,
     type AdaptiveInterruptionConfig,
+    type DirectedVoiceVisualStop,
 } from '@/voice/runtime/input/resolveBackchannelDecision';
 import {
     createTextualEchoGuard,
@@ -64,7 +66,7 @@ export type VoiceBargeInSignal = Readonly<{
     bargeInEnabled?: boolean;
     /** A short spoken decision for a request already presented to this person. */
     answersPresentedRequest?: boolean;
-    onStopSharedWork?: () => void;
+    onStopSharedWork?: (control: 'stop' | DirectedVoiceVisualStop) => void | Promise<void>;
     /** A directed command for the shared controls, after rejecting playback echo. */
     onHoldSharedWork?: (control: 'take_over' | 'pause') => Promise<boolean>;
 }>;
@@ -212,7 +214,12 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
             }
 
             const control = resolveDirectedVoicePlaybackControl(signal.transcript ?? '');
-            if (control === 'stop') signal.onStopSharedWork?.();
+            if (isDirectedVoiceVisualStop(control) && signal.onStopSharedWork) {
+                clearCandidate('false_alarm', sessionId);
+                await signal.onStopSharedWork(control);
+                return 'ignored';
+            }
+            if (control === 'stop') void signal.onStopSharedWork?.(control);
             const heldSharedWork = (control === 'take_over' || control === 'pause') && await signal.onHoldSharedWork?.(control);
             const stopOnly = control === 'stop' || control === 'stop_speaking';
             // Directed stops and answers to a presented request skip the short-utterance filter after echo rejection.

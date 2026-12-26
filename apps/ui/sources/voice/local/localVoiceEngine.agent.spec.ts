@@ -41,7 +41,7 @@ import { DaemonVoiceInferenceModelsWarmResponseSchema } from '@happier-dev/proto
 import { VOICE_TOOL_RESULTS_JSON_PREFIX} from '@happier-dev/protocol/voice/toolResultsChannel';
 import { type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureOrStartResponseSchema, ExecutionRunActionResponseSchema } from '@happier-dev/protocol/execution/runs/index';
-import { ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
+import { ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { VoiceAssistantActionSchema } from '@happier-dev/protocol/voice/actions';
 import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { CurrentUiContextVoiceToolPort } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
@@ -1655,6 +1655,82 @@ describe('local voice engine agent behavior', () => {
                 feature.stopSharing();
             }
         } finally {
+            mounted.abort();
+            await lifecycle.stop(control);
+            unsubscribe();
+            resetVoiceAdapterRegistryForTests();
+        }
+    });
+
+    it('does not send the shared Browser in the next question after spoken Stop sharing during preparation', async () => {
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        const storage = await getStorage();
+        const { profileScope: scope, settings } = storage.getState();
+        if (!scope) throw new Error('Expected the signed-in Voice Account');
+        const voice = settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...settings, voice: {
+            ...voice, providerId: 'local_conversation', welcome: { ...voice.welcome, enabled: false },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent', stt: { ...local.stt, provider: 'device' },
+                handsFree: { ...local.handsFree, enabled: true, endpointing: { silenceMs: 0, minSpeechMs: 0 } },
+                tts: { ...local.tts, provider: 'device', autoSpeakReplies: true, bargeInEnabled: true },
+                streaming: { ...local.streaming, enabled: true, ttsEnabled: true },
+            } } },
+        } } });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+
+        const adapter = createLocalConversationVoiceAdapter();
+        registerVoiceAdapters([adapter]);
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId(adapter.id);
+        const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(
+            lifecycle.getSnapshot(), null, { accountScope: scope, conversationScope: null }));
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        const mounted = new AbortController();
+        const modelReply = createDeferred<ReturnType<typeof createTurnReadReply>>();
+        const reachedModel = createDeferred<void>();
+        const say = (transcript: string) => emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript, confidence: 0.9 }] });
+        try {
+            await lifecycle.toggle(null);
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) throw new Error('Expected the installed visual feature');
+            const view = { key: 'tab', title: 'Draft', url: null, browserSessionId: 'browser', viewId: 'draft', navigationGeneration: 1 };
+            const picker = feature.mountVoiceBrowserPicker({
+                accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                machineId: 'machine', processingDestination: 'Local conversation',
+                listViews: () => [view], readView: () => view,
+            }, mounted.signal);
+            expect(picker?.disclose({ key: view.key, access: 'see' })?.share()).toBe(true);
+            startTurnRpc.mockResolvedValueOnce({ streamId: 'stream-1' });
+            readTurnRpc.mockImplementationOnce(() => { reachedModel.resolve(); return modelReply.promise; });
+            say('What is in this draft?');
+            await reachedModel.promise;
+            expect(startTurnRpc.mock.lastCall?.[0].payload).toMatchObject({ message: expect.stringContaining('A Browser tab is shared') });
+            await vi.waitFor(() => {
+                expect(lifecycle.getSnapshot().mode).toBe('thinking');
+                expect(speechRecStart.mock.calls.length).toBeGreaterThan(1);
+            });
+            say('Stop sharing.');
+            await vi.waitFor(() => expect(feature.readVoiceVisualSelection(getVoiceSessionAttemptId()!)).toBeNull());
+            modelReply.resolve(createTurnReadReply({ assistantText: 'The draft is open.' }));
+            await vi.waitFor(() => expect(lifecycle.getSnapshot().canCommitInput).toBe(true));
+
+            startTurnRpc.mockResolvedValueOnce({ streamId: 'stream-1' });
+            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: 'Ready.' }));
+            say('Can you still see my screen?');
+            await vi.waitFor(() => expect(startTurnRpc).toHaveBeenCalledTimes(2));
+            const { message, images } = ExecutionRunTurnStreamStartRequestSchema.parse(startTurnRpc.mock.lastCall?.[0].payload);
+            expect(message).toContain('Can you still see my screen?');
+            expect(message).not.toContain('A Browser tab is shared');
+            expect(message).toContain('Nothing is shared with Voice now');
+            expect(images ?? []).toEqual([]);
+        } finally {
+            modelReply.resolve(createTurnReadReply({ assistantText: '' }));
             mounted.abort();
             await lifecycle.stop(control);
             unsubscribe();

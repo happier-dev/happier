@@ -7,6 +7,7 @@ import type { VoiceSessionSnapshot } from './types';
 import { getVoiceSessionLifecycleController } from './voiceSessionLifecycleControllerStore';
 import { getVoiceAdapterRegistry } from './voiceAdapterRegistry';
 import { registerVoiceVisualFeature, type VoiceVisualFeatureRegistration } from '../visual/registerVoiceVisualFeature';
+import type { DirectedVoiceVisualStop } from '../runtime/input/resolveBackchannelDecision';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -493,11 +494,11 @@ export function getRegisteredVoiceVisualFeature(expectedAttemptId = activeAttemp
   }).then(feature => lifetime.signal.aborted ? null : feature);
 }
 
-/** Stop in Voice withdraws the waiting request and stops the work belonging to this call. */
-export async function stopVoiceSessionSharedWork(): Promise<void> {
+/** Apply the requested Stop to the shared work belonging to this call. */
+export async function stopVoiceSessionSharedWork(control: 'stop' | DirectedVoiceVisualStop = 'stop'): Promise<void> {
   const attempt = getVoiceSessionAttemptId();
   const feature = await getRegisteredVoiceVisualFeature(attempt);
-  if (feature?.available && getVoiceSessionAttemptId() === attempt) await feature.controlSharedWork('stop');
+  if (feature?.available && getVoiceSessionAttemptId() === attempt) await feature.controlSharedWork(control);
 }
 
 /** End and provider replacement retire participation before the adapter settles physical cleanup. */

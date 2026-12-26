@@ -44,6 +44,12 @@ export const DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES = Object.freeze([
 export type DirectedVoicePlaybackControl =
     | 'stop' | 'stop_speaking' | 'pause' | 'take_over' | 'continue' | 'hang_up' | 'stop_watching' | 'stop_sharing';
 
+export type DirectedVoiceVisualStop = Extract<DirectedVoicePlaybackControl, 'stop_watching' | 'stop_sharing'>;
+
+export function isDirectedVoiceVisualStop(control: unknown): control is DirectedVoiceVisualStop {
+    return control === 'stop_watching' || control === 'stop_sharing';
+}
+
 const DIRECTED_PLAYBACK_CONTROL_PHRASES: ReadonlyMap<string, DirectedVoicePlaybackControl> = new Map([
     ['stop', 'stop'],
     ['stop speaking', 'stop_speaking'],
