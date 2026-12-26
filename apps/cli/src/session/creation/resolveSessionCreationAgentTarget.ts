@@ -1,4 +1,4 @@
-import { createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
+import { createPluginEnablementUnavailableError, describeUnavailableAgentPlugin } from '@/plugins/projection/registry/builtIn/enablement';
 import type { ActionExecutorContext, AgentExecutionTargetV1, BackendTargetRefV2, SessionExecutionTargetV1 } from '@happier-dev/protocol';
 import { AgentExecutionTargetV1Schema, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
@@ -49,7 +49,9 @@ export function resolveSessionCreationAgentTarget(
   if (!agentContribution) {
     const enablement = current.pluginEnablementById?.[selectedTarget.data.identity.pluginId];
     if (enablement?.enabled === false) {
-      throw createPluginEnablementUnavailableError(enablement);
+      const refusal = { ...enablement, code: enablement.unavailableCode ?? 'plugin_disabled' as const };
+      throw createPluginEnablementUnavailableError(refusal,
+        describeUnavailableAgentPlugin(refusal, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
     }
     return null;
   }

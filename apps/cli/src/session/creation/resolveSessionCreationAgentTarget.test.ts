@@ -13,8 +13,11 @@ it.each([true, false])('reads native sandbox support=%s from the admitted Agent 
   })).toMatchObject({ nativeSandboxAvailable: supported });
 });
 
-it.each(['plugin_account_execution_unavailable', 'plugin_disabled'] as const)(
-  'preserves the catalog admission refusal %s for Session creators', code => {
+it.each([
+  ['plugin_account_execution_unavailable', 'Account plugin execution is unavailable.'],
+  ['plugin_disabled', 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'],
+] as const)(
+  'preserves the catalog admission refusal %s with guidance for Session creators', (code, message) => {
     const catalog = {
       agentDefinitionsById: new Map(),
       pluginEnablementById: {
@@ -25,7 +28,7 @@ it.each(['plugin_account_execution_unavailable', 'plugin_disabled'] as const)(
     };
     expect(() => resolveSessionCreationAgentTarget({ kind: 'agent', identity: {
       pluginId: 'happier.agent.codex', localId: 'codex',
-    } }, catalog)).toThrow(expect.objectContaining({ code }));
+    } }, catalog)).toThrow(expect.objectContaining({ code, message }));
     expect(resolveSessionCreationAgentTarget({ kind: 'agent', identity: {
       pluginId: 'absent.plugin', localId: 'unknown',
     } }, catalog)).toBeNull();
