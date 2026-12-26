@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { getAgentCliBinaryNames, resolveVendorResumeIdFromSessionMetadata, type AgentId } from '@happier-dev/agents';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { MachinesAgentsListOutputSchema, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1 } from '@happier-dev/protocol/generated/agents/bundledAgentIdentitiesV1';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
@@ -12,6 +14,7 @@ import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions
 
 import { startProjectDaemonFixture } from '../../daemon/projectDaemon';
 import { fetchSessionV2 } from '../../sessions';
+import { createUserScopedSocketCollector } from '../../socketClient';
 import { sleep, waitFor } from '../../timing';
 import { resolveCheckModelId, TRUST_FOLDER_ARGS } from './agents';
 import { isMissingAccount, readUnavailableStatus, type RealCliOutcome } from './outcome';
@@ -30,7 +33,105 @@ export async function startRealCliCheck(testDir: string) {
     const { machineId } = machine.target;
     type Execute = Parameters<Parameters<typeof account.withPersonActionClient>[0]>[0];
 
-    const checkAsPerson = async (agentId: AgentId, execute: Execute): Promise<RealCliOutcome> => {
+    /** One Run: an answer, Stop in a running answer, the next answer, close, reopen, the last answer. Each is stored in that Run once. */
+    const checkRun = async (params: Readonly<{ agentId: AgentId; modelId: string | null; sessionId: string;
+      act: (...args: Parameters<Execute>) => Promise<unknown> }>) => {
+      const { agentId, modelId, sessionId, act } = params;
+      const word = `word${randomBytes(4).toString('hex')}`;
+      const firstInputId = randomUUID();
+      const { runId, sidechainId } = ExecutionRunStartResponseSchema.parse(await act('execution.run.start', {
+        sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId }, localInputId: firstInputId,
+        instructions: `Remember this word: ${word}. Do not use any tools. Reply with exactly that word and nothing else.`,
+        permissionMode: 'read_only', ...(modelId ? { modelId } : { modelSelection: null }), connectedServices: 'native',
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      }));
+      const readRun = async () => ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { sessionId, runId })).run;
+      const send = async (message: string) => {
+        const localInputId = randomUUID();
+        await act('session.message.send', { sessionId, message, localId: localInputId, recipient: { kind: 'execution_run', runId }, reply: 'none' });
+        return localInputId;
+      };
+      const readAnswers = async () => {
+        const { items, hasMore } = SessionTranscriptGetSemanticSuccessSchema.parse(await act('session.transcript.get',
+          { sessionId, scope: 'sidechain', sidechainId, roles: ['assistant'], limit: 100, maxCharsPerMessage: 50_000 }));
+        if (hasMore) throw new Error('Run: more than 100 stored answers');
+        return items.map((item) => item.text ?? '');
+      };
+      const expectAnswer = async (step: string, inputId: string, expected: string) => {
+        await waitFor(async () => {
+          const run = await readRun();
+          if (run.inputTurns?.last?.inputIds.includes(inputId)) return true;
+          if (run.status !== 'running') throw new Error(`${step}: the Run ended (${run.status}): ${JSON.stringify(run.error)}`);
+          return false;
+        }, { timeoutMs: TURN_TIMEOUT_MS, intervalMs: 500, failFast: true, context: step });
+        const last = (await readRun()).inputTurns?.last;
+        if (last?.state !== 'completed') throw new Error(`${step}: ${JSON.stringify(last)}`);
+        // The text a person reads in the Run, whole and once; it may be stored just after the turn ends.
+        let stored: string[] = [];
+        await waitFor(async () => {
+          stored = await readAnswers();
+          return stored.some((text) => text.trim() === expected);
+        }, { timeoutMs: 20_000, intervalMs: 500 }).catch(() => undefined);
+        if (stored.filter((text) => text.includes(expected)).length !== 1 || !stored.some((text) => text.trim() === expected)) {
+          throw new Error(`${step}: expected ${JSON.stringify(expected)} once, stored ${JSON.stringify(stored).slice(-2_000)}`);
+        }
+      };
+      const count = (from: number) => Array.from({ length: 20 }, (_, index) => String(from + index));
+      const countThenWord = (from: number) => ({
+        message: `Do not use any tools. Write the numbers from ${from} to ${from + 19}, one per line, then on the last line the word I asked you to remember. Write nothing else.`,
+        answer: [...count(from), word].join('\n'),
+      });
+
+      await expectAnswer('Run, first answer', firstInputId, word);
+      const answersBefore = (await readAnswers()).length;
+      const live = createUserScopedSocketCollector(fixture.server.baseUrl, account.auth.token, { declareCurrentAccountStoredContentCompatibility: true });
+      let longInputId: string;
+      try {
+        live.connect();
+        await waitFor(() => live.isConnected(), { context: 'Run, the live view opens' });
+        longInputId = await send('Do not use any tools. Write the numbers from 1 to 3000, one per line, without skipping any.');
+        // Stop belongs in a visible answer: thinking is not an answer, and how long it takes differs per model.
+        await waitFor(() => live.getEvents().filter((event) => {
+          if (event.kind !== 'ephemeral' || !event.payload.type?.startsWith('transcript-stream-segment')) return false;
+          const { message } = event.payload as { message?: { sidechainId?: string; messageRole?: string } };
+          return message?.sidechainId === sidechainId && message.messageRole === 'agent';
+        }).length >= 3, { timeoutMs: TURN_TIMEOUT_MS, context: 'Run, the long answer is being written' });
+      } finally {
+        live.close();
+      }
+      const { inputTurns } = await readRun();
+      if (!inputTurns?.current?.inputIds.includes(longInputId)) throw new Error('Run, Stop: the long answer ended before Stop');
+      await act('execution.run.cancel_turn', { sessionId, runId, occurrenceId: inputTurns.occurrenceId, turnId: inputTurns.current.turnId });
+      await waitFor(async () => {
+        const last = (await readRun()).inputTurns?.last;
+        return last?.state === 'cancelled' && last.inputIds.includes(longInputId);
+      }, { timeoutMs: 60_000, intervalMs: 250, context: 'Run, Stop: the running turn is cancelled' });
+      await waitFor(async () => (await readAnswers()).length === answersBefore + 1,
+        { timeoutMs: 20_000, intervalMs: 500, context: 'Run, Stop: the part written before Stop stays in the Run' });
+
+      const afterStop = countThenWord(101);
+      await expectAnswer('Run, answer after Stop', await send(afterStop.message), afterStop.answer);
+      const conversation = JSON.stringify((await readRun()).resumeHandle);
+
+      await act('execution.run.stop', { sessionId, runId });
+      await waitFor(async () => (await readRun()).status !== 'running', { timeoutMs: 60_000, intervalMs: 250, context: 'Run, reopen: the Run closes' });
+      // What the App's Reopen does with a long-lived Run; the next message then goes to it as to any working Run.
+      await act('execution.run.ensure', { sessionId, runId, resume: true });
+      const reopened = countThenWord(201);
+      await expectAnswer('Run, answer after reopening', await send(reopened.message), reopened.answer);
+      const reopenedConversation = JSON.stringify((await readRun()).resumeHandle);
+      if (!conversation || reopenedConversation !== conversation) {
+        throw new Error(`Run, reopen: vendor conversation changed from ${conversation} to ${reopenedConversation}`);
+      }
+
+      const stored = await readAnswers();
+      for (const answer of [word, afterStop.answer, reopened.answer]) {
+        if (stored.filter((text) => text.trim() === answer).length !== 1) throw new Error(`Run, at the end: ${JSON.stringify(answer)} is not stored exactly once`);
+      }
+      await act('execution.run.stop', { sessionId, runId });
+    };
+
+    const checkAsPerson = async (agentId: AgentId, execute: Execute, journey: 'session' | 'run'): Promise<RealCliOutcome> => {
       const act = async (...[actionId, input]: Parameters<Execute>) => {
         const result = await execute(actionId, input);
         if (!result.ok) throw new Error(`${actionId} refused: ${JSON.stringify(result)}`);
@@ -80,6 +181,10 @@ export async function startRealCliCheck(testDir: string) {
       };
 
       try {
+        if (journey === 'run') {
+          await checkRun({ agentId, modelId, sessionId, act });
+          return { agentId, status: 'passed', detail: `${about}, as a Run` };
+        }
         const word = `word${randomBytes(4).toString('hex')}`;
         const first = await ask(`Remember this word: ${word}. Do not use any tools. Reply with exactly that word and nothing else.`);
         const issue = first.status === 'failed' && 'runtimeIssueV1' in first ? first.runtimeIssueV1
@@ -127,7 +232,8 @@ export async function startRealCliCheck(testDir: string) {
       }
     };
 
-    const check = (agentId: AgentId) => account.withPersonActionClient((execute) => checkAsPerson(agentId, execute), { surface: 'coreAction' });
+    const check = (agentId: AgentId, journey: 'session' | 'run') =>
+      account.withPersonActionClient((execute) => checkAsPerson(agentId, execute, journey), { surface: 'coreAction' });
     return { check, stop: () => fixture.stop() };
   } catch (error) {
     await fixture.stop();
