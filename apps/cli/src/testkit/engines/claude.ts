@@ -34,6 +34,8 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
   let args: readonly string[] = [];
   let sessionId = '';
   let turnRunning = false;
+  let promptUuid: string | undefined;
+  let recordedPermission: string | undefined;
   let started = false;
   let refusal: string | null = null;
   let answerLost = false;
@@ -68,6 +70,7 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
       const text = readText(record.message?.content);
       if (turnRunning) { steers.push(text); unread.push({ uuid: record.uuid, text }); return; }
       turnRunning = true;
+      promptUuid = record.uuid;
       if (refusal !== null) { void sdk.exitWith({ exitCode: 1, signal: null, stderr: refusal }); return; }
       // The hooks answer over the same stdio, so the vendor does not hold its input for them.
       void (async () => {
@@ -92,15 +95,18 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
       }
     }
   });
-  const askPermission = async (name: string, input: unknown, toolUseId?: string) => {
-    const id = randomUUID();
-    await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: toolUseId ?? `tool-${id}`, input } });
+  const readPermissionAnswer = async (id: string) => {
     const answer = await vi.waitFor(() => {
       const found = (sdk.written as WireRecord[]).find(record => record.type === 'control_response' && record.response?.request_id === id);
-      if (!found) throw new Error(`Claude is still waiting for an answer to ${name}`);
+      if (!found) throw new Error('Claude is still waiting for a permission answer');
       return found;
     });
     return answer.response?.response ?? {};
+  };
+  const askPermission = async (name: string, input: unknown, toolUseId?: string) => {
+    const id = randomUUID();
+    await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: toolUseId ?? `tool-${id}`, input } });
+    return await readPermissionAnswer(id);
   };
   const exec = { ...base, clients: { ...base.clients, spawn: (async (request: { launch: { args?: readonly string[] } }) => {
     args = request.launch.args ?? [];
@@ -175,8 +181,19 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
     refuseStart(reason) { refusal = reason; },
     loseNextAnswer() { answerLost = true; },
     async replay(frames) {
-      turnRunning = false;
-      for (const record of fillRecording<object>(frames, { conversation: sessionId })) await sdk.emit(record);
+      if (recordedPermission) {
+        const answer = await readPermissionAnswer(recordedPermission);
+        if (answer.behavior !== 'allow') throw new Error('The recorded child tool was not approved');
+        recordedPermission = undefined;
+      }
+      for (const record of fillRecording<WireRecord>(frames, {
+        conversation: sessionId, workspace: cwd, file: join(cwd, 'sample-file'),
+        ...(promptUuid === undefined ? {} : { prompt: promptUuid }),
+      })) {
+        if (record.type === 'result') turnRunning = false;
+        if (record.type === 'control_request' && record.request?.subtype === 'can_use_tool') recordedPermission = record.request_id;
+        await sdk.emit(record);
+      }
     },
     hitUsageLimit: () => result({ is_error: true, api_error_status: 429, result: "You've hit your limit · resets 5pm (UTC)" }),
   } });
