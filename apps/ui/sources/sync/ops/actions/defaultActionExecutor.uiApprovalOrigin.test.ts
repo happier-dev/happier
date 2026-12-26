@@ -193,8 +193,8 @@ describe('present-user UI approval origin at the Action host', () => {
                 expect(readStored()).toMatchObject({ status: 'executed', execution: { ok: true } });
                 expect(effects).toBe(1);
             } else {
-                await Promise.allSettled([decision('approve'), decision('approve')]);
-                expect(dispatchStatuses).toHaveLength(2);
+                await expect(Promise.all([decision('approve'), decision('approve')])).resolves.toEqual([true, true]);
+                expect(dispatchStatuses).toEqual(['open']);
                 expect(readStored()).toMatchObject({ status: 'executed', execution: { ok: true } });
                 expect(effects).toBe(1);
             }
