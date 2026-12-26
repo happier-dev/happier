@@ -2572,7 +2572,8 @@ export async function executeSpawnSessionRequest(
             const requesterSettings = params.sessionHost && protectedRuntime && protectedSessionId
                 && protectedSessionId === launchExistingSessionId && launchOptions.requesterSessionCredentialFile
                 && (scopedRequesterRuntime
-                    || (protectedBootstrap?.accountEncryptionMode === 'e2ee' && protectedBootstrap.allowNativeAccountCredentials)
+                    || (protectedBootstrap?.allowNativeAccountCredentials
+                        && (protectedBootstrap.accountEncryptionMode === 'e2ee' || normalizedExistingSessionId))
                     || spawnLifecycle.runnerAgentSessionBootstrapAuthorization?.bootstrap?.launch?.agentIsolationRuntimeHome)
                 ? {
                     accountId: protectedRuntime.bootstrap.attribution.accountId,
