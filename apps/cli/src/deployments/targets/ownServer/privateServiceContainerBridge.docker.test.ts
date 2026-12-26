@@ -89,12 +89,18 @@ it.skipIf(process.env.HAPPIER_TEST_PRIVATE_SERVICE_CONTAINER_BRIDGE !== '1')(
             const admitted = await read(networks[0]!, `http://${bridge.host}:${bridge.port}`);
             expect(admitted.exitCode, admitted.stderr).toBe(0);
             expect(admitted.stdout).toBe('loopback-service-reached');
-            const controlResult = await read(unrelated, `http://${await inspectIp(control)}:8080`);
-            expect(controlResult.exitCode, 'The outside network must be able to route to a sibling on the relay network').toBe(0);
+            // Linux Docker hosts can reach their bridge containers directly across Engine versions.
+            // A host-network probe reaches the relay from the gateway that its ACL must reject.
+            const controlResult = await read('host', `http://${await inspectIp(control)}:8080`);
+            expect(controlResult.exitCode, 'The Docker host must reach the control on the consumer bridge').toBe(0);
             expect(controlResult.stdout.trim()).toBe('direct-routing-control');
             expect(await checked(['port', bridge.host])).toBe('');
             expect(await checked(['inspect', '--format', '{{len .NetworkSettings.Networks}}', bridge.host])).toBe('1');
-            const denied = await read(unrelated, `http://${await inspectIp(bridge.host)}:${bridge.port}`);
+            const relayUrl = `http://${await inspectIp(bridge.host)}:${bridge.port}`;
+            const gatewayDenied = await read('host', relayUrl);
+            expect(gatewayDenied.exitCode, 'The relay must reject the bridge gateway').not.toBe(0);
+            expect(gatewayDenied.stdout).toBe('');
+            const denied = await read(unrelated, relayUrl);
             expect(denied.exitCode).not.toBe(0);
             expect(denied.stdout).toBe('');
         } finally {
