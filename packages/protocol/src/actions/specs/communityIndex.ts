@@ -27,6 +27,7 @@ import {
   CommunityIndexReportsV1Schema,
   CommunityIndexPublishInputV1Schema,
   CommunityIndexPublishReceiptV1Schema,
+    CommunityIndexRepublishReceiptV1Schema,
   CommunityIndexPublisherPreviewQueryV1Schema,
   CommunityIndexPublisherPreviewV1Schema,
   CommunityIndexSlugParamsV1Schema,
@@ -124,7 +125,7 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     cliPath: ['store', 'listing', 'publish-version'], path: `${listing}/versions`,
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexRepublishInputV1Schema.shape,
-    })), outputSchema: CommunityIndexPublishReceiptV1Schema }), CommunityIndexRepublishActionInputV1Schema),
+    })), outputSchema: CommunityIndexRepublishReceiptV1Schema }), CommunityIndexRepublishActionInputV1Schema),
     bindings: { mcpToolName: 'store_listing_publish_version' } },
   { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.updateMetadata, title: 'Edit Store listing',
     description: 'Update the public metadata of an existing listing.',

@@ -102,7 +102,7 @@ async function setup() {
                     });
                 }
                 published.push(input);
-                return Response.json({ slug: input.slug, version: input.version }, { status: 201 });
+                return Response.json({ slug: input.slug, version: input.version, ...(previous ? { status: 'live' } : {}) }, { status: 201 });
             }
             if (request.path === AUTHORING_MEMORY_ROUTE_V1 && request.method === 'GET') {
                 return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));

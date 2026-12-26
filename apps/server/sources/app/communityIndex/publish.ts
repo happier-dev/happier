@@ -219,13 +219,15 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
         });
         if (!listing) return notFound;
         if (listing.kind !== input.payload.kind) return invalidPayload;
-        if (listing.status === 'withdrawn') return listingUnavailable;
+        const status = listing.status;
+        if (status !== 'live' && status !== 'restricted') return listingUnavailable;
+        const saved = (savedVersion: string) => ({ status: 201, body: { slug, version: savedVersion, status } }) as const;
         const current = expectedWorkflowVersion === undefined ? null : await tx.communityIndexVersion.findFirst({
             where: { listingId: listing.id }, orderBy: versionOrder, select: { version: true, payloadBytes: true },
         });
         if (current && current.version === expectedWorkflowVersion
             && versionPayloadBytes(input.payload, current.version).equals(current.payloadBytes)) {
-            return created(slug, current.version);
+            return saved(current.version);
         }
         const existing = await tx.communityIndexVersion.findUnique({
             where: { listingId_version: { listingId: listing.id, version } },
@@ -233,7 +235,7 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
         });
         if (existing) {
             return existing.version === version && prepared.payloadBytes.equals(existing.payloadBytes)
-                ? created(slug, version) : occupiedVersion;
+                ? saved(version) : occupiedVersion;
         }
         if (expectedWorkflowVersion !== undefined && current?.version !== expectedWorkflowVersion) return occupiedVersion;
         const quota = await checkPublicationBudget(tx, accountId, prepared.payloadBytes.length);
@@ -244,8 +246,8 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
             data: { updatedAt: new Date(), verified: false, versions: { create: prepared } },
             select: { id: true },
         });
-        if (listing.status === 'live') await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
-        return created(slug, version);
+        if (status === 'live') await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
+        return saved(version);
     }, { isolationLevel: 'ReadCommitted' }).catch(error => {
         if (isPrismaErrorCode(error, 'P2002')) return occupiedVersion;
         throw error;

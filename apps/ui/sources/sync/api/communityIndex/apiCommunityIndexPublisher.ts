@@ -13,6 +13,7 @@ import {
   CommunityIndexPublisherPreviewV1Schema,
   CommunityIndexReportReceiptV1Schema,
   CommunityIndexPublishReceiptV1Schema,
+  CommunityIndexRepublishReceiptV1Schema,
   CommunityIndexGalleryKeyV1Schema,
   communityIndexListingMediaHttpPathV1,
   communityIndexPublicReportRequestV1,
@@ -297,7 +298,7 @@ export function publishCommunityListingVersionToDestination(
   signal?: AbortSignal,
 ) {
   return executePublisherAction(destination, COMMUNITY_INDEX_ACTION_IDS_V1.publishVersion, { ...input, slug },
-    CommunityIndexPublishReceiptV1Schema, signal);
+    CommunityIndexRepublishReceiptV1Schema, signal);
 }
 
 export function updateCommunityListingMetadata(

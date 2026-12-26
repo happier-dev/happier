@@ -368,10 +368,10 @@ describe('Community Index through the server API', () => {
             const firstEdit = { ...revision('2', 'Review release notes'), expectedWorkflowVersion: '1' };
             const first = await publish(`${listing}/versions`, firstEdit);
             expect(first.statusCode).toBe(201);
-            expect(first.json()).toEqual({ slug, version: '2' });
+            expect(first.json()).toEqual({ slug, version: '2', status: 'live' });
             const replay = await publish(`${listing}/versions`, firstEdit);
             expect(replay.statusCode).toBe(201);
-            expect(replay.json()).toEqual({ slug, version: '2' });
+            expect(replay.json()).toEqual({ slug, version: '2', status: 'live' });
 
             const mint = await app.inject({ method: 'POST', url: publisherCredentialPath, headers: bearer(directory) });
             expect(mint.statusCode).toBe(200);
@@ -392,13 +392,13 @@ describe('Community Index through the server API', () => {
             expect(foreignPreview.json()).toEqual({ error: 'not_found' });
             const reopened = await publish(`${listing}/versions`, { ...firstEdit, expectedWorkflowVersion: '2' });
             expect(reopened.statusCode).toBe(201);
-            expect(reopened.json()).toEqual({ slug, version: '2' });
+            expect(reopened.json()).toEqual({ slug, version: '2', status: 'live' });
 
             const secondEdit = { ...revision('2', 'Publish release notes'), expectedWorkflowVersion: '2' };
             const second = await publish(`${listing}/versions`, secondEdit, publisher);
             expect(second.statusCode, JSON.stringify(second.json())).toBe(201);
-            expect(second.json()).toEqual({ slug, version: '3' });
-            expect((await publish(`${listing}/versions`, firstEdit)).json()).toEqual({ slug, version: '2' });
+            expect(second.json()).toEqual({ slug, version: '3', status: 'live' });
+            expect((await publish(`${listing}/versions`, firstEdit)).json()).toEqual({ slug, version: '2', status: 'live' });
             const conflict = await publish(`${listing}/versions`, { ...secondEdit, expectedWorkflowVersion: '1' });
             expect(conflict.statusCode).toBe(409);
             expect(conflict.json()).toEqual({ error: 'version_exists' });
@@ -429,7 +429,7 @@ describe('Community Index through the server API', () => {
             const nextEdit = revision('2', 'Review the next report');
             const republished = await publish(`${listing}/versions`, { ...nextEdit, expectedWorkflowVersion }, publisher);
             expect(republished.statusCode, republished.body).toBe(201);
-            expect(republished.json()).toEqual({ slug, version: '4' });
+            expect(republished.json()).toEqual({ slug, version: '4', status: 'live' });
             const reopenedAfterPurge = await app.inject(`${listing}/versions/4`);
             expect(reopenedAfterPurge.statusCode).toBe(200);
             expect(reopenedAfterPurge.json().payload).toEqual({ ...nextEdit.payload, version: '4' });
@@ -437,10 +437,10 @@ describe('Community Index through the server API', () => {
 
             const manual = await publish(`${listing}/versions`, revision('spring.4', 'Publish the report'));
             expect(manual.statusCode).toBe(201);
-            expect(manual.json()).toEqual({ slug, version: 'spring.4' });
+            expect(manual.json()).toEqual({ slug, version: 'spring.4', status: 'live' });
             expect(await preview()).toBeUndefined();
             expect((await publish(`${listing}/versions`, revision('spring.5', 'Archive the report'))).json())
-                .toEqual({ slug, version: 'spring.5' });
+                .toEqual({ slug, version: 'spring.5', status: 'live' });
         }, { authentication: 'real' });
     });
 
@@ -856,6 +856,14 @@ describe('Community Index through the server API', () => {
             expect(restricted.statusCode).toBe(403);
             expect(restricted.json()).toEqual({ status: 'restricted', reason: 'Attribution review' });
             expect(restricted.headers['access-control-allow-origin']).toBe('*');
+            const third = { ...payload, version: '3.0.0' };
+            const thirdVersion = { version: third.version, payload: third };
+            const savedDuringRestriction = await send('POST', `${path}/versions`, credential.json().token, thirdVersion);
+            expect(savedDuringRestriction.statusCode, savedDuringRestriction.body).toBe(201);
+            expect(savedDuringRestriction.json()).toEqual({ slug: 'weekly-review', version: third.version, status: 'restricted' });
+            const replayDuringRestriction = await send('POST', `${path}/versions`, credential.json().token, thirdVersion);
+            expect(replayDuringRestriction.statusCode).toBe(201);
+            expect(replayDuringRestriction.json()).toEqual(savedDuringRestriction.json());
             const catalogAfterRestriction = await app.inject({
                 url: catalogPath, headers: { 'if-none-match': catalogAfterErasure.headers.etag! },
             });

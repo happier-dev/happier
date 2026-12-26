@@ -138,7 +138,7 @@ describe('Publish to Store', () => {
           currentVersion = '5';
           return Response.json({ error: 'version_exists' }, { status: 409 });
         }
-        return Response.json({ slug: listingId, version: '6' }, { status: 201 });
+        return Response.json({ slug: listingId, version: '6', status: 'live' }, { status: 201 });
       },
     });
     showStorePublishSheet({
@@ -582,12 +582,14 @@ describe('Publish to Store', () => {
   });
 
   it.each([
-    { republish: false, linked: true },
-    { republish: true, linked: true },
-    { republish: true, linked: false },
-  ])('publishes from a self-hosted Home to the selected or recorded Account Service (republish: $republish, linked: $linked)', async ({ republish, linked }) => {
+    { republish: false, linked: true, restricted: false },
+    { republish: true, linked: true, restricted: false },
+    { republish: true, linked: true, restricted: true },
+    { republish: true, linked: false, restricted: false },
+  ])('publishes from a self-hosted Home to the selected or recorded Account Service (republish: $republish, linked: $linked, restricted: $restricted)', async ({ republish, linked, restricted }) => {
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-    const cloudEndpoint = 'https://cloud.example.test';
+    const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
+    const cloudEndpoint = new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin;
     const cloudIdentityId = 'srv_cloud_community';
     const directoryToken = `header.${btoa(JSON.stringify({ sub: accountId }))}.sig`;
     const scopedPublisherToken = 'scoped-publisher-token-v1';
@@ -617,7 +619,7 @@ describe('Publish to Store', () => {
             } } : { publicByline: 'Community Creator' });
           }
           if (request.path === (republish ? '/v1/community-index/listings/line-icons/versions' : '/v1/community-index/listings')) {
-            return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
+            return Response.json({ slug: 'line-icons', version: '3', ...(republish ? { status: restricted ? 'restricted' : 'live' } : {}) }, { status: 201 });
           }
           return undefined;
         }
@@ -701,6 +703,13 @@ describe('Publish to Store', () => {
         expect(publishRequest.body).toMatchObject({ publisherByline: 'Community Creator' });
       }
       expect(screen.getTextContent()).toContain('Happier Community (Cloud)');
+      if (restricted) {
+        expect(screen.findByTestId('store.publish.copyLink')).toBeNull();
+        expect(screen.findByTestId('store.publish.openListing')).toBeNull();
+        expect(screen.findByTestId('store.publish.mine')).not.toBeNull();
+      } else {
+        expect(screen.findByTestId('store.publish.copyLink')).not.toBeNull();
+      }
     } finally {
       await screen.unmount();
     }

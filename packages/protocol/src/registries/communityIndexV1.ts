@@ -166,6 +166,10 @@ export const CommunityIndexReportReceiptV1Schema = z.strictObject({ id: z.string
 export const CommunityIndexAdoptionReceiptV1Schema = z.strictObject({ recorded: z.boolean() });
 export const CommunityIndexListingUpdateReceiptV1Schema = CommunityIndexSlugParamsV1Schema;
 export const CommunityIndexPublishReceiptV1Schema = CommunityIndexVersionParamsV1Schema;
+export const CommunityIndexRepublishReceiptV1Schema = z.strictObject({
+  ...CommunityIndexVersionParamsV1Schema.shape, status: z.enum(['live', 'restricted']),
+});
+export type CommunityIndexRepublishReceiptV1 = z.infer<typeof CommunityIndexRepublishReceiptV1Schema>;
 /** The signed-in viewer's own current engagement; never part of the public catalog/read cache. */
 export const CommunityIndexEngagementV1Schema = z.strictObject({ liked: z.boolean(), following: z.boolean() });
 export type CommunityIndexEngagementV1 = z.infer<typeof CommunityIndexEngagementV1Schema>;

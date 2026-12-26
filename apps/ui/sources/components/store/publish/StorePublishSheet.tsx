@@ -33,7 +33,7 @@ import {
   type CommunityIndexPublisherFailure,
   type StorePublishDestination,
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
-import type { StorePublishedAsV1 } from '@happier-dev/protocol/registries';
+import type { CommunityIndexRepublishReceiptV1, StorePublishedAsV1 } from '@happier-dev/protocol/registries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requestSaveFile } from '@/sync/runtime/files/requestSaveFile';
 import { t } from '@/text';
@@ -77,7 +77,7 @@ export type StorePublishSheetProps = CustomModalInjectedProps &
 /** The destination that is no Index: a file the person hosts as their own catalog. */
 const CATALOG_FILE_DESTINATION_ID = 'catalog-file';
 
-type PublicationReceipt = Readonly<{ slug: string; version: string; destination: StorePublishDestination }>;
+type PublicationReceipt = Readonly<CommunityIndexRepublishReceiptV1 & { destination: StorePublishDestination }>;
 type Phase =
   | Readonly<{ kind: 'draft'; failure: CommunityIndexPublisherFailure | null }>
   | Readonly<{ kind: 'publishing' }>
@@ -255,14 +255,18 @@ export function StorePublishSheet(
           ...(expectedWorkflowVersion ? { expectedWorkflowVersion } : {}),
         })
       : await publishCommunityListingToDestination(selectedDestination, input!);
-    if (result.ok) await saveSourceLink({ ...result.value, destination: selectedDestination });
+    if (result.ok) {
+      const status = 'status' in result.value ? result.value.status : 'live';
+      await saveSourceLink({ ...result.value, status, destination: selectedDestination });
+    }
     else setPhase({ kind: 'draft', failure: result });
   }, [existingListing, expectedWorkflowVersion, input, publication.payload, publishedAs, saveSourceLink, selectedDestination, toFile, scope, onClose]);
 
   const published = phase.kind === 'published';
+  const restricted = published && phase.status === 'restricted';
   const publishedSlug = published ? phase.slug : null;
   const publishedDestinationId = published ? phase.destination.id : null;
-  const listingTarget = usePublishedListingTarget(published ? { ...phase, listingKind: publication.registryKind } : null);
+  const listingTarget = usePublishedListingTarget(published && !restricted ? { ...phase, listingKind: publication.registryKind } : null);
   const canPublish = phase.kind === 'draft' && settled && (existingListing !== undefined || input !== null);
   const title = existingListing?.title ?? (draft.title.trim() || props.name);
   const summary = existingListing?.summary ?? draft.summary.trim();
@@ -272,10 +276,10 @@ export function StorePublishSheet(
       kind: 'card',
       header: 'question',
       screenKey: published ? 'published' : 'draft',
-      title: published ? t('capabilities.store.community.publish.liveTitle', { name: title })
+      title: published ? t(restricted ? 'capabilities.store.community.mine.restrictedTitle' : 'capabilities.store.community.publish.liveTitle', { name: title })
         : t(toFile ? 'capabilities.store.community.publish.destinationFile' : 'capabilities.store.community.publish.title'),
       subtitle: published
-        ? t('capabilities.store.community.publish.liveSubtitle')
+        ? t(restricted ? 'capabilities.store.community.listing.restrictedFallback' : 'capabilities.store.community.publish.liveSubtitle')
         : toFile ? t('capabilities.store.community.publish.destinationFileHint')
         : t('capabilities.store.community.publish.subtitle', { name: props.name }),
       footer: (
@@ -342,6 +346,7 @@ export function StorePublishSheet(
     publishedDestinationId,
     listingTarget,
     publishedSlug,
+    restricted,
     router,
     setChrome,
     title,
