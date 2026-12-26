@@ -2035,6 +2035,11 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     // cursor, retry path, or fill loop here. On web, read DOM scrollability in a layout effect
     // rather than forcing a synchronous Blink layout reflow inside every React render.
     const needsContinueOlderPaginationCheck = !targetWindowActive && olderPagination.hasMore;
+    // The continuation itself can be the only overflow. Count just the transcript for this decision
+    // or mounting the action hides it again on a nearly full screen.
+    const [continuationHeight, setContinuationHeight] = React.useState(0);
+    const historyContentHeight = listContentHeight - continuationHeight;
+    const historyScrollable = resolveTranscriptPaneFit(historyContentHeight, listLayoutHeight) === 'scrollable';
     const [webOlderPaginationScrollable, setWebOlderPaginationScrollable] = React.useState<boolean | null>(null);
     const webOlderPaginationLastCheckedRef = React.useRef<Readonly<{
         sessionId: string;
@@ -2054,7 +2059,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
             prev !== null
             && prev.sessionId === props.sessionId
             && prev.scrollable === true
-            && listContentHeight >= prev.contentHeight
+            && historyContentHeight >= prev.contentHeight
             && listLayoutHeight <= prev.layoutHeight
             && listData.length >= prev.itemCount
         ) {
@@ -2064,21 +2069,23 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         try {
             const metrics = resolveWebScrollMetrics();
             nextScrollable = metrics
-                ? isWebTranscriptScrollable(metrics, 1)
-                : resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable';
+                ? isWebTranscriptScrollable(metrics, 1 + continuationHeight)
+                : historyScrollable;
         } catch {
-            nextScrollable = resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable';
+            nextScrollable = historyScrollable;
         }
         webOlderPaginationLastCheckedRef.current = {
             sessionId: props.sessionId,
-            contentHeight: listContentHeight,
+            contentHeight: historyContentHeight,
             layoutHeight: listLayoutHeight,
             itemCount: listData.length,
             scrollable: nextScrollable,
         };
         setWebOlderPaginationScrollable((current) => (current === nextScrollable ? current : nextScrollable));
     }, [
-        listContentHeight,
+        continuationHeight,
+        historyContentHeight,
+        historyScrollable,
         listData.length,
         listLayoutHeight,
         needsContinueOlderPaginationCheck,
@@ -2086,8 +2093,8 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         resolveWebScrollMetrics,
     ]);
     const isScrollableForOlderPagination = Platform.OS === 'web'
-        ? (webOlderPaginationScrollable ?? (resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable'))
-        : resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable';
+        ? (webOlderPaginationScrollable ?? historyScrollable)
+        : historyScrollable;
     const canContinueOlderPagination = needsContinueOlderPaginationCheck && !isScrollableForOlderPagination;
     const edgeReachedThresholdRatio = React.useMemo(() => {
         if (!Number.isFinite(listLayoutHeight) || listLayoutHeight <= 0) {
@@ -2149,6 +2156,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         olderPaginationIsLoadingOlder: olderPagination.isLoadingOlder,
         olderPaginationLoadFailed: olderPagination.loadFailed,
         olderPaginationCanContinue: canContinueOlderPagination,
+        onContinuationHeightChange: setContinuationHeight,
         onRetryOlderPagination: olderPagination.retryLoad,
         onContinueOlderPagination: olderPagination.continueOlderLoad,
         renderTranscriptItemAtIndex,

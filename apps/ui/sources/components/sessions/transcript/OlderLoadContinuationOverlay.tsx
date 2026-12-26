@@ -6,7 +6,7 @@ import { t } from '@/text';
 
 /**
  * The transcript's one "Load older messages" continuation: what is above, and the action that reads the next
- * page. A Session floats it over an underfilled transcript (the overlay below); a Discussion thread leads with
+ * page. A Session places it in an underfilled transcript's header. A Discussion thread leads with
  * it as its first item.
  */
 export const OlderLoadContinuationBanner = React.memo(function OlderLoadContinuationBanner(props: Readonly<{
@@ -36,9 +36,10 @@ export const OlderLoadContinuationBanner = React.memo(function OlderLoadContinua
  */
 export const OlderLoadContinuationOverlay = React.memo(function OlderLoadContinuationOverlay(props: Readonly<{
     onContinue: () => void;
+    onHeightChange?: (height: number) => void;
 }>) {
     return (
-        <TranscriptTopBannerSlot testID="transcript-older-load-continuation-overlay">
+        <TranscriptTopBannerSlot inList onHeightChange={props.onHeightChange} testID="transcript-older-load-continuation-overlay">
             <OlderLoadContinuationBanner floating onContinue={props.onContinue} />
         </TranscriptTopBannerSlot>
     );

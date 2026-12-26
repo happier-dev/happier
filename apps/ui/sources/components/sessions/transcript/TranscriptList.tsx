@@ -251,7 +251,13 @@ export const TranscriptList = React.memo((props: {
     });
     const shellEdgeSlots = React.useMemo(() => resolveTranscriptListShellEdgeSlots({
         frame: shellFrame,
-        visualTopNode: <ListHeader isLoading={historyState.isLoaded === false} />,
+        visualTopNode: (
+            <>
+                <ListHeader isLoading={historyState.isLoaded === false} />
+                {!olderPagination.isLoadingOlder && olderPagination.loadFailed
+                    ? <OlderLoadRetryOverlay onRetry={olderPagination.retryLoad} /> : null}
+            </>
+        ),
         visualBottomNode: (
             <ListFooter
                 sessionId={sessionId}
@@ -268,6 +274,9 @@ export const TranscriptList = React.memo((props: {
         dismissExternalSessionOperationWithFocus,
         props.bottomNotice,
         historyState.isLoaded,
+        olderPagination.isLoadingOlder,
+        olderPagination.loadFailed,
+        olderPagination.retryLoad,
         shellFrame,
         visibleExternalSessionOperationPresentation,
     ]);
@@ -394,13 +403,7 @@ export const TranscriptList = React.memo((props: {
                         header={shellEdgeSlots.listHeaderNode}
                         footer={shellEdgeSlots.listFooterNode}
                         {...olderPagination.shellProps}
-                        olderLoadOverlay={
-                            olderPagination.isLoadingOlder
-                                ? <OlderLoadProgressOverlay />
-                                : olderPagination.loadFailed
-                                    ? <OlderLoadRetryOverlay onRetry={olderPagination.retryLoad} />
-                                    : null
-                        }
+                        olderLoadOverlay={olderPagination.isLoadingOlder ? <OlderLoadProgressOverlay /> : null}
                     />
                 </View>
             </TranscriptRowLayoutMutationProvider>

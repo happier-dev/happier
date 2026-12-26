@@ -6,10 +6,8 @@ import { WarningActionBanner } from '@/components/sessions/shell/view/WarningAct
 import { t } from '@/text';
 
 /**
- * Shared older-page FAILURE affordance, rendered by ChatList and ChainTranscriptList in
- * the same overlay slot as {@link
- * '@/components/sessions/transcript/OlderLoadProgressOverlay'.OlderLoadProgressOverlay}
- * and driven by `useTranscriptOlderPagination`'s `loadFailed` state.
+ * Shared older-page failure in the measured transcript header, driven by
+ * `useTranscriptOlderPagination`'s `loadFailed` state.
  *
  * Its Retry re-issues the FAILED OLDER READ from the retained cursor. It is deliberately
  * not the session transcript-load banner, whose Retry refreshes the transcript TAIL and
@@ -23,7 +21,7 @@ export const OlderLoadRetryOverlay = React.memo(function OlderLoadRetryOverlay(p
 }>) {
     if (useTranscriptFindActive()) return null;
     return (
-        <TranscriptTopBannerSlot testID="transcript-older-load-retry-overlay">
+        <TranscriptTopBannerSlot inList testID="transcript-older-load-retry-overlay">
             <WarningActionBanner
                 testID="transcript.olderLoad.failed"
                 floating

@@ -1,9 +1,6 @@
-import * as React from 'react';
-import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-import { renderHook } from '@/dev/testkit';
-import { OlderLoadContinuationOverlay } from '@/components/sessions/transcript/OlderLoadContinuationOverlay';
+import { renderHook, renderScreen } from '@/dev/testkit';
 import {
     resolveMainTranscriptListShellFrame,
 } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
@@ -35,16 +32,13 @@ describe('useTranscriptItemsEdgeSlots', () => {
             transcriptOlderLoadSpinnerDelayMs: 0,
         }));
 
-        const overlay = hook.getCurrent().olderLoadOverlay;
-        if (!React.isValidElement<React.ComponentProps<typeof OlderLoadContinuationOverlay>>(overlay)) {
-            throw new Error('Expected the canonical older pager continuation');
-        }
-        expect(overlay.type).toBe(OlderLoadContinuationOverlay);
-
-        await act(async () => {
-            overlay.props.onContinue();
-        });
+        const { edgeSlots, olderLoadOverlay } = hook.getCurrent();
+        const screen = await renderScreen(edgeSlots.listHeaderNode);
+        expect(screen.findByTestId('transcript.olderLoad.continue.action')).not.toBeNull();
+        expect(olderLoadOverlay).toBeNull();
+        await screen.pressByTestId('transcript.olderLoad.continue.action');
         expect(onContinueOlderPagination).toHaveBeenCalledTimes(1);
+        await screen.unmount();
         await hook.unmount();
     });
 });

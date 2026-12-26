@@ -933,6 +933,7 @@ export type TranscriptItemsEdgeSlotsDeps = Readonly<{
     olderPaginationIsLoadingOlder: boolean;
     olderPaginationLoadFailed: boolean;
     olderPaginationCanContinue: boolean;
+    onContinuationHeightChange?: (height: number) => void;
     onRetryOlderPagination: () => void;
     onContinueOlderPagination: () => void;
     renderTranscriptItemAtIndex: (item: ChatTranscriptListItem, index: number) => React.ReactNode;
@@ -953,6 +954,7 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
         olderPaginationIsLoadingOlder,
         olderPaginationLoadFailed,
         olderPaginationCanContinue,
+        onContinuationHeightChange,
         onRetryOlderPagination,
         onContinueOlderPagination,
         renderTranscriptItemAtIndex,
@@ -961,9 +963,18 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
         showFirstPaintPlaceholder,
         transcriptOlderLoadSpinnerDelayMs,
     } = deps;
+    const loading = olderPaginationIsLoadingOlder || isLoadingOlder;
+    const showHistory = !showFirstPaintPlaceholder && !loading;
     const listHeaderNode = React.useMemo(() => (
-        <ListHeader />
-    ), []);
+        <>
+            <ListHeader />
+            {showHistory && (olderPaginationLoadFailed
+                ? <OlderLoadRetryOverlay onRetry={onRetryOlderPagination} />
+                : olderPaginationCanContinue
+                    ? <OlderLoadContinuationOverlay onContinue={onContinueOlderPagination} onHeightChange={onContinuationHeightChange} />
+                    : null)}
+        </>
+    ), [showHistory, olderPaginationLoadFailed, olderPaginationCanContinue, onRetryOlderPagination, onContinueOlderPagination, onContinuationHeightChange]);
     const listFooterNode = React.useMemo(() => (
         <ChatListFooterWithKeyboardInset
             serverId={serverId}
@@ -982,15 +993,7 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
         visualTopNode: listHeaderNode,
         visualBottomNode: listFooterNode,
     }), [listFooterNode, listHeaderNode, mainTranscriptListShellFrame]);
-    const olderLoadOverlay = showFirstPaintPlaceholder
-        ? null
-        : (olderPaginationIsLoadingOlder || isLoadingOlder)
-            ? <OlderLoadProgressOverlay />
-            : olderPaginationLoadFailed
-                ? <OlderLoadRetryOverlay onRetry={onRetryOlderPagination} />
-                : olderPaginationCanContinue
-                    ? <OlderLoadContinuationOverlay onContinue={onContinueOlderPagination} />
-                : null;
+    const olderLoadOverlay = !showFirstPaintPlaceholder && loading ? <OlderLoadProgressOverlay /> : null;
     const catchUpOverlay = React.useMemo(() => (
         <CatchUpProgressOverlay
             isCatchingUp={showCatchUpOverlay}

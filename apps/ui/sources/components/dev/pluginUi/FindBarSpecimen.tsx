@@ -193,8 +193,8 @@ function OlderLoadFailedFind(props: Readonly<{ findOpen: boolean }>) {
             <TranscriptFindSurface model={model} source={source} sessionId="specimen" serverId={null}
                 viewportRef={viewportRef} items={[]} loadedMessages={FAILED_MESSAGES} publishCorpus={noop}
                 measureMessage={() => null} contentHeight={0} olderLoadFailed onRetryOlderLoad={noop}>
-                <ChatSample />
                 <OlderLoadRetryOverlay onRetry={noop} />
+                <ChatSample />
             </TranscriptFindSurface>
         </View>
     );

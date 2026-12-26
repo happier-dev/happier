@@ -4,25 +4,31 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
 
-/**
- * The one place a floating banner stands at the top of a transcript (the older-page continuation and its
- * failure): on the page's box edge, as every card and sheet does, at a readable width.
- */
+/** History takes space in the measured list header. Only the pinned plan step floats. */
 export function TranscriptTopBannerSlot(
-  props: Readonly<{ testID: string; children: React.ReactNode }>,
+  props: Readonly<{ testID: string; children: React.ReactNode; inList?: boolean; onHeightChange?: (height: number) => void }>,
 ) {
+  const { onHeightChange } = props;
+  React.useLayoutEffect(() => () => onHeightChange?.(0), [onHeightChange]);
   return (
     <View
       testID={props.testID}
       // `box-none` so the banner stays pressable while the surrounding overlay area
       // keeps passing scroll gestures through to the list underneath.
       pointerEvents="box-none"
-      style={SLOT_STYLE}
+      style={props.inList ? LIST_STYLE : SLOT_STYLE}
+      onLayout={onHeightChange ? event => onHeightChange(event.nativeEvent.layout.height) : undefined}
     >
       <View style={BANNER_STYLE}>{props.children}</View>
     </View>
   );
 }
+
+const LIST_STYLE = {
+  alignItems: 'center',
+  paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx,
+  paddingBottom: TRANSCRIPT_TOP_GUTTER_PX,
+} as const;
 
 const SLOT_STYLE = {
   alignItems: 'center',

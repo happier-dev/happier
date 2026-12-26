@@ -762,7 +762,13 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
 
     const edgeSlots = resolveTranscriptListShellEdgeSlots<React.ReactNode>({
         frame: shellFrame,
-        visualTopNode: props.header ? <View>{props.header}</View> : null,
+        visualTopNode: (
+            <>
+                {props.header ? <View>{props.header}</View> : null}
+                {!olderPagination.isLoadingOlder && olderPagination.loadFailed
+                    ? <OlderLoadRetryOverlay onRetry={olderPagination.retryLoad} /> : null}
+            </>
+        ),
         visualBottomNode: (
             <>
                 {!toolVisibility.showToolCalls && source.kind === 'app' && source.serverId ? (
@@ -796,13 +802,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     {...olderPagination.shellProps}
                     header={edgeSlots.listHeaderNode}
                     footer={edgeSlots.listFooterNode}
-                    olderLoadOverlay={
-                        olderPagination.isLoadingOlder
-                            ? <OlderLoadProgressOverlay />
-                            : olderPagination.loadFailed
-                                ? <OlderLoadRetryOverlay onRetry={olderPagination.retryLoad} />
-                                : null
-                    }
+                    olderLoadOverlay={olderPagination.isLoadingOlder ? <OlderLoadProgressOverlay /> : null}
                     catchUpOverlay={(
                         <CatchUpProgressOverlay
                             isCatchingUp={isCatchingUpNewer}
