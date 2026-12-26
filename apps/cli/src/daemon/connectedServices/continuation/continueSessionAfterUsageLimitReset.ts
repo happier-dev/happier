@@ -141,8 +141,9 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   if (input.checkAccount) {
     const answer = await input.checkAccount();
     if (answer === 'reconnect_required') return { status: answer };
-    // Without a reading the reset time decides; without a reset time, trying is the only answer there can be.
-    if (answer !== 'ready' && (answer !== 'cannot_check' || dueAtMs !== null)) return { status: 'not_ready' };
+    // An account that cannot report readiness and has no known reset needs user action.
+    if (answer === 'cannot_check' && dueAtMs === null) return { status: 'suppressed' };
+    if (answer !== 'ready') return { status: 'not_ready' };
   } else if (input.readiness !== 'provider_ready' && (dueAtMs === null || input.nowMs < dueAtMs)) return { status: 'not_ready' };
   // The wait may outlive a policy change. A failed policy read remains retryable
   // through the recovery scheduler rather than silently enabling continuation.

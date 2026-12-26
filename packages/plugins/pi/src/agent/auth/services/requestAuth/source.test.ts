@@ -1571,7 +1571,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
             httpStatus: 429,
             providerCode: 'insufficient_quota',
             limitCategory: 'usage_limit',
-            quotaScope: 'unknown',
+            quotaScope: 'account',
             evidenceSource: { kind: 'structured' },
           },
         },

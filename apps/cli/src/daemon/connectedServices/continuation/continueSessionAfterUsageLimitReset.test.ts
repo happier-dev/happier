@@ -1051,8 +1051,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
   it.each([
     ['ready', 200, 'continuation_enqueued'], ['waiting', 200, 'not_ready'], ['unavailable', 200, 'not_ready'],
     ['reconnect_required', 200, 'reconnect_required'], ['cannot_check', 200, 'not_ready'],
-    // Without a reset time the next try is the only answer there can be.
-    ['cannot_check', null, 'continuation_enqueued'], ['unavailable', null, 'not_ready'],
+    ['ready', null, 'continuation_enqueued'], ['cannot_check', null, 'continuation_cancelled'], ['unavailable', null, 'not_ready'],
   ] as const)('lets the account answer %s decide before the reset (reset at %s)', async (answer, resetAtMs, status) => {
     const input = fixture({ lastRuntimeIssue: { ...issue, usageLimit: { ...issue.usageLimit!, resetAtMs } } });
     const waiting = { ...recovery, resetAtMs };

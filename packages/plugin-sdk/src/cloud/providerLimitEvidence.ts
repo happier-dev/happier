@@ -84,8 +84,14 @@ export const PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1 = Object.freeze({
       quotaScope: 'unknown' as const,
     }),
     Object.freeze({
+      // OpenAI reports spent credits or a reached billing budget with this code.
+      pattern: '^insufficient_quota$',
+      category: 'usage_limit' as const,
+      quotaScope: 'account' as const,
+    }),
+    Object.freeze({
       pattern:
-        '^(insufficient_quota|usage_limit_reached|usage_limit_exceeded|usagelimitreached|usagelimitexceeded|freeusagelimiterror|go_usage_limit|gousagelimiterror|exceeded_current_quota_error|api_key_spend_limit_exceeded|quota_exhausted|subscription_sharing_(workplace_individual_)?usage_limit_exceeded)$',
+        '^(usage_limit_reached|usage_limit_exceeded|usagelimitreached|usagelimitexceeded|freeusagelimiterror|go_usage_limit|gousagelimiterror|exceeded_current_quota_error|api_key_spend_limit_exceeded|quota_exhausted|subscription_sharing_(workplace_individual_)?usage_limit_exceeded)$',
       category: 'usage_limit' as const,
       quotaScope: 'unknown' as const,
     }),

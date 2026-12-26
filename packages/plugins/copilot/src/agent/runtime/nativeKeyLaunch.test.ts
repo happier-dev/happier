@@ -153,7 +153,8 @@ describe('Copilot selected native key launch', () => {
       expect(options.definition?.sessionUpdates?.projectOutputDiagnostic?.(
         'Error: 403 Your inference allowance is depleted. (code: insufficient_quota)',
       )).toMatchObject({
-        details: { usageLimitEvidence: 'terminal_text', usageLimit: {
+        details: { usageLimit: {
+          quotaScope: 'account',
           connectedService: { serviceId: buildQualifiedPluginContributionKey(row.service) },
         } },
       });

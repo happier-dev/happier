@@ -153,6 +153,7 @@ describe('ConnectedAccountRequestAuthRecovery', () => {
         ['openrouter_key_limit', 403],
         ['credit_balance_exhausted', 402],
         ['openrouter_free_tier_daily', 429],
+        ['insufficient_quota', 429],
     ] as const)('moves the pool on when %s (%i) says the account is used up', async (providerCode, httpStatus) => {
         const switchAfterClassifiedFailure = vi.fn(async () => ({ status: 'switched' }));
         const recordTemporaryRetry = vi.fn(async () => ({ status: 'recorded' as const }));
@@ -169,17 +170,17 @@ describe('ConnectedAccountRequestAuthRecovery', () => {
     });
 
     it.each([
-        ['openrouter_in_flight_budget:in_flight_budget_exhausted', 402, 'usage_limit'],
-        ['openrouter_credits:weight_exceeds_budget', 402, 'usage_limit'],
-        ['insufficient_quota', 429, 'rate_limit'],
-        [undefined, 429, 'rate_limit'],
-    ] as const)('stays on the account for %s (%i)', async (providerCode, httpStatus, limitCategory) => {
+        ['openrouter_in_flight_budget:in_flight_budget_exhausted', 402, 'usage_limit', 8_000, 'temporary_retry'],
+        ['openrouter_credits:weight_exceeds_budget', 402, 'usage_limit', undefined, 'none'],
+        [undefined, 429, 'rate_limit', undefined, 'temporary_retry'],
+    ] as const)('stays on the account for %s (%i)', async (providerCode, httpStatus, limitCategory, retryAfterMs, effect) => {
         const switchAfterClassifiedFailure = vi.fn(async () => ({ status: 'switched' }));
         await expect(applyConnectedAccountRequestAuthRecovery(recoveryInput({
             failure: { class: 'quota', evidence: { httpStatus, ...(providerCode ? { providerCode } : {}),
+                ...(retryAfterMs ? { retryAfterMs } : {}),
                 limitCategory, quotaScope: 'unknown', evidenceSource: { kind: 'structured' } } },
             switchAfterClassifiedFailure,
-        }))).resolves.toMatchObject({ effect: 'temporary_retry' });
+        }))).resolves.toMatchObject({ effect });
         expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
     });
 

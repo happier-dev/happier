@@ -50,7 +50,13 @@ const providerSessionId = '01a221eb-92f1-724c-a468-7d220e4cf02d';
 
 afterAll(() => pluginReloadController.shutdown());
 
-it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model service exhausts its allowance', async scope => {
+it.each([
+  { scope: 'session', status: 403, solo: false },
+  { scope: 'session', status: 429, solo: false },
+  { scope: 'session', status: 403, solo: true },
+  { scope: 'session', status: 429, solo: true },
+  { scope: 'run', status: 429, solo: false },
+] as const)('recovers a Pi $scope after HTTP $status quota exhaustion (single account: $solo)', async ({ scope, status, solo }) => {
   const cwd = await mkdtemp(join(tmpdir(), 'happier-pi-pool-'));
   const signal = new AbortController().signal;
   const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
@@ -74,6 +80,7 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
   const revision = 'csr_abcdefghijklmnopqrstuv';
   const selection = { kind: 'group', serviceId, groupId, activeProfileId: 'primary', fallbackProfileId: 'backup',
     generation: 1, policy: null, credentialRevision: revision } as const;
+  const singleSelection = { kind: 'profile', serviceId, profileId: 'primary', credentialRevision: revision } as const;
   const otherSelection = { ...selection, serviceId: otherServiceId, groupId: 'unrelated-pool' };
   const identity = { plugin: { id: 'happier.agent.pi', version: '0.0.0' }, agent: { id: 'pi' } };
   const runtime = await createPiAgentRuntime({ ...identity, signal });
@@ -120,7 +127,7 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
   async function exhaust(process: ReturnType<typeof hostBoundaries>) {
     await process.emit({ type: 'agent_start' });
     await process.emit({ type: 'message_end', message: { role: 'assistant', provider: 'openai', model: 'gpt-4.1-nano',
-      stopReason: 'error', errorMessage: '429 {"error":{"code":"organization_spend_limit_exceeded","message":"Organization spend limit exceeded"}}' } });
+      stopReason: 'error', errorMessage: `${status} {"error":{"code":"insufficient_quota","message":"Your inference allowance is depleted."}}` } });
     await process.emit({ type: 'agent_end', willRetry: false });
   }
   async function answer(process: ReturnType<typeof hostBoundaries>) {
@@ -191,11 +198,15 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
       if (!engine) throw new Error('Pi is unavailable in the admitted catalog');
       const { catalogEntry } = engine.agent;
       const tracked = { trackingKey: legacyPidSessionTrackingKey(114), pid: 114, startedBy: 'daemon' as const, happySessionId: sessionId };
+      // Observe the daemon's handoff to Pending at the transport boundary.
+      const continueAfterRuntimeAuthSwitch = vi.fn();
+      const enable = vi.fn(async () => { throw new Error('Hard exhaustion cannot arm the throttle scheduler'); });
       notify.mockImplementation(async ({ sessionId: id, classification }) => ({ ok: true,
         result: await handleConnectedServiceRuntimeAuthFailureForSession({
           getChildren: () => [tracked], sessionId: id, nowMs, switchCoordinator: coordinator, classification,
+          continueAfterRuntimeAuthSwitch, temporaryThrottleRecovery: { enable },
           resolveRegisteredRuntimeAuthFailureSource: async () =>
-            ({ serviceId, groupId, profileId: 'primary', generation: 1, credentialRevision: revision }),
+            ({ serviceId, groupId: solo ? null : groupId, profileId: 'primary', generation: solo ? null : 1, credentialRevision: revision }),
         }),
       }));
       async function startSession(native: Awaited<ReturnType<typeof open>>, sendText: string, userMessageSeq: number) {
@@ -213,7 +224,7 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
         }));
         const ready = createDeferred<() => void>();
         const environment = { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([
-          otherSelection, { ...selection, activeProfileId: pool.activeProfileId!, generation: pool.generation },
+          otherSelection, solo ? singleSelection : { ...selection, activeProfileId: pool.activeProfileId!, generation: pool.generation },
         ])! };
         const running = runInHostedSessionScope({ environment }, () => runSessionLoopLifecycle({
           ...base, agentCatalogEntry: catalogEntry, runtime: operations, hookRuntime: operations,
@@ -238,11 +249,25 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
       await expect.poll(() => active.mutations.mock.calls.find(([mutation]) => mutation.action === 'fail')?.[0])
         .toMatchObject({ issue: { source: 'usage_limit' } });
       await expect.poll(() => notify.mock.calls.at(-1)?.[0]).toMatchObject({
-        sessionId, classification: { kind: 'usage_limit', serviceId, groupId, profileId: 'primary' },
+        sessionId, classification: { kind: 'usage_limit', serviceId, groupId: solo ? null : groupId,
+          ...(solo ? {} : { groupGeneration: 1 }), profileId: 'primary', quotaScope: 'account' },
       });
+      if (solo) {
+        await expect(notify.mock.results.at(-1)?.value).resolves.toMatchObject({
+          result: { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } },
+        });
+        expect(enable).not.toHaveBeenCalled();
+        expect(continueAfterRuntimeAuthSwitch).not.toHaveBeenCalled();
+        expect(promptRecords(first.process)).toEqual(['Start']);
+        expect(processes).toHaveLength(1);
+        return;
+      }
       await expect(notify.mock.results.at(-1)?.value).resolves.toMatchObject({
         result: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup' } },
       });
+      expect(continueAfterRuntimeAuthSwitch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId, switchReason: 'automatic_runtime_failure',
+      }));
       await active.stop();
       dispose = undefined;
       // The daemon restart is the process boundary. It loads the same Pi conversation.

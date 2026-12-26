@@ -30,9 +30,9 @@ describe('ConnectedServiceRecoveryPolicy', () => {
     const issue = { ...baseIssue, kind: 'usage_limit', quotaScope: 'unknown' } as const;
     const pool = { kind: 'group', serviceId: baseIssue.serviceId, groupId: 'main', activeProfileId: 'primary' } as const;
     expect(decideConnectedServiceRecovery({ actor: 'manual', issue, selection: pool })).toMatchObject({ action: 'switch_account', groupId: 'main' });
-    expect(decideConnectedServiceRecovery({ actor: 'automatic', issue, selection: pool })).toMatchObject({ action: 'temporary_retry' });
+    expect(decideConnectedServiceRecovery({ actor: 'automatic', issue, selection: pool })).toMatchObject({ action: 'profile_action_required', reason: 'usage_limit' });
     expect(decideConnectedServiceRecovery({ actor: 'manual', issue,
-      selection: { kind: 'profile', serviceId: baseIssue.serviceId, profileId: 'primary' } })).toMatchObject({ action: 'temporary_retry' });
+      selection: { kind: 'profile', serviceId: baseIssue.serviceId, profileId: 'primary' } })).toMatchObject({ action: 'profile_action_required', reason: 'usage_limit' });
   });
   it('preserves a novel qualified service identity through account-scoped group recovery', () => {
     const service = {

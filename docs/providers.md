@@ -2513,7 +2513,11 @@ account-scoped `usage_limit`: the managed runtime reports the code from a 402 bo
 (or a 403 naming the key limit), `classifyProviderLimitEvidence` decides its meaning,
 and a pool moves to its next member. A request larger than the remaining credit can
 move the pool too, because the service may send the same code for it. A 402 for requests
-still in flight stays on the account.
+still in flight stays on the account. In 0.3 development source, OpenAI
+`insufficient_quota` on either 403 or 429 also means spent account allowance.
+The Session shows the usage limit and waits for the person to act when it
+has no eligible account, known reset time, or confirmation that the allowance
+is available again.
 OpenRouter's daily free-model limit is a used-up allowance of that account until 00:00 UTC, so a pool
 moves on and the person sees the reset time. It is recorded for the free models only
 (`openrouter_free_tier_daily`): the account's paid models stay usable. The free limit per minute

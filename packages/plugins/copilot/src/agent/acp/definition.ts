@@ -17,17 +17,21 @@ export function projectCopilotOutputDiagnostic(text: string, connectedServiceId?
   const nativeText = text.trim();
   // Copilot CLI 1.0.129 appends the upstream code to its terminal error-as-answer.
   const coded = /^Error: ([45]\d{2}) [^\r\n]+ \(code: ([a-z0-9_]+)\)$/.exec(nativeText);
-  if (coded) {
-    const { category, quotaScope } = classifyProviderLimitEvidence({ code: coded[2] });
-    if (category === 'usage_limit') {
-      return buildAgentProviderLimitDiagnostic({
-        message: redactBugReportSensitiveText(nativeText).slice(0, 1_000),
-        limitCategory: 'usage_limit',
-        usageLimitEvidence: 'terminal_text',
-        quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
-        ...(connectedServiceId ? { connectedServiceId } : {}),
-      });
-    }
+  // Its retry summary drops the upstream code. Require both the native wrapper and an
+  // explicit exhausted-credit message, since temporary 429s use the same wrapper.
+  const retriesExhausted = /^Error: Failed to get response from the AI model; retried \d+ times \(total retry wait time: \d+(?:\.\d+)? seconds\) Last error: 429 ([^\r\n]+)$/.exec(nativeText);
+  const spentAllowance = retriesExhausted?.[1] === 'Your inference allowance is depleted.'
+    || retriesExhausted?.[1].startsWith('You exceeded your current quota, please check your plan and billing details.');
+  const limit = coded ? classifyProviderLimitEvidence({ code: coded[2] }) : null;
+  if (spentAllowance || limit?.category === 'usage_limit') {
+    const quotaScope = spentAllowance ? 'account' : limit?.quotaScope ?? 'unknown';
+    return buildAgentProviderLimitDiagnostic({
+      message: redactBugReportSensitiveText(nativeText).slice(0, 1_000),
+      limitCategory: 'usage_limit',
+      quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+      ...(quotaScope === 'unknown' ? { usageLimitEvidence: 'terminal_text' as const } : {}),
+      ...(connectedServiceId ? { connectedServiceId } : {}),
+    });
   }
   // Match a complete native diagnostic, never quoted examples or prose.
   const match = /^Error: ([45]\d{2}) ([A-Za-z][A-Za-z ]+)$/.exec(nativeText);

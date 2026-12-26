@@ -122,7 +122,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         : { turnId, terminal: 'completed' });
     } else {
       notify('session/update', { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text',
-        text: account === 'backup' ? answer : copilot ? 'Error: 403 Your inference allowance is depleted. (code: insufficient_quota)'
+        text: account === 'backup' ? answer : copilot ? (process.env.FIXTURE_STATUS === '429'
+          ? 'Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 5.45 seconds) Last error: 429 Your inference allowance is depleted.'
+          : 'Error: 403 Your inference allowance is depleted. (code: insufficient_quota)')
           : 'You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.' } } });
       reply({ stopReason: 'end_turn' });
     }
@@ -135,9 +137,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 afterAll(() => pluginReloadController.shutdown());
 
-it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope => ({ ...provider, scope }))))(
-  '$agentId continues a $scope in the same conversation after a pool member is exhausted',
-  async ({ agentId, localAgentId, pluginId, serviceId, model, scope }) => withTempDir('restart-pool-', async cwd => {
+it.each(providers.flatMap(provider => (provider.agentId === 'copilot' ? [403, 429] : [null])
+  .flatMap(status => (['session', 'run'] as const).map(scope => ({ ...provider, scope, status })))))(
+  '$agentId continues a $scope in the same conversation after a pool member is exhausted (HTTP $status)',
+  async ({ agentId, localAgentId, pluginId, serviceId, model, scope, status }) => withTempDir('restart-pool-', async cwd => {
     const runId = 'pool-run';
     const sessionId = 'pool-session';
     const groupId = 'fixture-pool';
@@ -158,7 +161,7 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
     const agentCliLaunch = { localAgentId, spec: { source: 'override', resolvedPath: script,
       command: process.execPath, args: [script], providerExitOwnership: 'direct' } } as const;
     const environment = () => ({
-      PATH: process.env.PATH ?? '', FIXTURE_AGENT: agentId, PI_CODING_AGENT_DIR: cwd,
+      PATH: process.env.PATH ?? '', FIXTURE_AGENT: agentId, FIXTURE_STATUS: String(status), PI_CODING_AGENT_DIR: cwd,
       [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: cwd,
       ...(agentId === 'muse' ? { META_API_KEY: pool.activeProfileId! } : {}),
       [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([selection()])!,
@@ -189,7 +192,7 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
         commits.push(toProfileId);
         return (pool = { ...pool, activeProfileId: toProfileId, generation: pool.generation + 1 });
       },
-      probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
+      ...(agentId === 'ohMyPi' ? { probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
         const exhausted = await readFile(join(cwd, 'exhausted'), 'utf8');
         quotaProbes.push(exhausted);
         pool = { ...pool, memberStatesByProfileId: new Map(['primary', 'backup'].map(profileId => [
@@ -198,7 +201,7 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
           } },
         ])) };
         return { status: 'complete', requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
-      },
+      } } : {}),
       applyGeneration: async ({ activeProfileId }) => {
         if (!activeProfileId) throw new Error('Pool recovery must select an account');
         const binding = (profileId: string) => ({ source: 'connected', selection: 'group', serviceId, profileId, groupId } as const);
@@ -280,9 +283,11 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
       } else {
         const tracked = { trackingKey: legacyPidSessionTrackingKey(114), pid: 114, startedBy: 'daemon' as const, happySessionId: sessionId };
         const selectionAtOpen = selection();
+        const continueAfterRuntimeAuthSwitch = vi.fn();
         notify.mockImplementation(async ({ sessionId: id, classification }) => ({ ok: true,
           result: await handleConnectedServiceRuntimeAuthFailureForSession({
             getChildren: () => [tracked], sessionId: id, nowMs, switchCoordinator: coordinator, classification,
+            continueAfterRuntimeAuthSwitch,
             resolveRegisteredRuntimeAuthFailureSource: async () => ({
               serviceId, groupId, profileId: selectionAtOpen.activeProfileId, generation: selectionAtOpen.generation,
               credentialRevision: revision,
@@ -345,9 +350,16 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
         await expect.poll(() => primary.mutations.mock.calls.find(([mutation]) => mutation.action === 'fail')?.[0])
           .toMatchObject({ issue: { source: 'usage_limit' } });
         await expect.poll(() => notify.mock.results.length).toBe(1);
+        if (agentId === 'copilot') expect(notify.mock.calls[0]?.[0]).toMatchObject({
+          classification: { kind: 'usage_limit', serviceId, groupId, profileId: 'primary',
+            groupGeneration: 1, quotaScope: 'account' },
+        });
         await expect(notify.mock.results.at(-1)?.value).resolves.toMatchObject({
           result: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup' } },
         });
+        if (agentId === 'copilot') expect(continueAfterRuntimeAuthSwitch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          sessionId, switchReason: 'automatic_runtime_failure',
+        }));
         await primary.close();
         dispose = undefined;
         const backup = await open(nativeSession);
@@ -364,7 +376,7 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
         { account: 'backup', sessionId: nativeSession, text: scope === 'session' ? 'Next message' : 'Continue where you left off' },
       ]);
       expect(commits).toEqual(['backup']);
-      if (agentId !== 'muse') expect(quotaProbes).toContain('primary');
+      if (agentId === 'ohMyPi') expect(quotaProbes).toContain('primary');
     } finally {
       await dispose?.();
       notify.mockReset();

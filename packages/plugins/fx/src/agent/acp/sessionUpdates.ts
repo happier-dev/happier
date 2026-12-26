@@ -63,13 +63,10 @@ export function projectFxOutputDiagnostic(
   const [, message, code] = notice;
   const limit = classifyProviderLimitEvidence({ message, ...(code ? { code } : {}) });
   if (limit.category !== 'usage_limit') return null;
-  // OpenAI's code for an organization out of credit or at its monthly budget (platform.openai.com/docs/guides/error-codes).
-  // A limit whose sentence doesn't say what it covers stays `unknown`: the account's usage reading decides then.
-  const accountIsSpent = limit.quotaScope === 'account' || code === 'insufficient_quota';
   return buildAgentProviderLimitDiagnostic({
     message: redactBugReportSensitiveText(message!).slice(0, 1_000),
     limitCategory: 'usage_limit',
-    quotaScope: accountIsSpent ? 'account' : 'unknown',
+    quotaScope: limit.quotaScope === 'account' ? 'account' : 'unknown',
     ...(connectedServiceId ? { connectedServiceId } : {}),
   });
 }

@@ -227,14 +227,20 @@ export function decideConnectedServiceRecovery<TServiceIdentity = string>(
   const groupId = issueGroupId(issue, input.selection);
 
   // Only limit evidence that exhausts the selected credential's own allowance may rotate a group
-  // member. Provider-wide and unknown-scope limits stay on the same account and use the existing
-  // bounded retry/backoff disposition. Missing scope is deliberately treated as unknown rather
-  // than inferred from the category. A person who asks for another member gets one all the same.
+  // member. A constraint with a known time can wait on the same account. A spent allowance without
+  // one has no automatic retry time. A person can still explicitly choose another member.
   const askedForAnotherMember = input.actor === 'manual' && isSwitchableGroupSelection(issue, input.selection);
-  if (
-    issue.kind === 'temporary_throttle'
-    || (isCanonicalLimitIssue(issue) && !isCredentialOwnedLimitScope(issue) && !askedForAnotherMember)
-  ) {
+  const sameAccountLimit = isCanonicalLimitIssue(issue) && !isCredentialOwnedLimitScope(issue) && !askedForAnotherMember;
+  if (sameAccountLimit && issue.kind === 'usage_limit' && issue.resetsAtMs == null && issue.retryAfterMs == null) {
+    return {
+      action: profileId ? 'profile_action_required' : 'connected_service_required',
+      serviceId: issue.serviceId,
+      profileId,
+      groupId,
+      reason: issue.kind,
+    };
+  }
+  if (issue.kind === 'temporary_throttle' || sameAccountLimit) {
     return {
       action: 'temporary_retry',
       serviceId: issue.serviceId,

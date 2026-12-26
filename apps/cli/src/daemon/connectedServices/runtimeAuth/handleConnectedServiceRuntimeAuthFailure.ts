@@ -344,6 +344,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         actionRequired
         && (
             input.selection?.kind === 'profile'
+            || classification.kind === 'usage_limit'
             || actionRequired.action.kind === 'provider_state_sharing_required'
         )
     ) {

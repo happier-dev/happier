@@ -107,12 +107,14 @@ describe('provider limit evidence classification', () => {
       quotaScope: 'unknown',
       provenance: { kind: 'structured', providerCode: 'usage_limit_reached' },
     });
-    expect(classifyProviderLimitEvidence({ code: 'insufficient_quota' })).toEqual({
-      category: 'usage_limit',
-      confidence: 'high',
-      quotaScope: 'unknown',
-      provenance: { kind: 'structured', providerCode: 'insufficient_quota' },
-    });
+    for (const status of [403, 429]) {
+      expect(classifyProviderLimitEvidence({ status, error: { code: 'insufficient_quota' } })).toEqual({
+        category: 'usage_limit',
+        confidence: 'high',
+        quotaScope: 'account',
+        provenance: { kind: 'structured', providerCode: 'insufficient_quota' },
+      });
+    }
     for (const [providerCode, category] of [
       ['account_disabled', 'disabled'],
       ['not_entitled', 'plan_invalid'],
@@ -232,7 +234,7 @@ describe('provider limit evidence classification', () => {
   it('keeps a broad provider type when the specific code is one it does not know, and reads documented specific codes', () => {
     // https://developers.openai.com/api/docs/guides/error-codes
     expect(classifyProviderLimitEvidence({ status: 429, code: 'some_future_quota_code', type: 'insufficient_quota', message: 'balance unavailable' }))
-      .toMatchObject({ category: 'usage_limit', quotaScope: 'unknown' });
+      .toMatchObject({ category: 'usage_limit', quotaScope: 'account' });
     for (const [code, quotaScope] of [
       ['credit_balance_exhausted', 'organization'],
       ['api_key_spend_limit_exceeded', 'unknown'],

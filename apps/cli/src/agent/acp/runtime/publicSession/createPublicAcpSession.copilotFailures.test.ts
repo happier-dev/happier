@@ -12,22 +12,27 @@ import { createPublicAcpSession, type PublicAcpComposerDependencies } from './cr
 
 // Copilot CLI 1.0.129, observed with a loopback BYOK provider.
 const QUOTA_REPLY = 'Error: 403 Your inference allowance is depleted. (code: insufficient_quota)';
+const RETRIED_429 = 'Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 5.45 seconds) Last error: 429 ';
 
 it.each([
   { kind: 'create', reply: 'Error: 400 Bad Request', failed: true },
   { kind: 'resume', reply: 'Error: 400 Bad Request', failed: true },
   { kind: 'execution', reply: 'Error: 400 Bad Request', failed: true },
-  { kind: 'create', reply: QUOTA_REPLY, failed: true },
-  { kind: 'execution', reply: QUOTA_REPLY, failed: true },
+  { kind: 'create', reply: QUOTA_REPLY, failed: true, quota: true },
+  { kind: 'execution', reply: QUOTA_REPLY, failed: true, quota: true },
+  { kind: 'create', reply: RETRIED_429 + 'Your inference allowance is depleted.', failed: true, quota: true },
+  { kind: 'create', reply: RETRIED_429 + 'You exceeded your current quota, please check your plan and billing details.', failed: true, quota: true },
+  { kind: 'create', reply: RETRIED_429 + 'Too Many Requests', failed: false },
   { kind: 'create', reply: 'Error: 429 Too Many Requests', failed: true },
   { kind: 'create', reply: `"${QUOTA_REPLY}"`, failed: false },
   { kind: 'create', reply: 'The server replied Error: 400 Bad Request.', failed: false },
   { kind: 'create', reply: '"Error: 400 Bad Request"', failed: false },
   { kind: 'create', reply: '```\nError: 400 Bad Request\n```', failed: false },
-] as const)('preserves Copilot HTTP failure evidence through $kind (failed: $failed, reply: $reply)', async ({ kind, reply, failed }) => {
+] as const)('preserves Copilot HTTP failure evidence through $kind (failed: $failed, reply: $reply)', async (scenario) => {
+  const { kind, reply, failed } = scenario;
   await withTempDir('copilot-acp-failure-', async directory => {
-    const expectedDiagnostic = reply === QUOTA_REPLY ? { code: 'provider_usage_limit', details: {
-      usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown' }, usageLimitEvidence: 'terminal_text',
+    const expectedDiagnostic = 'quota' in scenario ? { code: 'provider_usage_limit', details: {
+      usageLimit: { limitCategory: 'usage_limit', quotaScope: 'account' },
     } } : { code: 'acp_turn_failed', details: {
       failureCause: { providerErrorCode: reply.startsWith('Error: 429') ? 429 : 400, phase: 'turn' },
     } };
