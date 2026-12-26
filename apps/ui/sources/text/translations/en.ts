@@ -19303,7 +19303,7 @@ const enSettingsAccount = {
   disconnectCertificate: "Disconnect from account",
   certificateOptions: "Certificate options",
   certificateOnThisDevice: "This device’s certificate",
-  signOutEverywhereCertificate: "A device that still has your certificate can sign in again.",
+  signOutEverywhereCertificate: "A lost device can sign in again with a valid certificate, so ask your Home administrator to revoke it.",
   lostDeviceTitle: "Lost a device?",
   lostDeviceBody: "The certificate on this device is replaced or removed in",
   lostDeviceLink: ({ home }: { home: string }) => `Homes → ${home} → This device`,

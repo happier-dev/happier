@@ -17323,7 +17323,7 @@ settingsSession: {
         disconnectCertificate: "Vom Konto trennen",
         certificateOptions: "Zertifikatsoptionen",
         certificateOnThisDevice: "Zertifikat auf diesem Gerät",
-        signOutEverywhereCertificate: "Ein Gerät, das noch dein Zertifikat hat, kann sich wieder anmelden.",
+        signOutEverywhereCertificate: "Bitte den Administrator deines Home, das Zertifikat des verlorenen Geräts zu widerrufen, da es sich damit erneut anmelden kann.",
         lostDeviceTitle: "Gerät verloren?",
         lostDeviceBody: "Das Zertifikat auf diesem Gerät wird ersetzt oder entfernt unter",
         lostDeviceLink: ({ home }: { home: string }) => `Homes → ${home} → Dieses Gerät`,

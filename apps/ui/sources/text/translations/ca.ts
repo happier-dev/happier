@@ -16329,7 +16329,7 @@ settingsSession: {
         disconnectCertificate: "Desconnecta del compte",
         certificateOptions: "Opcions del certificat",
         certificateOnThisDevice: "Certificat d’aquest dispositiu",
-        signOutEverywhereCertificate: "Un dispositiu que encara tingui el teu certificat pot tornar a iniciar sessió.",
+        signOutEverywhereCertificate: "Un dispositiu perdut pot tornar a iniciar sessió amb un certificat vàlid, així que demana a l’administrador de la teva Llar que el revoqui.",
         lostDeviceTitle: "Has perdut un dispositiu?",
         lostDeviceBody: "El certificat d’aquest dispositiu es substitueix o s’elimina a",
         lostDeviceLink: ({ home }: { home: string }) => `Homes → ${home} → Aquest dispositiu`,

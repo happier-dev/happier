@@ -17100,7 +17100,7 @@ settingsSession: {
     disconnectCertificate: "Déconnecter du compte",
     certificateOptions: "Options du certificat",
     certificateOnThisDevice: "Certificat de cet appareil",
-    signOutEverywhereCertificate: "Un appareil qui a encore ton certificat peut se reconnecter.",
+    signOutEverywhereCertificate: "Un appareil perdu peut se reconnecter avec un certificat valide, alors demande à l’administrateur de ton Home de le révoquer.",
     lostDeviceTitle: "Appareil perdu ?",
     lostDeviceBody: "Le certificat de cet appareil se remplace ou se retire dans",
     lostDeviceLink: ({ home }: { home: string }) => `Homes → ${home} → Cet appareil`,

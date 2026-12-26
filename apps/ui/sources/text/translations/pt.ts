@@ -17350,7 +17350,7 @@ settingsSession: {
     disconnectCertificate: "Desligar da conta",
     certificateOptions: "Opções do certificado",
     certificateOnThisDevice: "Certificado deste dispositivo",
-    signOutEverywhereCertificate: "Um dispositivo que ainda tenha o seu certificado pode iniciar sessão novamente.",
+    signOutEverywhereCertificate: "Um dispositivo perdido pode voltar a iniciar sessão com um certificado válido, por isso pede ao administrador da tua Casa que o revogue.",
     lostDeviceTitle: "Perdeu um dispositivo?",
     lostDeviceBody: "O certificado deste dispositivo é substituído ou removido em",
     lostDeviceLink: ({ home }: { home: string }) => `Homes → ${home} → Este dispositivo`,

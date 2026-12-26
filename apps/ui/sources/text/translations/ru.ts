@@ -17087,7 +17087,7 @@ settingsSession: {
     disconnectCertificate: "Отключить от аккаунта",
     certificateOptions: "Параметры сертификата",
     certificateOnThisDevice: "Сертификат на этом устройстве",
-    signOutEverywhereCertificate: "Устройство, на котором остался ваш сертификат, может снова войти.",
+    signOutEverywhereCertificate: "Потерянное устройство может снова войти с действующим сертификатом, поэтому попросите администратора вашего Дома отозвать его.",
     lostDeviceTitle: "Потеряли устройство?",
     lostDeviceBody: "Сертификат на этом устройстве заменяется или удаляется в разделе",
     lostDeviceLink: ({ home }: { home: string }) => `Homes → ${home} → Это устройство`,

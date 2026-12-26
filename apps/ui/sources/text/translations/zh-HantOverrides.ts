@@ -14277,7 +14277,7 @@ settingsSession: {
         disconnectCertificate: "從帳號中斷連接",
         certificateOptions: "憑證選項",
         certificateOnThisDevice: "此裝置上的憑證",
-        signOutEverywhereCertificate: "仍保有你憑證的裝置可以再次登入。",
+        signOutEverywhereCertificate: "遺失的裝置仍可使用有效憑證登入，請聯絡你的家園管理員撤銷該憑證。",
         lostDeviceTitle: "遺失了裝置？",
         lostDeviceBody: "此裝置上的憑證可在此處取代或移除：",
         lostDeviceLink: ({ home }: { home: string }) => `Homes → ${home} → 此裝置`,

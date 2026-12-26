@@ -17072,7 +17072,7 @@ settingsSession: {
     disconnectCertificate: "Odłącz od konta",
     certificateOptions: "Opcje certyfikatu",
     certificateOnThisDevice: "Certyfikat na tym urządzeniu",
-    signOutEverywhereCertificate: "Urządzenie, które nadal ma Twój certyfikat, może zalogować się ponownie.",
+    signOutEverywhereCertificate: "Utracone urządzenie może zalogować się ponownie za pomocą ważnego certyfikatu, więc poproś administratora swojego Domu o jego unieważnienie.",
     lostDeviceTitle: "Zgubione urządzenie?",
     lostDeviceBody: "Certyfikat na tym urządzeniu zastąpisz lub usuniesz w",
     lostDeviceLink: ({ home }: { home: string }) => `Homes → ${home} → To urządzenie`,

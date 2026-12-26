@@ -17530,7 +17530,7 @@ settingsSession: {
     disconnectCertificate: "アカウントから接続解除",
     certificateOptions: "証明書のオプション",
     certificateOnThisDevice: "このデバイスの証明書",
-    signOutEverywhereCertificate: "証明書がまだ残っているデバイスは再びサインインできます。",
+    signOutEverywhereCertificate: "紛失したデバイスは有効な証明書で再度サインインできるため、ホームの管理者に証明書の失効を依頼してください。",
     lostDeviceTitle: "デバイスを紛失しましたか？",
     lostDeviceBody: "このデバイスの証明書の置き換えや削除はこちらで行います:",
     lostDeviceLink: ({ home }: { home: string }) => `Homes → ${home} → このデバイス`,

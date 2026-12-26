@@ -16766,7 +16766,7 @@ settingsSession: {
     disconnectCertificate: "从账户断开",
     certificateOptions: "证书选项",
     certificateOnThisDevice: "此设备上的证书",
-    signOutEverywhereCertificate: "仍保有你证书的设备可以再次登录。",
+    signOutEverywhereCertificate: "丢失的设备仍可使用有效证书登录，请联系你的家园管理员吊销该证书。",
     lostDeviceTitle: "丢失了设备？",
     lostDeviceBody: "此设备上的证书可在此处替换或移除：",
     lostDeviceLink: ({ home }: { home: string }) => `Homes → ${home} → 此设备`,
