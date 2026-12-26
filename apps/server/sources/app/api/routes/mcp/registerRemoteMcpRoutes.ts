@@ -613,10 +613,13 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         });
     }
     if (result.kind === "placement_error") {
-        const mappedCode =
-            result.code === "target_unavailable" && admission.encryptionMode === "e2ee"
-                ? "e2ee_machine_required"
-                : result.code;
+        let mappedCode: string = result.code;
+        if (result.code === "target_unavailable") {
+            if (admission.encryptionMode === "e2ee") mappedCode = "e2ee_machine_required";
+            else if (result.machineAvailabilityDiagnostic?.reason === "machine_offline") {
+                mappedCode = result.machineAvailabilityDiagnostic.reason;
+            }
+        }
         return formatMcpToolError(mappedCode, {
             ...(mappedCode === "e2ee_machine_required" ? ownMachineRequired : {}),
             ...(result.credentialScopeDiagnostic

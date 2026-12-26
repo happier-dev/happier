@@ -1459,6 +1459,18 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 machineId: machine.id, projectTarget: { ...projectTarget, machineId: otherMachine.id },
             })).toMatchObject({ isError: true, payload: { errorCode: "invalid_parameters" } });
             expect(received).toHaveLength(beforeRejected);
+
+            const socket = [...io.sockets.sockets.values()][0]!;
+            const disconnected = once(socket, "disconnect");
+            daemon.disconnect();
+            await disconnected;
+            expect(await call(pat.token)).toMatchObject({
+                isError: true, payload: { errorCode: "machine_offline", details: { reason: "machine_offline" } },
+            });
+            expect(await call(foreignPat.token)).toMatchObject({
+                isError: true, payload: { errorCode: "target_not_local" },
+            });
+            expect(received).toHaveLength(beforeRejected);
         } finally {
             daemon?.disconnect();
             await io.close();
