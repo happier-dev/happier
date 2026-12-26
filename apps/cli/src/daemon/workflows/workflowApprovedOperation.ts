@@ -134,10 +134,14 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
           // Only the live Run owner can supply this continuation after matching
           // the exact invocation. Stored operation data alone never folds Require.
           const parent = structuredClone(operation.parent);
-          const child = { action: parseQualifiedPluginActionId(childAction) ?? ActionIdSchema.parse(childAction),
+          const contributedAction = parseQualifiedPluginActionId(childAction);
+          const child = { action: contributedAction ?? ActionIdSchema.parse(childAction),
             role: logicalInvocationId, input: structuredClone(childInput) };
+          // A plugin step's own approval router applies saved choices to the exact
+          // operands. Run-start consent answers its default question only.
           return { ...bound, invokeReviewedChild: execute => invokeHostReviewedChildV1({
-            parent, child, context, approvedBy: operation.approvedBy, workflowOnceScheduleConsent, ...(reviewedStart && !savedTrigger ? {
+            parent, child, context, approvedBy: operation.approvedBy, workflowOnceScheduleConsent,
+            ...(reviewedStart && !savedTrigger && !contributedAction ? {
               admittedReview: { action: child.action, role: logicalInvocationId, surface: surface.surface },
             } : {}),
             execute: (_input, issuedContext) => execute(issuedContext),

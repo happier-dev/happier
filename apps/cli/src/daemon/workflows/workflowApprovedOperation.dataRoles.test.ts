@@ -4,7 +4,9 @@ import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protoc
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareWorkflowApprovedOperationSnapshot } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
@@ -93,6 +95,16 @@ describe('Workflow reviewed data-role child custody', () => {
         expect(admitted?.invokeReviewedChild).toBeTypeOf('function');
         expect(await admitted?.invokeReviewedChild?.(async issued => ({ ok: true,
           result: readHostReviewedChildOperationV1(issued, qualified, input)?.parent }))).toEqual({ ok: true, result: parent });
+        for (const savedAsk of [true, false]) {
+          expect(await admitted?.invokeReviewedChild?.(async issued => {
+            const approvedOperation = readHostReviewedChildOperationV1(issued, qualified, input);
+            const decision = resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: qualified,
+              spec: getActionSpec('action.invoke'), input, context: issued, defaultConfirmation: true,
+              settings: { v: 1, actions: savedAsk ? { [qualified]: { approvalRequiredSurfaces: ['agent'] } } : {} },
+              reviewAdmitted: isHostAdmittedReviewedChildPolicyV1(approvedOperation, qualified, input), approvedOperation });
+            return { ok: true, result: decision.required };
+          })).toEqual({ ok: true, result: savedAsk });
+        }
         expect(readHostReviewedChildOperationV1(context, qualified, input)).toBeNull();
         expect(await reader({ runId, actionId: 'action.invoke', input: { action, input: { ...input, name: 'Changed' } }, context, phase })).toBeNull();
         expect(await reader({ runId, actionId: 'action.invoke', input: envelope,
