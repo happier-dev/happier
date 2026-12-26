@@ -9729,6 +9729,7 @@ const de: typeof en = {
             sourceNone: 'Keine Abrechnung',
             renews: ({ date }: { date: string }) => `Verlängert sich am ${date}`,
             ends: ({ date }: { date: string }) => `Endet am ${date}`,
+            ended: ({ date }: { date: string }) => `Endete am ${date}`,
             noEndDate: 'Kein Enddatum',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} verlängert am ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} endet am ${date}`,

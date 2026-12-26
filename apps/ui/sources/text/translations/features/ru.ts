@@ -9757,6 +9757,7 @@ const ru: typeof en = {
             sourceNone: 'Без оплаты',
             renews: ({ date }: { date: string }) => `Продлевается ${date}`,
             ends: ({ date }: { date: string }) => `Заканчивается ${date}`,
+            ended: ({ date }: { date: string }) => `Завершён ${date}`,
             noEndDate: 'Без даты окончания',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} продлевается ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} заканчивается ${date}`,

@@ -9617,6 +9617,7 @@ const zhHans: typeof en = {
             sourceNone: '无计费',
             renews: ({ date }: { date: string }) => `${date} 续订`,
             ends: ({ date }: { date: string }) => `${date} 结束`,
+            ended: ({ date }: { date: string }) => `已于 ${date} 结束`,
             noEndDate: '无结束日期',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} 将于 ${date} 续订`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} 将于 ${date} 结束`,

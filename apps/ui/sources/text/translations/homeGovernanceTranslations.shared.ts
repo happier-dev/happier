@@ -887,6 +887,7 @@ export const en = {
             sourceNone: 'No billing',
             renews: ({ date }: { date: string }) => `Renews ${date}`,
             ends: ({ date }: { date: string }) => `Ends ${date}`,
+            ended: ({ date }: { date: string }) => `Ended ${date}`,
             noEndDate: 'No end date',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} renews ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} ends ${date}`,

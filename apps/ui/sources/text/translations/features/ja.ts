@@ -9677,6 +9677,7 @@ const ja: typeof en = {
             sourceNone: '請求なし',
             renews: ({ date }: { date: string }) => `${date} に更新`,
             ends: ({ date }: { date: string }) => `${date} に終了`,
+            ended: ({ date }: { date: string }) => `${date} に終了済み`,
             noEndDate: '終了日なし',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} は ${date} に更新`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} は ${date} に終了`,

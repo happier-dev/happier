@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 import {
   HappierField,
   HappierRadioChoiceList,
@@ -10,7 +10,6 @@ import type { HomeBillingPlanCancelInputV1, HomeBillingPlanCancelResultV1 } from
 import { formatMinorAmount, planShortName } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ManagedFlowSwitchLine } from '@/components/settings/machines/managed/ManagedFlowSwitchLine';
-import { Text } from '@/components/ui/text/Text';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { cancelHomeBillingPlan } from '@/sync/ops/home/homeBillingOperations';
@@ -262,19 +261,7 @@ export function HomeBillingCancelSheet(
   ]);
 
   if (done) {
-    return (
-      <View testID="home-billing-cancel-done">
-        {done.refund ? (
-          <Text
-            variant="body"
-            style={[styles.result, { paddingHorizontal: gutter }]}
-            testID="home-billing-cancel-refund"
-          >
-            {done.refund}
-          </Text>
-        ) : null}
-      </View>
-    );
+    return <View testID="home-billing-cancel-done" />;
   }
   return (
     <HomeBillingSheetBody gutter={gutter} testID="home-billing-cancel-body">
@@ -348,10 +335,3 @@ export function HomeBillingCancelSheet(
 export function showHomeBillingCancelSheet(props: CancelSheetProps): void {
   showHomeBillingSheet(HomeBillingCancelSheet, props);
 }
-
-const styles = StyleSheet.create((theme) => ({
-  result: {
-    color: theme.colors.text.primary,
-    paddingBottom: theme.space.s16,
-  },
-}));

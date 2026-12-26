@@ -9720,6 +9720,7 @@ const ca: typeof en = {
             sourceNone: 'Sense facturació',
             renews: ({ date }: { date: string }) => `Es renova el ${date}`,
             ends: ({ date }: { date: string }) => `Acaba el ${date}`,
+            ended: ({ date }: { date: string }) => `Va acabar el ${date}`,
             noEndDate: 'Sense data de fi',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} es renova el ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} acaba el ${date}`,

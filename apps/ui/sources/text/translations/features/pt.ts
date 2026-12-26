@@ -9714,6 +9714,7 @@ const pt: typeof en = {
             sourceNone: 'Sem faturação',
             renews: ({ date }: { date: string }) => `Renova a ${date}`,
             ends: ({ date }: { date: string }) => `Termina a ${date}`,
+            ended: ({ date }: { date: string }) => `Terminou a ${date}`,
             noEndDate: 'Sem data de fim',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} renova a ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} termina a ${date}`,

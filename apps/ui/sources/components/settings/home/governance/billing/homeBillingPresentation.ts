@@ -116,6 +116,10 @@ export function homeBillingRenewingPayer(
   );
 }
 
+function homeBillingPlanEnded({ effective }: HomeBillingPersonGetResultV1): boolean {
+  return effective.endsAt !== null && effective.endsAt <= Date.now();
+}
+
 /**
  * Line two of the plan header: the facts `people.get` has, each kept whole. The price the Home lists for the payer's
  * plan (where this app shows prices), the effective plan's end, then when the verified payer renews or ends (the
@@ -150,7 +154,10 @@ export function homeBillingFacts(
   }
   if (effective.endsAt !== null) {
     facts.push(
-      t('homeGovernance.billing.person.ends', {
+      // An ended plan stays the effective one while its history limits last.
+      t(homeBillingPlanEnded(person)
+        ? 'homeGovernance.billing.person.ended'
+        : 'homeGovernance.billing.person.ends', {
         date: formatHomeBillingDay(effective.endsAt, locale),
       }),
     );
@@ -221,7 +228,7 @@ export function homeBillingCancelTargets(
   person: HomeBillingPersonGetResultV1,
 ): readonly HomeBillingCancelTarget[] {
   const polar =
-    person.effective.source === 'polar' ||
+    (person.effective.source === 'polar' && !homeBillingPlanEnded(person)) ||
     person.providerPlans.some((plan) => plan.source === 'polar');
   const grant = person.manualGrant != null;
   if (polar) return grant ? CANCEL_BOTH : CANCEL_POLAR;

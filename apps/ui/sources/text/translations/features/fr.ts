@@ -9753,6 +9753,7 @@ const fr: typeof en = {
             sourceNone: 'Aucune facturation',
             renews: ({ date }: { date: string }) => `Se renouvelle le ${date}`,
             ends: ({ date }: { date: string }) => `Se termine le ${date}`,
+            ended: ({ date }: { date: string }) => `Terminé le ${date}`,
             noEndDate: 'Pas de date de fin',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} se renouvelle le ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} se termine le ${date}`,

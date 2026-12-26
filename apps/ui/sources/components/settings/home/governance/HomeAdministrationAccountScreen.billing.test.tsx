@@ -516,6 +516,26 @@ describe('the billing sheets', () => {
         reason: t('homeGovernance.billing.sheets.refundReasonAlreadyRefunded'),
       }),
     );
+    // The sheet's header says it; its body does not say it again.
+    expect(JSON.stringify(screen.tree.toJSON()).split(t('homeGovernance.billing.sheets.refundRefused', {
+      reason: t('homeGovernance.billing.sheets.refundReasonAlreadyRefunded'),
+    }))).toHaveLength(2);
+  });
+
+  it('says a cancelled plan has ended and offers nothing left to cancel', async () => {
+    const endedAt = Date.now() - 60_000;
+    const home = await addHome({ person: {
+      ...polarPerson(), effective: { planId: 'pro', source: 'polar', endsAt: endedAt }, providerPlans: [],
+    } });
+    const screen = await renderWithBilling(home);
+
+    const { formatHomeBillingDay } = await import('../billing/homeBillingPresentation');
+    const plan = screen.tree.root.findByProps({ testID: 'home-billing-person-plan' });
+    expect(plan.props.subtitle).toContain(
+      t('homeGovernance.billing.person.ended', { date: formatHomeBillingDay(endedAt) }),
+    );
+    expect(hasTestId(screen, 'home-billing-person-cancel')).toBe(false);
+    expect(hasTestId(screen, 'home-billing-person-set-plan')).toBe(true);
   });
 
   it('closes the cancel sheet and shows the new plan when another one replaced it meanwhile', async () => {

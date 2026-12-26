@@ -9637,6 +9637,7 @@ const zhHant: typeof en = {
             sourceNone: '無計費',
             renews: ({ date }: { date: string }) => `${date} 續訂`,
             ends: ({ date }: { date: string }) => `${date} 結束`,
+            ended: ({ date }: { date: string }) => `已於 ${date} 結束`,
             noEndDate: '無結束日期',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} 將於 ${date} 續訂`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} 將於 ${date} 結束`,
