@@ -188,9 +188,12 @@ describe('foreground Connected Account custody through real authored Agent activ
 
       revision = 'csr_1123456789ABCDEFGHJKMNPQRS';
       await account.store.update(value => value);
-      await vi.waitFor(() => expect(registry.authenticate(capability.capability)).toBeNull());
-      await expect(stat(capabilityPath!)).rejects.toMatchObject({ code: 'ENOENT' });
-      await expect(broker.lookupRequestAuth({ subject, purpose: account.purpose })).rejects.toMatchObject({ code: 'request_auth_not_active' });
+      await expect(broker.lookupRequestAuth({ subject, purpose: account.purpose })).resolves.toMatchObject({
+        headers: { authorization: `Bearer selected-account-${revision}` },
+        credentialContext: { account: { service, accountId: 'selected-account' }, credentialRevision: revision },
+      });
+      expect(registry.authenticate(capability.capability)).toMatchObject({ subjectId: subject.subjectId });
+      await expect(stat(capabilityPath!)).resolves.toBeDefined();
       await admitted.prepared.cleanup();
       expect(registry.authenticate(capability.capability)).toBeNull();
       await expect(stat(capabilityPath!)).rejects.toMatchObject({ code: 'ENOENT' });

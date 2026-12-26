@@ -50,7 +50,10 @@ describe('session startup acknowledgement', () => {
         }, {
             retryTimeoutMs: 0,
             notifyDaemonSessionStartedFn: (id, snapshot, options) => notifyDaemonSessionStarted(id, snapshot, {
-                ...options, target: { pid: process.pid, httpPort: address.port, controlToken: 'private-control-token' },
+                // Keep one attempt, and let the closed loopback port provide the failure.
+                // A synthetic request deadline can fire while the transport first loads.
+                ...options, timeoutMs: null,
+                target: { pid: process.pid, httpPort: address.port, controlToken: 'private-control-token' },
             }),
         }).catch((error: unknown) => error);
         expect(refusal).toMatchObject({ code: 'native_agent_privileged_effect_outcome_unknown' });
