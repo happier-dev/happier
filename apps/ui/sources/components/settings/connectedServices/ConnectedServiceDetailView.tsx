@@ -237,7 +237,7 @@ export const ConnectedServiceDetailView = React.memo(function ConnectedServiceDe
     const groupReferenceLabels = resolveProfileGroupReferenceLabels(profileId);
     const cleanupGroupReferences = groupReferenceLabels.length > 0;
     const ok = await Modal.confirm(
-      t('modals.disconnect'),
+      t('common.remove'),
       cleanupGroupReferences
         ? t('connectedServices.detail.disconnectGroupCleanupConfirmBody', {
           service: serviceLabel,
@@ -245,7 +245,7 @@ export const ConnectedServiceDetailView = React.memo(function ConnectedServiceDe
           groups: formatConnectedServiceProfileGroupReferenceLabels(groupReferenceLabels),
         })
         : t('connectedServices.detail.disconnectConfirmBody', { service: serviceLabel, profileId: profileConfirmationLabel }),
-      { confirmText: t('modals.disconnect'), cancelText: t('common.cancel') },
+      { confirmText: t('common.remove'), cancelText: t('common.cancel') },
     );
     if (!ok) return;
     try {
