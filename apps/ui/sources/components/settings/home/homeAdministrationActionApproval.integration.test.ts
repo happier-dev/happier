@@ -99,7 +99,7 @@ describe('Home administration Action approval convergence', () => {
             },
         );
 
-        expect(result).toEqual({ kind: 'failed', failure: { code: 'approval_canceled', retryable: false } });
+        expect(result).toEqual({ kind: 'failed', failure: { code: 'approval_canceled', retryable: false, withdrawsObservation: true } });
         expect(harness.requestsFor('/v1/identity/providers/enable')).toEqual([]);
         expect(harness.requestsFor('/v1/artifacts')).toHaveLength(0);
     });
@@ -142,7 +142,7 @@ describe('Home administration Action approval convergence', () => {
 
         expect(result).toEqual({
             kind: 'failed',
-            failure: { code: 'approval_canceled', retryable: false },
+            failure: { code: 'approval_canceled', retryable: false, withdrawsObservation: true },
         });
         expect(harness.requestsFor('/v1/identity/providers/list')).toEqual([]);
         expect(harness.requestsFor('/v1/artifacts')).toHaveLength(0);

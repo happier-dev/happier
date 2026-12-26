@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { createCodeMirrorDecorations } from '../bridge/codeMirrorDecorations';
 import { createCodeMirrorInlineSuggestions } from '../bridge/codeMirrorInlineSuggestions';
+import { codeMirrorDocumentOffset } from '../bridge/codeMirrorDocumentOffsets';
+import { minimalCodeEditorEdit } from '../codeEditorDocumentEdit';
 import { createEditorDocumentHistory } from '../editorDocumentHistory';
 import type { CodeEditorHandle } from '../codeEditorTypes';
 import { useFileEditorNavigationAnchor } from '@/components/workspaces/files/details/workspaceFileDetails/useFileEditorNavigationAnchor';
@@ -43,6 +45,7 @@ describe('native inline acceptance and document history', () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         document.body.innerHTML = '<div id="root"></div>';
+        vi.stubGlobal('HAPPIER_CODEMIRROR_DOCUMENT_HELPERS', { minimalCodeEditorEdit, codeMirrorDocumentOffset });
         vi.stubGlobal('__CM6__', { ...state, ...view, ...commands, ...language, ...autocomplete, ...search, createCodeMirrorDecorations, createCodeMirrorInlineSuggestions });
         const geometryDescriptors = ['getClientRects', 'getBoundingClientRect'].map(name => [name, Object.getOwnPropertyDescriptor(Range.prototype, name)] as const);
         Object.defineProperties(Range.prototype, {
@@ -102,6 +105,7 @@ describe('native inline acceptance and document history', () => {
     });
 
     it('lands a changed same-file anchor through the real native bridge and incumbent CodeMirror document', async () => {
+        vi.useRealTimers();
         const text = Array.from({ length: 56 }, (_, index) => `line ${index + 1}`).join('\n');
         function Scene({ line }: { line: number }) {
             const ref = React.useRef<CodeEditorHandle | null>(null);

@@ -19,6 +19,8 @@ import { createCodeIntelligenceController } from '@/sync/domains/workspaces/lang
 import { bindCodeIntelligenceEditor } from '@/sync/domains/workspaces/languageIntelligence/bindCodeIntelligenceEditor';
 import { createCodeMirrorDecorations } from '../bridge/codeMirrorDecorations';
 import { createCodeMirrorInlineSuggestions } from '../bridge/codeMirrorInlineSuggestions';
+import { codeMirrorDocumentOffset } from '../bridge/codeMirrorDocumentOffsets';
+import { minimalCodeEditorEdit } from '../codeEditorDocumentEdit';
 import { createEditorDocumentHistory } from '../editorDocumentHistory';
 import type { CodeEditorHandle } from '../codeEditorTypes';
 import type { CodeInlineSuggestionUsage } from '@/sync/domains/workspaces/languageIntelligence/codeInlineSuggestions';
@@ -84,6 +86,7 @@ describe('native next-edit marker, preview and apply over the real bridge', () =
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     document.body.innerHTML = '<div id="root"></div>';
+    vi.stubGlobal('HAPPIER_CODEMIRROR_DOCUMENT_HELPERS', { minimalCodeEditorEdit, codeMirrorDocumentOffset });
     vi.stubGlobal('__CM6__', {
       ...state,
       ...view,

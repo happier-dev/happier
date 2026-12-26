@@ -571,7 +571,13 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             // next control. A read-only editor keeps Tab for the focus order.
             { key: 'Tab', run: editor => !editor.state.readOnly && !editor.composing && indentMore(editor) },
             { key: 'Shift-Tab', run: editor => !editor.state.readOnly && !editor.composing && indentLess(editor) },
-            { key: 'Escape', run: editor => { editor.contentDOM.blur(); sendEnvelope({ v: 1, type: 'release-focus', payload: null }); return true; } },
+            { any: (editor, event) => {
+              if (event.key !== 'Escape' || editor.composing || event.isComposing
+                || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
+              editor.contentDOM.blur();
+              sendEnvelope({ v: 1, type: 'release-focus', payload: null });
+              return true;
+            } },
             ...defaultKeymap,
             ...closeBracketsKeymap,
           ]),
