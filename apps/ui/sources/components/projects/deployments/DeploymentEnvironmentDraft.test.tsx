@@ -772,7 +772,7 @@ describe('Environment draft Machine Home', () => {
             review: { actionArgs: result.review, preview: { summary: 'Start db' } }, reviewDigest: 'R'.repeat(43) } }
           : { error: 'deployment_conflict', errorCode: 'deployment_conflict' } });
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
-        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail} copyLatestBackup={latest}
+        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail} copyLatestBackup={latest ? 'latest' : undefined}
         onApprovalRequested={() => {}} onSaved={onSaved} onDiscard={() => {}} />);
       try {
         const id = 'project-deployments.draft.copy.native:db';
