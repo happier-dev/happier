@@ -3477,7 +3477,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         operations.sendTurnPrompt(message, { ...meta, delivery: 'steer' }),
     } : {}),
     async waitForTurnCompletion() {
-      if (!state.turnInFlight || !state.activeTurnId || !state.providerSessionId) return;
+      if (state.disposed || !state.turnInFlight || !state.activeTurnId || !state.providerSessionId) return;
       const hostTurnId = state.activeTurnId;
       await managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot();
       if (!ownsActiveHostTurn(hostTurnId) || !state.providerSessionId) return;
@@ -3517,7 +3517,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             await client.sessionAbort({ sessionId: state.providerSessionId });
           } catch (error) {
             if (!(error instanceof OpenCodeServerAbortTimeoutError) || !params.stopManagedProcess) throw error;
-            if (!ownsActiveHostTurn(turnId)) {
+            if (state.disposed || !ownsActiveHostTurn(turnId)) {
               completion.resolve();
               return;
             }
@@ -3684,6 +3684,16 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       paidUsageFingerprints.clear();
       state.disposed = true;
       retireProviderEventSubscription();
+      turnCompletionReadAbort?.abort();
+      const { activeTurnId } = state;
+      if (activeTurnId && params.stopManagedProcess) {
+        // The owned process can confirm interruption even when its native abort loses the connection.
+        const stopped = await params.stopManagedProcess().catch((error: unknown) => {
+          params.ctx.logger.debug('[OpenCodeServer] Failed to stop the managed process during runtime disposal', { error });
+          return null;
+        });
+        if (stopped?.status === 'stopped') await settleCancelledTurn(activeTurnId);
+      }
       state.providerSessionId = null;
       state.activeTurnId = null;
       state.turnInFlight = false;
@@ -3711,6 +3721,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     },
   };
   const observeManagedServiceSnapshot: OpenCodeManagedServerTurnInterruptionSupervisor['observeManagedServiceSnapshot'] = (input) => {
+    if (state.disposed) return Promise.resolve();
     if (input?.snapshot) wakeServerConnectedWaiters();
     return managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot(input);
   };

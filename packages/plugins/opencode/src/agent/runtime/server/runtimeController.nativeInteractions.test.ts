@@ -116,6 +116,7 @@ async function createRuntime(params: Readonly<{
   client: OpenCodeServerClient;
   askQuestions: OpenCodeRuntimeContext['ui']['askQuestions'];
   dialect?: 'v1' | 'v2';
+  stopManagedProcess?: Parameters<typeof createOpenCodeServerRuntime>[0]['stopManagedProcess'];
 }>) {
   const runtime = createOpenCodeServerRuntime({
     ctx: createContext(params.askQuestions),
@@ -124,6 +125,7 @@ async function createRuntime(params: Readonly<{
     baseUrl: 'http://127.0.0.1:49196',
     client: params.client,
     ...(params.dialect ? { dialect: params.dialect } : {}),
+    ...(params.stopManagedProcess ? { stopManagedProcess: params.stopManagedProcess } : {}),
     mcpRegistration: readyMcpRegistration,
     mcpProjection: emptyMcpProjection,
   });
@@ -354,6 +356,97 @@ describe('OpenCode native interactions', () => {
       unsubscribe();
       await runtime.resetOrDisposeRuntime();
     }
+  });
+
+  it('delivers a steer to the running OpenCode tool turn without waiting for the tool to finish', async () => {
+    const client = createClient();
+    const operations = await createRuntime({ client, dialect: 'v1', askQuestions: vi.fn() });
+    const native = createOpenCodeSessionRuntime({
+      operations,
+      request: { kind: 'create', sessionId: 'happier-session-1', cwd: '/repo' },
+      disposeOperations: () => operations.resetOrDisposeRuntime(),
+      runtimeCapabilities: {
+        sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+        tools: { delivery: 'native_mcp', support: 'supported' },
+      },
+    });
+    vi.mocked(client.sessionPromptAsync)
+      .mockResolvedValueOnce({ id: 'initial-native-input' })
+      .mockResolvedValueOnce({ id: 'follow-up-native-input' });
+    try {
+      await expect(native.send({
+        inputIds: ['original'], input: { text: 'Run a tool' },
+        delivery: { kind: 'newTurn', turnId: 'original-turn' },
+      })).resolves.toMatchObject({ status: 'admitted' });
+      await operations.handleProviderEvent({
+        type: 'session.status',
+        properties: { sessionID: 'provider-session-1', status: { type: 'busy' } },
+      });
+      await operations.handleProviderEvent({
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            id: 'tool-part', sessionID: 'provider-session-1', messageID: 'assistant-tool',
+            type: 'tool', callID: 'tool-call', tool: 'bash',
+            state: { status: 'running', input: { command: 'sleep' } },
+          },
+        },
+      });
+
+      await expect(native.send({
+        inputIds: ['follow-up'], input: { text: 'Follow up' },
+        delivery: { kind: 'steer', turnId: 'original-turn' },
+      })).resolves.toMatchObject({ status: 'admitted' });
+      expect(vi.mocked(client.sessionPromptAsync).mock.calls.map(([input]) => input.text)).toEqual([
+        'Run a tool', 'Follow up',
+      ]);
+      expect(native.isTurnInFlight()).toBe(true);
+    } finally {
+      await native.dispose();
+    }
+  });
+
+  it.each([
+    ['stopped', 1],
+    ['termination_incomplete', 0],
+  ] as const)('reports an interrupted turn only when the managed OpenCode process is %s', async (status, cancellationCount) => {
+    const client = createClient();
+    vi.mocked(client.sessionPromptAsync).mockResolvedValueOnce({ id: 'initial-native-input' });
+    const abortStarted = Promise.withResolvers<void>();
+    const nativeAbort = Promise.withResolvers<void>();
+    vi.mocked(client.sessionAbort).mockImplementationOnce(() => {
+      abortStarted.resolve();
+      return nativeAbort.promise;
+    });
+    const operations = await createRuntime({
+      client,
+      askQuestions: vi.fn(),
+      stopManagedProcess: async () => ({ status }),
+    });
+    const native = createOpenCodeSessionRuntime({
+      operations,
+      request: { kind: 'create', sessionId: 'happier-session-1', cwd: '/repo' },
+      disposeOperations: () => operations.resetOrDisposeRuntime(),
+      runtimeCapabilities: {
+        sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+        tools: { delivery: 'native_mcp', support: 'supported' },
+      },
+    });
+    const events: Array<{ kind: string; turnId?: string }> = [];
+    native.watch(event => events.push(event));
+    await expect(native.send({
+      inputIds: ['original'], input: { text: 'Run a tool' },
+      delivery: { kind: 'newTurn', turnId: 'original-turn' },
+    })).resolves.toMatchObject({ status: 'admitted' });
+    const cancelling = native.cancel({ turnId: 'original-turn' });
+    await abortStarted.promise;
+    await native.dispose();
+    const cancellations = () => events.filter(event => event.kind === 'turn-cancelled');
+    expect(cancellations()).toHaveLength(cancellationCount);
+    if (cancellationCount) expect(cancellations()[0]?.turnId).toBe('original-turn');
+    nativeAbort.resolve();
+    await cancelling;
+    expect(cancellations()).toHaveLength(cancellationCount);
   });
 
   it('binds recorded live paid inferences to their admitted turn without assigning late accounting to a newer turn', async () => {
