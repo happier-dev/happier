@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
-import { MachinePoolIdV1Schema } from '../machines/pools/v1.js';
+import { MachinePoolIdV1Schema } from '../machines/pools/idV1.js';
 import { ProjectServicePlacementV1Schema } from './projectServicePlacementV1.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 

@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { TeamErrorCodeV1 } from '../../teams/errors.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { MachinePoolIdV1Schema } from './idV1.js';
 import { ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { WorkspaceExecutionConfigAddressV1Schema } from '../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectMemoryDemandV1Schema } from '../../workspaces/projectSetup/projectMemoryDemandV1.js';
@@ -13,6 +14,8 @@ import {
   PrivateLabelStoredV1Schema,
   type PrivateLabelStoredV1,
 } from '../../crypto/privateLabelSchemaV1.js';
+
+export { MachinePoolIdV1Schema, type MachinePoolIdV1 } from './idV1.js';
 
 /** Closed purpose model: automation and Boards remain own-Machine destinations. */
 export const MachineDestinationPurposeV1Schema = lazyZodSchema(() => z.enum([
@@ -32,10 +35,6 @@ export type MachinePoolPlacementPurposeV1 = z.infer<typeof MachinePoolPlacementP
  * Creation derives custody from the authenticated Account, never a caller-supplied owner field.
  * No candidate list, request key, score or selection result is part of the persisted definition.
  */
-
-/** The stable pool identity. The authoring host mints it once and reuses it for retry. */
-export const MachinePoolIdV1Schema = lazyZodSchema(() => z.string().check(z.uuid()));
-export type MachinePoolIdV1 = z.infer<typeof MachinePoolIdV1Schema>;
 
 /** Sharing permits preset discovery; it never grants access to a controller Machine. */
 export const MachinePoolAudienceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
