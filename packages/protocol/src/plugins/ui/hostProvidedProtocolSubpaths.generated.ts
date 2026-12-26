@@ -1662,6 +1662,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/local/services/inventory/index',
     '@happier-dev/protocol/local/services/inventory/listeners',
     '@happier-dev/protocol/local/services/inventory/v1',
+    '@happier-dev/protocol/local/services/launcher/establishmentFailureV1',
     '@happier-dev/protocol/local/services/launcher/index',
     '@happier-dev/protocol/local/services/launcher/kinds',
     '@happier-dev/protocol/local/services/launcher/v1',

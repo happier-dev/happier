@@ -1664,6 +1664,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/local/services/inventory/index': () => import('../../local/services/inventory/index.js'),
     '@happier-dev/protocol/local/services/inventory/listeners': () => import('../../local/services/inventory/listeners.js'),
     '@happier-dev/protocol/local/services/inventory/v1': () => import('../../local/services/inventory/v1.js'),
+    '@happier-dev/protocol/local/services/launcher/establishmentFailureV1': () => import('../../local/services/launcher/establishmentFailureV1.js'),
     '@happier-dev/protocol/local/services/launcher/index': () => import('../../local/services/launcher/index.js'),
     '@happier-dev/protocol/local/services/launcher/kinds': () => import('../../local/services/launcher/kinds.js'),
     '@happier-dev/protocol/local/services/launcher/v1': () => import('../../local/services/launcher/v1.js'),

@@ -1663,6 +1663,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/local/services/inventory/index': () => require('@happier-dev/protocol/local/services/inventory/index'),
     '@happier-dev/protocol/local/services/inventory/listeners': () => require('@happier-dev/protocol/local/services/inventory/listeners'),
     '@happier-dev/protocol/local/services/inventory/v1': () => require('@happier-dev/protocol/local/services/inventory/v1'),
+    '@happier-dev/protocol/local/services/launcher/establishmentFailureV1': () => require('@happier-dev/protocol/local/services/launcher/establishmentFailureV1'),
     '@happier-dev/protocol/local/services/launcher/index': () => require('@happier-dev/protocol/local/services/launcher/index'),
     '@happier-dev/protocol/local/services/launcher/kinds': () => require('@happier-dev/protocol/local/services/launcher/kinds'),
     '@happier-dev/protocol/local/services/launcher/v1': () => require('@happier-dev/protocol/local/services/launcher/v1'),
