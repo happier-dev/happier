@@ -531,9 +531,9 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
         await waitFor(isBlocked, { timeoutMs: 2_000, context: 'API one trigger INSERT blocked before shutdown' });
         pendingStop = drainingApi.stop();
         void pendingStop.catch(() => undefined);
-        // Socket shutdown begins listener drain and may itself wait for HTTP.
+        // Socket.IO and HTTP shutdown together begin the listener drain.
         await waitFor(async () => (await readFile(drainingApi.proc.stdoutPath, 'utf8'))
-          .includes('shutdown handlers for: api:socket'),
+          .includes('shutdown handlers for: api:http'),
         { timeoutMs: 2_000, context: 'API one entered listener drain' });
       });
       // Releasing the table lock allows the same HTTP request to commit.

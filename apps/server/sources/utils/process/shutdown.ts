@@ -47,7 +47,6 @@ function shutdownBucketPriority(name: string): number {
     // Iroh Home ingress stops before Socket.IO/HTTP teardown so no new Iroh
     // connection is accepted while the API listeners close.
     if (name === "iroh") return 5;
-    if (name === "api:socket") return 10;
     if (name === "api:http") return 20;
     // In-flight HTTP requests can still commit work until the listener closes.
     if (name === "split-role-wakes") return 25;

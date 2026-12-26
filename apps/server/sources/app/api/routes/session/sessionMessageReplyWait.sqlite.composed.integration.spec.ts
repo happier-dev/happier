@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { Agent, get } from 'node:http';
+import { io as connect } from 'socket.io-client';
+import { startApi } from '@/app/api/api';
+import { auth } from '@/app/auth/auth';
+import { initiateShutdown } from '@/utils/process/shutdown';
 import { eventRouter } from '@/app/events/eventRouter';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -122,6 +127,51 @@ describe('held settled reply wait', () => {
         left.abort();
         expect(await waiting).toBe('left');
         await vi.waitFor(() => expect(open()).toBe(0));
+    });
+
+    it('settles a live reply wait when Home shuts down with Socket.IO connected', async () => {
+        const open = openWaits();
+        const { account, url } = await waitingInput('held-during-home-stop');
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        vi.stubEnv('PORT', '0');
+        const app = await startApi();
+        const client = connect(app.listeningOrigin, {
+            path: '/v1/updates', transports: ['websocket'], auth: { token }, autoConnect: false, reconnection: false,
+        });
+        const agent = new Agent({ keepAlive: true });
+        let shuttingDown: Promise<void> | undefined;
+        try {
+            await new Promise<void>((resolve, reject) => {
+                client.once('connect', resolve);
+                client.once('connect_error', reject);
+                client.connect();
+            });
+            const held = new Promise((resolve) => {
+                get(`${app.listeningOrigin}${url}?wait=settled`, {
+                    agent, headers: { authorization: `Bearer ${token}` },
+                }, async (response) => {
+                    const chunks = [];
+                    for await (const chunk of response) chunks.push(chunk);
+                    resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) });
+                }).on('error', () => resolve(null));
+            });
+            await expectHeld(held, open);
+
+            let result: unknown;
+            let stopped = false;
+            void held.then(value => { result = value; });
+            shuttingDown = initiateShutdown('test').then(() => { stopped = true; });
+            await vi.waitFor(() => {
+                expect(result).toMatchObject({ status: 200, body: { settled: 'server_shutdown' } });
+                expect(client.connected).toBe(false);
+                expect(stopped).toBe(true);
+            });
+        } finally {
+            client.close();
+            agent.destroy();
+            await (shuttingDown ?? initiateShutdown('test cleanup'));
+            vi.unstubAllEnvs();
+        }
     });
 
     it('settles when Pending blocks the unclaimed input, as it does for a block before the read', async () => {

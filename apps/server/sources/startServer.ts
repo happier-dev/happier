@@ -24,6 +24,7 @@ import {
     shutdownDbPglite,
     type SqliteMaintenanceClient,
 } from '@/storage/db';
+import { importGeneratedPrismaClientModule } from '@/storage/prismaClientConstruction';
 import type { HomeOwnerClaimRequestV1 } from '@/app/home/governance/claimHomeOwnerCommand';
 import { initializeSessionSystemRecordsProtocolV1Activation } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
 import type { startSqliteWalCheckpointWorker } from '@/storage/sqliteWalCheckpoint';
@@ -164,7 +165,11 @@ const importRuntimeWorkerModules = () => Promise.all([
  * A graph missing here loads during the start. In a development reload the replaced Home is already
  * stopped then, so an edit that breaks that graph leaves nobody answering.
  */
-export async function loadAllInOneServerModules(): Promise<void> {
+export async function loadAllInOneServerModules(flavor: ServerFlavor): Promise<void> {
+    const dbProvider = getDbProviderFromEnv(process.env, resolveDefaultDbProvider(flavor));
+    if (dbProvider === 'sqlite' || dbProvider === 'mysql') {
+        await importGeneratedPrismaClientModule(dbProvider);
+    }
     await import('@/app/presence/timeout');
     await import('@/app/auth/auth');
     await import('@/app/workers/serverRoleWork');

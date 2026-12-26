@@ -15,12 +15,12 @@ import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { hostedVoiceBridgeTestEnv } from "./hostedVoiceBridge.testkit";
 
-const shutdownHandlers = vi.hoisted(() => new Map<string, () => Promise<void>>());
+const shutdownHandlers = vi.hoisted(() => new Set<() => Promise<void>>());
 vi.mock("@/utils/process/shutdown", async importOriginal => ({
     ...await importOriginal<typeof import("@/utils/process/shutdown")>(),
-    onShutdown(name: string, handler: () => Promise<void>) {
-        shutdownHandlers.set(name, handler);
-        return () => { shutdownHandlers.delete(name); };
+    onShutdown(_name: string, handler: () => Promise<void>) {
+        shutdownHandlers.add(handler);
+        return () => { shutdownHandlers.delete(handler); };
     },
 }));
 
@@ -52,7 +52,7 @@ async function startRoleApi() {
     const roleWork = prepareServerRoleWork({ env: process.env, role: getServerRoleFromEnv(process.env),
         roles: getHostedWorkerRolesFromEnv(process.env) });
     const app = await startApi(roleWork.voiceMint);
-    shutdownHandlers.set("server-role-work", await roleWork.start(app));
+    shutdownHandlers.add(await roleWork.start(app));
     return app;
 }
 

@@ -171,7 +171,7 @@ export function resolvePreferredGeneratedClientEntrypoint(
         : resolveGeneratedClientEntrypoint("../../generated/sqlite-client");
 }
 
-async function importGeneratedClient(provider: "mysql" | "sqlite"): Promise<any> {
+export async function importGeneratedPrismaClientModule(provider: "mysql" | "sqlite"): Promise<unknown> {
     const preferred = resolvePreferredGeneratedClientEntrypoint(provider);
     if (isAbsolute(preferred)) {
         try {
@@ -211,7 +211,7 @@ export async function createGeneratedPrismaClient(
             : resolveGeneratedClientEntrypoint("../../generated/sqlite-client");
     let mod: any;
     try {
-        mod = await importGeneratedClient(provider);
+        mod = await importGeneratedPrismaClientModule(provider);
     } catch (err: any) {
         const code = err?.code ? String(err.code) : "";
         const hint =

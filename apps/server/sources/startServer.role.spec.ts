@@ -77,7 +77,7 @@ describe('loading an all-in-one Home before it takes over', () => {
     }
     try {
       const { loadAllInOneServerModules } = await import('./startServer');
-      await loadAllInOneServerModules();
+      await loadAllInOneServerModules('light');
       expect([...loaded]).toEqual(expect.arrayContaining(startupModules));
     } finally {
       for (const path of [...largeGraphs, ...startupModules]) vi.doUnmock(path);

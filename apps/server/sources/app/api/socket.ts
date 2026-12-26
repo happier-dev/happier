@@ -1457,7 +1457,9 @@ export function startSocket(app: Fastify, options: Readonly<{
             closeRedisSocketClusterClient();
         }
     };
-    const releaseShutdown = onShutdown('api:socket', close);
+    // Socket.IO closes the shared listener, so Fastify must run preClose
+    // concurrently to settle the HTTP requests that the listener is draining.
+    const releaseShutdown = onShutdown('api:http', close);
     return async () => {
         releaseShutdown();
         await close();

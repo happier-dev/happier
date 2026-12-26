@@ -218,7 +218,7 @@ describe("startSocket redis adapter config", () => {
             REDIS_URL: "redis://localhost:6379",
         });
         startSocket(createFastifyLikeApp());
-        const shutdown = onShutdown.mock.calls.find(([name]) => name === "api:socket")?.[1];
+        const shutdown = onShutdown.mock.calls.find(([name]) => name === "api:http")?.[1];
 
         expect(shutdown).toEqual(expect.any(Function));
         await shutdown();

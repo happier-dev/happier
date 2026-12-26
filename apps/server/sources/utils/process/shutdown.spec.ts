@@ -142,10 +142,10 @@ describe("shutdown", () => {
             order.push("db");
         });
         onShutdown("api:http", async () => {
-            order.push("api:http");
-        });
-        onShutdown("api:socket", async () => {
             order.push("api:socket");
+        });
+        onShutdown("api:http", async () => {
+            order.push("api:http");
         });
         onShutdown("iroh", async () => {
             order.push("iroh");

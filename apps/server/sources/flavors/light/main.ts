@@ -219,7 +219,7 @@ export async function runLightServerMain(argv: readonly string[] = process.argv.
     if (runtimeImportProbe) return;
     if (waitsForActivation) {
         delete process.env.HAPPIER_SERVER_WAITS_FOR_ACTIVATION;
-        await (await import('./activation')).waitForActivation(loadAllInOneServerModules);
+        await (await import('./activation')).waitForActivation(() => loadAllInOneServerModules('light'));
     }
     await startServer('light');
 }

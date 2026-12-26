@@ -1,15 +1,7 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 
 import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
-
-const shutdownHandlers = vi.hoisted(() => new Map<string, () => Promise<void>>());
-vi.mock("@/utils/process/shutdown", async (importOriginal) => ({
-    ...await importOriginal<typeof import("@/utils/process/shutdown")>(),
-    onShutdown(name: string, handler: () => Promise<void>) {
-        shutdownHandlers.set(name, handler);
-        return () => { shutdownHandlers.delete(name); };
-    },
-}));
+import { initiateShutdown } from "@/utils/process/shutdown";
 
 it("enforces the per-IP Account admission budget when the API starts", async () => {
     const harness = await createLightSqliteHarness({
@@ -43,9 +35,8 @@ it("enforces the per-IP Account admission budget when the API starts", async () 
         expect((await redeem("192.0.2.2")).statusCode).toBe(400);
     } finally {
         try {
-            for (const stop of [...shutdownHandlers.values()].reverse()) await stop();
+            await initiateShutdown('test cleanup');
         } finally {
-            shutdownHandlers.clear();
             await harness.close();
         }
     }
