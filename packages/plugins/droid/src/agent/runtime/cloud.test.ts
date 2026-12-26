@@ -26,6 +26,8 @@ function fixture() {
   let pending = true;
   let awaitingInput = true;
   let status: 'idle' | 'running' = 'idle';
+  let completedAt: number | undefined;
+  let updatedAt = 2;
   let messagesGate: Promise<void> | undefined;
   const messagesStarted = Promise.withResolvers<void>();
   const started = { status: 0, messages: 0, elicitations: 0 };
@@ -53,22 +55,25 @@ function fixture() {
       started.messages += 1;
       messagesStarted.resolve();
       await messagesGate;
-      const message = (id: string, role: string, text: string, createdAt: number) => ({ id, role, createdAt, content: [{ type: 'text', text }] });
+      const message = (id: string, role: string, text: string, createdAt: number) => ({ id, role, createdAt, updatedAt: createdAt, content: [{ type: 'text', text }] });
       return reply(200, { messages: [message('message-one', 'user', input.input.text, 2), message('older', 'assistant', 'A previous response', 1),
         ...(pending ? [] : [message('reply-one', 'assistant', 'Review ready', 3)])], pagination: { hasMore: false, nextCursor: null } });
     }
     expect(url.pathname).toBe('/api/v0/sessions/factory-session');
     started.status += 1;
     return reply(200, { sessionId: 'factory-session', computerId: 'factory-computer', status,
+      createdAt: 1, updatedAt, completedAt, messageCount: pending ? 2 : 3,
       artifacts: pending ? [] : [{ kind: 'pull_request', id: 'review-one', url: 'https://github.com/example/project/pull/42' }] });
   });
   const runtime = createDroidAgentRuntime({ plugin: { id: 'happier.agent.droid', version: '0.0.0' }, agent: { id: 'droid' }, signal });
-  const context = { signal, session: { id: 'session' }, services: { http: { request }, connectedAccounts: { materialize } } } as unknown as AgentSessionRuntimeContext;
+  const context = { signal, agent: { id: 'droid' }, session: { id: 'session' }, services: { http: { request }, connectedAccounts: { materialize } } } as unknown as AgentSessionRuntimeContext;
   return { runtime, context, request, started, messagesStarted: messagesStarted.promise,
     holdMessages(until: Promise<void>) { messagesGate = until; },
-    finishVendorQuestion() { awaitingInput = false; }, setRunning() { status = 'running'; }, setIdle() { status = 'idle'; },
+    holdVendorQuestion() { awaitingInput = true; }, finishVendorQuestion() { awaitingInput = false; },
+    setRunning() { status = 'running'; }, setIdle() { status = 'idle'; },
     answerInterrupt(status: number, body: unknown) { interrupt = { status, body }; },
-    recordReply() { pending = false; status = 'idle'; } };
+    finishWithoutReply(at: number) { status = 'idle'; completedAt = at; },
+    recordReply() { pending = false; status = 'idle'; completedAt = 4; updatedAt = 3; } };
 }
 
 function submittedExecuteBodies(request: ReturnType<typeof fixture>['request']): unknown[] {
@@ -386,6 +391,90 @@ describe('Factory hosted Droid Session', () => {
     expect(await session.readCloudTranscript!({ after: null, signal })).toMatchObject({ terminalTurn: { kind: 'turn-complete', turnId: 'turn-one' } });
     expect(submittedPrompts(factory.request)).toEqual([]);
   });
+
+  it.each([
+    { when: 'between readings', outcome: 'turn-failed' },
+    { when: 'across restart', outcome: 'turn-failed' },
+    { when: 'after reopening mid-turn', outcome: 'turn-failed' },
+    { when: 'with a reply between readings', outcome: 'turn-complete' },
+    { when: 'after Stop', outcome: 'turn-cancelled' },
+  ] as const)('publishes Factory $outcome $when and accepts the next message', async ({ when, outcome }) => {
+      const factory = fixture();
+      factory.finishVendorQuestion();
+      const published: AgentSessionRuntimeEvent[] = [];
+      async function open(kind: 'create' | 'resume') {
+        const source = kind === 'create'
+          ? { kind: 'environment' as const, selection: { savedEnvironmentId: 'environment:env-one' } }
+          : { kind: 'resume' as const, providerSessionId: 'factory-session' };
+        const session = await factory.runtime.sessions.open({
+          ...source, sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+          runtimeDescriptorV1: factory.runtime.sessions.resolveCloudSourceDescriptor?.(source) ?? undefined,
+          connectedAccounts: [{ purpose: 'factory-cloud', account }],
+        }, factory.context);
+        const { operations } = createNativeAgentSessionOperations({
+          host: { logger: { debug() {}, warn() {}, infoFile() {} }, classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); } },
+          session, expectedSessionId: 'happier-session',
+          directFacets: {
+            context: factory.context, cwd: '/managed', connectedAccounts: [],
+            capabilities: { open: ['create', 'resume'], delivery: ['newTurn'] },
+            cancellation: { declared: true, cancel: session.cancel!.bind(session) }, configuration: { declared: false }, compaction: { capability: null },
+            createCloudTranscriptProjection: () => ({ committedLocalIds: new Set(), async projectReplayEvent(event) { published.push(event); return true; } }),
+          },
+        });
+        operations.subscribeRuntimeEvents(event => published.push(event));
+        return operations;
+      }
+      let operations = await open('create');
+      const terminal = () => published.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled');
+      const observe = () => expect(operations.observeCloudTranscript!()).resolves.toEqual({ status: 'observed' });
+      try {
+        await operations.sendTurnPrompt(input.input.text, { localId: 'first', turnId: 'turn-one' });
+        const started = published.find(event => event.kind === 'turn-start');
+        expect(started).toMatchObject({ turnId: 'turn-one', agentTurnId: 'message-one' });
+        if (started?.kind !== 'turn-start' || !started.agentTurnId) throw new Error('Expected the accepted Factory turn');
+
+        if (when === 'after reopening mid-turn') factory.setRunning();
+        else factory.finishWithoutReply(1);
+        await observe();
+        expect(terminal()).toEqual([]);
+        if (when === 'across restart' || when === 'after reopening mid-turn') {
+          await operations.resetOrDisposeRuntime('runtime_recovery');
+          operations = await open('resume');
+          operations.takeUpCloudTurn!({ turnId: started.turnId, agentTurnId: started.agentTurnId });
+        }
+        if (when === 'across restart') {
+          // A restarted host can still see the prior idle snapshot after the new prompt appears in history.
+          await observe();
+          expect(terminal()).toEqual([]);
+          // The person may still be answering a question in Factory.
+          factory.finishWithoutReply(4);
+          factory.holdVendorQuestion();
+          await observe();
+          expect(terminal()).toEqual([]);
+          expect(published).toContainEqual(expect.objectContaining({ messageId: 'factory-input:request-one' }));
+          factory.finishVendorQuestion();
+        }
+        if (outcome === 'turn-complete') factory.recordReply();
+        else {
+          if (outcome === 'turn-cancelled') {
+            factory.setRunning();
+            await operations.cancelTurn();
+            await observe();
+            expect(terminal()).toEqual([]);
+          }
+          factory.finishWithoutReply(4);
+        }
+        await observe();
+        expect(terminal()).toMatchObject([{
+          kind: outcome, turnId: 'turn-one',
+          ...(outcome === 'turn-failed' ? { diagnostic: { code: 'factory_cloud_turn_without_answer' } } : {}),
+        }]);
+        if (outcome === 'turn-complete') expect(published).toContainEqual(expect.objectContaining({ messageId: 'reply-one', text: 'Review ready' }));
+        await operations.sendTurnPrompt('Go on', { localId: 'next', turnId: 'turn-two' });
+        expect(submittedPrompts(factory.request)).toEqual([input.input.text, 'Go on']);
+      } finally { await operations.resetOrDisposeRuntime('runtime_recovery'); }
+    },
+  );
 
   it('reads pending elicitations while loading history after reading session status', async () => {
     const factory = fixture();
