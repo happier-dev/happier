@@ -264,6 +264,22 @@ describe('SearchSettingsView', () => {
         expect(onChange).toHaveBeenCalledWith({ sessionTitleUpdates: 'session_agent' });
     });
 
+    it('shows the selected Machine’s saved Off choice when Background tasks opens with the Summarizer collapsed', async () => {
+        installDaemons({}, { second: { hints: { summarizerRunner: null } } });
+        await account.selectMachine(serverId, 'm2', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory);
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const { BACKGROUND_TASKS_SETTINGS } = await import('../llmTasks/backgroundTasksSettings');
+        const { SettingRow } = await import('@/components/settings/shell/SettingRow');
+        const screen = await renderScreen(<BackgroundTasksSettingsView />, { flushOptions: { runOnlyPendingTimers: true } });
+        await vi.waitFor(async () => {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            const row = screen.findAllByType(SettingRow).find(
+                item => item.props.setting === BACKGROUND_TASKS_SETTINGS.settings.memoryRunner,
+            );
+            expect(row?.props.detail).toBe('settingsBackgroundTasks.off');
+        });
+    });
+
     it('saves the background Memory hint runner through Search settings Action policy on the selected Machine', async () => {
         const auto = { v: 1, mode: 'auto', permissionMode: 'no_tools' } as const;
         const daemons = installDaemons({ hints: { summarizerRunner: auto } }, {

@@ -81,7 +81,7 @@ export function BackgroundTasksSettingsView() {
         ? refs.memoryRunner.anchor : requested;
     const [expansion, setExpansion] = React.useState<{ request: string | null; anchor: string | null }>();
     const expanded = expansion?.request === requested ? expansion.anchor : revealedRunner;
-    const memory = useMachineMemorySettings({ enabled: memoryEnabled && expanded === refs.memoryRunner.anchor });
+    const memory = useMachineMemorySettings({ enabled: memoryEnabled });
 
     const visibleRunners = BACKGROUND_RUNNER_SETTINGS.filter(({ task }) =>
         (task !== 'memory_hints' || memoryEnabled) && (task !== 'scm_commit_message' || scmEnabled));
