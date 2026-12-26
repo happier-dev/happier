@@ -293,7 +293,7 @@ describe('provider model selection contracts', () => {
         agentTargetKey: runtimeBindingBasis.agentTargetKey,
         connectionId: runtimeBindingBasis.connectionId,
         modelId: model.id,
-        modelCapabilities: model.capabilities,
+        credentialAuthorization: runtimeBindingBasis.credentialAuthorization,
         endpointTemplateId: runtimeBindingBasis.endpoint.endpointTemplateId,
         endpointUrl: runtimeBindingBasis.endpoint.normalizedUrl,
         protocol: runtimeBindingBasis.endpoint.protocol,
@@ -302,7 +302,6 @@ describe('provider model selection contracts', () => {
         adapterBindingKey: runtimeBindingBasis.prepared.adapterBindingKey,
         credentialDestination:
           runtimeBindingBasis.runtimeCredentialTransport.destination,
-        compatibilityFingerprint: 'compatibility-v1',
         adapterVersion: runtimeBindingBasis.adapterVersion,
       });
     const activeSelectionV1 = {
@@ -371,7 +370,6 @@ describe('provider model selection contracts', () => {
       { ...providerBindingV1, protocol: 'anthropic' },
       { ...providerBindingV1, materialization: 'spawnEnv' },
       { ...providerBindingV1, adapterBindingKey: undefined },
-      { ...providerBindingV1, compatibilityFingerprint: 'stale' },
       { ...providerBindingV1, bindingSecurityFingerprint: 'stale' },
     ]) {
       expect(read(incoherent)).toBeNull();

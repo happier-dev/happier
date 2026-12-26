@@ -152,16 +152,45 @@ it.each([
             const adapter = readLeasedAgentProviderBindingAdapter({ lease: runtime.lease, agentId });
             if (!adapter) throw new Error(`Expected actual ${agentId} Provider binding`);
             const runtimeStore = createProviderRuntimeStateStore({ happyHomeDir: join(runtime.happyHomeDir, 'source'), machineId: 'machine-a' });
+            let reportsReasoning = false;
+            let renamedSnapshot: ReturnType<typeof getActiveAccountSettingsSnapshot>;
             const services = createRuntimeProviderModelManagementServices({ machineId: 'machine-a', runtimeStore,
               acquireRuntimeLease: async () => runtime.lease, featureGate: { isEnabled: () => true },
-              getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot, resolveAddresses: async () => ['1.1.1.1'],
+              getAccountSettingsSnapshot: () => renamedSnapshot ?? getActiveAccountSettingsSnapshot(), resolveAddresses: async () => ['1.1.1.1'],
               client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: async ({ url }) => {
                 const data = provider === 'openrouter'
-                  ? [modelId, alternateModelId].map(id => ({ id, name: id, supported_parameters: ['tools'] }))
+                  ? [modelId, alternateModelId].map(id => ({ id, name: id, ...(reportsReasoning
+                    ? { reasoning: { mandatory: false, default_enabled: false } }
+                    : { supported_parameters: ['tools'] }) }))
                   : [{ ...model, type: 'language', tags: ['tool-use'] }];
                 const payload = new URL(url).pathname === '/api/v1/presets' ? { data: [], total_count: 0 } : { data };
                 return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(payload)) };
               } }), modelSettingsMutation: async () => { throw new Error('Use Account mutation'); } });
+            const launchStore = createProviderRuntimeStateStore({ happyHomeDir: join(runtime.happyHomeDir, 'requester'), machineId: 'machine-a' });
+            const cancellation = new AbortController();
+            const initialSelection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } };
+            const admit = (sessionId: string, selection: import('@happier-dev/protocol/providers/selection/v2').SessionModelSelection = initialSelection, readProjection = true) => createRuntimeProviderSpawnAuthorizationAttempt({
+              signal: cancellation.signal,
+              selection,
+              machineId: 'machine-a', agentTargetKey, agentId, lease: runtime.lease, runtimeStateStore: launchStore,
+              ...(readProjection ? { readModelProjection: (request, signal) => services.projectModels(request, signal) } : {}),
+              getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+              resolveAddresses: async () => ['1.1.1.1'], materializationBaseDir: runtime.happyHomeDir, sessionId,
+            });
+            const launchWithCatalog = async (sessionId: string, readProjection: boolean) => {
+              const launch = await admit(sessionId, initialSelection, readProjection);
+              if (!launch.ok || !('materializeAfterHooks' in launch.attempt)) throw new Error('Expected Provider launch');
+              try {
+                const result = await launch.attempt.materializeAfterHooks();
+                if (!result.ok) throw new Error(result.error.code);
+                return result.sessionBindingMetadata;
+              } finally {
+                launch.attempt.cleanupOnFailure();
+              }
+            };
+            const coldBinding = agentId === 'opencode' && provider === 'openrouter'
+              ? await launchWithCatalog('cold-catalog-session', false)
+              : null;
             const projection = await services.projectModels({ machineId: 'machine-a', agentTargetKey, sourceConnectionId: connectionId, mode: 'management' });
             if (boundaryError) throw boundaryError;
             if (projection.status !== 'success') throw new Error(JSON.stringify(projection));
@@ -169,17 +198,6 @@ it.each([
             if (!row) throw new Error(JSON.stringify({ failures: projection.refreshFailures, hidden: projection.hiddenSources, groups: projection.groups.map(group => ({ authorization: group.authorization, rows: group.rows.map(row => row.descriptor.id) })), runtime: (await runtimeStore.read()).catalogs.map(c => c.state) }));
             const compatibility = row.compatibility;
             expect(compatibility.result.status).toBe('experimental');
-            const launchStore = createProviderRuntimeStateStore({ happyHomeDir: join(runtime.happyHomeDir, 'requester'), machineId: 'machine-a' });
-            const cancellation = new AbortController();
-            const initialSelection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } };
-            const admit = (sessionId: string, selection: import('@happier-dev/protocol/providers/selection/v2').SessionModelSelection = initialSelection) => createRuntimeProviderSpawnAuthorizationAttempt({
-              signal: cancellation.signal,
-              selection,
-              machineId: 'machine-a', agentTargetKey, agentId, lease: runtime.lease, runtimeStateStore: launchStore,
-              readModelProjection: (request, signal) => services.projectModels(request, signal),
-              getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
-              resolveAddresses: async () => ['1.1.1.1'], materializationBaseDir: runtime.happyHomeDir, sessionId,
-            });
             attempt = await admit('experimental-session');
             if (!attempt.ok) throw new Error(JSON.stringify(attempt.error));
             expect(attempt).toMatchObject({ ok: true });
@@ -187,6 +205,50 @@ it.each([
             const materialized = await attempt.attempt.materializeAfterHooks();
             expect(materialized.ok ? null : materialized.error).toBeNull();
             expect(materialized).toMatchObject({ ok: true, sessionBindingMetadata: { connectionId, model: { id: model.id } } });
+            if (coldBinding && materialized.ok) {
+              const status = (launchBinding: typeof coldBinding) => services.resolveBindingStatus({
+                machineId: 'machine-a', agentTargetKey, selection: initialSelection, launchBinding,
+              });
+              expect(coldBinding.model?.capabilities?.toolRoundTrips).not.toBe('supported');
+              expect(row.descriptor.capabilities?.toolRoundTrips).toBe('supported');
+              const warmBinding = materialized.sessionBindingMetadata;
+              expect(warmBinding.runtimeBindingBasis).toEqual(coldBinding.runtimeBindingBasis);
+              expect(warmBinding.model?.id).toBe(coldBinding.model?.id);
+              expect(warmBinding.compatibilityFingerprint).not.toBe(coldBinding.compatibilityFingerprint);
+              await expect.soft(status(coldBinding), 'first catalog observation').resolves.toEqual({ status: 'current' });
+              reportsReasoning = true;
+              const refreshed = await services.projectModels({ machineId: 'machine-a', agentTargetKey,
+                sourceConnectionId: connectionId, mode: 'management', forceRefresh: true });
+              expect(refreshed).toMatchObject({ status: 'success', groups: [{
+                rows: expect.arrayContaining([expect.objectContaining({ descriptor: expect.objectContaining({
+                  id: modelId, capabilities: expect.objectContaining({ reasoningControls: 'supported' }),
+                }) })]),
+              }] });
+              const nextBinding = await launchWithCatalog('updated-catalog-session', true);
+              expect(nextBinding.runtimeBindingBasis).toEqual(warmBinding.runtimeBindingBasis);
+              expect(nextBinding.model?.id).toBe(warmBinding.model?.id);
+              expect(nextBinding.compatibilityFingerprint).not.toBe(warmBinding.compatibilityFingerprint);
+              await expect.soft(status(warmBinding), 'updated vendor capability').resolves.toEqual({ status: 'current' });
+
+              const beforeRename = getActiveAccountSettingsSnapshot()!;
+              try {
+                renamedSnapshot = {
+                  ...beforeRename,
+                  savedSecretResources: (beforeRename.savedSecretResources ?? []).map(resource => ({
+                    ...resource,
+                    revision: resource.revision + 1,
+                    storedContent: sealSavedSecretResourceStoredContentV1({
+                      resourceId: resource.resourceId,
+                      mode: 'plain',
+                      content: { v: 1, name: 'Renamed', kind: 'apiKey', value: 'test-only-secret' },
+                    }),
+                  })),
+                };
+                await expect(status(warmBinding), 'renamed Secret').resolves.toEqual({ status: 'current' });
+              } finally {
+                renamedSnapshot = null;
+              }
+            }
             if (agentId === 'codex' && provider === 'openrouter') {
               if (!materialized.ok) throw new Error('Expected first Provider materialization');
               const alternate = projection.groups.flatMap(group => group.rows).find(candidate => candidate.descriptor.id === alternateModelId);

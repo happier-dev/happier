@@ -381,7 +381,7 @@ describe('createSessionModelTransitionAuthorizer routing', () => {
             agentTargetKey: runtimeBindingBasis.agentTargetKey,
             connectionId: runtimeBindingBasis.connectionId,
             modelId: activeModel.id,
-            modelCapabilities: {},
+            credentialAuthorization: runtimeBindingBasis.credentialAuthorization,
             endpointTemplateId:
               runtimeBindingBasis.endpoint.endpointTemplateId,
             endpointUrl: runtimeBindingBasis.endpoint.normalizedUrl,
@@ -391,9 +391,6 @@ describe('createSessionModelTransitionAuthorizer routing', () => {
               runtimeBindingBasis.prepared.materialization,
             credentialDestination:
               runtimeCredentialTransport.destination,
-            compatibilityFingerprint:
-              activeTargetBase.sessionBindingMetadata!
-                .compatibilityFingerprint,
             adapterVersion: runtimeBindingBasis.adapterVersion,
           }),
       },
@@ -525,7 +522,7 @@ describe('createSessionModelTransitionAuthorizer routing', () => {
           agentTargetKey: runtimeBindingBasis.agentTargetKey,
           connectionId: runtimeBindingBasis.connectionId,
           modelId: trackedModel.id,
-          modelCapabilities: {},
+          credentialAuthorization: runtimeBindingBasis.credentialAuthorization,
           endpointTemplateId:
             runtimeBindingBasis.endpoint.endpointTemplateId,
           endpointUrl: runtimeBindingBasis.endpoint.normalizedUrl,
@@ -535,8 +532,6 @@ describe('createSessionModelTransitionAuthorizer routing', () => {
             runtimeBindingBasis.prepared.materialization,
           credentialDestination:
             runtimeCredentialTransport.destination,
-          compatibilityFingerprint:
-            trackedSessionBindingMetadataBase.compatibilityFingerprint,
           adapterVersion: runtimeBindingBasis.adapterVersion,
         }),
     };

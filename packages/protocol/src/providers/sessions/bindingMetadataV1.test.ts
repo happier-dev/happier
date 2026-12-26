@@ -136,7 +136,7 @@ describe('session provider binding metadata', () => {
         agentTargetKey: runtimeBindingBasis.agentTargetKey,
         connectionId: runtimeBindingBasis.connectionId,
         modelId: model.id,
-        modelCapabilities: model.capabilities,
+        credentialAuthorization: runtimeBindingBasis.credentialAuthorization,
         endpointTemplateId: runtimeBindingBasis.endpoint.endpointTemplateId,
         endpointUrl: runtimeBindingBasis.endpoint.normalizedUrl,
         protocol: runtimeBindingBasis.endpoint.protocol,
@@ -145,7 +145,6 @@ describe('session provider binding metadata', () => {
         adapterBindingKey: runtimeBindingBasis.prepared.adapterBindingKey,
         credentialDestination:
           runtimeBindingBasis.runtimeCredentialTransport.destination,
-        compatibilityFingerprint: 'compatibility-v1',
         adapterVersion: runtimeBindingBasis.adapterVersion,
       });
     const coherentBinding = {
@@ -173,7 +172,7 @@ describe('session provider binding metadata', () => {
           agentTargetKey: runtimeBindingBasis.agentTargetKey,
           connectionId: runtimeBindingBasis.connectionId,
           modelId: 'gpt-4',
-          modelCapabilities: model.capabilities,
+          credentialAuthorization: runtimeBindingBasis.credentialAuthorization,
           endpointTemplateId: runtimeBindingBasis.endpoint.endpointTemplateId,
           endpointUrl: runtimeBindingBasis.endpoint.normalizedUrl,
           protocol: runtimeBindingBasis.endpoint.protocol,
@@ -182,7 +181,6 @@ describe('session provider binding metadata', () => {
           adapterBindingKey: runtimeBindingBasis.prepared.adapterBindingKey,
           credentialDestination:
             runtimeBindingBasis.runtimeCredentialTransport.destination,
-          compatibilityFingerprint: 'compatibility-v1',
           adapterVersion: runtimeBindingBasis.adapterVersion,
         }),
       },

@@ -737,10 +737,11 @@ describe('real execution Run launch admission', () => {
         const providerBindingV1 = { v: 1, connectionId: 'pc_gateway', contributionKey, connectionRevision: 1, protocol: 'openai-responses',
             materialization: 'engineConfig', adapterBindingKey: 'gateway', compatibilityFingerprint: 'compatibility-v1', model, runtimeBindingBasis,
             bindingSecurityFingerprint: createProviderBindingSecurityFingerprintV1({ agentTargetKey, connectionId: 'pc_gateway', modelId: model.id,
-                modelCapabilities: {}, endpointTemplateId: 'responses', endpointUrl: runtimeBindingBasis.endpoint.normalizedUrl,
+                credentialAuthorization: runtimeBindingBasis.credentialAuthorization,
+                endpointTemplateId: 'responses', endpointUrl: runtimeBindingBasis.endpoint.normalizedUrl,
                 protocol: 'openai-responses', publicHeaders: {}, materialization: 'engineConfig', adapterBindingKey: 'gateway',
                 credentialDestination: runtimeBindingBasis.runtimeCredentialTransport.destination,
-                compatibilityFingerprint: 'compatibility-v1', adapterVersion: 1 }),
+                adapterVersion: 1 }),
             displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' } };
         const show = async (active: boolean, owner: Record<string, unknown>) => {
             storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,

@@ -1280,15 +1280,17 @@ function completeProviderSpawnAuthorization(
     } catch (error) {
       return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', errorContext, error) };
     }
+    const credentialAuthorization = {
+      connectionSecurityFingerprint: record.connectionSecurityFingerprint,
+      grantFingerprint: connectionAuthorization.grantFingerprint,
+      selectedSecretBindingId: null,
+      selectedSecretRecordFingerprint: null,
+    };
     const bindingSecurityFingerprint = createProviderBindingSecurityFingerprintV1({
       agentTargetKey: input.agentTargetKey,
       connectionId,
       modelId: model.id,
-      modelCapabilities: {
-        ...(model.capabilities?.reasoningControls
-          ? { reasoningControls: model.capabilities.reasoningControls }
-          : {}),
-      },
+      credentialAuthorization,
       deployment: {
         kind: 'managedLocal',
         gatewayPlacement: record.connection.gatewayPlacement ?? { kind: 'sessionMachine' },
@@ -1303,7 +1305,6 @@ function completeProviderSpawnAuthorization(
       ...(runtimeCredentialTransport
         ? { credentialDestination: runtimeCredentialTransport.destination }
         : {}),
-      compatibilityFingerprint: compatibility.compatibilityFingerprint,
       adapterVersion: adapter.adapter.adapterVersion,
     });
     const binding: ManagedProviderBindingAuthorizationFacts = {
@@ -1325,11 +1326,8 @@ function completeProviderSpawnAuthorization(
       connectionId: record.connectionId,
       connectionRevision: record.connection.revision,
       machineId: input.machineId,
-      connectionSecurityFingerprint: record.connectionSecurityFingerprint,
+      ...credentialAuthorization,
       bindingSecurityFingerprint,
-      grantFingerprint: connectionAuthorization.grantFingerprint,
-      selectedSecretBindingId: null,
-      selectedSecretRecordFingerprint: null,
     });
     const sessionBindingMetadata = SessionProviderBindingMetadataV1Schema.parse({
       v: 1,
@@ -1438,15 +1436,18 @@ function completeProviderSpawnAuthorization(
   } catch (error) {
     return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', errorContext, error) };
   }
+  const reference = credentialReferenceResult.reference;
+  const credentialAuthorization = {
+    connectionSecurityFingerprint: record.connectionSecurityFingerprint,
+    grantFingerprint: connectionAuthorization.grantFingerprint,
+    selectedSecretBindingId: reference.kind === 'apiKey' ? reference.secretId : null,
+    selectedSecretRecordFingerprint: reference.kind === 'apiKey' ? providerCredentialReferenceFingerprint(reference) : null,
+  };
   const bindingSecurityFingerprint = createProviderBindingSecurityFingerprintV1({
     agentTargetKey: input.agentTargetKey,
     connectionId,
     modelId: model.id,
-    modelCapabilities: {
-      ...(model.capabilities?.reasoningControls
-        ? { reasoningControls: model.capabilities.reasoningControls }
-        : {}),
-    },
+    credentialAuthorization,
     endpointTemplateId: endpoint.endpointTemplateId,
     endpointUrl: endpoint.normalizedUrl,
     protocol: endpoint.protocol,
@@ -1454,7 +1455,6 @@ function completeProviderSpawnAuthorization(
     materialization: prepared.materialization,
     ...(prepared.adapterBindingKey ? { adapterBindingKey: prepared.adapterBindingKey } : {}),
     ...(runtimeCredentialTransport ? { credentialDestination: runtimeCredentialTransport.destination } : {}),
-    compatibilityFingerprint: compatibility.compatibilityFingerprint,
     adapterVersion: adapter.adapter.adapterVersion,
   });
   const binding: AgentProviderBindingResolvedFacts = {
@@ -1476,16 +1476,12 @@ function completeProviderSpawnAuthorization(
     runtimeCredentialTransport,
     compatibilityFingerprint: compatibility.compatibilityFingerprint,
   };
-  const reference = credentialReferenceResult.reference;
   const ticket = mintProviderBindingAuthorizationTicket({
     connectionId: record.connectionId,
     connectionRevision: record.connection.revision,
     machineId: input.machineId,
-    connectionSecurityFingerprint: record.connectionSecurityFingerprint,
+    ...credentialAuthorization,
     bindingSecurityFingerprint,
-    grantFingerprint: connectionAuthorization.grantFingerprint,
-    selectedSecretBindingId: reference.kind === 'apiKey' ? reference.secretId : null,
-    selectedSecretRecordFingerprint: reference.kind === 'apiKey' ? providerCredentialReferenceFingerprint(reference) : null,
   });
   const sessionBindingMetadata = SessionProviderBindingMetadataV1Schema.parse({
     v: 1,

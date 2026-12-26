@@ -304,6 +304,7 @@ function runtimeModelIdReadbackCanProveTarget(
     if (target.sessionBindingMetadata === null) return null;
     const {
       model: _model,
+      compatibilityFingerprint: _compatibilityFingerprint,
       bindingSecurityFingerprint: _bindingSecurityFingerprint,
       ...modelIndependentMetadata
     } = target.sessionBindingMetadata;

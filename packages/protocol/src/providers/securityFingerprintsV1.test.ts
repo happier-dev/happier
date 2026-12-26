@@ -461,25 +461,33 @@ describe('typed provider security fingerprints', () => {
     }
   });
 
-  it('binds an agent/model/materialization without accepting display or secret values', () => {
+  it('binds the configured model route and authorized credentials', () => {
     const base = {
       agentTargetKey: 'agent:codex', connectionId: 'pc_a', modelId: 'model/a',
       endpointTemplateId: 'responses', endpointUrl: 'https://example.test/v1', protocol: 'openai-responses',
       publicHeaders: {}, materialization: 'engineConfig', adapterBindingKey: 'pc_a',
-      modelCapabilities: {},
       credentialDestination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
-      compatibilityFingerprint: 'compatibility:v1:a', adapterVersion: 1,
+      credentialAuthorization: {
+        connectionSecurityFingerprint: 'connection-security:v2:a',
+        grantFingerprint: 'machine-grant:v2:a',
+        selectedSecretBindingId: 'secret-a',
+      },
+      adapterVersion: 1,
     } as const;
-    expect(createProviderBindingSecurityFingerprintV1({ ...base, modelId: 'model/b' })).not.toBe(
-      createProviderBindingSecurityFingerprintV1(base),
-    );
+    const fingerprint = createProviderBindingSecurityFingerprintV1(base);
+    expect(createProviderBindingSecurityFingerprintV1({ ...base, modelId: 'model/b' })).not.toBe(fingerprint);
+    expect(createProviderBindingSecurityFingerprintV1({ ...base, endpointUrl: 'https://other.example.test/v1' })).not.toBe(fingerprint);
+    expect(createProviderBindingSecurityFingerprintV1({ ...base, protocol: 'openai-chat' })).not.toBe(fingerprint);
+    expect(createProviderBindingSecurityFingerprintV1({ ...base, publicHeaders: { 'X-Routing': 'other' } })).not.toBe(fingerprint);
     expect(createProviderBindingSecurityFingerprintV1({
-      ...base,
-      modelCapabilities: { reasoningControls: 'unsupported' },
-    })).toBe(createProviderBindingSecurityFingerprintV1({
-      ...base,
-      modelCapabilities: { reasoningControls: 'supported' },
-    }));
+      ...base, credentialDestination: { ...base.credentialDestination, name: 'X-API-Key' },
+    })).not.toBe(fingerprint);
+    expect(createProviderBindingSecurityFingerprintV1({
+      ...base, credentialAuthorization: { ...base.credentialAuthorization, grantFingerprint: 'machine-grant:v2:b' },
+    })).not.toBe(fingerprint);
+    expect(createProviderBindingSecurityFingerprintV1({
+      ...base, credentialAuthorization: { ...base.credentialAuthorization, selectedSecretBindingId: 'secret-b' },
+    })).not.toBe(fingerprint);
   });
 
   it('binds managed sessions to a logical implementation identity and never a realized URL', () => {
@@ -488,7 +496,10 @@ describe('typed provider security fingerprints', () => {
       agentTargetKey: 'agent:codex',
       connectionId: 'pc_a',
       modelId: 'model/a',
-      modelCapabilities: {},
+      credentialAuthorization: {
+        connectionSecurityFingerprint: 'connection-security:v2:a',
+        grantFingerprint: 'machine-grant:v2:a',
+      },
       deployment: {
         kind: 'managedLocal',
         implementationIdentity: managedDeployment.implementationIdentity,
@@ -503,7 +514,6 @@ describe('typed provider security fingerprints', () => {
       protocol: 'openai-responses',
       publicHeaders: {},
       materialization: 'engineConfig',
-      compatibilityFingerprint: 'compatibility:v1:a',
       adapterVersion: 1,
     } as const;
     const fingerprint = createProviderBindingSecurityFingerprintV1(base);
@@ -1103,9 +1113,12 @@ describe('typed provider security fingerprints', () => {
       }),
       binding: createProviderBindingSecurityFingerprintV1({
         agentTargetKey: 'agent:codex', connectionId: 'pc_a', modelId: 'model-a',
-        modelCapabilities: {},
+        credentialAuthorization: {
+          connectionSecurityFingerprint: 'connection-security:v2:a',
+          grantFingerprint: 'machine-grant:v2:a',
+        },
         endpointTemplateId: 'responses', endpointUrl: 'https://example.test/v1', protocol: 'openai-responses',
-        publicHeaders: {}, materialization: 'engineConfig', compatibilityFingerprint: 'compatibility:v1:a', adapterVersion: 1,
+        publicHeaders: {}, materialization: 'engineConfig', adapterVersion: 1,
       }),
       endpointSet: createProviderEndpointSetFingerprintV1({ endpoints: [{
         endpointTemplateId: 'responses',
@@ -1170,7 +1183,7 @@ describe('typed provider security fingerprints', () => {
       }),
     }).toEqual({
       connection: 'connection-security:v1:z_cpCxi4SC1u3YOFEgEEOBOYGRe8k6yJWe4TZD2p-4U',
-      binding: 'binding-security:v1:sJWzredb9c_zMusg1SuSlnmpcu1aZLg68xZq13px_Ts',
+      binding: 'binding-security:v1:v7tIabNg2QhFzxGHlPHHPNCaw__rgXLx5EnnzSh2wUg',
       endpointSet: 'endpoint-set:v1:f4ZdXevIRRzkFVGwThPc6Qx9j4h65iX5k50NQ_x5OAQ',
       compatibility: 'compatibility:v1:CiZD3bgW42HDQ6GXxOMx0ptNdo7KxQ5_dSpP9eGLeIs',
       probeRequest: 'probe-request:v1:Eb16GT7N-zpr2uyyAxYGnbBuL-DEdjX6pufr3fe5pAU',

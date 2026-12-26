@@ -456,11 +456,7 @@ function withRuntimeBindingBasis(
     agentTargetKey: runtimeBindingBasis.agentTargetKey,
     connectionId: runtimeBindingBasis.connectionId,
     modelId: model.id,
-    modelCapabilities: {
-      ...(model.capabilities?.reasoningControls
-        ? { reasoningControls: model.capabilities.reasoningControls }
-        : {}),
-    },
+    credentialAuthorization: runtimeBindingBasis.credentialAuthorization,
     endpointTemplateId: runtimeBindingBasis.endpoint.endpointTemplateId,
     protocol: runtimeBindingBasis.endpoint.protocol,
     publicHeaders: runtimeBindingBasis.endpoint.publicHeaders,
@@ -474,8 +470,6 @@ function withRuntimeBindingBasis(
             runtimeBindingBasis.runtimeCredentialTransport.destination,
         }
       : {}),
-    compatibilityFingerprint:
-      input.sessionBindingMetadata.compatibilityFingerprint,
     adapterVersion: runtimeBindingBasis.adapterVersion,
   };
   const bindingSecurityFingerprint =

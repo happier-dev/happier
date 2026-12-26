@@ -551,11 +551,17 @@ describe('resolveContextWarningWindowTokens', () => {
             pid: 123,
             processStartTimeMs: 1_000,
         };
+        const credentialAuthorization = {
+            connectionSecurityFingerprint: 'connection-security-v1',
+            grantFingerprint: 'grant-v1',
+            selectedSecretBindingId: 'binding-v1',
+            selectedSecretRecordFingerprint: 'record-v1',
+        };
         const bindingSecurityFingerprint = createProviderBindingSecurityFingerprintV1({
             agentTargetKey: 'agent:happier.agent.claude/claude',
             connectionId: 'pc_provider',
             modelId: 'provider-active',
-            modelCapabilities: {},
+            credentialAuthorization,
             endpointTemplateId: 'responses',
             endpointUrl: 'https://provider.example/v1',
             protocol: 'openai-responses',
@@ -567,7 +573,6 @@ describe('resolveContextWarningWindowTokens', () => {
                 name: 'authorization',
                 format: 'bearer',
             },
-            compatibilityFingerprint: 'compatibility-v1',
             adapterVersion: 1,
         });
         const metadata = MetadataSchema.parse({
@@ -622,12 +627,7 @@ describe('resolveContextWarningWindowTokens', () => {
                         adapterBindingKey: 'openrouter',
                     },
                     adapterVersion: 1,
-                    credentialAuthorization: {
-                        connectionSecurityFingerprint: 'connection-security-v1',
-                        grantFingerprint: 'grant-v1',
-                        selectedSecretBindingId: 'binding-v1',
-                        selectedSecretRecordFingerprint: 'record-v1',
-                    },
+                    credentialAuthorization,
                     agentSupport: {
                         acceptsProtocols: ['openai-responses'],
                         required: { streaming: true },

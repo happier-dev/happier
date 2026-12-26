@@ -682,7 +682,7 @@ async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
       agentTargetKey: runtimeBindingBasis.agentTargetKey,
       connectionId: runtimeBindingBasis.connectionId,
       modelId: model.id,
-      modelCapabilities: {},
+      credentialAuthorization: runtimeBindingBasis.credentialAuthorization,
       endpointTemplateId: runtimeBindingBasis.endpoint.endpointTemplateId,
       endpointUrl: runtimeBindingBasis.endpoint.normalizedUrl,
       protocol: runtimeBindingBasis.endpoint.protocol,
@@ -691,7 +691,6 @@ async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
       adapterBindingKey: runtimeBindingBasis.prepared.adapterBindingKey,
       credentialDestination:
         runtimeBindingBasis.runtimeCredentialTransport.destination,
-      compatibilityFingerprint,
       adapterVersion: runtimeBindingBasis.adapterVersion,
     });
   const sessionBindingMetadata = {

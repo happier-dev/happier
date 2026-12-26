@@ -221,11 +221,6 @@ export function createSessionProviderBindingFingerprintV1(
       agentTargetKey: basis.agentTargetKey,
       connectionId: basis.connectionId,
       modelId: model.id,
-      modelCapabilities: {
-        ...(model.capabilities?.reasoningControls
-          ? { reasoningControls: model.capabilities.reasoningControls }
-          : {}),
-      },
       endpointTemplateId: basis.endpoint.endpointTemplateId,
       protocol: basis.endpoint.protocol,
       publicHeaders: basis.endpoint.publicHeaders,
@@ -239,7 +234,7 @@ export function createSessionProviderBindingFingerprintV1(
               basis.runtimeCredentialTransport.destination,
           }
         : {}),
-      compatibilityFingerprint: binding.compatibilityFingerprint,
+      credentialAuthorization: basis.credentialAuthorization,
       adapterVersion: basis.adapterVersion,
     };
     return basis.deployment.kind === 'managedLocal'

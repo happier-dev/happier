@@ -13,8 +13,8 @@ import {
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { AgentProviderRequirementsV1 } from './compatibility/v1.js';
-import type { CapabilitySupport, ProviderWireProtocol } from './capabilities/v1.js';
-import { CapabilitySupportSchema, ProviderWireProtocolSchema } from './capabilities/v1.js';
+import type { ProviderWireProtocol } from './capabilities/v1.js';
+import { ProviderWireProtocolSchema } from './capabilities/v1.js';
 import {
   ProviderCatalogParserV1Schema,
   ProviderCatalogProbeV1Schema,
@@ -378,13 +378,14 @@ type ProviderBindingSecurityFingerprintV1Base = Readonly<{
   agentTargetKey: string;
   connectionId: string;
   modelId: string;
-  modelCapabilities: Readonly<{
-    reasoningControls?: CapabilitySupport;
-  }>;
   materialization: AgentProviderRequirementsV1['materialization'];
   adapterBindingKey?: string;
   credentialDestination?: ProviderCredentialDestinationV1;
-  compatibilityFingerprint: string;
+  credentialAuthorization: Readonly<{
+    connectionSecurityFingerprint: string;
+    grantFingerprint: string;
+    selectedSecretBindingId?: string | null;
+  }>;
   adapterVersion: number;
 }>;
 
@@ -417,42 +418,31 @@ export function createProviderBindingSecurityFingerprintV1(
     | ProviderBindingManagedEndpointIdentityV1
   ),
 ): string {
-  const adapterBindingKey = input.adapterBindingKey === undefined
-    ? null
-    : ProviderAdapterBindingKeyV1Schema.parse(input.adapterBindingKey);
-  const compatibilityFingerprint = input.compatibilityFingerprint;
-  if (!compatibilityFingerprint || compatibilityFingerprint !== compatibilityFingerprint.trim()) {
-    throw new TypeError('Compatibility fingerprint must be canonical');
-  }
+  const { credentialAuthorization } = input;
   const normalizedSharedFacts = {
     agentTargetKey: ProviderAgentTargetKeySchema.parse(input.agentTargetKey),
     connectionId: ProviderConnectionIdSchema.parse(input.connectionId),
     modelId: ProviderModelIdSchema.parse(input.modelId),
-    modelCapabilities: {
-      reasoningControls: input.modelCapabilities.reasoningControls === undefined
-        ? null
-        : CapabilitySupportSchema.parse(input.modelCapabilities.reasoningControls),
-    },
     materialization: input.materialization,
-    adapterBindingKey,
+    adapterBindingKey: input.adapterBindingKey === undefined
+      ? null
+      : ProviderAdapterBindingKeyV1Schema.parse(input.adapterBindingKey),
     credentialDestination: input.credentialDestination ? normalizeDestination(input.credentialDestination) : null,
-    compatibilityFingerprint,
     adapterVersion: positiveSchemaVersion(input.adapterVersion, 'Adapter version'),
+    credentialAuthorization: {
+      connectionSecurityFingerprint: credentialAuthorization.connectionSecurityFingerprint,
+      grantFingerprint: credentialAuthorization.grantFingerprint,
+      // The chosen Secret counts, not its revision: a rename is a new revision too.
+      selectedSecretBindingId: credentialAuthorization.selectedSecretBindingId ?? null,
+    },
   };
   if (input.deployment?.kind !== 'managedLocal') {
     return createProviderFingerprintV1('binding-security', {
-      agentTargetKey: normalizedSharedFacts.agentTargetKey,
-      connectionId: normalizedSharedFacts.connectionId,
-      modelId: normalizedSharedFacts.modelId,
+      ...normalizedSharedFacts,
       endpointTemplateId: ProviderLocalIdSchema.parse(input.endpointTemplateId),
       endpointUrl: ProviderEndpointUrlSyntaxSchema.parse(input.endpointUrl),
       protocol: ProviderWireProtocolSchema.parse(input.protocol),
       publicHeaders: normalizeProviderPublicHeaders(input.publicHeaders),
-      materialization: normalizedSharedFacts.materialization,
-      adapterBindingKey: normalizedSharedFacts.adapterBindingKey,
-      credentialDestination: normalizedSharedFacts.credentialDestination,
-      compatibilityFingerprint: normalizedSharedFacts.compatibilityFingerprint,
-      adapterVersion: normalizedSharedFacts.adapterVersion,
     });
   }
   if ('endpointUrl' in input) {

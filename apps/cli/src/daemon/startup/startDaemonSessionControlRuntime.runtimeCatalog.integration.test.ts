@@ -11313,7 +11313,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             connectionId:
                                 retainedRuntimeBindingBasis.connectionId,
                             modelId: retainedModel.id,
-                            modelCapabilities: {},
+                            credentialAuthorization: retainedRuntimeBindingBasis.credentialAuthorization,
                             endpointTemplateId:
                                 retainedRuntimeBindingBasis.endpoint
                                     .endpointTemplateId,
@@ -11326,8 +11326,6 @@ describe('startDaemonSessionControlRuntime', () => {
                             materialization:
                                 retainedRuntimeBindingBasis.prepared
                                     .materialization,
-                            compatibilityFingerprint:
-                                retainedCompatibilityFingerprint,
                             adapterVersion:
                                 retainedRuntimeBindingBasis.adapterVersion,
                             deployment: {

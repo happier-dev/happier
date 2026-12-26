@@ -567,11 +567,11 @@ describe('resolveSessionModelSelectionDisposition', () => {
             providerBindingV1: { ...binding,
                 bindingSecurityFingerprint: createProviderBindingSecurityFingerprintV1({
                     agentTargetKey: basis.agentTargetKey, connectionId: basis.connectionId, modelId: binding.model.id,
-                    modelCapabilities: binding.model.capabilities ?? {}, endpointTemplateId: basis.endpoint.endpointTemplateId,
+                    credentialAuthorization: basis.credentialAuthorization, endpointTemplateId: basis.endpoint.endpointTemplateId,
                     endpointUrl: basis.endpoint.normalizedUrl, protocol: basis.endpoint.protocol, publicHeaders: basis.endpoint.publicHeaders,
                     materialization: basis.prepared.materialization, adapterBindingKey: basis.prepared.adapterBindingKey,
                     ...(basis.runtimeCredentialTransport ? { credentialDestination: basis.runtimeCredentialTransport.destination } : {}),
-                    compatibilityFingerprint: binding.compatibilityFingerprint, adapterVersion: basis.adapterVersion,
+                    adapterVersion: basis.adapterVersion,
                 }),
             },
         };
