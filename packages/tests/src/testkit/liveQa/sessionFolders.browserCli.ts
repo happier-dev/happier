@@ -17,6 +17,7 @@ import { isAbsolute, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { chromium } from '@playwright/test';
+import { z } from 'zod';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import {
     ACCOUNT_ERASURE_CONFIRMATION_V1,
@@ -162,8 +163,14 @@ async function eraseAccount(home: string, auth: TestAuth) {
 
 async function replay(config: ReturnType<typeof configuration>) {
     const { app, home, bundle } = config;
-    const capture = await readSourceRuntimeBundleRecord(config.daemonEntry);
-    assert.ok(capture?.identity && capture.entrypoint === config.daemonEntry, 'Use the captured daemon entrypoint');
+    const capture = z.object({
+        identity: z.string().min(1),
+        entrypoint: z.string(),
+        cliDir: z.string(),
+        env: z.record(z.string(), z.string()).optional(),
+        sourceCapture: z.object({ revision: z.string(), overlayDigest: z.string().nullish() }),
+    }).parse(await readSourceRuntimeBundleRecord(config.daemonEntry));
+    assert.equal(capture.entrypoint, config.daemonEntry, 'Use the captured daemon entrypoint');
     assert.equal(capture.sourceCapture.revision, config.daemonRevision);
     assert.ok(!capture.sourceCapture.overlayDigest, 'Use an origin-backed daemon capture');
     const cliLaunchSpec = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: {

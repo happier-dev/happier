@@ -1328,8 +1328,13 @@ it.each(['Preset', 'unchanged Preset with a Saved Secret', 'several reviewers', 
       const startedWithSecret = async () => {
         const events = await readFakeClaudeLogEvents(agent.logPath);
         const prompts = events.filter(event => event.type === 'sdk_stdin' && String(event.userText).includes(input.instructions));
-        return prompts.map(prompt => events.find(event => event.type === 'invocation' && event.invocationId === prompt.invocationId)
-          ?.environmentAttestation?.[secretName]?.sha256);
+        return prompts.map(prompt => {
+          const attestation = events.find(event => event.type === 'invocation' && event.invocationId === prompt.invocationId)
+            ?.environmentAttestation;
+          if (!attestation || typeof attestation !== 'object' || !(secretName in attestation)) return undefined;
+          const secret = attestation[secretName];
+          return secret && typeof secret === 'object' && 'sha256' in secret ? secret.sha256 : undefined;
+        });
       };
       expect(await startedWithSecret()).toEqual([expectedDigest(initialSecret)]);
       if (secretRevision === undefined) throw new Error('Saved Secret creation omitted its revision');

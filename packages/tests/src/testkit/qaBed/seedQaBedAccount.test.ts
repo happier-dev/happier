@@ -10,6 +10,7 @@ import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema, ProjectAccountWorkspaceRefV1Schema }
   from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectProjectListV1, resolveProjectContextSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 
 import { fetchArtifactViaApi, decodeEncryptedArtifactJsonBase64ForCliAccessKey, listArtifactsViaApi } from '../artifactApi';
@@ -114,6 +115,7 @@ it('seeds Production and a deployed preview as ordinary API records without a da
   expect(domains).toMatchObject({ ok: true, domains: [expect.objectContaining({ state: 'warning', targetLinkId: expect.any(String) })] });
   if (!domains.ok || !domains.domains[0]) throw new Error('preview Domain missing');
   const domain = domains.domains[0];
+  if (!hasDeploymentArtifactContentV1(domain)) throw new Error('preview Domain omitted its content Artifact');
   const saved = await fetchArtifactViaApi({ baseUrl: server.baseUrl, token: seeded.auth.token, artifactId: domain.contentArtifactId });
   const cliAccessKey = buildTestAccountCliAuthCredentials({ auth: seeded.auth, mode: 'dataKey' });
   if (!('encryption' in cliAccessKey)) throw new Error('Expected demo Account data-key credentials');
