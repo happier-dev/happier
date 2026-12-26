@@ -189,6 +189,7 @@ describe("Polar billing end to end on a real database", () => {
         let checkoutStatus = "open";
         const changes: Record<string, unknown>[] = [];
         let failedChange: 402 | 504 | null = null;
+        let failedRestore: "refused" | "timeout" | "applied" | "unreadable" | null = null;
         const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: config(false) }, async (input, init) => {
             const { pathname } = new URL(String(input));
             if (pathname === "/v1/checkouts/" && init?.method === "POST") {
@@ -202,6 +203,11 @@ describe("Polar billing end to end on a real database", () => {
                 const change = JSON.parse(String(init.body));
                 changes.push(change);
                 if (change.product_id && (sub.cancel_at_period_end || failedChange)) return new Response("{}", { status: failedChange ?? 403 });
+                if (change.cancel_at_period_end === true && failedRestore) {
+                    if (failedRestore === "refused") return Response.json({}, { status: 403 });
+                    if (failedRestore === "applied") sub.cancel_at_period_end = true;
+                    throw new DOMException("Test response timed out", "TimeoutError");
+                }
                 if (typeof change.cancel_at_period_end === "boolean") sub.cancel_at_period_end = change.cancel_at_period_end;
                 else if (change.proration_behavior === "next_period") sub.pending_update = { product_id: change.product_id };
                 else if (change.pending_update === null) sub.pending_update = null;
@@ -217,6 +223,9 @@ describe("Polar billing end to end on a real database", () => {
                     name: "order.paid", source: "system", timestamp: item.created_at, metadata: { order_id: item.id },
                 })) : [];
                 return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+            }
+            if (pathname === "/v1/subscriptions/" && failedRestore === "unreadable" && sub.cancel_at_period_end === false) {
+                return Response.json({}, { status: 503 });
             }
             return fake.fetchImpl(input, init);
         });
@@ -299,6 +308,25 @@ describe("Polar billing end to end on a real database", () => {
             expect(declined.statusCode, declined.body).toBe(402);
             expect(declined.json()).toEqual({ error: "payment_failed" });
             expect(sub.cancel_at_period_end).toBe(true);
+            for (const restore of ["refused", "timeout", "applied", "unreadable"] as const) {
+                expect((await post("/v1/billing/refresh", {})).statusCode).toBe(200);
+                expect((await read()).plan).toMatchObject({ id: "plus", renews: false });
+                changes.length = 0;
+                failedRestore = restore;
+                const result = await switchTo("year");
+                failedRestore = null;
+                expect(changes).toEqual([
+                    { cancel_at_period_end: false },
+                    { product_id: yearlyId, proration_behavior: "invoice" },
+                    { cancel_at_period_end: true },
+                ]);
+                expect(sub).toMatchObject({ product_id: monthlyId, cancel_at_period_end: restore === "applied" });
+                expect(result.statusCode, result.body).toBe(restore === "applied" ? 402 : 503);
+                expect(result.json()).toEqual({ error: restore === "applied" ? "payment_failed" : "plan_change_unconfirmed" });
+                expect((await post("/v1/billing/refresh", {})).statusCode).toBe(200);
+                expect((await read()).plan).toMatchObject({ id: "plus", renews: restore !== "applied" });
+                sub.cancel_at_period_end = true;
+            }
             // Polar gave no clear answer: the change may have been made and charged, so it is neither refused nor unavailable.
             failedChange = 504;
             const unconfirmed = await switchTo("year");
@@ -1792,6 +1820,87 @@ describe("Polar billing end to end on a real database", () => {
         await reconcileBillingForRef(account.id, { env: BASE_ENV, polar });
         expect(await read()).toMatchObject({ ok: true, inGrace: true, voiceBillingBlocked: false, plan: { id: PLUS.id } });
     });
+
+    it.each(["manual", "app_store", "none"] as const)(
+        "keeps current coverage while Polar still reports an old period end (%s)",
+        async (source) => {
+            const account = await db.account.create({ data: { publicKey: randomUUID() } });
+            const now = new Date();
+            const oldEnd = new Date(now.getTime() - DAY_MS);
+            const liveEnd = new Date(now.getTime() + 30 * DAY_MS);
+            const proProduct = randomUUID();
+            const managedSku = randomUUID();
+            const plus = { ...PLUS, limits: { ...PLUS.limits, registeredPersistentMachinesMax: 4 } };
+            const pro = {
+                ...PLUS, id: "pro", name: "Happier Pro",
+                limits: { ...plus.limits, registeredPersistentMachinesMax: 9 },
+                prices: [{ interval: "month", amountMinor: 1900, currency: "usd", polarProductId: proProduct }],
+            };
+            const env = {
+                ...CLOUD_ENV,
+                HAPPIER_PLANS__CONFIG: JSON.stringify({
+                    v: 1, graceDays: 90, plans: [ENTRY, plus, pro], teams: null, supporter: null,
+                    alwaysOn: { planId: pro.id,
+                        managedServers: { polarProductId: managedSku, amountMinor: 400 },
+                        serverMonitors: { polarProductId: randomUUID(), amountMinor: 900 } },
+                }),
+                HAPPIER_MACHINES__REGISTERED_PERSISTENT_MAX: "2",
+                ...(source === "app_store" ? { REVENUECAT_SECRET_KEY: "rc-fixture" } : {}),
+            };
+            if (source === "manual") {
+                await db.planGrant.create({ data: {
+                    accountId: account.id, planId: PLUS.id, source, startsAt: oldEnd, endsAt: liveEnd,
+                } });
+            }
+            const polar = createFakePolar();
+            const higher = subscription(account.id, pro.id, { product_id: proProduct, current_period_end: liveEnd.toISOString() });
+            const addOn = subscription(account.id, "managed-servers", { product_id: managedSku, units: 1 });
+            polar.state.subscriptions.push(higher, addOn);
+            const app = await buildApp(env, async (input, init) => {
+                if (new URL(String(input)).hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
+                const product = PLUS.prices[0].storeProductId;
+                return Response.json({ subscriber: {
+                    entitlements: { plus: { product_identifier: product } },
+                    subscriptions: { [product]: { purchase_date: oldEnd.toISOString(),
+                        expires_date: liveEnd.toISOString(), store: "app_store", is_sandbox: false } },
+                    non_subscriptions: {},
+                } });
+            });
+            try {
+                const headers = { "x-test-user-id": account.id };
+                const full = async () => {
+                    const response = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers, payload: {} });
+                    expect(response.statusCode, response.body).toBe(200);
+                };
+                const read = () => inTx(tx => readHostedAccountLimitsInTx(tx, account.id, env, now));
+                const activePro = { ok: true, plan: { id: pro.id }, inGrace: false, limits: { registeredPersistentMachinesMax: 9 } };
+                await full();
+                expect(await read()).toMatchObject(activePro);
+                higher.current_period_end = oldEnd.toISOString();
+                higher.status = "past_due";
+                const expected = source === "none"
+                    ? { ok: true, plan: { id: pro.id }, inGrace: true, limits: { registeredPersistentMachinesMax: 2 } }
+                    : { ok: true, plan: { id: PLUS.id }, inGrace: false, limits: { registeredPersistentMachinesMax: 4 } };
+                await full();
+                expect(await read()).toMatchObject(expected);
+                if (source === "none") {
+                    expect(await db.account.findUniqueOrThrow({ where: { id: account.id } }))
+                        .toMatchObject({ planEndsAt: oldEnd, planRenews: true, planVoiceBillingBlocked: true });
+                }
+                await inTx(tx => reconcileLocalBillingInTx(tx, account.id, { env, now }));
+                expect(await read()).toMatchObject(expected);
+                await full();
+                expect(await read()).toMatchObject(expected);
+                expect(addOn.status).toBe("active");
+                higher.current_period_end = liveEnd.toISOString();
+                higher.status = "active";
+                await full();
+                expect(await read()).toMatchObject(activePro);
+            } finally {
+                await app.close();
+            }
+        },
+    );
 
     it("scales both monthly add-ons using verified Polar subscription units", verifyMonthlyUnits);
 

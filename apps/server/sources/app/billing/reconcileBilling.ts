@@ -528,7 +528,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     if (custody.expiredLapse) canceledBackupVaultLapses.set(account.id, { lapsedAt: custody.expiredLapse, orders });
                 }
                 const grant = await readActivePlanGrantInTx(tx, account.id, table.planOrder, now);
-                const selectedPlan = pickBillingPlan([facts.plan, grant].filter((plan): plan is DerivedPlanFacts => plan !== null), table.planOrder);
+                const selectedPlan = pickAccountBillingPlan(providerPlans, grant, table.planOrder, now) ?? facts.plan;
                 const planColumns = nextPlanColumns(account, selectedPlan, now,
                     isStorePlanRenewalUnconfirmed(subscriber, table.config?.plans ?? [], account, now));
                 const clearRing = (supporter.revokedNow || id === movedFrom)
@@ -538,8 +538,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 const plan = await writeAccountPlanStateInTx(tx, account.id, {
                     ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
                 }, ringHint);
-                // Polar can still show the old period end of a plan it is renewing; the plan is live either way.
+                // Keep billed add-ons while Polar confirms renewal, even when a lower plan supplies current limits.
                 const keepsAlwaysOnPlan = addOns !== null && (selectedPlan?.planId === alwaysOnPlanId
+                    || (facts.plan?.planId === alwaysOnPlanId && facts.plan.renews)
                     || await hasActiveAlwaysOnPlanInTx(tx, account.id, table, now));
                 let effectiveAddOns = addOns;
                 if (addOns && alwaysOnPlanId !== null && !keepsAlwaysOnPlan) {

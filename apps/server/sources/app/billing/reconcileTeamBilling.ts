@@ -199,7 +199,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
                 subscription.pending_update?.units != null ? desired : Math.max(current.units, desired),
                 true,
                 "invoice",
-            ));
+            ), () => input.polar.listSubscriptionsForTeam(input.teamId));
         }
     } catch (error) {
         if (error instanceof PolarRequestError && error.status === 402) return await returnTeamSeatRequestToApproval(request, "payment_failed");

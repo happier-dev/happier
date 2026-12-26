@@ -117,6 +117,7 @@ export async function changeKeptPolarSubscription<T>(
     polar: Pick<PolarAccountSessionClient, 'resumeSubscription' | 'cancelSubscriptionAtPeriodEnd'>,
     subscription: Pick<PolarSubscription, 'id' | 'cancel_at_period_end'>,
     change: () => Promise<T>,
+    readSubscriptions: () => Promise<readonly Pick<PolarSubscription, 'id' | 'cancel_at_period_end'>[]>,
 ): Promise<T> {
     const resumes = subscription.cancel_at_period_end === true;
     if (resumes) await polar.resumeSubscription(subscription.id);
@@ -125,23 +126,39 @@ export async function changeKeptPolarSubscription<T>(
     } catch (error) {
         // Without a clear refusal the change may have been made and charged, so the plan is kept.
         const refused = error instanceof PolarRequestError && error.status !== null && error.status >= 400 && error.status < 500;
-        if (resumes && refused) await polar.cancelSubscriptionAtPeriodEnd(subscription.id).catch(() => {
-            log({ module: 'billing', level: 'error', subscriptionId: subscription.id },
-                'A refused plan change left an ending subscription set to renew');
-        });
+        if (resumes && refused) {
+            try {
+                await polar.cancelSubscriptionAtPeriodEnd(subscription.id);
+            } catch (restoreError) {
+                if (!(restoreError instanceof PolarRequestError)) throw restoreError;
+                // A failed response can follow a successful restoration. Only report the refusal alone if Polar confirms it.
+                const current = await readSubscriptions().catch((readError: unknown) => {
+                    if (!(readError instanceof PolarRequestError)) throw readError;
+                    return [];
+                });
+                if (current.find(candidate => candidate.id === subscription.id)?.cancel_at_period_end !== true) {
+                    log({ module: 'billing', level: 'error', subscriptionId: subscription.id },
+                        'Could not confirm cancellation was restored after a refused plan change');
+                    throw new PolarChangeUnconfirmedError('Polar did not confirm restoration of the scheduled cancellation', null);
+                }
+            }
+        }
         if (error instanceof PolarRequestError && !refused) throw new PolarChangeUnconfirmedError(error.message, error.status);
         throw error;
     }
 }
 
 export async function switchPolarSubscriptionProduct(
-    polar: Pick<PolarAccountSessionClient, 'changeSubscriptionProduct' | 'resumeSubscription' | 'cancelSubscriptionAtPeriodEnd'>,
+    polar: Pick<PolarAccountSessionClient, 'changeSubscriptionProduct' | 'resumeSubscription' | 'cancelSubscriptionAtPeriodEnd'>
+        & Pick<PolarClient, 'listSubscriptionsForRef'>,
+    accountId: string,
     subscription: Pick<PolarSubscription, 'id' | 'cancel_at_period_end'>,
     productId: string,
     proration: 'invoice' | 'prorate' | 'next_period',
 ): Promise<void> {
     await changeKeptPolarSubscription(polar, subscription,
-        () => polar.changeSubscriptionProduct(subscription.id, productId, proration));
+        () => polar.changeSubscriptionProduct(subscription.id, productId, proration),
+        () => polar.listSubscriptionsForRef(accountId));
 }
 
 export async function changePolarAccountPlanSubscription(
@@ -183,7 +200,7 @@ export async function changePolarAccountPlanSubscription(
         ?.amountMinor ?? subscription.amount;
     const proration = timing === 'renewal' ? 'next_period'
         : targetPrice && currentAmount != null && targetPrice.amountMinor > currentAmount ? 'invoice' : 'prorate';
-    await switchPolarSubscriptionProduct(polar, subscription, productId, proration);
+    await switchPolarSubscriptionProduct(polar, accountId, subscription, productId, proration);
     return { status: 'changed', subscriptionId: subscription.id };
 }
 

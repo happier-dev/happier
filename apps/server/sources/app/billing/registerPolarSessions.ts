@@ -256,7 +256,7 @@ export function registerPolarSessions(
                     await polar.resumeSubscription(existing.subscription.id);
                     return await settled("changed");
                 }
-                await switchPolarSubscriptionProduct(polar, existing.subscription, vault.tier.polarProductId,
+                await switchPolarSubscriptionProduct(polar, request.userId, existing.subscription, vault.tier.polarProductId,
                     vault.tier.storageBytes < existing.tier.storageBytes ? "next_period" : "invoice");
                 return await settled("changed");
             }
