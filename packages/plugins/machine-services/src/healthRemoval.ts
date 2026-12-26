@@ -14,7 +14,7 @@ export const savedHealthRemovalResultSchema = defineProtocolUnion([
 export const savedHealthRemovalActions = {
     [HEALTH_REMOVE_ACTION_ID]: {
         title: { key: 'plugins.machine.services.actions.health.remove', fallback: 'Remove saved health check' }, execution: { target: 'daemon' }, scopes: ['global', 'machine'],
-        surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'], dangerLevel: 'destructive', changesAccount: true, approvalScope: 'healthCheck',
+        surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'], dangerLevel: 'destructive', changesAccount: true,
         confirmation: { title: { key: 'plugins.machineServices.text.removeThisHealthCheckQuestion', fallback: 'Remove this health check?' }, body: { key: 'plugins.machineServices.text.theSelectedCheckWillStopRunning', fallback: 'The selected check will stop running.' } },
         inputSchema, resultSchema: savedHealthRemovalResultSchema,
         async run(input: unknown, context: PluginInvocationContext) {

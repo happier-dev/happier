@@ -1,4 +1,5 @@
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import { projectPluginActionApprovalScopeV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
 import { expect, it, vi } from 'vitest';
 import { plugin } from './manifest.js';
 
@@ -44,4 +45,10 @@ it.each([false, true])('removes one check through the saved Workflow, with a sib
             }, expect.anything());
         }
     } finally { await kit.dispose(); }
+});
+
+it('is admitted with the input the App sends, which names the saved trigger and not its source', () => {
+    const action = plugin.manifest.contributes.actions?.find(row => row.id === 'health/remove');
+    expect(projectPluginActionApprovalScopeV1({ declaration: action?.approvalScope, pluginId: plugin.manifest.id, serverId: 'home',
+        input: { automationId: 'production', triggerId: 'health', checkId: 'remove' } })).toEqual({ ok: true, subjects: [] });
 });
