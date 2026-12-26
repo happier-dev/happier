@@ -1560,6 +1560,12 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                     recordReadFailure(sessionId, error);
                     return { ...value, workFactsPersisted: false, workFactsWriteErrorCode: code };
                 }
+                const converted = { ...value, workFactsPersisted };
+                if (workFactsPersisted) {
+                    publish(converted);
+                    history?.converted(sessionId);
+                }
+                return converted;
             });
         } catch (error) {
             requireCurrent(context, signal);

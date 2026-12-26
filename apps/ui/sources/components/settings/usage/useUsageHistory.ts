@@ -25,10 +25,16 @@ export function useUsageHistory(input: Readonly<{
 }>): UsageHistoryModel {
     const presented = useLayoutPresentationActive() && input.active !== false;
     const lifetime = input.accountContext?.accountLifetime;
-    const context = input.query && lifetime?.isCurrent()
-        && areServerAccountScopesEqual(input.query.authority, lifetime.scope) ? input.accountContext : null;
+    const [pageRead, setPageRead] = React.useState<{
+        lifetime: UsageQueryAccountContext['accountLifetime'];
+        query: ReturnType<typeof normalizeUsageQuery>;
+    } | null>(null);
+    const retainedQuery = pageRead && pageRead.lifetime === lifetime ? pageRead.query : null;
+    const context = lifetime?.isCurrent() && (retainedQuery
+        || input.query && areServerAccountScopesEqual(input.query.authority, lifetime.scope)) ? input.accountContext : null;
     const key = input.query ? getUsageQueryKey(input.query.query) : null;
-    const query = React.useMemo(() => input.query ? normalizeUsageQuery(input.query.query) : null, [key]);
+    const shownQuery = React.useMemo(() => input.query ? normalizeUsageQuery(input.query.query) : null, [key]);
+    const query = retainedQuery ?? shownQuery;
     // Widget registration may briefly remove the selected query during a view switch.
     // The admitted read belongs to the presented Account page until that page leaves.
     const execution = useMountedActionExecution(presented ? lifetime?.scope : null);
@@ -44,7 +50,16 @@ export function useUsageHistory(input: Readonly<{
             ? invocation.executeWithMountedLifetime(execution, USAGE_HISTORY_ACTION_IDS.read, { query, operation })
             : execution.execute(USAGE_HISTORY_ACTION_IDS.read, { query, operation });
     }, [context, query, execution.execute, execution.executeForCaller, execution.binding]);
-    const readNow = React.useCallback((invocation?: CurrentUiContextCommandInvocation) => invoke('read', invocation), [invoke]);
+    const readNow = React.useCallback(async (invocation?: CurrentUiContextCommandInvocation) => {
+        if (!context || !query) return invoke('read', invocation);
+        const read = { lifetime: context.accountLifetime, query };
+        setPageRead(read);
+        try {
+            return await invoke('read', invocation);
+        } finally {
+            setPageRead(current => current === read ? null : current);
+        }
+    }, [context, query, invoke]);
     const cancel = React.useCallback((invocation?: CurrentUiContextCommandInvocation) => invoke('cancel', invocation), [invoke]);
     return React.useMemo(() => ({ state, notRead: state?.progress.notRead ?? 0, readNow, cancel }), [state, readNow, cancel]);
 }

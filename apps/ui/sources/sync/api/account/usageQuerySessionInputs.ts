@@ -375,15 +375,7 @@ export function createUsageQuerySessionInputs(input: Readonly<{
             read: null, listeners: new Set(),
             ...(retained?.value && !retained.failure ? { lastGood: retained.value } : {}) };
         group.set(key, entry);
-        // Streaming markers change the next admission, not this finite read.
-        const started = startSharedRead(input.signal, loadSignal => load(input.assertCurrent, loadSignal, retained?.value, value => {
-            input.assertCurrent();
-            entry.value = value;
-            for (const listener of entry.listeners) listener(value);
-        }));
-        entry.shared = started.shared;
-        entry.read = started.read.then(value => {
-            input.assertCurrent();
+        const admitCompleted = (value: SessionInputEvidence | null) => {
             // Local hydration during a read can deliver the very revision
             // that Home opened. Reuse that admission across the queued wake.
             const state = readRegisteredStorageState();
@@ -413,6 +405,19 @@ export function createUsageQuerySessionInputs(input: Readonly<{
                     for (const listener of sibling.listeners) listener(value);
                 }
             }
+        };
+        // Streaming markers change the next admission, not this finite read.
+        const started = startSharedRead(input.signal, loadSignal => load(input.assertCurrent, loadSignal, retained?.value, value => {
+            input.assertCurrent();
+            // A saved conversion survives cancellation of the remaining stream.
+            if (readTranscript && value.workFactsPersisted) admitCompleted(value);
+            else entry.value = value;
+            for (const listener of entry.listeners) listener(value);
+        }));
+        entry.shared = started.shared;
+        entry.read = started.read.then(value => {
+            input.assertCurrent();
+            if (!readTranscript || !value?.workFactsPersisted || value !== entry.value) admitCompleted(value);
             // Partial evidence remains visible, but its next transcript demand
             // needs fresh admission even at the same Session version.
             if ((!value || readTranscript && !value.messageEvidence && !value.completeMessageCoverage)

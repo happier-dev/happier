@@ -1608,8 +1608,10 @@ Session summaries and saved Usage facts. Their host-side Usage queries set
 full Coach keeps the usual window rule, and an explicit Read now can still
 convert eligible history. The host strips this option before sending
 accounting or Session evidence requests.
-An admitted UI Read now belongs to the presented Usage page and captured Account:
-switching Usage views retains it; hiding or leaving Usage releases it.
+An admitted UI history read belongs to the presented Usage page and captured
+Account. Progress and Cancel stay available when switching Usage views. Hiding
+or leaving Usage releases the read. After Cancel, reading the same history again
+picks up the Sessions that still need to be read.
 The client history owner counts distinct Sessions with a current retryable
 failure. Repeated failures of one Session count once, and a later success removes
 it. Any positive failed count offers Retry through the same page command for the
