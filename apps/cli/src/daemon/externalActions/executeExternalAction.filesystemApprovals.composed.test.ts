@@ -26,6 +26,7 @@ import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/acti
 import { assertActionOutputContract } from '@/testkit/actionOutputContract';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { readReviewedServiceMoveInput, isReviewedServiceMoveChild } from '@/api/externalActionExecutionAuthorization';
 import { createRpcCallError, RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
@@ -558,6 +559,23 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
         expect.objectContaining({ id: actionId === 'agents.models.list' ? 'reviewed-model' : 'format' }),
       ]) } });
       expect(h.rpcOutcomes).toContainEqual(expect.objectContaining({ phase: 'original.hostChild', actionId }));
+    } finally { await h.close(); }
+  });
+  it('asks the other computer once for a step its approved parent already admitted', async () => {
+    const actionId = 'machines.agents.list';
+    const h = await createHarness(actionId, 'allowed');
+    const input = { machineId: 'machine' };
+    // Ends the step if it keeps coming back to this terminal instead of leaving it.
+    const signal = AbortSignal.timeout(8_000);
+    try {
+      const port = createHostReviewedChildPortV1({ actionId: 'session.spawn_new', input: {}, reviewAdmitted: true,
+        context: { surface: 'cli', authority: 'present_user', signal },
+        plan: { children: [{ action: actionId, role: 'read', input }] },
+        execute: (childInput, context, childId) => h.runOriginalCli(childInput, childId,
+          { serverId: 'srv_n2', authority: 'present_user', fromAnotherComputer: true, context }) });
+      const result = await port.invoke({ action: actionId, role: 'read', input });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(h.rpcOutcomes.filter(outcome => outcome.phase === 'original.hostChild' && outcome.actionId === actionId)).toHaveLength(1);
     } finally { await h.close(); }
   });
   it('answers a background task runner read for this Machine through the same original-owner path (AUTO-LIVE U1)', async () => {

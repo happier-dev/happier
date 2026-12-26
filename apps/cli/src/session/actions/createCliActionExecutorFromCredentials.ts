@@ -2391,7 +2391,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   sessionCreationDefaults: context.sessionCreationDefaults, actionCaller: { kind: 'host' as const },
                   surface: 'cli' as const, authority: originalContext.authority ?? resolveInvocationAuthority({ credential: 'terminal', surface: 'cli' }),
                   externalActionTarget: requesterTarget, ...(signal ? { signal } : {}) };
-                if (settlesChoicesHere) {
+                // The executor sent this step here after its parent admitted it; executing it again would only return here.
+                const admittedChild = settlesChoicesHere
+                  && readHostReviewedChildOperationV1(requesterContext, parsedActionId.data, admittedInput) !== null;
+                if (admittedChild) {
+                  const delivered = await routeHostChildAction(credentials)({ actionId: parsedActionId.data, input: admittedInput,
+                    context: requesterContext, admittedTerminalMachineEffect: true });
+                  if (delivered) return delivered;
+                } else if (settlesChoicesHere) {
                   if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
                   return await (await resolveExecutor(credentials, undefined, context)).execute(parsedActionId.data, admittedInput, requesterContext);
                 }

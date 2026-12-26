@@ -1784,7 +1784,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       } finally { await client.close(); await mcp.close(); }
     },
     async runOriginalCli(input: unknown, requestedActionId: ActionId = 'projects.worker.copy.inspect',
-      options?: Readonly<{ serverId: string; authority: 'present_user' | 'account_automation'; fromAnotherComputer?: true }>) {
+      options?: Readonly<{ serverId: string; authority: 'present_user' | 'account_automation'; fromAnotherComputer?: true; context?: ActionExecutorContext }>) {
       writeDaemonState({ pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test',
         httpPort: runtime.controlPort, controlToken: runtime.controlToken,
         machineId: options?.fromAnotherComputer ? 'callers-own-computer' : target.machineId, accountId: 'account' });
@@ -1792,7 +1792,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         serverId: options?.serverId ?? 'srv_n2', serverApiUrl: params.serverHttpBaseUrl,
         serverIdentityId: homeId, machineId: target.machineId, externalActionClient: true, actionsSettingsProvider: originalCliSettings,
         readCredentials: async () => cliCredentials,
-      }).execute(requestedActionId, input, { surface: 'cli', authority: options?.authority ?? 'account_automation' });
+      }).execute(requestedActionId, input, { ...options?.context, surface: 'cli', authority: options?.authority ?? 'account_automation' });
     },
     /** An Agent in a Session on this Machine: the production Session executor and Home-root issuer, then the installed owner. */
     runFromSessionAgent(input: unknown, requestedActionId: ActionId) {
