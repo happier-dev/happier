@@ -96,9 +96,11 @@ import {
     acquireServerReachabilitySupervisor,
     invalidateServerReachabilitySupervisor,
     isServerReachabilityNetworkAllowed,
+    recoverServerReachabilityCarrier,
     subscribeServerReachabilityNetworkAllowed,
     subscribeServerReachabilityState,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { isTransientHomeCarrierFailure } from '@/sync/runtime/homeCarrierPolicy';
 import { createSocketConnectionSupervisor } from '@/sync/runtime/connectivity/createSocketConnectionSupervisor';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -196,6 +198,8 @@ type ManagedConcurrentServer = {
     machineDataKeys: Map<string, MachineDataKeyCacheEntry>;
     machineRefreshIds: Set<string> | null;
     irohLease: ResolvedServerScopedTransport | null;
+    /** This managed Home owns its cold retry and any terminal result until its target changes. */
+    carrierRecovery: AbortController | null;
     irohConfigKey: string | null;
     refreshQueued: ConcurrentRefreshIntent | null;
     refreshInFlight: Promise<void> | null;
@@ -1305,6 +1309,7 @@ async function runRefresh(
 }
 
 async function disposeManagedServer(entry: ManagedConcurrentServer): Promise<void> {
+    entry.carrierRecovery?.abort();
     entry.accountEncryptionObservation?.dispose();
     entry.accountEncryptionObservation = null;
     entry.reachabilityAcquireGeneration += 1;
@@ -1385,6 +1390,7 @@ function createManagedServer(
         sessionDataKeyEnvelopes: new Map<string, string>(),
         machineDataKeys: new Map<string, MachineDataKeyCacheEntry>(),
         irohLease: null,
+        carrierRecovery: null,
         irohConfigKey: target.irohConfigKey ?? null,
         refreshQueued: null,
         machineRefreshIds: null,
@@ -1937,23 +1943,40 @@ async function acquireManagedServerReachability(entry: ManagedConcurrentServer):
 async function acquireConcurrentHomeTransport(
     target: ConcurrentTarget,
     credentials: AuthCredentials,
+    signal?: AbortSignal,
 ): Promise<ResolvedServerScopedTransport> {
     // Reuse the existing single AppState owner for every native loopback
     // carrier; concurrent Homes do not create a second lifecycle mount.
     if (target.homeConnectionDescriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh')) {
         startNativeLoopbackTunnelRuntimeAppStateLifecycle();
     }
-    const transport = await resolveServerScopedTransport({
-        profile: {
-            serverUrl: target.serverUrl,
-            canonicalServerUrl: target.canonicalServerUrl ?? target.serverUrl,
-            homeConnectionDescriptor: target.homeConnectionDescriptor,
-        },
-        credentials,
-    });
+    let transient = false;
+    let transport: ResolvedServerScopedTransport;
+    try {
+        transport = await resolveServerScopedTransport({
+            profile: {
+                serverUrl: target.serverUrl,
+                canonicalServerUrl: target.canonicalServerUrl ?? target.serverUrl,
+                homeConnectionDescriptor: target.homeConnectionDescriptor,
+            },
+            credentials,
+            signal,
+            probeReadinessOnce: true,
+            onCarrier: (verdict) => { transient = isTransientHomeCarrierFailure(verdict); },
+        });
+    } catch (error) {
+        if (transient) throw new TransientConcurrentHomeCarrierError(error);
+        throw error;
+    }
     // The certificate's local forwarder can also die while the App is suspended.
     if (transport.certificateEndpoint) startNativeLoopbackTunnelRuntimeAppStateLifecycle();
     return transport;
+}
+
+class TransientConcurrentHomeCarrierError extends Error {
+    constructor(cause: unknown) {
+        super('Secondary Home carrier is temporarily unavailable', { cause });
+    }
 }
 
 function resolveDesiredConcurrentTargets(): ConcurrentTarget[] {
@@ -2017,12 +2040,16 @@ async function reconcileConcurrentHome(
     target: ConcurrentTarget,
     requestRevision: number,
     reconnecting?: ManagedConcurrentServer,
+    admittedTransport?: ResolvedServerScopedTransport,
 ): Promise<void> {
     // A carrier notification replaces the admitted entry before any asynchronous work can reuse its transport.
     const credentials = reconnecting?.credentials
         ?? await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.id });
     if (!started || requestRevision !== reconcileRequestRevision
-        || (reconnecting && !isManagedServerActive(reconnecting))) return;
+        || (reconnecting && !isManagedServerActive(reconnecting))) {
+        await admittedTransport?.release().catch(() => undefined);
+        return;
+    }
     if (!credentials) {
         retireReplacedSessionListAccount(target.id, null);
         if (!target.observationOnly) {
@@ -2039,7 +2066,7 @@ async function reconcileConcurrentHome(
         && existing.serverUrl === target.serverUrl
         && areAuthCredentialsEquivalent(existing.credentials, credentials)
         && existing.irohConfigKey === (target.irohConfigKey ?? null)
-        && existing.irohLease !== null
+        && (existing.irohLease !== null || existing.carrierRecovery !== null)
     ) {
         const snapshotDemanded = target.observationOnly !== true;
         if (existing.snapshotDemanded !== snapshotDemanded) {
@@ -2082,8 +2109,8 @@ async function reconcileConcurrentHome(
     const next = createManagedServer(target, credentials, existing);
     let irohLease: ResolvedServerScopedTransport;
     try {
-        irohLease = await acquireConcurrentHomeTransport(target, credentials);
-    } catch {
+        irohLease = admittedTransport ?? await acquireConcurrentHomeTransport(target, credentials);
+    } catch (error) {
         if (!started || requestRevision !== reconcileRequestRevision || !isManagedServerActive(next)) {
             return;
         }
@@ -2100,6 +2127,38 @@ async function reconcileConcurrentHome(
             });
         }
         publishConcurrentSessionListTargetObservation({ target, phase: 'offline' });
+        if (error instanceof TransientConcurrentHomeCarrierError) {
+            const recovery = new AbortController();
+            next.carrierRecovery = recovery;
+            fireAndForget((async () => {
+                let transport: ResolvedServerScopedTransport;
+                try {
+                    transport = await recoverServerReachabilityCarrier({
+                        serverUrl: target.serverUrl,
+                        token: credentials.token,
+                        signal: recovery.signal,
+                        admit: (signal) => acquireConcurrentHomeTransport(target, credentials, signal),
+                        isTransient: (failure) => failure instanceof TransientConcurrentHomeCarrierError,
+                        release: (transport) => transport.release(),
+                    });
+                } catch {
+                    // This Home already published offline. A terminal refusal
+                    // ends its retry even if the group reconciles again.
+                    return;
+                }
+                const current = isManagedServerActive(next) && !recovery.signal.aborted
+                    ? resolveDesiredConcurrentTargets().find(candidate => (
+                        candidate.id === next.id && candidate.serverUrl === next.serverUrl
+                        && (candidate.irohConfigKey ?? null) === next.irohConfigKey
+                    ))
+                    : undefined;
+                if (!current) {
+                    await transport.release().catch(() => undefined);
+                    return;
+                }
+                await reconcileConcurrentHome(current, reconcileRequestRevision, next, transport);
+            })(), { tag: 'concurrentSessionCache.carrierRecovery' });
+        }
         return;
     }
     if (!started || requestRevision !== reconcileRequestRevision || !isManagedServerActive(next)) {

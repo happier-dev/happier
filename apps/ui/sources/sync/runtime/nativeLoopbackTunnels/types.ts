@@ -65,7 +65,7 @@ export type LoopbackTunnelAdapter<
 
 export type LoopbackTunnelProbeResult<Reason extends string = string> =
     | Readonly<{ ok: true }>
-    | Readonly<{ ok: false; reason: Reason }>;
+    | Readonly<{ ok: false; reason: Reason; transient?: true }>;
 
 /**
  * Probes receive the tunnel request so carrier-specific verification facts

@@ -23,7 +23,7 @@ export type AuthenticatedServerAuthPingProbeResult =
     | Extract<ReadinessProbeResult, { status: 'ready' }>
     | Readonly<{ status: 'auth_failed'; statusCode: 401 | 403; errorMessage: string }>
     | Extract<ReadinessProbeResult, { status: 'retry_later' }>
-    | Extract<ReadinessProbeResult, { status: 'server_unreachable' }>;
+    | (Extract<ReadinessProbeResult, { status: 'server_unreachable' }> & Readonly<{ transient?: true }>);
 
 export function normalizeBaseUrl(raw: string): string | null {
     const value = String(raw ?? '').trim();
@@ -163,6 +163,7 @@ async function probeAuthPing(
         };
         return {
             status: 'server_unreachable',
+            transient: true,
             errorMessage: error instanceof Error ? error.message : String(error),
         };
     }

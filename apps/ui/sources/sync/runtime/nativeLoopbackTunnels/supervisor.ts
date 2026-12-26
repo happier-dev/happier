@@ -27,11 +27,13 @@ const DEFAULT_FAILURE_CODES: Required<LoopbackTunnelFailureCodes> = {
  */
 export class LoopbackTunnelPostAcquisitionError extends Error {
     readonly cleanupError: unknown;
+    readonly transient: boolean;
 
-    constructor(message: string, cleanupError: unknown) {
+    constructor(message: string, options?: Readonly<{ cleanupError?: unknown; transient?: boolean }>) {
         super(message);
         this.name = 'LoopbackTunnelPostAcquisitionError';
-        this.cleanupError = cleanupError;
+        this.cleanupError = options?.cleanupError;
+        this.transient = options?.transient === true;
     }
 }
 
@@ -150,7 +152,7 @@ export function createLoopbackTunnelSupervisor<
             return await Promise.race([
                 input.probe(url, request),
                 new Promise<LoopbackTunnelProbeResult>((resolve) => {
-                    timeout = setTimeout(() => resolve({ ok: false, reason: probeTimeoutReason }), probeTimeoutMs);
+                    timeout = setTimeout(() => resolve({ ok: false, reason: probeTimeoutReason, transient: true }), probeTimeoutMs);
                 }),
             ]);
         } finally {
@@ -167,7 +169,7 @@ export function createLoopbackTunnelSupervisor<
             try {
                 await stopNativeTunnel(stale.nativeTunnelId);
             } catch (cleanupError) {
-                throw new LoopbackTunnelPostAcquisitionError(failureMessage, cleanupError);
+                throw new LoopbackTunnelPostAcquisitionError(failureMessage, { cleanupError });
             }
             const degraded = store.getByKey(key);
             if (degraded) store.put(key, { ...degraded, nativeTunnelId: null });
@@ -329,7 +331,7 @@ export function createLoopbackTunnelSupervisor<
                     } catch (cleanupError) {
                         throw new LoopbackTunnelPostAcquisitionError(
                             `${failureCodes.probeFailed}:cleanup-pending`,
-                            cleanupError,
+                            { cleanupError },
                         );
                     }
                 }
@@ -381,17 +383,16 @@ export function createLoopbackTunnelSupervisor<
                         referenceCount: retainedReferenceCount + countReferences(references),
                         request,
                     });
+                    const message = `${failureCodes.probeFailed}:${probeResult.reason}`;
+                    const transient = probeResult.transient === true;
                     try {
                         await stopNativeTunnel(started.nativeTunnelId);
                         store.deleteByKey(key);
                     } catch (cleanupError) {
                         store.updateStatus(failedLease.leaseId, 'failed');
-                        throw new LoopbackTunnelPostAcquisitionError(
-                            `${failureCodes.probeFailed}:${probeResult.reason}`,
-                            cleanupError,
-                        );
+                        throw new LoopbackTunnelPostAcquisitionError(message, { cleanupError, transient });
                     }
-                    throw new Error(`${failureCodes.probeFailed}:${probeResult.reason}`);
+                    throw new LoopbackTunnelPostAcquisitionError(message, { transient });
                 }
                 if (generation !== undefined && input.getGeneration?.() !== generation) {
                     try {
@@ -399,7 +400,7 @@ export function createLoopbackTunnelSupervisor<
                     } catch (cleanupError) {
                         throw new LoopbackTunnelPostAcquisitionError(
                             failureCodes.staleGeneration,
-                            cleanupError,
+                            { cleanupError },
                         );
                     }
                     throw new Error(failureCodes.staleGeneration);

@@ -144,7 +144,11 @@ export function createIrohHomeTunnelSupervisor(params: Readonly<{
 
     const supervisor = createLoopbackTunnelSupervisor<IrohHomeTunnelRequest, IrohHomeTunnelLease, never, IrohNativeHomeTunnelLease>({
         adapter,
-        probe: params.probe ?? probeIrohHomeTunnelOrigin,
+        probe: params.probe ?? ((url, request) => probeIrohHomeTunnelOrigin(
+            url,
+            request,
+            request.probeReadinessOnce ? { probeReadinessOnce: true } : undefined,
+        )),
         probeTimeoutMs: params.probeTimeoutMs,
         buildKey: buildIrohHomeTunnelKey,
         buildVerificationKey: (request) => request.verification.kind === 'authenticated'

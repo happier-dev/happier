@@ -19,6 +19,7 @@ export type IrohHomeTunnelRequest = Readonly<{
     directAddresses?: readonly string[];
     /** Verification performed before this runtime origin can be consumed. */
     verification: IrohHomeTunnelVerification;
+    probeReadinessOnce?: true;
 }>;
 
 export type IrohHomeTunnelVerification =
@@ -39,6 +40,7 @@ export type IrohHomeTunnelAcquireInput = Readonly<{
     canonicalServerUrl: string;
     policy?: IrohRelayPolicy;
     verification: IrohHomeTunnelVerification;
+    probeReadinessOnce?: true;
 }>;
 
 /**

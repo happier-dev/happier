@@ -7,11 +7,12 @@ import { classifyAccessEndpointHostedHttpsCompatibility } from '@/sync/domains/a
 import { sanitizeEndpointErrorMessage } from './sanitizeEndpointErrorMessage';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { isRuntimeActive, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
-import { acquireServerReachabilitySupervisor, subscribeServerReachabilityState, type ServerReachabilityLease } from './serverReachabilitySupervisorPool';
+import { acquireServerReachabilitySupervisor, probeServerReadiness, subscribeServerReachabilityState, type ServerReachabilityLease } from './serverReachabilitySupervisorPool';
 
 /** Probe-local browser refusal detail, independent of the message shown to people. */
 export type EndpointReadinessProbeResult = ReadinessProbeResult & Readonly<{
     blockedBy?: 'inactive' | 'mixed_content';
+    transient?: true;
 }>;
 
 type EndpointReadinessProbePurpose = 'home_address_connection' | 'home_carrier_admission';
@@ -92,6 +93,8 @@ export function createEndpointReadinessProbe(params: Readonly<{
     signal?: AbortSignal;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
     purpose?: EndpointReadinessProbePurpose;
+    /** Carrier admission already running inside the Home's reachability supervisor. */
+    probeOnce?: true;
     onAdmitted?: () => void;
     /** Transfers ownership of the verified online reachability lease instead of releasing it immediately. */
     onReadyLease?: (lease: ServerReachabilityLease) => void;
@@ -121,6 +124,17 @@ export function createEndpointReadinessProbe(params: Readonly<{
         if (!endpoint) throw new Error('Invalid endpoint URL');
         throwIfAborted(params.signal);
         params.onAdmitted?.();
+        if (params.probeOnce) {
+            const token = await resolveToken();
+            throwIfAborted(params.signal);
+            return await probeServerReadiness({
+                endpoint,
+                token,
+                signal: params.signal,
+                certificateEndpoint: params.certificateEndpoint,
+                ...(params.readToken ? { appliedBearer: { readToken: params.readToken, onProbedBearer: () => {} } } : {}),
+            });
+        }
         return await new Promise<EndpointReadinessProbeResult>((resolve, reject) => {
             let settled = false;
             let leaseTransferred = false;

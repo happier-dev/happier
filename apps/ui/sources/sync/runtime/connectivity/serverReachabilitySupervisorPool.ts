@@ -107,14 +107,14 @@ function createReadinessTransport(): ManagedConnectionTransport {
     };
 }
 
-async function probeServerReadiness(params: Readonly<{
+export async function probeServerReadiness(params: Readonly<{
     endpoint: string;
     token: string | null;
     homeCarrier?: HomeCarrier | null;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
     signal?: AbortSignal;
     appliedBearer?: AppliedAuthPingBearer;
-}>): Promise<ReadinessProbeResult> {
+}>): Promise<ReadinessProbeResult & Readonly<{ transient?: true }>> {
     const endpoint = params.endpoint.replace(/\/+$/, '');
     const homeCarrier = params.homeCarrier ?? null;
     if (!networkAllowed) {
@@ -188,6 +188,7 @@ type ReachabilitySupervisorEntry = {
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
     /** A start supplied an explicit transport (origin or carrier), as the carrier policy selected it. */
     transportSelected: boolean;
+    carrierAdmission: ((signal: AbortSignal) => Promise<ReadinessProbeResult>) | null;
     token: string | null;
     readToken?: () => string | null;
     state: ManagedConnectionState;
@@ -279,6 +280,7 @@ function getOrCreateEntry(serverUrlRaw: string, token: string | null = null, cer
         homeCarrier: null,
         certificateEndpoint: certificate,
         transportSelected: false,
+        carrierAdmission: null,
         token,
         state: {
             phase: 'idle',
@@ -326,8 +328,77 @@ function awaitsSelectedTransport(entry: ReachabilitySupervisorEntry): boolean {
 }
 
 async function startEntrySupervisor(entry: ReachabilitySupervisorEntry): Promise<void> {
-    if (awaitsSelectedTransport(entry)) return;
+    if (awaitsSelectedTransport(entry) && !entry.carrierAdmission) return;
     await entry.supervisor.start();
+}
+
+/** Before selection, this Home's supervisor can retry policy admission, never its default URL. */
+export async function recoverServerReachabilityCarrier<T>(params: Readonly<{
+    serverUrl: string;
+    token: string;
+    signal: AbortSignal;
+    admit: (signal: AbortSignal) => Promise<T>;
+    isTransient: (error: unknown) => boolean;
+    release: (transport: T) => Promise<void>;
+}>): Promise<T> {
+    throwIfAborted(params.signal);
+    const entry = getOrCreateEntry(params.serverUrl, params.token);
+    if (entry.carrierAdmission) throw new ServerScopedTransportUnavailableError();
+    entry.ownerCount += 1;
+    try {
+        return await new Promise<T>((resolve, reject) => {
+            const finish = (): void => {
+                entry.carrierAdmission = null;
+                params.signal.removeEventListener('abort', onAbort);
+                // Invalidate the check before handing off: only the selected
+                // transport's own readiness may publish online.
+                const retired = replaceProbeLifetime(entry);
+                void entry.supervisor.stop().catch(() => undefined);
+                retired.abort();
+            };
+            const onAbort = () => {
+                finish();
+                reject(new ServerScopedTransportUnavailableError());
+            };
+            const admit = async (signal: AbortSignal): Promise<ReadinessProbeResult> => {
+                try {
+                    const transport = await params.admit(signal);
+                    if (signal.aborted) {
+                        await params.release(transport).catch(() => undefined);
+                    } else {
+                        finish();
+                        resolve(transport);
+                    }
+                } catch (error) {
+                    if (!signal.aborted && !params.isTransient(error)) {
+                        finish();
+                        reject(error);
+                    }
+                }
+                return { status: 'server_unreachable' };
+            };
+            entry.carrierAdmission = admit;
+            params.signal.addEventListener('abort', onAbort, { once: true });
+            const start = async () => {
+                if (entry.stopInFlight) await entry.stopInFlight;
+                if (entry.carrierAdmission !== admit) return;
+                if (entry.state.phase === 'online') await entry.supervisor.stop();
+                if (entry.carrierAdmission === admit) await startEntrySupervisor(entry);
+            };
+            void start().catch((error: unknown) => {
+                if (entry.carrierAdmission !== admit) return;
+                finish();
+                reject(error);
+            });
+        });
+    } finally {
+        entry.ownerCount -= 1;
+        if (entryHasConsumers(entry) && entry.transportSelected) {
+            void startEntrySupervisor(entry).catch(() => undefined);
+        } else {
+            await stopEntryIfUnused(entry).catch(() => undefined);
+        }
+    }
 }
 
 function entryHasConsumers(entry: ReachabilitySupervisorEntry): boolean {
@@ -713,6 +784,10 @@ async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token:
 
 async function probeCurrentReachabilityEntry(entry: ReachabilitySupervisorEntry): Promise<ReadinessProbeResult> {
     const lifetime = entry.probeLifetime;
+    if (entry.carrierAdmission) {
+        if (!networkAllowed) return { status: 'retry_later', retryAfterMs: readServerReachabilityBackgroundRetryMs() };
+        return await entry.carrierAdmission(lifetime.signal);
+    }
     const readToken = entry.readToken;
     let { probe, bearer } = await probeReachabilityEntry(entry, readToken ? readToken() : entry.token, readToken);
     // Initial/retry admission still needs a verdict if the refused bearer was replaced
@@ -860,12 +935,13 @@ async function invalidateEntrySupervisor(entry: ReachabilitySupervisorEntry, opt
 }
 
 /**
- * The App returned with its socket kept and ignored network changes while away. Plain-HTTP Homes are asked
- * again; requests that resume now wait for that answer. Other Homes keep their verdict and cost nothing.
+ * The App returned with its socket kept and ignored network changes while away. Resume
+ * pending carrier admission and recheck plain-HTTP Homes. Other Homes keep their verdict.
  */
 export async function recheckPlainHttpHomesOnReturn(): Promise<void> {
     await Promise.allSettled(Array.from(entriesByScopeKey.values())
-        .filter((entry) => entry.token !== null && !entry.homeCarrier && readPlainHttpHomeIdentity(readEntryAddress(entry)) !== null)
+        .filter((entry) => entry.carrierAdmission
+            || (entry.token !== null && !entry.homeCarrier && readPlainHttpHomeIdentity(readEntryAddress(entry)) !== null))
         .map((entry) => invalidateEntrySupervisor(entry, { supersede: true })));
 }
 

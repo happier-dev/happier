@@ -42,6 +42,7 @@ export async function probeIrohHomeTunnelOrigin(
         redirect?: 'error';
         reuseVerifiedHttps?: true;
         signal?: AbortSignal;
+        probeReadinessOnce?: true;
     }>,
 ): Promise<LoopbackTunnelProbeResult<IrohHomeTunnelProbeFailureReason>> {
     const homeServerIdentityId = request.homeServerIdentityId.trim();
@@ -82,6 +83,10 @@ export async function probeIrohHomeTunnelOrigin(
             ok: false,
             reason: observation.status === 'error' && observation.reason !== 'identity_conflict'
                 ? 'features-unavailable' : 'identity-mismatch',
+            ...(observation.status === 'error' && (
+                observation.reason === 'network' || observation.reason === 'home_unreachable' || observation.reason === 'timeout'
+                || (observation.reason === 'response_status' && (observation.httpStatus === 429 || (observation.httpStatus ?? 0) >= 500))
+            ) ? { transient: true } : {}),
         };
     }
     if (identity.hasPublishedReadiness) return { ok: true };
@@ -91,6 +96,7 @@ export async function probeIrohHomeTunnelOrigin(
         token: readCurrentCredentials?.()?.token ?? token,
         ...(readCurrentCredentials ? { readToken: () => readCurrentCredentials()?.token ?? null } : {}),
         purpose: 'home_carrier_admission',
+        ...(options?.probeReadinessOnce ? { probeOnce: true } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.onReadyLease ? { onReadyLease: options.onReadyLease } : {}),
         ...(options?.certificateEndpoint ? { certificateEndpoint: options.certificateEndpoint } : {}),
@@ -103,7 +109,10 @@ export async function probeIrohHomeTunnelOrigin(
         return { ok: false, reason: 'auth-failed' };
     }
     if (readiness.status !== 'ready') {
-        return { ok: false, reason: 'health-unavailable' };
+        const transient = readiness.blockedBy !== 'mixed_content'
+            && (readiness.status === 'retry_later' || (readiness.status === 'server_unreachable'
+                && (readiness.failure?.retryable === true || readiness.transient === true)));
+        return { ok: false, reason: 'health-unavailable', ...(transient ? { transient: true } : {}) };
     }
     return { ok: true };
 }

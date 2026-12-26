@@ -76,6 +76,8 @@ export async function resolveServerScopedTransport(params: Readonly<{
     credentials: AuthCredentials;
     isCurrent?: () => boolean;
     onCarrier?: (verdict: import('@/sync/runtime/homeCarrierPolicy').AcquiredHomeCarrier) => void;
+    signal?: AbortSignal;
+    probeReadinessOnce?: true;
 }>): Promise<ResolvedServerScopedTransport> {
     const canonicalServerUrl = canonicalizeServerUrl(
         String(params.profile.canonicalServerUrl ?? params.profile.serverUrl),
@@ -108,6 +110,8 @@ export async function resolveServerScopedTransport(params: Readonly<{
             descriptor,
             verification: { kind: 'authenticated', token: params.credentials.token },
             credentials: params.credentials,
+            ...(params.signal ? { certificate: { signal: params.signal } } : {}),
+            ...(params.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
         });
         params.onCarrier?.(acquired);
         if (acquired.kind === 'fail_closed' || acquired.kind === 'unavailable') {
@@ -133,12 +137,12 @@ export async function resolveServerScopedTransport(params: Readonly<{
     }
 
     const certificateEndpoint = carrier === 'https'
-        ? await prepareHomeClientCertificateEndpoint(runtimeOrigin, null) : null;
+        ? await prepareHomeClientCertificateEndpoint(runtimeOrigin, null, params.signal) : null;
     if (certificateEndpoint) {
         leaseId = certificateEndpoint.endpoint.leaseId;
         releaseCarrier = certificateEndpoint.endpoint.release;
     }
-    if (params.isCurrent?.() === false) {
+    if (params.signal?.aborted || params.isCurrent?.() === false) {
         await releaseCarrier();
         throw new ServerScopedTransportUnavailableError();
     }

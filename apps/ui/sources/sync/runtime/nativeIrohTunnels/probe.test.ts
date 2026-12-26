@@ -117,13 +117,13 @@ describe('Iroh Home tunnel origin probe', () => {
             : jsonResponse(503, { error: 'overloaded' }));
 
         await expect(probeIrohHomeTunnelOrigin('http://127.0.0.1:45704', createRequest()))
-            .resolves.toEqual({ ok: false, reason: 'health-unavailable' });
+            .resolves.toEqual({ ok: false, reason: 'health-unavailable', transient: true });
     });
 
     it.each([
-        ['reports another Home', () => homeFeatures('srv_home_other'), 'identity-mismatch'],
-        ['cannot prove a Home at all', () => jsonResponse(500, {}), 'features-unavailable'],
-    ] as const)('sends no credential to an origin that %s', async (_name, features, reason) => {
+        ['reports another Home', () => homeFeatures('srv_home_other'), { ok: false, reason: 'identity-mismatch' }],
+        ['cannot prove a Home at all', () => jsonResponse(500, {}), { ok: false, reason: 'features-unavailable', transient: true }],
+    ] as const)('sends no credential to an origin that %s', async (_name, features, failure) => {
         const authorized: string[] = [];
         setRuntimeFetch(async (input, init) => {
             const url = String(input);
@@ -132,7 +132,7 @@ describe('Iroh Home tunnel origin probe', () => {
         });
 
         await expect(probeIrohHomeTunnelOrigin('http://127.0.0.1:45705', createRequest()))
-            .resolves.toEqual({ ok: false, reason });
+            .resolves.toEqual(failure);
         expect(authorized).toEqual([]);
     });
 });

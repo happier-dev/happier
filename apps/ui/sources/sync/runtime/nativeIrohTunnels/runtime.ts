@@ -157,6 +157,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
             ...(input.endpoint.relayUrls ? { relayUrls: input.endpoint.relayUrls } : {}),
             ...(input.endpoint.directAddresses ? { directAddresses: input.endpoint.directAddresses } : {}),
             verification: input.verification,
+            ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
         };
         const lease = await supervisor.ensureTunnel(request);
         if (disposed) {

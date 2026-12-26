@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
 import {
@@ -28,6 +29,7 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
     const stops: string[] = [];
     const closedNativeLeases = new Set<string>();
     let heldStart: Promise<void> | null = null;
+    let remoteAvailability: 'dial_timeout' | 'unreachable' | 'readiness_unreachable' | 'online' = 'online';
     let failIdentity = options.failIdentity ?? false;
     const secureValues = new Map<string, string>();
     // Native lifecycle and device credential storage are genuine host boundaries;
@@ -42,6 +44,9 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
                 if (!request || typeof request !== 'object') throw new Error('Missing native Home request');
                 const input = request as Record<string, unknown>;
                 starts.push(input);
+                if (remoteAvailability === 'dial_timeout') {
+                    throw Object.assign(new Error('Iroh connection timed out'), { code: 'transport_timeout' });
+                }
                 if (heldStart) await heldStart;
                 return {
                     leaseId: `native-home-${starts.length}`, homeServerIdentityId: input.homeServerIdentityId,
@@ -98,6 +103,10 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
     setRuntimeFetch(createCompactSessionListFetchBoundary(async (input, init) => {
         const url = new URL(String(input));
         fetchedUrls.push(url.href);
+        if (url.origin === ORIGIN && (remoteAvailability === 'unreachable'
+            || (remoteAvailability === 'readiness_unreachable' && url.pathname === '/v1/auth/ping'))) {
+            throw new TypeError('Failed to fetch');
+        }
         if (![ORIGIN, homeA.serverUrl, HOME_B, ...(homeC ? [homeC.serverUrl] : [])].includes(url.origin)) {
             throw new Error(`Unexpected Home origin: ${url.origin}`);
         }
@@ -173,6 +182,7 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
         exactMachineSelections,
         setRevokedMachines(ids: string[]) { revokedMachines = ids; },
         holdStart(promise: Promise<void>) { heldStart = promise; },
+        setRemoteAvailability(value: typeof remoteAvailability) { remoteAvailability = value; },
         failIdentity(value: boolean) { failIdentity = value; },
         setRows(sessionIds: string[], machineIds: string[]) { sessions = sessionIds; machines = machineIds; },
         holdFeatures(responder: (() => Promise<Response>) | null) { featureResponse = responder; },
@@ -226,6 +236,28 @@ beforeEach(() => {
 afterEach(resetHarness);
 
 describe('concurrent session cache Iroh Home routing', () => {
+    it.each(['dial_timeout', 'unreachable', 'readiness_unreachable'] as const)('recovers a cold Iroh-only secondary Home after %s', async outage => {
+        const h = await installHarness();
+        h.setRows(['returned-iroh-session'], []);
+        h.setRemoteAvailability(outage);
+        h.startConcurrentSessionCacheSync();
+        await vi.waitFor(() => expect(h.storage.getState().concurrentSessionListCacheByServerId[h.homeBScope]?.listObservation?.phase)
+            .toBe('offline'));
+        await h.settle();
+        const startsWhileOffline = h.starts.length;
+        expect(h.projection().sessionIds).toEqual([]);
+        expect(h.sockets).toHaveLength(0);
+
+        h.setRemoteAvailability('online');
+        const { backoffMaxMs, jitterRatio } = DEFAULT_MANAGED_CONNECTION_POLICY;
+        await vi.advanceTimersByTimeAsync(backoffMaxMs * (1 + jitterRatio));
+        await h.settle();
+        expect(h.projection().sessionIds, `Native tunnel starts: ${h.starts.length}`).toEqual(['returned-iroh-session']);
+        expect(h.starts).toHaveLength(startsWhileOffline + 1);
+        expect(h.sockets).toHaveLength(1);
+        expect(h.fetchedUrls.some(url => url.startsWith(HOME_B))).toBe(false);
+    });
+
     it('starts a fresh page after same-Account carrier replacement before the replacement socket connects', async () => {
         const h = await installHarness();
         h.startConcurrentSessionCacheSync();
