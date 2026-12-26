@@ -152,6 +152,31 @@ describe('useSessionListGoToProject', () => {
         expect([...hook.getCurrent().projectHeaderGroupKeys].sort()).toEqual([PROJECT_KEY, OTHER_PROJECT_KEY]);
     });
 
+    it('flashes the header it scrolled to three times, once the scroll has arrived', async () => {
+        vi.useFakeTimers();
+        let arrive = () => {};
+        const scrollToIndex = vi.fn(() => new Promise<void>((resolve) => { arrive = resolve; }));
+        const hook = await renderGoToProject(buildSplitList(), { current: { scrollToIndex } } as never);
+        const { headerBlink } = hook.getCurrent();
+        const target = projectHeader(PROJECT_KEY, 'inactive');
+        const other = projectHeader(PROJECT_KEY, 'active');
+        const seen: boolean[] = [];
+        headerBlink.subscribe(() => seen.push(headerBlink.isInverted(target)));
+
+        hook.getCurrent().getRowGoToProjectHandler('server-a:i1')();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(seen).toEqual([]);
+
+        arrive();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(headerBlink.isInverted(target)).toBe(true);
+        expect(headerBlink.isInverted(other)).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(seen).toEqual([true, false, true, false, true, false]);
+        vi.useRealTimers();
+    });
+
     it('hands out one stable handler per session', async () => {
         const { listRef } = createListRef();
         const hook = await renderGoToProject(buildSplitList(), listRef);
