@@ -10,7 +10,7 @@ import { PackedUsageContributions } from './packedUsageContributions';
 import { PackedRows } from './packedRows';
 import { legacyReportBridgeKey, toUsageLegacyReportRow, type UsageAnalyticsPopulation } from './projectUsageAnalyticsPopulation';
 import { createUsageCoverageEvidence, type NativeUsageCoverageFacts } from './projectUsageCoverageEvidence';
-import { foldScopedUsageContributionsSteps } from './scopedUsageContributionFold';
+import { applyReleasedUsageCarryovers, foldScopedUsageContributionsSteps, type ReleasedUsageCarryover } from './scopedUsageContributionFold';
 import { isPublicEligibleUsageRow, readKeyedUsageThread } from './scopedUsageEventRow';
 import { orderRuntimeObservations, resolveReleasedUsageContributions, usageAccountingSubjectKey, resolveUsageContributionSourceContext, type ResolvedScopedUsageContributions, type ScopedUsageContribution, type ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { canMatchUsageFilters, createUsageSessionMembership, matchesUsageFilters, type UsageSessionMembership } from './usageQueryFilters';
@@ -85,8 +85,7 @@ class UsageModelOrder {
 class UsageHistoryPopulationFold {
     private readonly modelOrder = new UsageModelOrder();
     readonly selected = new Set<string>();
-    /** Sessions with a released report in the period, by conversation. */
-    private readonly released = new Map<string, Set<string>>();
+    private readonly released = new Map<string, { key: string; inPeriod: boolean; codex: boolean }>();
     /** Conversations that a Session took part in before the end of the period, for its released reports. */
     private readonly conversationsBySession = new Map<string, Set<string>>();
     private linkedSessions?: ReadonlySet<string>;
@@ -142,15 +141,22 @@ class UsageHistoryPopulationFold {
         const conversations = this.conversationsBySession.get(row.sessionId);
         if (conversations) conversations.add(key);
         else this.conversationsBySession.set(row.sessionId, new Set([key]));
-        if (row.source !== legacySource || row.observedAt.getTime() < this.startMs) return;
-        let sessions = this.released.get(key);
-        if (!sessions) this.released.set(key, sessions = new Set());
-        sessions.add(row.sessionId);
+        if (row.source !== legacySource) return;
+        const prior = this.released.get(row.sessionId);
+        const inPeriod = prior?.inPeriod || row.observedAt.getTime() >= this.startMs;
+        const codex = prior?.codex || row.releasedCodexReport === true;
+        if (inPeriod || codex) this.released.set(row.sessionId, { key, inPeriod, codex });
     }
 
-    /** A report in the period depends on what its Session counted before. Known once all rows and reports of the period are there. */
+    /** Reports need the preceding history. A Codex continuation can also need a report from before the period. */
     releasedSessionIds(): ReadonlySet<string> {
-        return this.linkedSessions ??= new Set([...this.released].flatMap(([key, sessions]) => this.selected.has(key) ? [...sessions] : []));
+        return this.linkedSessions ??= new Set([...this.released].flatMap(([sessionId, { key, inPeriod, codex }]) =>
+            (inPeriod && this.selected.has(key)) || (codex && [...this.conversationsOf(sessionId)].some(subject => this.selected.has(subject)))
+                ? [sessionId] : []));
+    }
+
+    hasReleasedCodexReport(sessionId: string): boolean {
+        return this.released.get(sessionId)?.codex === true;
     }
 
     conversationsOf(sessionId: string): ReadonlySet<string> {
@@ -323,7 +329,16 @@ export class UsageHistory {
         return reportKey !== undefined && this.bridges.get(legacyReportBridgeKey(sessionId, reportKey))! <= observedAt.getTime();
     }
 
-    private *fold(rows: readonly HistoryRow[], fold: UsageHistoryPopulationFold, shouldYield: () => boolean): Generator<void, FoldedConversation, void> {
+    private resolveReleased(sessionId: string, fold: UsageHistoryPopulationFold) {
+        const rows = [...fold.conversationsOf(sessionId)].flatMap(key => this.read(key))
+            .filter(row => row.sessionId === sessionId && fold.counts(row));
+        const reports = rows.filter(row => row.source === legacySource);
+        const modern = rows.filter(row => row.source !== legacySource);
+        return resolveReleasedUsageContributions(reports, modern, new Map(reports.map((row, index) => [row.id, index])));
+    }
+
+    private *fold(rows: readonly HistoryRow[], fold: UsageHistoryPopulationFold, released: (sessionId: string) => ReturnType<UsageHistory['resolveReleased']>,
+        shouldYield: () => boolean): Generator<void, FoldedConversation, void> {
         const counted = rows.filter(row => fold.counts(row));
         const ranks = new Map(counted.map((row, index) => [row.id, index]));
         // A row that says nothing about its conversation can share one with a released report of its Session. It counts
@@ -332,15 +347,17 @@ export class UsageHistory {
         const reports = counted.filter(isReleased);
         const others = reports.length ? counted.filter(row => !isReleased(row)) : counted;
         const parts: ResolvedScopedUsageContributions[] = [];
-        if (others.length) parts.push(yield* foldScopedUsageContributionsSteps(others, ranks, shouldYield, fold.sessionMembership));
-        if (reports.length) {
-            const sessionId = reports[0]!.sessionId!;
-            const modern = [...fold.conversationsOf(sessionId)].flatMap(other => this.read(other))
-                .filter(row => row.sessionId === sessionId && row.source !== legacySource && fold.counts(row));
-            parts.push(resolveReleasedUsageContributions(reports, modern, ranks));
+        const carryovers = new Map<string, ReleasedUsageCarryover>();
+        for (const row of others) {
+            if (!row.sessionId || !fold.hasReleasedCodexReport(row.sessionId)) continue;
+            const carryover = released(row.sessionId).carryovers.get(row.id);
+            if (carryover) carryovers.set(row.id, carryover);
         }
+        if (others.length) parts.push(yield* foldScopedUsageContributionsSteps(others, ranks, shouldYield, fold.sessionMembership));
+        if (reports.length) parts.push(released(reports[0]!.sessionId!).reports);
         return { reconciledEvidenceIds: parts.find(part => part.reconciledEvidenceIds)?.reconciledEvidenceIds,
-            contributions: parts.flatMap(part => part.totalContributions).map(row => ({ row, order: orderOf(counted[ranks.get(row.id)!]!) })) };
+            contributions: parts.flatMap(part => applyReleasedUsageCarryovers(part.totalContributions, carryovers))
+                .map(row => ({ row, order: orderOf(counted[ranks.get(row.id)!]!) })) };
     }
 
     *project(native: NativeUsageCoverageFacts | undefined, shouldYield: () => boolean): Generator<void, UsageAnalyticsPopulation[], void> {
@@ -348,6 +365,17 @@ export class UsageHistory {
             fold.start(native);
             fold.selectReleased();
         }
+        const releasedByScope = new Map<string, Map<string, ReturnType<UsageHistory['resolveReleased']>>>();
+        const released = (fold: UsageHistoryPopulationFold, sessionId: string) => {
+            if (!fold.hasReleasedCodexReport(sessionId)) return this.resolveReleased(sessionId, fold);
+            const sessions = releasedByScope.get(fold.scope) ?? new Map();
+            releasedByScope.set(fold.scope, sessions);
+            const existing = sessions.get(sessionId);
+            if (existing) return existing;
+            const resolved = this.resolveReleased(sessionId, fold);
+            sessions.set(sessionId, resolved);
+            return resolved;
+        };
         for (const key of this.conversations.keys()) {
             const always = this.witnesses.has(key);
             const folds = this.folds.filter(fold => always || fold.selected.has(key));
@@ -356,7 +384,7 @@ export class UsageHistory {
             const byScope = new Map<string, FoldedConversation>();
             for (const fold of folds) {
                 let folded = byScope.get(fold.scope);
-                if (!folded && fold.selected.has(key)) byScope.set(fold.scope, folded = yield* this.fold(rows, fold, shouldYield));
+                if (!folded && fold.selected.has(key)) byScope.set(fold.scope, folded = yield* this.fold(rows, fold, sessionId => released(fold, sessionId), shouldYield));
                 fold.add(rows, fold.selected.has(key) ? folded : undefined);
                 if (shouldYield()) yield;
             }

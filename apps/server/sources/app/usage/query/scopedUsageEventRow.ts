@@ -160,7 +160,7 @@ type UsageEvidenceField = 'id' | 'sessionId' | 'observedAt' | 'createdAt' | 'age
     | 'teamCredentialSourceCredentialId';
 
 export type ScopedUsageEvidenceDbRow = Pick<ScopedUsageEventDbRow, UsageEvidenceField | 'accountingEvidence'>;
-export type ScopedUsageEvidenceRow = Pick<ScopedUsageEventRow, UsageEvidenceField>
+export type ScopedUsageEvidenceRow = Pick<ScopedUsageEventRow, UsageEvidenceField | 'releasedCodexReport'>
     & { accountingEvidence: ScopedUsageAccountingEvidence };
 
 function normalizeScopedUsageMetadata(value: unknown, admittedEvidence?: ScopedUsageAccountingEvidence, readSubject = readNativeSubject) {

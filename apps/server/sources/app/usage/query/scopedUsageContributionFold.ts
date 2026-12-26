@@ -1,4 +1,6 @@
-import { UsageObservationTokensSchema, type UsageAccountingCoverageReason, type UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { estimateUsageModelCost } from '@happier-dev/protocol/usage/usageCost';
+import { resolveUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
+import { UsageObservationTokensSchema, type UsageObservationTokens, type UsageAccountingCoverageReason, type UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { readUsageMoney, subtractUsageMoney, transferUsageMoney, usageMoneyFromNumber, usageMoneyToNumber, withUsageMoney, type ExactUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
 import { addUsageMeasuredTokens, projectDeclaredUsageMeasuredTokens, resolveUsageMeasuredTokens, sumKnownUsageTokenParts } from '@happier-dev/protocol/usage/usageAggregation';
 import { addUsageCost, addUsageTokens, createEmptyUsageCost, createEmptyUsageTokens, subtractUsageCost, subtractUsageTokens, usageHasAnyValue } from '../usageMetrics';
@@ -1042,28 +1044,59 @@ function* foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<stri
     return result;
 }
 
+export type ReleasedUsageCarryover = Readonly<{
+    tokens: UsageObservationTokens;
+    complete: boolean;
+    modelId: string | null;
+}>;
+
+/** The running counter still establishes the next baseline. Only its admitted increment loses the overlap. */
+export function applyReleasedUsageCarryovers(rows: ScopedUsageContribution[],
+    carryovers: ReadonlyMap<string, ReleasedUsageCarryover>): ScopedUsageContribution[] {
+    if (!carryovers.size) return rows;
+    return rows.map(row => {
+        const carryover = carryovers.get(row.id);
+        if (!carryover) return row;
+        const { accounting } = readScopedUsageAccountingEvidence(row);
+        const tokens = projectDeclaredUsageMeasuredTokens(subtractUsageTokens(row.tokens, carryover.tokens), accounting);
+        const estimated = row.cost.estimatedUsd === null ? null
+            : estimateUsageModelCost(carryover.modelId, resolveUsageTokenCategories(tokens, accounting));
+        const cost = { ...usageMeasurementCost(row.cost),
+            estimatedUsd: estimated?.estimatedUsd ?? null,
+            ...(estimated?.breakdown ? { breakdown: estimated.breakdown } : {}),
+        };
+        return { ...row, tokens, cost,
+            ...(carryover.complete ? { coverageReasons: row.coverageReasons?.filter(reason => reason !== 'missing_baseline') } : {}),
+            ...(!usageHasAnyValue(tokens, cost) ? { repeatsCountedUsage: true } : {}),
+        };
+    });
+}
+
 /** Released reports have a final observation time, rather than a live competing counter. */
 export function foldReleasedUsageContributions(legacy: readonly ScopedUsageEventRow[],
-    modernPrefix: readonly ScopedUsageContribution[], ranks: Map<string, number>): ResolvedScopedUsageContributions {
+    modernPrefix: readonly ScopedUsageContribution[], ranks: Map<string, number>, matchedReports: ReadonlySet<string>): ResolvedScopedUsageContributions {
     const before = complete(foldRetainedUsageContributions(legacy, ranks, never));
     if (modernPrefix.length === 0) return before;
     let modernTokens = createEmptyUsageTokens();
     const modernCosts = new Map<string, ScopedUsageEventRow['cost']>();
-    for (const row of modernPrefix) {
-        modernTokens = addUsageTokens(modernTokens, row.tokens);
-        const { currency } = row.cost;
-        modernCosts.set(currency, addUsageCost(modernCosts.get(currency) ?? createEmptyUsageCost(currency), row.cost));
-    }
+    const modern = matchedReports.size ? [...modernPrefix].sort((left, right) => left.observedAt.getTime() - right.observedAt.getTime()) : modernPrefix;
+    let nextModern = 0;
     let releasedTokens = createEmptyUsageTokens();
     const releasedCosts = new Map<string, ScopedUsageEventRow['cost']>();
     const totalContributions: ScopedUsageContribution[] = [];
     for (const row of before.totalContributions) {
+        while (nextModern < modern.length && (!matchedReports.size || modern[nextModern]!.observedAt <= row.observedAt)) {
+            const prior = modern[nextModern++]!;
+            modernTokens = addUsageTokens(modernTokens, prior.tokens);
+            const { currency } = prior.cost;
+            modernCosts.set(currency, addUsageCost(modernCosts.get(currency) ?? createEmptyUsageCost(currency), prior.cost));
+        }
         const { currency } = row.cost;
         const cost = releasedCosts.get(currency) ?? createEmptyUsageCost(currency);
         const covered = { tokens: modernTokens, cost: modernCosts.get(currency) ?? createEmptyUsageCost(currency) };
         const residual = admitUsageSeriesIncrement(row, { tokens: releasedTokens, cost }, covered);
         if (retainsUncoveredMeasurement(residual, covered)) {
-            totalContributions.push({ ...residual, coverageReasons: ['missing_baseline'] });
+            totalContributions.push(matchedReports.has(row.id) ? residual : { ...residual, coverageReasons: ['missing_baseline'] });
         }
         releasedTokens = addUsageTokens(releasedTokens, row.tokens);
         releasedCosts.set(currency, addUsageCost(cost, row.cost));

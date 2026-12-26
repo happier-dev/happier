@@ -3,6 +3,11 @@ import type { Prisma } from "@prisma/client";
 
 export const legacyUsageReportAgentId = 'legacy';
 
+export function isReleasedCodexUsageReportKey(key: string): boolean {
+    const prefix = 'codex-app-server:';
+    return key.startsWith(prefix) && key.length > prefix.length;
+}
+
 // Nullable Session uniqueness was not enforced on retained Account reports.
 // Both reads and the existing write consolidation select the same survivor.
 export const legacyUsageReportCanonicalOrder = [

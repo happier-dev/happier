@@ -1000,6 +1000,14 @@ can show an older retained read or source observation separately.
 Opening Usage from a Session starts with that Session's whole recorded period.
 You can choose a different period for the same Session.
 
+Usage keeps a Codex report from 0.2 on the day the report was last updated.
+Its cost is unknown. If a later running total in the same Session includes
+enough earlier usage to cover the report, Usage counts that overlap once.
+A period starting after the report shows only the remaining usage. A counter
+that restarts below the report counts in full. When Codex only sends running
+totals, a new counter can occasionally be reduced by up to the amount of an
+older report.
+
 Page filters supply the scope and cost basis to following widgets. In a widget
 or group's Inputs, keep a field following the page or choose its own value to
 pin it. Each field can follow or pin independently. Widgets save their own

@@ -15,9 +15,11 @@ import type { joinedUsageContributions, JoinedUsageContributions } from '@happie
 import type { ScopedUsageAccountingEvidence, ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 
 import type { UsageSessionMembership } from './usageQueryFilters';
-import { foldReleasedUsageContributions, foldScopedUsageContributions } from "./scopedUsageContributionFold";
+import { applyReleasedUsageCarryovers, foldReleasedUsageContributions, foldScopedUsageContributions, type ReleasedUsageCarryover } from "./scopedUsageContributionFold";
 import { usageRowCountedRecords } from '../usageSum';
 import { canMatchUsageFilters } from './usageQueryFilters';
+import { isScopedUsageTurnDelta } from './scopedUsageEventRow';
+import { addUsageTokens, createEmptyUsageTokens, subtractUsageTokens } from '../usageMetrics';
 
 const nativeSubjectReadSchema = createStoredReadSchema(UsageNativeAccountingSubjectSchema);
 const EMPTY_ACCOUNTING_EVIDENCE: ScopedUsageAccountingEvidence = Object.freeze({
@@ -129,6 +131,8 @@ export interface ScopedUsageEventRow {
     accountingEvidence?: ScopedUsageAccountingEvidence;
     contextUsedTokens: number | null;
     contextWindowTokens: number | null;
+    /** The retained report shape is identified without opening its thread ID. */
+    releasedCodexReport?: true;
     tokens: UsageObservationTokens;
     cost: UsageObservationCost;
     contributingEventIds?: readonly string[];
@@ -166,7 +170,7 @@ export interface ScopedUsageReplayContext {
 
 type ScopedUsageReplayEvidence = Pick<ScopedUsageEventRow,
     'id' | 'sessionId' | 'agentId' | 'machineId' | 'metadata' | 'accountingEvidence'
-    | 'source' | 'observedAt' | 'createdAt'>;
+    | 'source' | 'observedAt' | 'createdAt' | 'releasedCodexReport'>;
 
 /** Read-owned identity/order facts; unchanged sources need no monetary or metadata body. */
 export interface ScopedUsageReplayFact {
@@ -176,6 +180,7 @@ export interface ScopedUsageReplayFact {
     observedAtMs: number;
     createdAtMs: number;
     subjectKey: string;
+    releasedCodexReport?: true;
     runtimeEventOrder?: UsageAccountingMetadata['runtimeEventOrder'];
 }
 
@@ -185,6 +190,7 @@ export function toScopedUsageReplayFact(row: ScopedUsageReplayEvidence): ScopedU
     return { id: row.id, sessionId: row.sessionId, source: row.source,
         observedAtMs: row.observedAt.getTime(), createdAtMs: row.createdAt.getTime(),
         subjectKey: usageAccountingSubjectKeyFromEvidence(row, evidence),
+        ...(row.releasedCodexReport ? { releasedCodexReport: true } : {}),
         ...(accounting?.path === 'runtime' && accounting.runtimeEventOrder
             ? { runtimeEventOrder: accounting.runtimeEventOrder } : {}) };
 }
@@ -406,14 +412,27 @@ export function* selectScopedUsageReplayContextSteps(basis: ReplayBasisWithKeys,
         }
         if (shouldYield()) yield;
     }
-    // A report in the view depends on linked modern history up to its
-    // observation. Select those bodies even when they precede the window.
+    // A report needs linked history up to its observation. A continuation can also need a report from before the window.
     if (legacyRowIndices) {
         const legacySessions = new Set<string>();
         for (const i of legacyRowIndices) {
             const row = eligible[i]!;
             const subjectKey = subjectKeys ? subjectKeys[i]! : subjects.get(row.id)!;
             if (selectedSubjects.has(subjectKey)) legacySessions.add(row.sessionId!);
+        }
+        const codexSessions = new Set(legacyRowIndices.flatMap(i => {
+            const row = eligible[i]!;
+            return row.releasedCodexReport ? [row.sessionId!] : [];
+        }));
+        if (codexSessions.size) {
+            for (let i = 0; i < count; i += 1) {
+                const row = eligible[i]!;
+                if (row.sessionId && codexSessions.has(row.sessionId)
+                    && selectedSubjects.has(subjectKeys ? subjectKeys[i]! : subjects.get(row.id)!)) {
+                    legacySessions.add(row.sessionId);
+                }
+                if (shouldYield()) yield;
+            }
         }
         if (legacySessions.size) {
             for (let i = 0; i < count; i += 1) {
@@ -446,22 +465,75 @@ export function prepareScopedUsageReplayContext(rows: readonly (ScopedUsageEvide
     return selectScopedUsageReplayContext(prepareScopedUsageReplayBasis(beforeEnd), range?.startMs, filters);
 }
 
+function isCodexRunningReading(row: ScopedUsageEventRow): boolean {
+    if (row.source !== 'codex-app-server-token-usage' || !row.isCumulative || row.tokens.total === null) return false;
+    const { accounting } = readRowAccountingEvidence(row);
+    return accounting?.path === 'runtime' && Boolean(accounting.nativeSessionKey);
+}
+
 export function resolveReleasedUsageContributions(legacy: readonly ScopedUsageEventRow[],
-    linkedModern: readonly ScopedUsageEventRow[], ranks: Map<string, number>): ResolvedScopedUsageContributions {
+    linkedModern: readonly ScopedUsageEventRow[], ranks: Map<string, number>) {
     let cutoff = -Infinity;
     for (const row of legacy) cutoff = Math.max(cutoff, row.observedAt.getTime());
+    const reports = orderRuntimeObservations(legacy.filter(row => row.releasedCodexReport && (row.tokens.total ?? 0) > 0))
+        .sort((left, right) => right.tokens.total! - left.tokens.total!);
     const subjects = new Map<string, ScopedUsageEventRow[]>();
-    const prefix = linkedModern.filter(row => row.observedAt.getTime() <= cutoff);
-    const modernRanks = rankRuntimeObservations(prefix);
-    for (const row of prefix) {
+    const eligible = reports.length ? linkedModern : linkedModern.filter(row => row.observedAt.getTime() <= cutoff);
+    const ordered = orderRuntimeObservations(eligible);
+    const modernRanks = new Map(ordered.map((row, index) => [row.id, index]));
+    for (const row of ordered) {
         const key = usageAccountingSubjectKey(row);
         const group = subjects.get(key) ?? [];
         group.push(row);
         subjects.set(key, group);
     }
-    const modern = [...subjects.values()].flatMap(rows =>
-        foldScopedUsageContributions(rows, modernRanks).totalContributions);
-    return foldReleasedUsageContributions(legacy, modern, ranks);
+    const carryovers = new Map<string, ReleasedUsageCarryover>();
+    const matchedReports = new Set<string>();
+    const modern: ScopedUsageContribution[] = [];
+    const continuations = [];
+    for (const rows of subjects.values()) {
+        const prefix = rows.filter(row => row.observedAt.getTime() <= cutoff);
+        const prefixContributions = prefix.length ? foldScopedUsageContributions(prefix, modernRanks).totalContributions : [];
+        for (const contribution of prefixContributions) modern.push(contribution);
+        if (!reports.length) continue;
+        const readingIndex = rows.findIndex(isCodexRunningReading);
+        if (readingIndex >= 0) continuations.push({ rows, readingIndex, reading: rows[readingIndex]!, prefixContributions });
+    }
+    // Readings compete for a report in observation order, regardless of when their earlier history is imported.
+    continuations.sort((left, right) => modernRanks.get(left.reading.id)! - modernRanks.get(right.reading.id)!);
+    for (const { rows, readingIndex, reading, prefixContributions } of continuations) {
+        if (reports.length === matchedReports.size) break;
+        const { lastRequest, forked } = readRowAccountingEvidence(reading).accounting!;
+        // The thread fold already removes the parent counter from a fork.
+        if (forked) continue;
+        const replies = rows.slice(0, readingIndex).filter(row =>
+            readRowAccountingEvidence(row).accounting?.path === 'runtime' && isScopedUsageTurnDelta(row));
+        const latestOwn = replies.length
+            ? foldScopedUsageContributions(replies, modernRanks).totalContributions.reduce((sum, row) => addUsageTokens(sum, row.tokens), createEmptyUsageTokens())
+            : lastRequest;
+        if (!latestOwn || latestOwn.total == null) continue;
+        const earlier = subtractUsageTokens(reading.tokens, latestOwn);
+        const report = reports.find(row => !matchedReports.has(row.id) && row.observedAt < reading.observedAt
+            && row.tokens.total! <= (earlier.total ?? 0));
+        if (!report) continue;
+        matchedReports.add(report.id);
+        // A linked import can already have contributed part of the old history on this same subject.
+        const alreadyCounted = prefixContributions.filter(row => row.observedAt <= report.observedAt)
+            .reduce((sum, row) => addUsageTokens(sum, row.tokens), createEmptyUsageTokens());
+        const complete = earlier.total === report.tokens.total;
+        // A report covering the entire earlier total replaces those earlier facets. For partial overlap,
+        // cap each deduction by what the running reading attributes to that earlier part.
+        const overlap = complete ? earlier : subtractUsageTokens(report.tokens, subtractUsageTokens(report.tokens, earlier));
+        carryovers.set(reading.id, {
+            tokens: subtractUsageTokens(overlap, alreadyCounted),
+            complete,
+            modelId: reading.modelId,
+        });
+    }
+    return {
+        reports: foldReleasedUsageContributions(legacy, applyReleasedUsageCarryovers(modern, carryovers), ranks, matchedReports),
+        carryovers,
+    };
 }
 
 export function resolveScopedUsageContributions(
@@ -516,13 +588,24 @@ export function* resolveScopedUsageContributionsSteps(
         if (shouldYield()) yield;
     }
 
-    const releasedSessions = new Map<string, ScopedUsageEventRow[]>();
+    const releasedSessions = new Map<string, { reports: ScopedUsageEventRow[]; modern: ScopedUsageEventRow[] }>();
     for (const row of eligibleRows) {
-        if (row.sessionId && row.source === 'legacy_usage_report') releasedSessions.set(row.sessionId, []);
+        if (!row.sessionId || row.source !== 'legacy_usage_report') continue;
+        const session = releasedSessions.get(row.sessionId) ?? { reports: [], modern: [] };
+        session.reports.push(row);
+        releasedSessions.set(row.sessionId, session);
     }
+    const reportsBySession = new Map<string, ResolvedScopedUsageContributions>();
+    const carryovers = new Map<string, ReleasedUsageCarryover>();
     if (releasedSessions.size) {
         for (const row of eligibleRows) {
-            if (row.sessionId && row.source !== 'legacy_usage_report') releasedSessions.get(row.sessionId)?.push(row);
+            if (row.sessionId && row.source !== 'legacy_usage_report') releasedSessions.get(row.sessionId)?.modern.push(row);
+        }
+        for (const [sessionId, { reports, modern }] of releasedSessions) {
+            const released = resolveReleasedUsageContributions(reports, modern, ranks);
+            reportsBySession.set(sessionId, released.reports);
+            for (const [id, carryover] of released.carryovers) carryovers.set(id, carryover);
+            if (shouldYield()) yield;
         }
     }
 
@@ -533,15 +616,17 @@ export function* resolveScopedUsageContributionsSteps(
     const coverageReasons = new Set<UsageAccountingCoverageReason>();
     let reconciledEvidenceIds: Set<string> | undefined;
     for (const group of groups.values()) {
-        const first = group[0]!;
-        const released = first.source === 'legacy_usage_report' && first.sessionId ? releasedSessions.get(first.sessionId) : undefined;
-        const resolved = released ? resolveReleasedUsageContributions(group, released, ranks)
-            : foldScopedUsageContributions(group, ranks, sessionMembership);
-        if (resolved.reconciledEvidenceIds) {
+        const isReleased = (row: ScopedUsageEventRow) => row.source === 'legacy_usage_report' && row.sessionId !== null;
+        const report = group.find(isReleased);
+        const others = report ? group.filter(row => !isReleased(row)) : group;
+        const modern = others.length ? foldScopedUsageContributions(others, ranks, sessionMembership) : undefined;
+        if (modern?.reconciledEvidenceIds) {
             reconciledEvidenceIds ??= new Set();
-            for (const id of resolved.reconciledEvidenceIds) reconciledEvidenceIds.add(id);
+            for (const id of modern.reconciledEvidenceIds) reconciledEvidenceIds.add(id);
         }
-        const selected = resolved.totalContributions.filter((row) => (
+        const reports = report ? reportsBySession.get(report.sessionId!)?.totalContributions ?? [] : [];
+        const contributions = modern?.totalContributions ?? [];
+        const selected = applyReleasedUsageCarryovers(reports.length ? [...contributions, ...reports] : contributions, carryovers).filter((row) => (
             (range?.startMs === undefined || row.observedAt.getTime() >= range.startMs)
             && (range?.endMs === undefined || row.observedAt.getTime() < range.endMs)
         ));

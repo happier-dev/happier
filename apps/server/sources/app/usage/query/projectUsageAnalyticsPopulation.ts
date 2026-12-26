@@ -1,7 +1,7 @@
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createUsageSessionMembership, matchesUsageFilters } from './usageQueryFilters';
 import type { UsageAnalyticsSnapshot } from '../usageQueryService';
-import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, readLegacyUsageReportKey } from '../legacyUsageReportSchema';
+import { isReleasedCodexUsageReportKey, LegacyUsageReportDataSchema, legacyUsageReportAgentId, readLegacyUsageReportKey } from '../legacyUsageReportSchema';
 import { normalizeLegacyUsageCost, normalizeLegacyUsageTokens } from '../usageMetrics';
 import { prepareScopedUsageReplayBasisSteps, resolveScopedUsageContributionsSteps, selectScopedUsageReplayContextSteps, usageAccountingSubjectKey,
     type ScopedUsageContribution, type ScopedUsageEventRow } from './resolveScopedUsageContributions';
@@ -33,12 +33,16 @@ export function legacyReportBridgeKey(sessionId: string | null, key: string | nu
 export function toUsageLegacyReportRow(report: UsageAnalyticsSnapshot['legacyReports'][number]): ScopedUsageEventRow | undefined {
     const parsed = LegacyUsageReportDataSchema.safeParse(report.data);
     if (!parsed.success) return undefined;
+    const releasedCodexReport = isReleasedCodexUsageReportKey(report.key);
+    const cost = normalizeLegacyUsageCost(parsed.data.cost);
     return { id: `legacy-report:${report.id}`, sessionId: report.sessionId,
         observedAt: report.updatedAt, createdAt: report.createdAt,
         agentId: legacyUsageReportAgentId, backendMode: null, modelId: null, projectKey: null, workspaceId: null,
         machineId: null, source: 'legacy_usage_report', scope: 'turn_delta', isCumulative: false,
         turnId: null, contextUsedTokens: null, contextWindowTokens: null,
-        tokens: normalizeLegacyUsageTokens(parsed.data.tokens), cost: normalizeLegacyUsageCost(parsed.data.cost),
+        tokens: normalizeLegacyUsageTokens(parsed.data.tokens),
+        cost: releasedCodexReport && parsed.data.cost.total === 0 ? { ...cost, reportedUsd: null, costSource: 'none' } : cost,
+        ...(releasedCodexReport ? { releasedCodexReport: true } : {}),
         accountingEvidence: { subject: null, accounting: { path: 'legacy', status: 'unknown', historyComplete: false, asOfMs: report.updatedAt.getTime() } },
         metadata: { usageAccounting: { path: 'legacy', status: 'unknown', historyComplete: false, asOfMs: report.updatedAt.getTime() } } };
 }
