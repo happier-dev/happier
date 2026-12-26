@@ -161,6 +161,15 @@ describe('SessionHandoffProgressModal', () => {
         expect(screen.getTextContent()).toContain('sessionHandoff.failure.targetRequiresSandboxPreset');
     });
 
+    it('explains how to continue when a Session uses a different encryption mode', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}
+            requestFailure={{ ok: false, error: 'Request failed', errorCode: 'account_encryption_mode_mismatch', effectAttempted: false }} />);
+
+        expect(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel)
+            .toContain('sessionHandoff.failure.accountEncryptionModeMismatch');
+    });
+
     it('says the carried cause of a refused handoff and keeps its code and phase under Details', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}

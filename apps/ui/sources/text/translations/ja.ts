@@ -1336,6 +1336,7 @@ const sessionHandoffTranslationExtensions = {
     },
     failure: {
       targetRequiresSandboxPreset: 'このマシンでは新しいセッションがサンドボックスで実行されます。サンドボックスのプリセットに引き継いでください。',
+      accountEncryptionModeMismatch: 'このセッションの暗号化モードは、アカウントの設定と異なります。アカウントの現在の暗号化設定で続けるには、移動先のコンピューターで新しいセッションを開始してください。',
       targetAgentVersion: 'このマシンのエージェントはバージョンが異なるため、この会話を開けません。両方のマシンで同じバージョンを使ってください。',
       guestAgent: 'このエージェントのセッションは、自分のマシン間でのみ移動できます。',
       nothingMoved: "何も移動していません。セッションは元の場所で実行を続けています。",

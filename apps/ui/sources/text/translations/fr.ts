@@ -1313,6 +1313,7 @@ const sessionHandoffTranslationExtensions = {
       title: 'Échec du transfert de session',
       message: 'Le transfert n’a pas pu être terminé. Tu peux réessayer.',
       targetRequiresSandboxPreset: 'Cette machine exécute les nouvelles sessions dans un environnement isolé. Transfère la session vers un préréglage de cet environnement.',
+      accountEncryptionModeMismatch: 'Cette session utilise un mode de chiffrement différent de celui de ton compte. Démarre une nouvelle session sur l’autre ordinateur pour continuer avec le réglage de chiffrement actuel de ton compte.',
       targetAgentVersion: 'L’agent de cette machine a une autre version, qui ne peut pas ouvrir cette conversation. Utilise la même version sur les deux machines.',
       guestAgent: 'Les sessions de cet agent ne peuvent être déplacées que depuis et vers ta propre machine.',
       nothingMoved: "Rien n’a été déplacé. Ta session tourne toujours là où elle était.",

@@ -769,6 +769,33 @@ async function answerOwnAgents(sealing: Omit<Parameters<typeof sealAcpCatalogCon
 }
 
 describe('captured Account Action response decoding', () => {
+    it('keeps an older encrypted Session on its current computer when a plain Account cannot move it to a friend', async () => {
+        if (!account) throw new Error('Expected captured Account');
+        const machineId = 'machine-1';
+        const custodian = { accountId: 'custodian', displayName: 'Custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
+                ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
+                accessClass: 'full', installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey),
+                access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            } : null).json(),
+        }) });
+        const leave = vi.fn(async () => null);
+        const requestId = 'older-encrypted-move';
+        const result = await executeOriginalAccountMachineAction({
+            account, actionId: 'session.spawn_new', requestId, authority: 'present_user', machineId,
+            movesSession: { sessionId: 'older-session', dataKey: new Uint8Array(32).fill(19), recap: { maxSeedChars: 9000 }, leave },
+            input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+                creationKey: requestId, executionTarget: { serverId, machineId },
+                directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            })),
+        });
+        expect(result).toMatchObject({ ok: false, errorCode: 'account_encryption_mode_mismatch' });
+        expect(leave).not.toHaveBeenCalled();
+    });
+
     it('records requester disclosure on the first Full spawn after scoped plain starts on the same Machine', async () => {
         if (!account) throw new Error('Expected captured Account');
         const machineId = 'machine-1';

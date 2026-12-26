@@ -999,8 +999,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const foreignSessionSpawn = custody !== undefined && (custody.sessionStart === 'scoped' || plainRecapMove)
         && binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const encryptedRestrictedSpawn = foreignSessionSpawn && custody.accountMode === 'e2ee';
-    if (params.movesSession && (!foreignSessionSpawn || (params.movesSession.dataKey !== null) !== encryptedRestrictedSpawn)
-        || params.copiesSession && !encryptedRestrictedSpawn) return failure('target_unavailable');
+    if (params.movesSession && (!foreignSessionSpawn || (params.movesSession.dataKey !== null) !== encryptedRestrictedSpawn)) {
+        const modeMismatch = foreignGuest && (params.movesSession.dataKey !== null) !== (custody.accountMode === 'e2ee');
+        return failure(modeMismatch ? 'account_encryption_mode_mismatch' : 'target_unavailable');
+    }
+    if (params.copiesSession && !encryptedRestrictedSpawn) return failure('target_unavailable');
     if (encryptedRestrictedSpawn && params.recoverScopedSessionStart) {
         const recovered = await params.recoverScopedSessionStart(account);
         if (recovered) return recovered;

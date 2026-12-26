@@ -676,7 +676,9 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
             : isAwaitingUserResume
                 ? t('externalSessions.operationStatusNeedsResume')
                 : isFailureState
-                    ? resumeFailureMessage ?? (operationFailureCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED
+                    ? resumeFailureMessage ?? (operationFailureCode === 'account_encryption_mode_mismatch'
+                        ? t('sessionHandoff.failure.accountEncryptionModeMismatch')
+                        : operationFailureCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED
                         ? t('sessionHandoff.failure.targetRequiresSandboxPreset')
                         : operationFailureCode === 'invalid_directory'
                         ? t('errors.workspaceFolderMissing')
