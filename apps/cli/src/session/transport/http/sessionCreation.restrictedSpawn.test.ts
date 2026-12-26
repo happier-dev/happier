@@ -52,6 +52,7 @@ describe('installed Restricted Session birth', () => {
     });
     const grant = await sealRevision(7, 'session-only');
     let response: unknown = { ok: true, grants: [] };
+    let status = 200;
     const proofs: boolean[] = [];
     const server = createServer(async (req, res) => {
       const chunks = [];
@@ -70,7 +71,7 @@ describe('installed Restricted Session birth', () => {
             payload: { version: 1, accountId: binding.custodianAccountId, machineId: binding.machineId, installationId: binding.installationId,
               sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } } }));
       }
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(response));
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(response));
     }).listen(0, '127.0.0.1');
     function sessTargetMatches(body: { sessionId: string; machineId: string; installationId: string }) {
       return body.sessionId === sessionId && body.machineId === binding.machineId && body.installationId === binding.installationId;
@@ -79,9 +80,9 @@ describe('installed Restricted Session birth', () => {
       await once(server, 'listening');
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing fixture address');
-      const read = () => readInstalledRestrictedSessionGrants({ readSessionCipher: async () => null, sessionId, binding,
+      const read = (credentials: Parameters<typeof readInstalledRestrictedSessionGrants>[0]['credentials'] = [grant.credential]) => readInstalledRestrictedSessionGrants({ readSessionCipher: async () => null, sessionId, binding,
         serverUrl: `http://127.0.0.1:${address.port}`, installationPrivateKey: Buffer.from(installation.secretKey).toString('base64url'),
-        installationXWingSeed: seed, credentials: [grant.credential],
+        installationXWingSeed: seed, credentials,
         authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,
           effectActionId: binding.actionId, target: signed.target, installationId: binding.installationId, privateKey: installation.secretKey }),
       });
@@ -96,13 +97,27 @@ describe('installed Restricted Session birth', () => {
       }
       response = { ok: true, grants: [grant] };
       const opened = await read();
-      if (!opened || 'withheld' in opened || 'missing' in opened) throw new Error('Expected the opened grants');
+      if (!opened || 'withheld' in opened || 'missing' in opened || 'refusal' in opened) throw new Error('Expected the opened grants');
       expect([...opened.values()]).toEqual([{ kind: 'savedSecret', value: 'session-only' }]);
       // The person changed the secret since, and their own device brought the new value for this Session.
       response = { ok: true, grants: [await sealRevision(9, 'changed since')] };
       const changed = await read();
       expect(changed instanceof Map && [...changed]).toEqual([[machineSecretGrantSubjectKey(grant), { kind: 'savedSecret', value: 'changed since' }]]);
       expect(proofs).toEqual(Array.from({ length: 7 }, () => true));
+      status = 403;
+      response = { ok: false, error: 'machine_unavailable' };
+      await expect(read()).resolves.toEqual({ refusal: response });
+      response = { error: 'credential_scope_denied' };
+      await expect(read()).resolves.toEqual({ refusal: response });
+      status = 404;
+      response = { ok: false, error: 'grant_missing' };
+      await expect(read()).resolves.toEqual({ refusal: response });
+      status = 200;
+      const credential = { kind: 'teamCredential', teamId: 'team', resourceId: 'share', resourceRevision: 7 } as const;
+      const teamSubject = { v: 1, kind: 'session', sessionId, machineId: binding.machineId, installationId: binding.installationId, credential };
+      response = { ok: true, grants: [], withheld: [{ subject: teamSubject, reason: 'resource_changed' }] };
+      await expect(read([credential])).resolves.toEqual({ withheld: 'resource_changed' });
+      await expect(read()).resolves.toEqual({ missing: [grant.credential] });
     } finally {
       seed.fill(0);
       installation.secretKey.fill(0);
@@ -229,7 +244,7 @@ describe('installed Restricted Session birth', () => {
         authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,
           effectActionId: binding.actionId, target: signed.target, installationId: binding.installationId, privateKey: installation.secretKey }),
       });
-      if (!opened || 'withheld' in opened || 'missing' in opened) throw new Error('Expected the opened grants');
+      if (!opened || 'withheld' in opened || 'missing' in opened || 'refusal' in opened) throw new Error('Expected the opened grants');
       const values = [...opened.values()].map(content => content.kind === 'connectedService' ? content.payload.values : null);
       expect(values).toEqual([
         { accessToken: 'claude-access', expiresAtMs, scopes: 'user:inference', subscriptionType: 'max', providerAccountId: 'claude-acct' },

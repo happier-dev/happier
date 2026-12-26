@@ -15,6 +15,7 @@ import { openPinnedHttpStream } from '@/network/pinnedHttp';
 import { resolveUrlConnectionIdentity } from '@/network/urlConnectionIdentity';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
 import { readProviderLimitFailure } from '@/providers/broker/providerLimitFailure';
+import { connectedAccountPoolUsageLimitResponse } from '@/providers/broker/connectedAccountPoolUsageLimitResponse';
 import type { SessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { renderProviderProbeCredential } from '@/providers/spawn/runtimeCredential';
 import { RunnerDaemonSharedGatewayHttpBindingV1Schema, type RunnerDaemonSharedGatewayHttpBindingV1 } from './agentRuntimeDaemonPluginServicesProtocol';
@@ -23,7 +24,7 @@ import type { ProviderBrokerRequestHandler } from '@/providers/broker/providerBr
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
 import type { ExecutionRunManagedProviderSourceOpener } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
 import type { RunnerManagedProviderRunServices } from './agentRuntimeDaemonServiceAuthorityClient';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { ProviderBrokerApplicationFailureError, readTrustedProviderBrokerApplicationFailure } from '@/providers/broker/providerBrokerApplicationFailure';
 import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
@@ -108,6 +109,7 @@ export function createRunnerManagedProviderRunSourceOpener(input: Readonly<{
 export function createRunnerManagedProviderHttpBindingRequest(
     readAccess: (options: Readonly<{ signal: AbortSignal }>) => Promise<RunnerDaemonSharedGatewayHttpBindingV1>,
     reportOutage?: (report: ManagedProviderRequestOutageReport) => Promise<boolean>,
+    connectedAccountProtocol?: string,
 ): (request: ManagedServiceRequest) => ReturnType<ProviderBrokerRequestHandler> {
     return async request => {
         const signal = request.signal ?? new AbortController().signal;
@@ -155,6 +157,12 @@ export function createRunnerManagedProviderHttpBindingRequest(
         } catch (error) {
             const pluginError = isPluginError(error) ? error : undefined;
             const details = pluginError?.details;
+            if (connectedAccountProtocol !== undefined && details && typeof details === 'object') {
+                const refusal = ProviderErrorV1Schema.safeParse(Reflect.get(details, 'providerError')).data;
+                if (refusal?.usageLimitResetAtMs !== undefined) {
+                    return { ok: true, response: connectedAccountPoolUsageLimitResponse(connectedAccountProtocol, refusal.usageLimitResetAtMs) };
+                }
+            }
             const cause: unknown = details && typeof details === 'object' && !Array.isArray(details) ? Reflect.get(details, 'cause') : undefined;
             const causeCode = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
             const declaredCause = pluginError?.data.failureCause;
@@ -171,7 +179,8 @@ export function createRunnerManagedProviderHttpBindingRequest(
             const refusal = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(causeCode).data
                 ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(declaredCause?.errorCode).data
                 ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(pluginError?.code).data;
-            const reasonCode = terminalCode && (!refusal || refusal === 'broker_unavailable')
+            const scopeRefusal = failureCause?.phase === 'session.connected_account_grant';
+            const reasonCode = scopeRefusal || terminalCode && (!refusal || refusal === 'broker_unavailable')
                 ? 'resource_unavailable' : refusal ?? 'broker_unavailable';
             return { ok: false, reasonCode, ...(failureCause ? { failureCause } : {}) };
         }
@@ -182,6 +191,7 @@ export function createRunnerManagedProviderHttpBindingRequest(
 export async function createRunnerManagedProviderConsumerAccess(input: Readonly<{
     signal: AbortSignal;
     credentialTransport: ProviderCredentialTransportV1 | null;
+    connectedAccountProtocol?: string;
     beginRequest?: SessionBrokerApplicationEvidence['beginManagedGatewayRequest'];
     reportOutage?(report: ManagedProviderRequestOutageReport): Promise<boolean>;
     readAccess(options?: Readonly<{ signal?: AbortSignal }>): Promise<RunnerDaemonSharedGatewayHttpBindingV1>;
@@ -195,7 +205,7 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
     const initial = RunnerDaemonSharedGatewayHttpBindingV1Schema.parse(await input.readAccess({ signal: input.signal }));
     const placeholder = `happier_consumer_${randomBytes(32).toString('hex')}`;
     const renderedPlaceholder = renderProviderProbeCredential(placeholder, transport).value;
-    const forward = createRunnerManagedProviderHttpBindingRequest(options => input.readAccess(options), input.reportOutage);
+    const forward = createRunnerManagedProviderHttpBindingRequest(options => input.readAccess(options), input.reportOutage, input.connectedAccountProtocol);
     const consumer = await startManagedProviderConsumerApplication({
         signal: input.signal, endpointUrl: initial.endpointUrl, credentialTransport: transport,
         request: async request => {

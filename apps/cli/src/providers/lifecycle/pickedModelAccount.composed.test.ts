@@ -21,7 +21,7 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { setSessionModel } from '@/session/services/setSessionModel';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { createManagedRunLaunchFixture } from './managedRunLaunch.testkit';
+import { createManagedRunLaunchFixture, materializeRunnerConnectedAccountForTest } from './managedRunLaunch.testkit';
 import { prepareProviderLaunch } from './prepareLaunch';
 import { createProviderLaunchResourceScope } from './resourceScope';
 
@@ -105,14 +105,15 @@ describe('one model on two accounts of the same service', () => {
           sharedMetadata: { version: row.metadataVersion }, agentState: { version: 2 } } };
       });
 
+      const accountAuthority = { readCredentials: async () => credentials, connectedAccountsOwner: accounts,
+        operationAuthority: gateway.operationAuthority.forPurposeBindingOwner(accounts) };
       const launch = (connectedServices: ConnectedServiceBindingsV2 | null | undefined, restartOn?: string) => prepareProviderLaunch({
         selection: { v: 2, updatedAt: 7, ref }, backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
         machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, connectedServices: connectedServices ?? null, featureEnabled: true,
         resolvePrerequisites: async () => ({ ok: true }), createAuthorizationAttempt: unused,
         managedPurposeContext: { lease: fixture.lease, happyHomeDir: homeDir,
           resolveManagedPurposeBindingIntentSelection: accounts.resolveBindingIntentSelection, purposeBindings: accounts,
-          accountAuthority: { readCredentials: async () => credentials, connectedAccountsOwner: accounts,
-            operationAuthority: gateway.operationAuthority.forPurposeBindingOwner(accounts) },
+          accountAuthority,
           ...(restartOn ? { restartCredentialAdmission: { operationId: 'previous-runner', joinsSavedAccounts: true,
             binding: account(restartOn), requestAuth } } : {}) } });
       /** Starts the Session, sends one message, and returns what the vendor saw and what the start saved. */
@@ -140,8 +141,14 @@ describe('one model on two accounts of the same service', () => {
             managedPurpose: replacement.managedPurpose, providerAgentTargetKey: replacement.agentTargetKey,
             providerDiagnosticRedactionLease: redaction, launchResourceScope: resources });
           if (!child.ok) throw new Error(JSON.stringify(child.result));
-          const response = await fetch(`${child.extraEnvForChild.RUN_PROVIDER_URL}/responses`, { method: 'POST', headers: {
-            authorization: `Bearer ${child.extraEnvForChild.RUN_PROVIDER_TOKEN}`, 'content-type': 'application/json' },
+          const { environment } = await materializeRunnerConnectedAccountForTest({
+            child, resources, sessionId, processEnv: {},
+            provider: { agentId: fixture.agentId, machineId: fixture.machineId, lease: fixture.lease,
+              happyHomeDir: homeDir, purposeBindings: accounts, accountAuthority,
+              resolveManagedPurposeBindingIntentSelection: accounts.resolveBindingIntentSelection },
+          });
+          const response = await fetch(`${environment.RUN_PROVIDER_URL}/responses`, { method: 'POST', headers: {
+            authorization: `Bearer ${environment.RUN_PROVIDER_TOKEN}`, 'content-type': 'application/json' },
             body: JSON.stringify({ model: 'example', input: 'hello' }) });
           expect(await response.text()).toBe('answered');
           return { paidBy: vendorSaw.at(-1), saved: parseSessionConnectedServicesBindingsJson(

@@ -263,6 +263,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   modelSelection?: import('@happier-dev/protocol/providers/selection/v2').SessionModelSelection;
   /** Daemon-owned continuity metadata; transport callers cannot author this value. */
   providerBindingMetadataV1?: SessionProviderBindingMetadataV1;
+  /** Private admission retained by the Session runner's existing respawn data. */
+  connectedAccountProviderAdmissionV1?: import('@/providers/lifecycle/connectedAccountProviderSessionAdmission').ConnectedAccountProviderSessionAdmissionV1;
   accountSettingsVersionHint?: number;
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   approvedNewDirectoryCreation?: boolean;

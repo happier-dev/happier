@@ -1,3 +1,6 @@
+import { reopenManagedPurposeSession, type ManagedPurposeLaunchContext } from '@/providers/lifecycle/managedPurposeLaunch';
+import { ConnectedAccountProviderSessionAdmissionV1Schema } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
+import { areConnectedAccountSessionModelRefsEqual } from '@happier-dev/protocol/providers/selection/v2';
 import { createManagedProviderAuthorityError } from './managedProviderAuthorityError';
 import { randomUUID } from 'node:crypto';
 import { resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
@@ -89,6 +92,7 @@ export type OpenRunnerAccountConnectionProviderBrokerAccess = (
 
 export function createDaemonRunnerInvocationServices({
   prepareProviderTransition,
+  readConnectedAccountProviderPorts,
   managedProviderAccountAuthorityFor, createRequesterLaunchModelProjectionReader, params, runnerExecutionRunSnapshots, acquireDaemonPluginRuntimeRegistryLease, createSessionManagedProviderCustodyDispatch, createSessionManagedProviderCustodyClient, resolveSessionAccountContext, withSessionAccountHome, shutdownCancellationDomains, releaseSessionAccountContext, connectedServiceRuntimeRegistry, readSessionMetadata, readLentRunAccounts,
 }: Readonly<{
   params: Readonly<{
@@ -105,6 +109,15 @@ resolveCurrentMachineExecutionOriginContext?: (
 trackedSessionsByKey: TrackedSessionMap;
 getApiMachineForSessions: () => ApiMachineClient | null;
 }> & Pick<RequesterSessionRuntimeContextPorts, 'resolveRequesterSessionRuntimeContext'>;
+  readConnectedAccountProviderPorts(input: Readonly<{
+    requester: RequesterSessionRuntimeContext | null;
+    tracked: TrackedSession;
+    lease: ManagedPurposeLaunchContext['lease'];
+    admission: import('@/providers/lifecycle/connectedAccountProviderSessionAdmission').ConnectedAccountProviderSessionAdmissionV1;
+    sessionId: string;
+    signal: AbortSignal;
+  }>): Promise<Pick<ManagedPurposeLaunchContext, 'happyHomeDir' | 'accountAuthority' | 'purposeBindings' |
+      'connectedAccountRequestAuth' | 'resolveManagedPurposeBindingIntentSelection'>>;
   prepareProviderTransition: (input: RunnerProviderTransitionInput & Readonly<{
     sessionId: string;
     tracked: TrackedSession;
@@ -146,6 +159,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
       signal,
     }) => {
       let preparationStage: RunnerDaemonPluginServicesPreparationCauseV1['stage'] = 'runner_authority';
+      let preserveProviderError = Boolean(providerTransition);
       try {
         const runSnapshot = executionRunSnapshotId && runnerRetainedAgent
           ? runnerExecutionRunSnapshots.read(executionRunSnapshotId, { sessionId, runner, retainedAgent: runnerRetainedAgent })
@@ -209,7 +223,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             message: 'Runner PluginServices invocation context is unavailable',
           });
         }
-        const requesterAttribution = (providerTransition ? readTrackedRequester(tracked, params.serverId) : undefined)
+        const connectedAdmission = tracked.spawnOptions?.connectedAccountProviderAdmissionV1;
+        const requesterAttribution = (providerTransition || connectedAdmission ? readTrackedRequester(tracked, params.serverId) : undefined)
           ?? tracked.requesterWorkAttributionV1
           ?? tracked.spawnOptions?.requesterWorkAttributionV1
           ?? tracked.requesterSessionRuntimeContext?.bootstrap.attribution;
@@ -359,7 +374,6 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           };
           preparationStage = providerTransition ? 'invocation_projection' : 'managed_provider';
           if (providerTransition) {
-            // A Connected Account launch keeps no binding record; its gateway ends with the launch it belongs to.
             const incumbentDeployment = tracked.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis?.deployment.kind;
             if (runSnapshot || managedProviderRetention || !capturedAgentRegistration
               || !isCapturedAgentRegistrationCurrent()
@@ -370,7 +384,9 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             if (tracked.scopedSessionRequester && !providerRequester) {
               throw new PluginError({ code: 'requester_session_not_current', retryable: false });
             }
-          } else if (!runSnapshot && (managedProviderRetention
+          } else if (!runSnapshot && !(connectedAdmission && (tracked.lentConnectedAccountsOwner
+            || keepsAccountContentClosed(tracked, params.externalActionAccountId))) && (
+            connectedAdmission || managedProviderRetention
             || tracked.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis?.deployment.kind === 'managedLocal')) {
             providerRequester = await resolveSessionAccountContext(sessionId, requesterAttribution, signal);
           }
@@ -560,16 +576,62 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             // execution_run.provider.prepare_v1. The tracked Session's binding
             // belongs to its parent and cannot supply a second Run authority.
             if (runSnapshot) return null;
+            if (connectedAdmission) {
+              preserveProviderError = true;
+              const selection = tracked.spawnOptions?.modelSelection;
+              const admission = ConnectedAccountProviderSessionAdmissionV1Schema.parse(connectedAdmission);
+              if (selection?.v !== 2 || selection.ref.source !== 'connected_account'
+                || !areConnectedAccountSessionModelRefsEqual(selection.ref, admission.selection)) {
+                throw createProviderErrorV1('provider_authorization_changed');
+              }
+              const connectedAccount = { sessionId, admission, requester: requesterAttribution ?? null };
+              const pluginId = admission.binding.purpose.consumer.pluginId;
+              const storePaths = resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir });
+              const revision = await readCurrentPluginHardRevocationRevision({ paths: storePaths, pluginId });
+              if (managedProviderRetention && (
+                managedProviderRetention.custody !== 'daemonShared' ||
+                !('connectedAccount' in managedProviderRetention) ||
+                JSON.stringify(managedProviderRetention.connectedAccount) !== JSON.stringify(connectedAccount) ||
+                managedProviderRetention.providerPluginHardRevocationRevisionAtAdmission !== revision
+              )) throw createProviderErrorV1('provider_authorization_changed');
+              const isCurrent = () => !signal.aborted && authorizeOperation(undefined);
+              const reopened = reopenManagedPurposeSession({
+                ...await readConnectedAccountProviderPorts({ requester: providerRequester, tracked, lease, admission, sessionId, signal }),
+                admission, lease, agentId: retainedAgent.agentId, machineId: params.machineId, signal,
+              });
+              if (!reopened) throw createProviderErrorV1('provider_authorization_changed');
+              const lifetime = createProviderLaunchResourceScope();
+              managedProviderCleanup.current = () => lifetime.release();
+              let gateway: Awaited<ReturnType<typeof reopened.openGateway>> | undefined;
+              return Object.freeze({
+                bootstrap: { v: 1 as const, custody: 'daemonShared' as const, connectedAccount, requestAuth: null,
+                  providerPluginHardRevocationRevisionAtAdmission: revision },
+                connectedAccounts: null,
+                isCurrent,
+                readSupervisionLaunchAuthority,
+                async start() {
+                  const result = await withSessionAccountHome(providerRequester, () => reopened.openGateway({ kind: 'session', sessionId }));
+                  if (!result.ok) throw createRunnerDaemonPluginServicesPreparationError(result.error, 'managed_provider', { preserveProviderError: true });
+                  gateway = result;
+                  lifetime.register(result.cleanup);
+                },
+                async readSharedGatewayAccess() {
+                  if (!gateway?.ok) throw createProviderErrorV1('provider_endpoint_unavailable');
+                  return gateway.access;
+                },
+                materializeAgentBinding: reopened.materializeAgentBinding,
+              });
+            }
             if (managedProviderRetention) {
               const retained = managedProviderRetention;
-              const scope = retained.scope;
-              if (scope.sessionId !== sessionId) {
+              if (!('scope' in retained) || retained.scope.sessionId !== sessionId) {
                 throw new PluginError({
                   code: 'plugin_services_managed_provider_retention_mismatch',
                   message:
                     'Retained managed Provider authority belongs to another Session',
                 });
               }
+              const scope = retained.scope;
               const createRetainedInvocation =
                 lease.registry
                   .createRetainedManagedProviderRuntimeInvocationServices;
@@ -1856,7 +1918,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
         }
       } catch (error) {
         throw createRunnerDaemonPluginServicesPreparationError(error, preparationStage,
-          providerTransition ? { preserveProviderError: true } : undefined);
+          preserveProviderError ? { preserveProviderError } : undefined);
       }
     },
   });

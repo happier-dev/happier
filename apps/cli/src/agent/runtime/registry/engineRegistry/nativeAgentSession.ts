@@ -2324,6 +2324,12 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         || (!launchHandoff && (params.sessionInput.bootstrap.source === 'daemon'
                             || (params.sessionInput.bootstrap.source === 'terminal' && resolvedLateEnvironment != null))
                             && params.prepareManagedProviderBinding !== undefined));
+                if (!replaceLaunchBinding && !launchHandoff && modelSelection?.v === 2
+                    && modelSelection.ref.source === 'connected_account' && params.prepareManagedProviderBinding
+                    && (params.sessionInput.bootstrap.source === 'daemon'
+                        || (params.sessionInput.bootstrap.source === 'terminal' && resolvedLateEnvironment != null))) {
+                    useRunnerManagedProviderBinding = true;
+                }
                 if (useRunnerManagedProviderBinding && !params.prepareManagedProviderBinding) {
                     throw providerBindingLaunchFailure('provider_materialization_failed', 'Managed Provider binding requires runner custody preparation');
                 }

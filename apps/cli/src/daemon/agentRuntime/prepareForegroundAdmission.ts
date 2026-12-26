@@ -1045,7 +1045,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
       agentId: request.agentId,
     });
     const providerEnvironment: Readonly<Record<string, string>> =
-      activeProviderLaunch && activeProviderLaunch.kind !== 'runnerManaged'
+      activeProviderLaunch && activeProviderLaunch.kind !== 'runnerManaged' && activeProviderLaunch.kind !== 'runnerManagedPurpose'
         ? Object.freeze({
             ...activeProviderLaunch.environment,
             [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]:
@@ -1094,7 +1094,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
       : null;
     // A resumed Session carries its exact Account selection. Only a new launch
     // without that selection reads current defaults through the purpose owner.
-    if (!effectiveConnectedServices && activeProviderLaunch?.kind !== 'managedPurpose' && externalPurposeDeclarations?.authorizedPurposes.length) {
+    if (!effectiveConnectedServices && activeProviderLaunch?.kind !== 'managedPurpose' && activeProviderLaunch?.kind !== 'runnerManagedPurpose' && externalPurposeDeclarations?.authorizedPurposes.length) {
       if (
         !dependencies.activateSessionPurposeBindings
         || !dependencies.resolveExternalAgentSessionPurposeBindingSnapshot
@@ -1485,7 +1485,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               if (!current.ok) {
                 return { ok: false as const, error: current.error };
               }
-              if (activeProviderLaunch.kind !== 'runnerManaged' && activeProviderLaunch.launchMaterialization.kind === 'configFile') {
+              if (activeProviderLaunch.kind !== 'runnerManaged' && activeProviderLaunch.kind !== 'runnerManagedPurpose' && activeProviderLaunch.launchMaterialization.kind === 'configFile') {
                 nameProviderNativeHomeAfterSession(activeProviderLaunch.launchMaterialization.rootPath, canonicalSessionId);
               }
             }
@@ -1496,7 +1496,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               Object.freeze([]);
             let replacedPresetKeyNames: readonly string[] = [];
             // Carry the materializers' admitted secrets through the private foreground claim.
-            let transcriptSecretValues: readonly string[] = activeProviderLaunch && activeProviderLaunch.kind !== 'runnerManaged'
+            let transcriptSecretValues: readonly string[] = activeProviderLaunch && activeProviderLaunch.kind !== 'runnerManaged' && activeProviderLaunch.kind !== 'runnerManagedPurpose'
               ? activeProviderLaunch.additionalRedactionValues : [];
             if (admittedPreset) {
               const snapshot = readAccountSettingsSnapshot();
@@ -1824,7 +1824,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               ownsConnectedServiceLaunchScope = true;
             }
 
-            if (agentLaunchMaterials?.memberIdentity && activeProviderLaunch && activeProviderLaunch.kind !== 'runnerManaged') {
+            if (agentLaunchMaterials?.memberIdentity && activeProviderLaunch && activeProviderLaunch.kind !== 'runnerManaged' && activeProviderLaunch.kind !== 'runnerManagedPurpose') {
               agentLaunchMaterials = projectMemberProviderNativeHome({ descriptor: stateSharingDescriptor,
                 material: agentLaunchMaterials, memberNativeConfig: activeProviderLaunch.memberNativeConfig });
             }
@@ -1849,7 +1849,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 agentLaunchMaterials?.memberIdentity, dependencies.agentIsolation?.managedHappierBinaryPath), signal: registration.retirementSignal });
             const providerModel = activeProviderLaunch?.kind === 'managedPurpose'
               ? activeProviderLaunch.selection
-              : request.selection?.ref;
+              : activeProviderLaunch?.kind === 'runnerManagedPurpose' ? activeProviderLaunch.admission.selection : request.selection?.ref;
             // The final pass reuses the definition admitted above; it never re-selects one outside the requester.
             const configuredAcpLaunchSpec = configuredAcp && admittedConfiguredAcp && !memberAgentCliLaunch
               ? await resolveAdmittedConfiguredAcpLaunchSpec(request.agentId, configuredAcp, admittedConfiguredAcp, {
@@ -2121,7 +2121,12 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 ...(request.selection ? { modelSelection: request.selection } : {}),
                 ...(activeProviderLaunch?.kind === 'provider' || activeProviderLaunch?.kind === 'runnerManaged'
                   ? { providerBindingMetadataV1: activeProviderLaunch.bindingMetadata } : {}),
-                ...(activeProviderLaunch?.kind === 'managedPurpose'
+                ...(activeProviderLaunch?.kind === 'runnerManagedPurpose' ? {
+                  connectedAccountProviderAdmissionV1: activeProviderLaunch.admission,
+                  ...(request.selection ? { modelSelection: { v: 2 as const, updatedAt: request.selection.updatedAt,
+                    ref: activeProviderLaunch.admission.selection } } : {}),
+                } : {}),
+                ...(activeProviderLaunch?.kind === 'managedPurpose' || activeProviderLaunch?.kind === 'runnerManagedPurpose'
                   ? { connectedServices: activeProviderLaunch.retainedConnectedServices }
                   : materializedConnectedServices ? { connectedServices: materializedConnectedServices } : {}),
                 ...(request.profileId ? { profileId: request.profileId } : {}),

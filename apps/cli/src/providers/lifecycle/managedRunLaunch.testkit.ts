@@ -20,6 +20,16 @@ import { createSharedGatewayRegistryTestkit } from '@/plugins/runtime/sharedGate
 import { retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
 import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/compatibility/v1';
 
+import { buildSpawnChildProcessEnv } from '@/daemon/spawn/buildSpawnChildProcessEnv';
+import type { prepareDaemonSpawnChildEnvironment } from '@/daemon/spawn/prepareDaemonSpawnChildEnvironment';
+import { createRunnerManagedProviderConsumerAccess } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
+import { projectRunnerConnectedAccountProviderHandoff } from '@/agent/runtime/session/process/runnerManagedProviderBindingMaterialization';
+import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
+import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
+import { reopenManagedPurposeSession } from './managedPurposeLaunch';
+import { projectProviderLaunchEnvironment } from './projectLaunchEnvironment';
+import type { ProviderLaunchResourceScope } from './resourceScope';
+
 export const MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV = 'RUN_AGENT_HOME';
 
 /** Real committed plugin/Agent/Provider source. Only endpoint transport is
@@ -380,4 +390,67 @@ export async function admitGatewayConsumer(fixture: Awaited<ReturnType<typeof cr
   } finally {
     admitted.attempt.cleanupOnFailure();
   }
+}
+
+export function materializeFixtureRunnerConnectedAccount(input: Readonly<{
+  fixture: Awaited<ReturnType<typeof createManagedRunLaunchFixture>>;
+  child: Extract<Awaited<ReturnType<typeof prepareDaemonSpawnChildEnvironment>>, { ok: true }>;
+  lease?: Awaited<ReturnType<typeof createManagedRunLaunchFixture>>['lease'];
+  resources: ProviderLaunchResourceScope;
+  sessionId: string;
+  processEnv: NodeJS.ProcessEnv;
+}>) {
+  const { fixture, lease = fixture.lease, ...launch } = input;
+  const purposeBindings = fixture.gateway?.purposeBindingOwner;
+  if (!purposeBindings) throw new Error('Expected the Gateway fixture');
+  return materializeRunnerConnectedAccountForTest({
+    ...launch,
+    provider: {
+      lease, agentId: fixture.agentId, happyHomeDir: fixture.happyHomeDir, machineId: fixture.machineId,
+      purposeBindings, resolveManagedPurposeBindingIntentSelection: purposeBindings.resolveBindingIntentSelection,
+    },
+  });
+}
+
+/** Drive the ordinary runner boundary in composed cases without starting a native Agent process. */
+export async function materializeRunnerConnectedAccountForTest(input: Readonly<{
+  child: Extract<Awaited<ReturnType<typeof prepareDaemonSpawnChildEnvironment>>, { ok: true }>;
+  provider: Omit<Parameters<typeof reopenManagedPurposeSession>[0], 'admission' | 'signal'>;
+  resources: ProviderLaunchResourceScope;
+  sessionId: string;
+  processEnv: NodeJS.ProcessEnv;
+}>) {
+  const { child, provider, resources, sessionId, processEnv } = input;
+  const { lease, agentId, happyHomeDir } = provider;
+  const admission = child.trackedSpawnOptions.connectedAccountProviderAdmissionV1;
+  if (!admission || child.spawnEnvironment.providerBindingLaunchHandoff) {
+    throw new Error('Expected the daemon to hand the admitted Connected Account to the runner');
+  }
+  const lifetime = new AbortController();
+  resources.register(() => lifetime.abort());
+  const reopened = reopenManagedPurposeSession({ ...provider, admission, signal: lifetime.signal });
+  if (!reopened) throw new Error('Expected the admitted gateway declaration');
+  const opened = await reopened.openGateway({ kind: 'session', sessionId });
+  if (!opened.ok) throw new Error(JSON.stringify(opened.error));
+  resources.register(opened.cleanup);
+  const consumer = await createRunnerManagedProviderConsumerAccess({
+    signal: lifetime.signal, credentialTransport: admission.credentialTransport,
+    readAccess: async () => opened.access, materialize: reopened.materializeAgentBinding,
+  });
+  resources.register(consumer.cleanup);
+  const sourceEnvironment = buildSpawnChildProcessEnv({
+    processEnv, extraEnv: child.extraEnvForChild, unsetEnvKeys: child.spawnEnvironment.unsetEnvKeys,
+  });
+  const nativeHome = readLeasedAgentProviderNativeHome({ lease, agentId });
+  const composed = await composeProviderBindingMaterialization({
+    sessionId, materialization: consumer.materialization,
+    materializationBaseDir: join(happyHomeDir, 'providers', 'materialized'),
+    nativeHome: nativeHome && { ...nativeHome, sourceEnvironment },
+  });
+  resources.register(composed.takeCleanupOwnership());
+  const projection = projectProviderLaunchEnvironment(composed.providerEnvironmentOverlay);
+  const environment = consumer.transformLaunchEnvironment(buildSpawnChildProcessEnv({
+    processEnv: sourceEnvironment, extraEnv: projection.environment, unsetEnvKeys: projection.unsetEnvKeys,
+  }));
+  return { handoff: projectRunnerConnectedAccountProviderHandoff(admission, composed.launchMaterialization), environment };
 }

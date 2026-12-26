@@ -6,6 +6,7 @@ import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { expect, it, vi } from 'vitest';
 
+import { ConnectedAccountProviderSessionAdmissionV1Schema } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '../types';
 
@@ -29,9 +30,25 @@ it('restarts a daemon on the model the runner runs, whichever order replacements
     const { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions, buildSpawnSessionOptionsFromRespawnDescriptorV1 } =
       await import('../processSupervision/sessionRunnerRespawnDescriptor');
     const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+    const purpose = { consumer: { pluginId: 'acme.provider', localId: 'gateway' }, purpose: 'upstream' };
+    const account = { service: { pluginId: 'acme.provider', localId: 'accounts' }, accountId: 'selected-account' };
+    const admission = ConnectedAccountProviderSessionAdmissionV1Schema.parse({
+      v: 1,
+      binding: { purpose, target: { kind: 'account', account } },
+      selection: { source: 'connected_account', purpose, endpointTemplateId: 'api', agentTargetKey, modelId: 'own-model' },
+      accountAtAdmission: account,
+      model: { id: 'own-model', name: 'Own model' },
+      protocol: 'openai-chat',
+      credentialTransport: {
+        id: 'bearer', protocols: ['openai-chat'], uses: ['runtime'],
+        destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
+      },
+      compatibilityFingerprint: 'compatibility-v1',
+    });
     const launch: NonNullable<TrackedSession['spawnOptions']> = {
       directory: home, backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' },
-      modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: 'own-model' } },
+      modelSelection: { v: 2, updatedAt: 1, ref: admission.selection },
+      connectedAccountProviderAdmissionV1: admission,
     };
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242,
       startedBy: 'daemon', happySessionId: 'session-1', spawnOptions: launch };
@@ -39,8 +56,10 @@ it('restarts a daemon on the model the runner runs, whichever order replacements
     await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: 4242, happySessionId: 'session-1', startedBy: 'daemon',
       processStartTimeMs: 10, respawn });
     const initial = (await readSessionMarker(tracked.trackingKey))!.respawn;
+    expect(initial?.connectedAccountProviderAdmissionV1).toEqual(admission);
     const reattachedModel = async () => {
       const options = buildSpawnSessionOptionsFromRespawnDescriptorV1((await readSessionMarker(tracked.trackingKey))!.respawn!);
+      expect(options?.connectedAccountProviderAdmissionV1).toBeUndefined();
       return [options?.modelSelection?.ref.modelId, options?.providerBindingMetadataV1?.model?.id];
     };
     const record = (modelId: string) => recordRunningModelBinding(tracked,

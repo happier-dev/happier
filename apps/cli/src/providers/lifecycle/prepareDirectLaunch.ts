@@ -110,6 +110,17 @@ export type DirectProviderLaunchResult<PrerequisiteFailure extends Readonly<{ ok
     }>
   | Readonly<{
       ok: true;
+      kind: 'runnerManagedPurpose';
+      agentTargetKey: string;
+      admission: import('./connectedAccountProviderSessionAdmission').ConnectedAccountProviderSessionAdmissionV1;
+      retainedConnectedServices: ConnectedServiceBindingsV2;
+      connectedServices: ConnectedServiceBindingsV2 | null;
+      unsetEnvKeys: readonly string[];
+      revalidateBeforeCommit(signal?: AbortSignal): Promise<Readonly<{ ok: true }>>;
+      cleanupOnExit: ProviderLaunchCleanup | null;
+    }>
+  | Readonly<{
+      ok: true;
       kind: 'managedPurpose';
       agentTargetKey: string;
       selection: ConnectedAccountSessionModelRefV2;
@@ -170,11 +181,11 @@ type DirectProviderLaunchDependencies<PrerequisiteFailure extends Readonly<{ ok:
 export function prepareDirectProviderLaunch<PrerequisiteFailure extends Readonly<{ ok: false }> = never>(
   input: DirectProviderLaunchInput & Readonly<{ backgroundTaskDirect?: undefined }>,
   dependencies: DirectProviderLaunchDependencies<PrerequisiteFailure> & Readonly<{ deferManagedEndpointToSessionRunner?: undefined }>,
-): Promise<Exclude<DirectProviderLaunchResult<PrerequisiteFailure>, { kind: 'runnerManaged' }>>;
+): Promise<Exclude<DirectProviderLaunchResult<PrerequisiteFailure>, { kind: 'runnerManaged' | 'runnerManagedPurpose' }>>;
 export function prepareDirectProviderLaunch<PrerequisiteFailure extends Readonly<{ ok: false }> = never>(
   input: DirectProviderLaunchInput,
   dependencies: DirectProviderLaunchDependencies<PrerequisiteFailure> & Readonly<{ deferManagedEndpointToSessionRunner?: undefined }>,
-): Promise<Exclude<DirectProviderLaunchResult<PrerequisiteFailure>, { kind: 'runnerManaged' }> | DirectBackgroundTaskProvider>;
+): Promise<Exclude<DirectProviderLaunchResult<PrerequisiteFailure>, { kind: 'runnerManaged' | 'runnerManagedPurpose' }> | DirectBackgroundTaskProvider>;
 export function prepareDirectProviderLaunch<PrerequisiteFailure extends Readonly<{ ok: false }> = never>(
   input: DirectProviderLaunchInput & Readonly<{ backgroundTaskDirect?: undefined }>,
   dependencies: DirectProviderLaunchDependencies<PrerequisiteFailure>,
@@ -258,6 +269,13 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
         scope.register(direct.cleanup);
         return { ok: true, kind: 'backgroundTask', generateBackgroundTaskText: direct.generateBackgroundTaskText,
           revalidateBeforeCommit: async signal => { signal?.throwIfAborted(); return { ok: true }; },
+          cleanupOnExit: scope.transfer() };
+      }
+      if (dependencies.deferManagedEndpointToSessionRunner && executionScope.kind === 'session' && prepared.sessionAdmission) {
+        return { ok: true, kind: 'runnerManagedPurpose', agentTargetKey: prepared.agentTargetKey,
+          admission: prepared.sessionAdmission, retainedConnectedServices: prepared.connectedServices,
+          connectedServices: prepared.agentConnectedServices, unsetEnvKeys: [],
+          async revalidateBeforeCommit(signal) { signal?.throwIfAborted(); return { ok: true }; },
           cleanupOnExit: scope.transfer() };
       }
       const materialized = await prepared.materialize(executionScope);

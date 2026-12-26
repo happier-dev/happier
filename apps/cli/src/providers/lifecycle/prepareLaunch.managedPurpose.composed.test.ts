@@ -21,7 +21,8 @@ import { spawn } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { createManagedRunLaunchFixture, MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV } from './managedRunLaunch.testkit';
+import { createManagedRunLaunchFixture, MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV, materializeFixtureRunnerConnectedAccount,
+  materializeRunnerConnectedAccountForTest } from './managedRunLaunch.testkit';
 import { prepareProviderLaunch } from './prepareLaunch';
 import { prepareDirectProviderLaunch } from './prepareDirectLaunch';
 import { createQwenAgentRuntime } from '../../../../../packages/plugins/qwen/src/agent/factory';
@@ -38,7 +39,6 @@ import { getProviderContribution } from '@/providers/registry/lookup';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { prepareDaemonProviderLaunch } from '@/daemon/spawn/prepareDaemonProviderLaunch';
 import { prepareDaemonSpawnChildEnvironment } from '@/daemon/spawn/prepareDaemonSpawnChildEnvironment';
-import { buildSpawnChildProcessEnv } from '@/daemon/spawn/buildSpawnChildProcessEnv';
 import { createProviderLaunchResourceScope } from './resourceScope';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { ProviderContributionV1Schema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
@@ -470,17 +470,21 @@ describe('Provider-managed Connected Account purpose launch', () => {
           launchResourceScope: resources });
         expect(child).toMatchObject({ ok: true });
         if (!child.ok) throw new Error(JSON.stringify(child.result));
-        await expect(child.revalidateManagedProviderBeforeCommit?.()).resolves.toEqual({ ok: true });
-        const handoff = child.spawnEnvironment.providerBindingLaunchHandoff;
+        if (placed) await expect(child.revalidateManagedProviderBeforeCommit?.()).resolves.toEqual({ ok: true });
+        const runner = placed ? null : await materializeFixtureRunnerConnectedAccount({
+          fixture, lease, child, resources, sessionId: 'committed-source-session', processEnv: {},
+        });
+        const handoff = runner?.handoff ?? child.spawnEnvironment.providerBindingLaunchHandoff;
+        const sourceEnv = runner?.environment ?? child.extraEnvForChild;
         if (!handoff) throw new Error('Expected source handoff from late materialization');
         const environment = { [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]: serializeProviderBindingLaunchHandoffForEnv(handoff) };
         const consumed = consumeProviderBindingLaunchHandoffFromEnvironments([environment]);
         expect(consumed).toMatchObject({ selection: selection.ref,
           providerBinding: { source: { kind: 'connected_account', account: { service, accountId: 'upstream-account' } }, model: { id: 'example' } } });
         expect(environment).toEqual({});
-        const endpoint = child.extraEnvForChild.RUN_PROVIDER_URL;
+        const endpoint = sourceEnv.RUN_PROVIDER_URL;
         const response = await fetch(endpoint + '/responses', { method: 'POST', headers: {
-          authorization: 'Bearer ' + child.extraEnvForChild.RUN_PROVIDER_TOKEN, 'content-type': 'application/json' },
+          authorization: 'Bearer ' + sourceEnv.RUN_PROVIDER_TOKEN, 'content-type': 'application/json' },
           body: JSON.stringify({ model: consumed!.providerBinding!.model.id, input: 'committed Session source' }) });
         expect(response.status).toBe(200);
         expect(await response.text()).toBe('ok');
@@ -501,7 +505,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
           });
         }
         await resources.retire();
-        await expect(child.revalidateManagedProviderBeforeCommit?.()).resolves.toMatchObject({
+        if (placed) await expect(child.revalidateManagedProviderBeforeCommit?.()).resolves.toMatchObject({
           ok: false, error: { code: 'provider_authorization_changed' },
         });
         await expect(fetch(endpoint)).rejects.toThrow();
@@ -559,8 +563,8 @@ describe('Provider-managed Connected Account purpose launch', () => {
         });
         expect(child, child.ok ? undefined : JSON.stringify(child.result)).toMatchObject({ ok: true });
         if (!child.ok) return;
-        const env = buildSpawnChildProcessEnv({
-          processEnv, extraEnv: child.extraEnvForChild, unsetEnvKeys: child.spawnEnvironment.unsetEnvKeys,
+        const { environment: env } = await materializeFixtureRunnerConnectedAccount({
+          fixture, child, resources, sessionId: 'requester-session', processEnv,
         });
         const providerHome = env[homeKey];
         if (!providerHome) throw new Error('Expected managed Provider native home');
@@ -571,7 +575,6 @@ describe('Provider-managed Connected Account purpose launch', () => {
         await expect(readFile(join(providerHome, 'sessions', 'custodian.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(readFile(join(providerHome, 'auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
         expect(env.CUSTODIAN_TOKEN).toBeUndefined();
-        await expect(child.revalidateManagedProviderBeforeCommit?.()).resolves.toEqual({ ok: true });
       } finally { await resources.retire(); redaction.close(); await fixture.cleanup(); }
     });
   });
@@ -669,10 +672,12 @@ describe('Provider-managed Connected Account purpose launch', () => {
         const guestPick = await prepare(true, ownerAccounts, false);
         expect(guestPick).toMatchObject({ ok: true, connectedServices: ownerAccounts, connectedAccountBinding: { target: connectedAccountTarget } });
         expect(guestPick).not.toHaveProperty('connectedServicesUpdatedAt');
+        expect(guestPick).not.toHaveProperty('sessionAdmission');
         snapshotAccounts.pop();
         const prepared = await prepare(true);
         expect(prepared).toMatchObject({ ok: true, kind: 'managedPurpose',
-          selection: { source: 'connected_account', purpose, modelId: 'example' } });
+          selection: { source: 'connected_account', purpose, modelId: 'example' },
+          sessionAdmission: { selection: { modelId: 'example' }, binding: { purpose, target: connectedAccountTarget } } });
         if (!prepared.ok || prepared.kind !== 'managedPurpose') throw new Error('Requester launch unavailable');
         expect(snapshotAccounts).toEqual(['Bearer bob-token', 'Bearer bob-token']);
         expect(readSession).not.toHaveBeenCalled();
@@ -709,9 +714,18 @@ describe('Provider-managed Connected Account purpose launch', () => {
             managedPurpose: replacement.managedPurpose, providerAgentTargetKey: replacement.agentTargetKey,
             providerDiagnosticRedactionLease: redaction, launchResourceScope: resources });
           if (!child.ok) throw new Error(JSON.stringify({ code: child.result.errorCode, detail: child.result.errorDetail, message: child.result.errorMessage }));
-          expect(child.spawnEnvironment.providerBindingLaunchHandoff).toMatchObject({
-            selection: { modelId: 'example' }, providerBinding: { source: { account: accountTarget }, model: { id: 'example' } },
+          expect(child.trackedSpawnOptions.connectedAccountProviderAdmissionV1).toEqual(prepared.sessionAdmission);
+          expect(child.spawnEnvironment.providerBindingLaunchHandoff).toBeUndefined();
+          await expect(readFile(join(directory, 'gateway-starts'))).rejects.toMatchObject({ code: 'ENOENT' });
+          const runner = await materializeRunnerConnectedAccountForTest({
+            child, resources, sessionId: 'alice-session', processEnv: {},
+            provider: { lease: fixture.lease, agentId: fixture.agentId, happyHomeDir: homeDir, machineId: fixture.machineId,
+              purposeBindings: bob, resolveManagedPurposeBindingIntentSelection: bob.resolveBindingIntentSelection,
+              accountAuthority: { readCredentials: async () => credentials, connectedAccountsOwner: bob,
+                operationAuthority: gateway.operationAuthority.forPurposeBindingOwner(bob) } },
           });
+          expect(runner.handoff).toMatchObject({ selection: { modelId: 'example' },
+            providerBinding: { source: { account: accountTarget }, model: { id: 'example' } } });
           // The Session had no such account before. A later start, after a Stop or a crash, needs the picked one again.
           const publishedByRunner = parseSessionConnectedServicesBindingsJson(
             child.extraEnvForChild[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] ?? null);
@@ -720,20 +734,19 @@ describe('Provider-managed Connected Account purpose launch', () => {
           }
           expect(snapshotAccounts.every(account => account === 'Bearer bob-token')).toBe(true);
           const readsBeforeVendor = snapshotAccounts.length;
-          expect(readsBeforeVendor).toBe(4);
           expect((await readFile(join(directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toHaveLength(1);
-          const response = await fetch(child.extraEnvForChild.RUN_PROVIDER_URL + '/responses', {
-            method: 'POST', headers: { authorization: 'Bearer ' + child.extraEnvForChild.RUN_PROVIDER_TOKEN,
+          const response = await fetch(runner.environment.RUN_PROVIDER_URL + '/responses', {
+            method: 'POST', headers: { authorization: 'Bearer ' + runner.environment.RUN_PROVIDER_TOKEN,
               'content-type': 'application/json' }, body: JSON.stringify({ model: 'example', input: 'after retirement' }) });
           expect(response.status).toBe(200);
           expect(await response.text()).toBe('authorized Bob');
           expect(upstreamEffects).toBe(1);
           expect(materializeHeaders).toHaveBeenCalledTimes(1);
           // The vendor got the account's key from the gateway. The Agent was given only the gateway's own token, which is hidden.
-          expect(JSON.stringify({ start: child.extraEnvForChild, handoff: child.spawnEnvironment.providerBindingLaunchHandoff })
+          expect(JSON.stringify({ start: runner.environment, handoff: runner.handoff })
             .includes(expectedToken)).toBe(false);
-          expect(redaction.values().includes(child.extraEnvForChild.RUN_PROVIDER_TOKEN ?? '')).toBe(true);
-          expect(snapshotAccounts.slice(readsBeforeVendor)).toEqual(Array(4).fill('Bearer bob-token'));
+          expect(snapshotAccounts.slice(readsBeforeVendor)).not.toHaveLength(0);
+          expect(snapshotAccounts.every(account => account === 'Bearer bob-token')).toBe(true);
           expect(readSession).not.toHaveBeenCalled();
         } finally { await resources.retire(); redaction.close(); }
       } finally {

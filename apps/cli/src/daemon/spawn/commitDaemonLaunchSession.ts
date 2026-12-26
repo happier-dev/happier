@@ -240,7 +240,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         ?? ((id, readSignal) => createScopedSessionTeamModelReads({ authority, token, sessionId: id }).readRecorded(readSignal)),
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
-    if (grants === null) return refuse('grants');
+    if (!grants || 'refusal' in grants || 'connectedAccountMissing' in grants) return refuse('grants');
     if ('projectMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure(startProjectMissing.code, startProjectMissing.message) };
     if ('teamCredentialMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
     if ('missingSecretNames' in grants) return { ok: false as const, result: projectSpawnValidationFailure('saved_secret_unavailable',

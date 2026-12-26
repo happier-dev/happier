@@ -15,7 +15,7 @@ import { createSessionDataKeyCipher } from '@/api/encryption';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { readConfirmedRestrictedMachineInstallation, readUnsignedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import type { StartSkills } from '@/prompts/skills/runtime/startSkills';
-import { readInstalledRestrictedSessionGrants } from '@/session/transport/http/restrictedSessionGrantRead';
+import { readInstalledRestrictedSessionGrants, type RestrictedSessionGrantRefusal } from '@/session/transport/http/restrictedSessionGrantRead';
 
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 import type { openRestrictedDaemonSession } from './resolveRestrictedDaemonSessionAttach';
@@ -73,7 +73,7 @@ export function describeMissingStartSecrets(names: readonly string[], startValue
 }
 
 /** What the start chose and its Home doesn't have: the person's Project alone, their Team credential, or the selected Saved Secrets by their names. */
-type MissingSessionGrants = Readonly<{ projectMissing: true } | { teamCredentialMissing: true } | { missingSecretNames: readonly string[] }>;
+type MissingSessionGrants = Readonly<{ projectMissing: true } | { teamCredentialMissing: true } | { connectedAccountMissing: true } | { missingSecretNames: readonly string[] }>;
 
 /** One read of the new Session's grants: every selected Saved Secret and connected account, or what is missing. `null` says no more. */
 export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
@@ -105,7 +105,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   signal?: AbortSignal;
   onRefusal?: (stage: string, httpStatus?: number, grantRefusal?: string) => void;
 }>): Promise<RestrictedDaemonSessionGrants | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
-  | MissingSessionGrants | null> {
+  | RestrictedSessionGrantRefusal | MissingSessionGrants | null> {
   const { binding, token, authority, sessionId, selection, connectedSelection, teamSelection, suppliedSecretNames, chosenSkills, signal } = input;
   const { custodianAccountId, machineId, installationId, serverIdentityId: homeId } = binding;
   const startEnvironment = { kind: 'startEnvironment' as const };
@@ -174,8 +174,9 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     if (missing.some(({ kind }) => kind === 'teamCredential')) return { teamCredentialMissing: true };
     const missingSecretNames = selection.flatMap(({ name, credential }) => missing.includes(credential) ? [name] : []);
     if (missingSecretNames.length > 0) return { missingSecretNames };
-    if (missing.some(({ kind }) => kind === 'connectedService')) input.onRefusal?.('grants.connected_account_missing');
-    return null;
+    if (!missing.some(({ kind }) => kind === 'connectedService')) return null;
+    input.onRefusal?.('grants.connected_account_missing');
+    return { connectedAccountMissing: true };
   };
   // The Agent may ask for a Team model only once the Home has the member's pick. What was picked is the start's, never the Home's later answer.
   const readRecordedModel = async (grants: RestrictedDaemonSessionGrants, readSignal?: AbortSignal): Promise<RestrictedDaemonSessionGrants | null> => {
@@ -207,7 +208,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   let seed: Uint8Array | undefined;
   let sessionKey: Uint8Array | undefined;
   let deadline: AbortSignal | undefined;
-  let missing: MissingSessionGrants | null = null;
+  let missing: MissingSessionGrants | RestrictedSessionGrantRefusal | null = null;
   try {
     seed = await readOrCreateInstallationXWingSeed(confirmed.installation);
     const budget = input.remainingStartupMs?.() ?? 0;
@@ -234,8 +235,10 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
         onHttpRefusal: (status, reason) => input.onRefusal?.('grants.read', status, reason),
       });
       if (grants && 'withheld' in grants) return grants;
-      missing = grants && 'missing' in grants ? readMissing(grants.missing) : null;
-      const opened = grants && !('missing' in grants) ? readSelectedGrants(grants) : null;
+      // A birth can get a refusal before the requester publishes its access key and grants.
+      // Keep that refusal as the result if publication never makes the read succeed.
+      missing = grants && 'refusal' in grants ? grants : grants && 'missing' in grants ? readMissing(grants.missing) : null;
+      const opened = grants && !('refusal' in grants) && !('missing' in grants) ? readSelectedGrants(grants) : null;
       const selected = opened && await readRecordedModel(opened, readSignal);
       if (opened?.teamModel && !selected) missing = { teamCredentialMissing: true };
       if (selected || publicationBeforeRead || !canAwaitPublication) return selected ?? missing;

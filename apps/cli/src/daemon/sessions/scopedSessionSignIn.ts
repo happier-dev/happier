@@ -35,7 +35,8 @@ export async function renewScopedSessionSignIn(home: Parameters<typeof readScope
   if (!start?.binding.sealsRequesterSignIn || !sessionKeyDigest) return;
   try {
     const brought = await readScopedSessionGrants(home, sessionId, requester, { bringsSignIn: true });
-    const credentials = brought?.grants.signIn && decodeStoredCredentials(brought.grants.signIn);
+    if (!brought || !('grants' in brought)) return;
+    const credentials = brought.grants.signIn && decodeStoredCredentials(brought.grants.signIn);
     if (credentials) await keepScopedSessionSignIn({ sessionId, requester, custodianAccountId: brought.authorization.binding.custodianAccountId,
       credentials, materializationKey: respawn.connectedServiceMaterializationIdentityV1?.id });
   } catch (error) {

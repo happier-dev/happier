@@ -119,6 +119,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         : input.existingSessionMetadata;
     let revalidateManagedProviderBeforeCommit: MaterializedManagedPurposeLaunch['revalidateBeforeCommit'] | undefined;
     let memberNativeConfig: readonly AgentLaunchSelectedMaterial[] | undefined;
+    const runnerProviderAdmission = input.managedTarget ? undefined : input.managedPurpose?.sessionAdmission;
     const retainedConnectedServices = input.retainedConnectedServices ?? input.managedPurpose?.connectedServices;
     const spawnEnvironment = await resolveSpawnChildEnvironment({
         memberAgentCliLaunch: input.memberAgentCliLaunch,
@@ -148,7 +149,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
             ? {
                 providerBindingContext: { v: 1 as const, agentTargetKey: input.managedPurpose.agentTargetKey,
                     modelId: input.managedPurpose.model.id },
-                materializeProviderBindingAfterHooks: async (isolatedNativeHomeSourceRoot) => {
+                ...(!runnerProviderAdmission ? { materializeProviderBindingAfterHooks: async (isolatedNativeHomeSourceRoot) => {
                     const sessionId = input.options.existingSessionId;
                     if (!sessionId) throw new Error('Managed purpose launch requires a committed Session');
                     const target = input.managedTarget;
@@ -171,7 +172,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
                         providerBindingLaunchHandoff: { v: 1 as const, materialization: materialized.providerBinding.materialization,
                             providerBinding: materialized.providerBinding, selection: input.managedPurpose!.selection,
                             connectedAccountBinding: input.managedPurpose!.connectedAccountBinding } };
-                },
+                } } : {}),
             }
             : providerBindingLaunchInput
             ? {
@@ -313,6 +314,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     const {
         modelSelection: _requestedModelSelection,
         providerBindingMetadataV1: _priorProviderBindingMetadataV1,
+        connectedAccountProviderAdmissionV1: _priorConnectedAccountProviderAdmissionV1,
         ...trackedSpawnOptionsBase
     } = omitLaunchScopedSpawnOptions(input.options);
     const trackedSpawnOptions: SpawnSessionOptions = {
@@ -327,8 +329,11 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
                 ? [input.sessionAttachPayload.snapshot.acceptedTeamCredentialBinding] : []),
         ] } : {}),
         ...(input.effectiveModelSelection
-            ? { modelSelection: input.effectiveModelSelection }
+            ? { modelSelection: runnerProviderAdmission
+                ? { v: 2, updatedAt: input.effectiveModelSelection.updatedAt, ref: runnerProviderAdmission.selection }
+                : input.effectiveModelSelection }
             : {}),
+        ...(runnerProviderAdmission ? { connectedAccountProviderAdmissionV1: runnerProviderAdmission } : {}),
         ...(input.providerBindingAttempt
             ? { providerBindingMetadataV1: input.providerBindingAttempt.authorization.sessionBindingMetadata }
             : {}),

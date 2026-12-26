@@ -667,6 +667,8 @@ describe('commitDaemonLaunchSession', () => {
           if (path !== `/v1/sessions/${sessionId}/machine-secret-grants`) throw new Error(`Unexpected POST ${path}`);
           expect(body).toMatchObject({ operation: 'read', sessionId, machineId, installationId });
           order.push('grant read');
+          // The Home can refuse reads before the person publishes this Session's access key and grants.
+          if (!published && fixture === 'connected grant') return { status: 403, data: { error: 'credential_scope_denied' } };
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
             : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : [])] } };
         });

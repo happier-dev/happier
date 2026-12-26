@@ -55,7 +55,8 @@ import type {
 } from '@happier-dev/plugin-sdk/providers';
 import type {
     RunnerDaemonManagedProviderBootstrapV1,
-    RunnerDaemonManagedProviderRetentionV1,
+    RunnerDaemonProviderBootstrapV1,
+    RunnerDaemonProviderRetentionV1,
     RunnerDaemonSharedGatewayHttpBindingV1,
     RunnerDaemonPluginServiceOperationV1,
     RunnerDaemonPluginServiceResultV1,
@@ -63,7 +64,8 @@ import type {
     RunnerDaemonProviderTransitionPreparationV1,
 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import {
-    RunnerDaemonManagedProviderBootstrapV1Schema,
+    RunnerDaemonProviderBootstrapV1Schema,
+    retainRunnerDaemonProvider,
     RunnerDaemonFetchConnectedAccountPurposeV1Schema,
     RunnerDaemonProviderTransitionPreparationV1Schema,
     decodeRunnerDaemonPluginServiceWireValueV1,
@@ -247,7 +249,7 @@ type Invocation = {
 };
 
 type ManagedProviderInvocation = Readonly<{
-    bootstrap: RunnerDaemonManagedProviderBootstrapV1;
+    bootstrap: RunnerDaemonProviderBootstrapV1;
     connectedAccounts: PluginServices['connectedAccounts'] | null;
     isCurrent(): boolean | Promise<boolean>;
     readSupervisionLaunchAuthority(
@@ -317,15 +319,10 @@ function fail(code: string, message: string): never {
 }
 
 function assertManagedProviderRetention(
-    retained: RunnerDaemonManagedProviderRetentionV1,
-    bootstrap: RunnerDaemonManagedProviderBootstrapV1,
+    retained: RunnerDaemonProviderRetentionV1,
+    bootstrap: RunnerDaemonProviderBootstrapV1,
 ): void {
-    const expected: RunnerDaemonManagedProviderRetentionV1 = {
-        v: 1,
-        scope: bootstrap.scope,
-        ...(bootstrap.custody ? { custody: bootstrap.custody } : {}),
-        providerPluginHardRevocationRevisionAtAdmission: bootstrap.providerPluginHardRevocationRevisionAtAdmission,
-    };
+    const expected = retainRunnerDaemonProvider(bootstrap);
     if (isDeepStrictEqual(retained, expected)) return;
     // Closed field labels only: no authority values or caller-owned strings.
     const scopeFields = [
@@ -339,7 +336,9 @@ function assertManagedProviderRetention(
         : retained.custody !== expected.custody ? 'custody'
             : retained.providerPluginHardRevocationRevisionAtAdmission !== expected.providerPluginHardRevocationRevisionAtAdmission
                 ? 'hard_revocation_revision'
-                : scopeFields.find(([key]) => !isDeepStrictEqual(retained.scope[key], expected.scope[key]))?.[1] ?? 'scope';
+                : 'scope' in retained && 'scope' in expected
+                    ? scopeFields.find(([key]) => !isDeepStrictEqual(retained.scope[key], expected.scope[key]))?.[1] ?? 'scope'
+                    : 'connected_account';
     throw new PluginError({
         code: 'plugin_services_managed_provider_retention_mismatch',
         message: 'Runner requested different managed Provider authority',
@@ -543,7 +542,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         executionRunCwd?: string;
         witness: AgentInvocationTurnAdmissionWitness | undefined;
         managedProviderRetention?:
-            RunnerDaemonManagedProviderRetentionV1;
+            RunnerDaemonProviderRetentionV1;
         providerTransition?: Readonly<{
             selection: NonNullable<Extract<RunnerDaemonPluginServiceOperationV1,
                 { kind: 'plugin_services.prepare_v1' }>['providerTransition']>;
@@ -1135,7 +1134,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 }
                 managedProvider = created.managedProvider ? {
                     ...created.managedProvider,
-                    bootstrap: RunnerDaemonManagedProviderBootstrapV1Schema.parse(created.managedProvider.bootstrap),
+                    bootstrap: RunnerDaemonProviderBootstrapV1Schema.parse(created.managedProvider.bootstrap),
                 } : null;
                 if (managedProvider && !await managedProvider.isCurrent()) {
                     throw createManagedProviderAuthorityError('host_initial_currentness');
@@ -3276,7 +3275,9 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         }>[] = [];
         for (const invocation of invocations.values()) {
             const managedProvider = invocation.managedProvider;
-            const scope = managedProvider?.bootstrap.scope;
+            const bootstrap = managedProvider?.bootstrap;
+            if (!bootstrap || !('scope' in bootstrap)) continue;
+            const scope = bootstrap.scope;
             if (
                 invocation.disposed
                 || !hasExactInvocationAuthority(
@@ -3286,7 +3287,6 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     authorityInput.retainedAgent,
                 )
                 || !managedProvider
-                || !scope
                 || scope.sessionId
                     !== authorityInput.sessionId
                 || `${scope.pluginId}/providers/${scope.providerLocalId}`
@@ -3296,7 +3296,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 || !await managedProvider.isCurrent()
             ) continue;
             exact.push(Object.freeze({
-                bootstrap: managedProvider.bootstrap,
+                bootstrap,
                 expectedLaunch: authorityInput.serverId
                     ? managedProvider
                         .readSupervisionLaunchAuthority(

@@ -1,11 +1,15 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, SessionSecretGrantResultV1Schema,
-  type MachineSessionSecretGrantContentV1, type SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+  type MachineSessionSecretGrantContentV1, type SessionSecretGrantResultV1, type SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import type { SessionDataKeyCipher } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import axios from '@/api/client/credentialAxios';
+
+export type RestrictedSessionGrantRefusal = Readonly<{
+  refusal: Extract<SessionSecretGrantResultV1, { ok: false }> | Readonly<{ error: 'credential_scope_denied' }>;
+}>;
 
 /**
  * Reads the new Session's own grants with the installed Action and its installation proof.
@@ -29,7 +33,7 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   signal?: AbortSignal;
   onHttpRefusal?: (status: number, grantRefusal?: string) => void;
 }>): Promise<ReadonlyMap<string, MachineSessionSecretGrantContentV1> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
-  | Readonly<{ missing: readonly MachineSessionSecretGrantSubjectV1['credential'][] }> | null> {
+  | Readonly<{ missing: readonly MachineSessionSecretGrantSubjectV1['credential'][] }> | RestrictedSessionGrantRefusal | null> {
   input.signal?.throwIfAborted();
   const { machineId, installationId, custodianAccountId } = input.binding;
   const body = { operation: 'read', sessionId: input.sessionId, machineId, installationId } as const;
@@ -43,11 +47,18 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
     signal: input.signal, maxRedirects: 0, validateStatus: () => true });
   input.signal?.throwIfAborted();
   const result = SessionSecretGrantResultV1Schema.safeParse(response.data);
+  if (result.success && !result.data.ok) {
+    input.onHttpRefusal?.(response.status, result.data.error);
+    const status = result.data.error === 'grant_invalid' ? 400 : result.data.error === 'machine_unavailable' ? 403 : 404;
+    return response.status === status ? { refusal: result.data } : null;
+  }
+  if (response.status === 403 && response.data && typeof response.data === 'object'
+    && Reflect.get(response.data, 'error') === 'credential_scope_denied') {
+    input.onHttpRefusal?.(response.status, 'credential_scope_denied');
+    return { refusal: { error: 'credential_scope_denied' } };
+  }
   if (response.status !== 200 || !result.success || !result.data.ok) {
-    const grantRefusal = result.success && !result.data.ok ? result.data.error
-      : response.status === 403 && response.data && typeof response.data === 'object'
-        && Reflect.get(response.data, 'error') === 'credential_scope_denied' ? 'credential_scope_denied' : undefined;
-    input.onHttpRefusal?.(response.status, grantRefusal);
+    input.onHttpRefusal?.(response.status);
     return null;
   }
   const subjectKey = (credential: MachineSessionSecretGrantSubjectV1['credential']) =>

@@ -137,6 +137,7 @@ export const ProviderErrorV1Schema = lazyZodSchema(() => z.strictObject({
   sourceProfileId: z.optional(ProfileRecordIdV1Schema),
   retryable: z.boolean(),
   retryAfterMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+  usageLimitResetAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
   reason: z.optional(ProviderConnectionInvalidReasonV1Schema),
   /** The Saved Secret owner's admission reason behind a credential refusal, carried unchanged. */
   savedSecretReason: z.optional(SavedSecretOperationAdmissionFailureReasonV1Schema),
@@ -153,7 +154,7 @@ export const ProviderErrorV1Schema = lazyZodSchema(() => z.strictObject({
   if (!actionAllowed) {
     ctx.addIssue({ code: 'custom', path: ['action'], message: 'Recovery action must match the provider error code' });
   }
-  if (value.code !== 'provider_endpoint_rate_limited' && value.retryAfterMs !== undefined) {
+  if (value.code !== 'provider_endpoint_rate_limited' && (value.retryAfterMs !== undefined || value.usageLimitResetAtMs !== undefined)) {
     ctx.addIssue({ code: 'custom', path: ['retryAfterMs'], message: 'Retry delay is rate-limit only' });
   }
   if (value.code !== 'provider_connection_invalid' && value.reason !== undefined) {
@@ -211,6 +212,7 @@ export function createProviderErrorV1(
     machineId?: string;
     sourceProfileId?: string;
     retryAfterMs?: number;
+    usageLimitResetAtMs?: number | null;
     reason?: ProviderConnectionInvalidReasonV1;
     savedSecretReason?: SavedSecretOperationAdmissionFailureReasonV1;
     credentialKindRecovery?: ConnectedServiceCredentialKindRecovery;

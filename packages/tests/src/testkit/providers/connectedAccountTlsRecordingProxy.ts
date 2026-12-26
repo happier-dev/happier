@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
+import { createServer as createTcpServer, type Server } from 'node:net';
 import { join } from 'node:path';
 import { TLSSocket } from 'node:tls';
 import { pathToFileURL } from 'node:url';
@@ -33,6 +34,7 @@ export type ConnectedAccountTlsResponse = Readonly<{
 export type ConnectedAccountTlsRecordingProxy = Readonly<{
   url: string;
   caCertPath: string;
+  pinnedHttpsPort?: number;
   entries: () => readonly RecordedConnectedAccountTlsRequest[];
   connectTargets: () => readonly string[];
   holdNextRequestBodyContaining(value: string): Readonly<{
@@ -46,8 +48,9 @@ export type ConnectedAccountTlsRecordingProxy = Readonly<{
 /** Installs the same external socket fixture in a spawned Node process. */
 export async function writeConnectedAccountTlsProxyPreload(
   directory: string,
-  proxy: Pick<ConnectedAccountTlsRecordingProxy, 'url' | 'caCertPath'>,
+  proxy: Pick<ConnectedAccountTlsRecordingProxy, 'url' | 'caCertPath' | 'pinnedHttpsPort'>,
   hosts: readonly string[],
+  nativeGateway?: string,
 ): Promise<string> {
   const preload = join(directory, 'provider-tls-preload.mjs');
   const cliPackage = pathToFileURL(join(repoRootDir(), 'apps/cli/package.json')).href;
@@ -64,6 +67,37 @@ const originalUndiciFetch = undici.fetch;
 const originalFetch = globalThis.fetch;
 undici.fetch = (input, init) => originalUndiciFetch(input, external(input) ? { ...init, dispatcher } : init);
 globalThis.fetch = (input, init) => external(input) ? originalUndiciFetch(input, { ...init, dispatcher }) : originalFetch(input, init);
+${proxy.pinnedHttpsPort === undefined ? '' : `
+// The pinned HTTP client uses the native resolver and TLS socket instead of a proxy.
+import dns from 'node:dns/promises';
+import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
+const lookup = dns.lookup;
+dns.lookup = (host, options) => lookup(hosts.has(host) ? '127.0.0.1' : host, options);
+const request = https.request;
+https.request = function (options, ...args) {
+  if (options && hosts.has(options.servername)) options = { ...options, port: ${proxy.pinnedHttpsPort} };
+  return Reflect.apply(request, this, [options, ...args]);
+};
+syncBuiltinESMExports();
+`}
+${nativeGateway === undefined ? '' : `
+import childProcess from 'node:child_process';
+import { basename } from 'node:path';
+import { syncBuiltinESMExports as syncProcessExports } from 'node:module';
+const spawn = childProcess.spawn;
+childProcess.spawn = function (command, args, options) {
+  // Inject the external transport fixture after the supervisor builds the child environment.
+  if ([command, ...(Array.isArray(args) ? args : [])].some(path => basename(path) === ${JSON.stringify(nativeGateway)})) {
+    options = { ...options, env: { ...(options?.env ?? process.env),
+      HTTPS_PROXY: ${JSON.stringify(proxy.url)}, SSL_CERT_FILE: ${JSON.stringify(proxy.caCertPath)},
+      NO_PROXY: '127.0.0.1,localhost',
+    } };
+  }
+  return Reflect.apply(spawn, this, [command, args, options]);
+};
+syncProcessExports();
+`}
 `);
   return pathToFileURL(preload).href;
 }
@@ -106,6 +140,7 @@ async function readRequestBody(request: IncomingMessage): Promise<Buffer> {
 
 export async function startConnectedAccountTlsRecordingProxy(input: Readonly<{
   additionalDnsNames?: readonly string[];
+  pinnedHttpsHost?: string;
   responseForRequest?: (
     request: RecordedConnectedAccountTlsRequest,
     context: Readonly<{ wasHeld: boolean }>,
@@ -174,15 +209,14 @@ export async function startConnectedAccountTlsRecordingProxy(input: Readonly<{
     response.statusCode = 400;
     response.end('CONNECT required');
   });
+  let pinnedHttpsServer: Server | undefined;
   let stopPromise: Promise<void> | null = null;
   const stopProxy = (): Promise<void> => {
     stopPromise ??= (async () => {
       for (const hold of holds) hold.release();
-      const closed = server.listening
-        ? new Promise<void>((resolveClosed) => {
-            server.close(() => resolveClosed());
-          })
-        : Promise.resolve();
+      const closed = Promise.all([server, pinnedHttpsServer].map(listener => listener?.listening
+        ? new Promise<void>((resolveClosed) => listener.close(() => resolveClosed()))
+        : Promise.resolve()));
       for (const socket of sockets) socket.destroy();
       try {
         await closed;
@@ -195,13 +229,9 @@ export async function startConnectedAccountTlsRecordingProxy(input: Readonly<{
     });
     return stopPromise;
   };
-  server.on('connect', (request, socket, head) => {
-    const connectTarget = request.url ?? '';
-    connectTargets.push(connectTarget);
+  const receiveTls = (socket: import('node:stream').Duplex, connectTarget: string) => {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
-    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-    if (head.length > 0) socket.unshift(head);
     const tlsSocket = new TLSSocket(socket, {
       isServer: true,
       secureContext: tlsFixture.secureContext,
@@ -212,6 +242,13 @@ export async function startConnectedAccountTlsRecordingProxy(input: Readonly<{
     tlsSocket.once('close', () => sockets.delete(tlsSocket));
     tlsSocket.once('secure', () => decryptedServer.emit('connection', tlsSocket));
     tlsSocket.once('error', () => tlsSocket.destroy());
+  };
+  server.on('connect', (request, socket, head) => {
+    const connectTarget = request.url ?? '';
+    connectTargets.push(connectTarget);
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (head.length > 0) socket.unshift(head);
+    receiveTls(socket, connectTarget);
   });
   try {
     server.listen(0, '127.0.0.1');
@@ -221,8 +258,16 @@ export async function startConnectedAccountTlsRecordingProxy(input: Readonly<{
       address && typeof address === 'object',
       'connected_account_tls_observer_address_missing',
     );
+    const pinnedHttpsHost = input.pinnedHttpsHost;
+    if (pinnedHttpsHost) {
+      pinnedHttpsServer = createTcpServer(socket => receiveTls(socket, `${pinnedHttpsHost}:443`));
+      pinnedHttpsServer.listen(0, '127.0.0.1');
+      await once(pinnedHttpsServer, 'listening');
+    }
+    const pinnedAddress = pinnedHttpsServer?.address();
     return {
       url: `http://127.0.0.1:${address.port}`,
+      ...(pinnedAddress && typeof pinnedAddress === 'object' ? { pinnedHttpsPort: pinnedAddress.port } : {}),
       entries: () => requests.map((entry) => ({ ...entry })),
       connectTargets: () => [...connectTargets],
       caCertPath: tlsFixture.caCertificatePath,

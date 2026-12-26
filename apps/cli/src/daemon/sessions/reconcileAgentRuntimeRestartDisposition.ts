@@ -72,12 +72,13 @@ export async function reconcileAgentRuntimeRestartDisposition(params: Readonly<{
     if (sessionId && tracked.startedBy !== 'terminal') restartUnavailableSessionIds.add(sessionId);
   };
   for (const tracked of survivors) {
-    // The Agent reaches a Connected Account model through an address of the daemon that
-    // launched it. That daemon is gone, and only a new launch gives the Agent another one.
+    // Older Connected Account launches used a daemon-owned address. An admitted
+    // runner-owned gateway reattaches through the same authority as a saved Provider.
     if (
       tracked.agentRuntimeRunnerRestartDisposition
         === 'runner_authority_unavailable'
-      || (tracked.startedBy !== 'terminal' && usesConnectedAccountModel(tracked))
+      || (tracked.startedBy !== 'terminal' && usesConnectedAccountModel(tracked)
+        && !tracked.spawnOptions?.connectedAccountProviderAdmissionV1)
     ) {
       rememberRestartUnavailableSession(tracked);
     }

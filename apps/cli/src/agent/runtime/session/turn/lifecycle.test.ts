@@ -150,6 +150,31 @@ describe('createSessionTurnLifecycle', () => {
         } finally { lifecycle.dispose(); }
     });
 
+    it.each([
+        { reason: 'machine_unavailable', code: 'permission_denied', preview: 'This operation is not permitted.' },
+        { reason: 'grant_missing', code: 'credential_unavailable', preview: 'The selected credential is unavailable.' },
+        { reason: 'resource_changed', code: 'resource_changed', issueCode: 'team_credential', preview: 'Shared Team credential refused the request' },
+    ])('publishes the retained Home refusal for $reason instead of a native sign-in error', async ({ reason, code, issueCode, preview }) => {
+        const mutations: SessionTurnMutationV1[] = [];
+        const sessionId = 'lent-account-session';
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); } },
+            readTeamCredentialFailureEvidence: async () => ({ denial: null, managedGatewayFailure: { code: 'resource_unavailable',
+                actionCause: { phase: 'session.connected_account_grant', errorClass: 'Error', errorCode: code,
+                    httpStatus: null, nativeErrorReason: reason } } }),
+        });
+        try {
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId, turnId: 'after-restart', emittedAtMs: 1 }));
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-failed', sessionId, turnId: 'after-restart', emittedAtMs: 2,
+                diagnostic: { code: 'invalid_api_key', severity: 'error' } }));
+            await lifecycle.drainAcceptedLifecycle();
+            expect(mutations.find(mutation => mutation.action === 'fail')).toMatchObject({ issue: {
+                code: issueCode ?? code, sanitizedPreview: expect.stringContaining(preview),
+                failureCause: { actionCause: { errorCode: code, nativeErrorReason: reason } },
+            } });
+        } finally { lifecycle.dispose(); }
+    });
+
     it('reports how full the context is and what the Agent did to a pull request when the turn ends', async () => {
         const mutations: SessionTurnMutationV1[] = [];
         const sessionId = 'turn-facts-session';

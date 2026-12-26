@@ -1,3 +1,4 @@
+import { ConnectedAccountProviderSessionAdmissionV1Schema } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
 import { SessionApprovalProfilePolicyV1Schema } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
@@ -382,6 +383,7 @@ export const SessionRunnerRespawnDescriptorSchema = lazyZodSchema(() => (<I exte
     modelId: z.optional(z.string()),
     modelUpdatedAt: z.optional(z.number().check(z.int())),
     providerBindingMetadataV1: z.optional(SessionProviderBindingMetadataV1Schema),
+    connectedAccountProviderAdmissionV1: z.optional(ConnectedAccountProviderSessionAdmissionV1Schema),
     sessionConfigOptionOverrides: z.optional(z.unknown()),
     nativeSandbox: z.optional(z.enum(['on', 'off'])),
     environmentVariables: z.optional(z.record(z.string(), z.string())),
@@ -566,9 +568,11 @@ export function replaceSessionRunnerRespawnModelBinding(
 ): SessionRunnerRespawnDescriptorV1 | null {
   const selected = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({ ...spawnOptions, environmentVariables: undefined });
   if (!selected) return null;
-  const { backendTarget, backendTargetV2, modelSelection, teamCredentialBindings, modelId, modelUpdatedAt, providerBindingMetadataV1 } = selected;
+  const { backendTarget, backendTargetV2, modelSelection, teamCredentialBindings, modelId, modelUpdatedAt,
+    providerBindingMetadataV1, connectedAccountProviderAdmissionV1 } = selected;
   return { ...descriptor, version: selected.version,
-    backendTarget, backendTargetV2, modelSelection, teamCredentialBindings, modelId, modelUpdatedAt, providerBindingMetadataV1 };
+    backendTarget, backendTargetV2, modelSelection, teamCredentialBindings, modelId, modelUpdatedAt,
+    providerBindingMetadataV1, connectedAccountProviderAdmissionV1 };
 }
 
 export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
@@ -669,6 +673,9 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
           modelId: modelSelection.ref.modelId,
           modelUpdatedAt: modelSelection.updatedAt,
         }
+      : {}),
+    ...(spawnOptions.connectedAccountProviderAdmissionV1
+      ? { connectedAccountProviderAdmissionV1: spawnOptions.connectedAccountProviderAdmissionV1 }
       : {}),
     ...(spawnOptions.providerBindingMetadataV1
       && selectedProviderConnectionId
@@ -776,6 +783,9 @@ function buildSpawnSessionOptions(
     ...(typeof descriptor.agentModeUpdatedAt === 'number' ? { agentModeUpdatedAt: descriptor.agentModeUpdatedAt } : {}),
     ...(descriptor.modelSelection ? { modelSelection: descriptor.modelSelection } : {}),
     ...(descriptor.teamCredentialBindings ? { teamCredentialBindings: descriptor.teamCredentialBindings } : {}),
+    ...(descriptor.connectedAccountProviderAdmissionV1
+      ? { connectedAccountProviderAdmissionV1: descriptor.connectedAccountProviderAdmissionV1 }
+      : {}),
     ...(descriptor.providerBindingMetadataV1
       ? { providerBindingMetadataV1: descriptor.providerBindingMetadataV1 }
       : {}),

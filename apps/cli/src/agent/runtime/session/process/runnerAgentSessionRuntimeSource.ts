@@ -106,6 +106,7 @@ import {
     prepareRunnerDaemonPluginServices,
     prepareRunnerProviderBindingReplacement,
 } from './runnerDaemonPluginServices';
+import { projectRunnerConnectedAccountProviderHandoff } from './runnerManagedProviderBindingMaterialization';
 import { createRunnerManagedProviderConsumerAccess } from './runnerManagedProviderConsumerAccess';
 import { createSessionBrokerApplicationEvidence, type SessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import {
@@ -1744,12 +1745,8 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                         reportSharedGatewayOutage,
                         registerLaunchEnvironmentTransformer,
                     }) => {
-                        const sessionBindingMetadata =
-                            bootstrap.sessionBindingMetadata;
-                        if (!sessionBindingMetadata) {
-                            throw new Error(
-                                'Managed Provider binding metadata is unavailable',
-                            );
+                        if ('scope' in bootstrap && !bootstrap.sessionBindingMetadata) {
+                            throw new Error('Managed Provider binding metadata is unavailable');
                         }
                         const brokerEvidence = bootstrap.custody === 'daemonShared'
                             ? createSessionBrokerApplicationEvidence({
@@ -1761,7 +1758,10 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                         const hostMaterialization = brokerEvidence
                             ? await createRunnerManagedProviderConsumerAccess({
                                 signal: params.signal,
-                                credentialTransport: bootstrap.scope.runtimeBindingBasis.runtimeCredentialTransport,
+                                connectedAccountProtocol: 'connectedAccount' in bootstrap ? bootstrap.connectedAccount.admission.protocol : undefined,
+                                credentialTransport: 'connectedAccount' in bootstrap
+                                    ? bootstrap.connectedAccount.admission.credentialTransport
+                                    : bootstrap.scope.runtimeBindingBasis.runtimeCredentialTransport,
                                 readAccess: readSharedGatewayAccess,
                                 reportOutage: reportSharedGatewayOutage,
                                 materialize,
@@ -1818,13 +1818,15 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                                     sessionId: params.sessionId,
                                     nativeHome,
                                 });
+                            const sessionBindingMetadata = 'scope' in bootstrap ? bootstrap.sessionBindingMetadata : undefined;
+                            const handoff = 'connectedAccount' in bootstrap
+                                ? projectRunnerConnectedAccountProviderHandoff(bootstrap.connectedAccount.admission, composed.launchMaterialization)
+                                : sessionBindingMetadata
+                                    ? { v: 1 as const, materialization: composed.launchMaterialization, sessionBindingMetadata }
+                                    : null;
+                            if (!handoff) throw new Error('Managed Provider binding metadata is unavailable');
                             prepared = Object.freeze({
-                                handoff: Object.freeze({
-                                    v: 1 as const,
-                                    materialization:
-                                        composed.launchMaterialization,
-                                    sessionBindingMetadata,
-                                }),
+                                handoff,
                                 environmentOverlay:
                                     composed.providerEnvironmentOverlay,
                                 // The runner substitutes this credential into the Agent child

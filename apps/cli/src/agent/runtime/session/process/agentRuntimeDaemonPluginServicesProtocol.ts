@@ -1,3 +1,5 @@
+import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
+import { ConnectedAccountProviderSessionAdmissionV1Schema } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
 import { managedProviderRequestOutages } from '@/plugins/runtime/invocation/services/managedProviderRequestOutage';
 import { readPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
@@ -326,6 +328,38 @@ export const RunnerDaemonManagedProviderRetentionV1Schema = lazyZodSchema(() => 
             SafeNonNegativeIntegerSchema,
     }));
 
+const ConnectedAccountProviderRetentionShape = {
+    v: z.literal(1),
+    custody: z.literal('daemonShared'),
+    connectedAccount: lazyZodSchema(() => z.strictObject({
+        sessionId: BoundedIdSchema,
+        admission: ConnectedAccountProviderSessionAdmissionV1Schema,
+        requester: z.nullable(RequesterWorkAttributionV1Schema),
+    })),
+    providerPluginHardRevocationRevisionAtAdmission: SafeNonNegativeIntegerSchema,
+};
+const RunnerDaemonConnectedAccountProviderRetentionV1Schema = lazyZodSchema(() =>
+    z.strictObject(ConnectedAccountProviderRetentionShape));
+const RunnerDaemonConnectedAccountProviderBootstrapV1Schema = lazyZodSchema(() =>
+    z.strictObject({ ...ConnectedAccountProviderRetentionShape, requestAuth: z.null() }));
+
+export const RunnerDaemonProviderBootstrapV1Schema = lazyZodSchema(() => z.union([
+    RunnerDaemonManagedProviderBootstrapV1Schema, RunnerDaemonConnectedAccountProviderBootstrapV1Schema,
+]));
+export type RunnerDaemonProviderBootstrapV1 = Readonly<z.infer<typeof RunnerDaemonProviderBootstrapV1Schema>>;
+
+const RunnerDaemonProviderRetentionV1Schema = lazyZodSchema(() => z.union([
+    RunnerDaemonManagedProviderRetentionV1Schema, RunnerDaemonConnectedAccountProviderRetentionV1Schema,
+]));
+export type RunnerDaemonProviderRetentionV1 = Readonly<z.infer<typeof RunnerDaemonProviderRetentionV1Schema>>;
+
+export function retainRunnerDaemonProvider(bootstrap: RunnerDaemonProviderBootstrapV1): RunnerDaemonProviderRetentionV1 {
+    const common = { v: 1 as const, providerPluginHardRevocationRevisionAtAdmission: bootstrap.providerPluginHardRevocationRevisionAtAdmission };
+    return 'connectedAccount' in bootstrap
+        ? { ...common, custody: bootstrap.custody, connectedAccount: bootstrap.connectedAccount }
+        : { ...common, scope: bootstrap.scope, ...(bootstrap.custody ? { custody: bootstrap.custody } : {}) };
+}
+
 /** Credential-bearing result stays on the authenticated host-private channel. */
 export const RunnerDaemonSharedGatewayHttpBindingV1Schema = lazyZodSchema(() => z.strictObject({
     endpointUrl: z.string().check(z.url(), z.maxLength(8_192), z.refine((value) => {
@@ -587,7 +621,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         executionRunId: z.optional(BoundedIdSchema),
         executionRunCwd: z.optional(z.string().check(z.minLength(1))),
         managedProviderRetention:
-            z.optional(RunnerDaemonManagedProviderRetentionV1Schema),
+            z.optional(RunnerDaemonProviderRetentionV1Schema),
         providerTransition: z.optional(RunnerDaemonProviderTransitionSelectionSchema),
     })),
     lazyZodSchema(() => z.strictObject({
@@ -595,14 +629,14 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             'plugin_services.managed_provider.start_v1',
         ),
         ...OperationBaseSchema,
-        retained: RunnerDaemonManagedProviderRetentionV1Schema,
+        retained: RunnerDaemonProviderRetentionV1Schema,
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal(
             'plugin_services.managed_provider.materialize_agent_binding_v1',
         ),
         ...OperationBaseSchema,
-        retained: RunnerDaemonManagedProviderRetentionV1Schema,
+        retained: RunnerDaemonProviderRetentionV1Schema,
         endpointUrl: z.string().check(z.url(), z.maxLength(8_192)),
         credentialPlaceholder:
             z.nullable(z.string().check(z.minLength(32), z.maxLength(512))),
@@ -610,7 +644,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_services.managed_provider.read_shared_gateway_access_v1'),
         ...OperationBaseSchema,
-        retained: RunnerDaemonManagedProviderRetentionV1Schema,
+        retained: RunnerDaemonProviderRetentionV1Schema,
         outage: z.optional(z.strictObject({
             bindingProof: z.string().check(z.regex(/^[a-f0-9]{64}$/u)),
             reason: z.enum(managedProviderRequestOutages),

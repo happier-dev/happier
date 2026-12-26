@@ -5,6 +5,8 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { projectProviderAccountUsageSnapshotToAuthGroupRuntimeState } from '@/daemon/connectedServices/accountGroups/quotas/projection';
 import { reconcileMemberRuntimeStateWithFreshQuotaEvidence } from '@/daemon/connectedServices/accountGroups/state/memberRuntimeState';
+import { createRunnerManagedProviderHttpBindingRequest } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
+import { createRunnerDaemonPluginServicesPreparationError } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { readProviderLimitFailure } from '@/providers/broker/providerLimitFailure';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { connectedApiKey } from '../../../../../packages/plugins/openrouter/src/auth/connectedAccountRuntime';
@@ -47,6 +49,7 @@ import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protoc
 import { openSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { createManagedRunLaunchFixture } from './managedRunLaunch.testkit';
+import { reopenManagedPurposeSession } from './managedPurposeLaunch';
 import { prepareProviderLaunch } from './prepareLaunch';
 
 const service = { pluginId: 'acme.shared-registry', localId: 'accounts' };
@@ -326,6 +329,34 @@ it.each([
             vendorKeys: ['Bearer key-first', 'Bearer key-second'],
           });
           expect(await launch()).toMatchObject({ ok: false, error: { code: 'provider_endpoint_rate_limited' } });
+          if (route === 'direct') {
+            const admission = launched.sessionAdmission;
+            if (!admission) throw new Error('Expected the Session admission');
+            const reopened = reopenManagedPurposeSession({
+              lease, admission, agentId: fixture.agentId, machineId: fixture.machineId, happyHomeDir: homeDir,
+              signal: new AbortController().signal, purposeBindings: owner, connectedAccountRequestAuth: requestAuth,
+              resolveManagedPurposeBindingIntentSelection: owner.resolveBindingIntentSelection,
+              resolveProviderAddresses: async () => ['1.1.1.1'],
+            });
+            const forward = createRunnerManagedProviderHttpBindingRequest(async () => {
+              const replacement = await reopened!.openGateway({ kind: 'session', sessionId: 'pool-session' });
+              if (!replacement.ok) {
+                throw createRunnerDaemonPluginServicesPreparationError(replacement.error, 'managed_provider', { preserveProviderError: true });
+              }
+              await replacement.cleanup();
+              throw new Error('The spent pool unexpectedly opened an upstream binding');
+            }, undefined, admission.protocol);
+            const next = await forward({ method: 'POST', pathAndQuery: '/v1/messages', headers: { 'content-type': 'application/json' },
+              body: new TextEncoder().encode(JSON.stringify({ model: 'example', max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] })),
+            });
+            if (!next.ok) throw new Error(JSON.stringify(next));
+            expect(next.response.status).toBe(429);
+            expect(next.response.headers).toMatchObject({ 'retry-after': new Date(resetAtMs).toUTCString(), 'x-should-retry': 'false' });
+            expect(await new Response(next.response.body).json()).toMatchObject({
+              error: { code: 'usage_limit', reset_at_ms: resetAtMs, message: expect.stringContaining(`| ${resetAtMs}.`) },
+            });
+            expect(vendorKeys).toEqual(['Bearer key-first', 'Bearer key-second']);
+          }
           if (route === 'managed') {
             const pid = Number(await readFile(join(homeDir, 'fixture', 'gateway-started'), 'utf8'));
             expect(pid).toBeGreaterThan(0);

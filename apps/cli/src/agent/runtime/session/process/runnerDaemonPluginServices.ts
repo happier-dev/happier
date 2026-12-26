@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { lazyActionSpecRecord } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { randomUUID } from 'node:crypto';
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
@@ -94,7 +95,8 @@ import {
     RunnerDaemonExternalSessionsListResultV1Schema,
     RunnerDaemonExternalSessionsTakeoverResultV1Schema,
     RunnerDaemonExternalSessionsTranscriptResultV1Schema,
-    RunnerDaemonManagedProviderBootstrapV1Schema,
+    RunnerDaemonProviderBootstrapV1Schema,
+    retainRunnerDaemonProvider,
     RunnerDaemonProviderTransitionPreparationV1Schema,
     RunnerDaemonPluginHttpStreamMetadataV1Schema,
     RunnerDaemonSharedGatewayHttpBindingV1Schema,
@@ -103,6 +105,8 @@ import {
     decodeRunnerDaemonPluginServiceWireValueV1,
     encodeRunnerDaemonPluginServiceWireValueV1,
     type RunnerDaemonManagedProviderBootstrapV1,
+    type RunnerDaemonProviderBootstrapV1,
+    type RunnerDaemonProviderRetentionV1,
     type RunnerDaemonManagedProviderRetentionV1,
     type RunnerDaemonPluginSettingsScopeV1,
     type RunnerDaemonProviderOperationIdV1,
@@ -188,7 +192,7 @@ type PreparedRunnerDaemonPluginServicesSnapshotV1 = Readonly<{
         resourceWatches: readonly string[];
         notificationPreferencesWatch: boolean;
     }>;
-    managedProvider: RunnerDaemonManagedProviderBootstrapV1 | null;
+    managedProvider: RunnerDaemonProviderBootstrapV1 | null;
 }>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -222,13 +226,6 @@ function isPreparedStorageConsistency(value: unknown): boolean {
                 && Object.keys(consistency).length === 1
             );
     });
-}
-
-function sameManagedProviderRetentionScope(
-    left: RunnerDaemonManagedProviderRetentionV1['scope'],
-    right: RunnerDaemonManagedProviderRetentionV1['scope'],
-): boolean {
-    return JSON.stringify(left) === JSON.stringify(right);
 }
 
 type RunnerAuthorizedLaunchWire = Readonly<{
@@ -343,7 +340,7 @@ function parsePreparedSnapshot(
     }
     const managedProvider = value.managedProvider === undefined
         ? null
-        : RunnerDaemonManagedProviderBootstrapV1Schema.safeParse(
+        : RunnerDaemonProviderBootstrapV1Schema.safeParse(
             value.managedProvider,
         );
     if (
@@ -548,7 +545,7 @@ export async function prepareRunnerDaemonPluginServices(
             }> | null;
         }>): PluginServices['managedServices'];
         onManagedProviderStarted?(input: Readonly<{
-            bootstrap: RunnerDaemonManagedProviderBootstrapV1;
+            bootstrap: RunnerDaemonProviderBootstrapV1;
             reportSharedGatewayOutage(report: import('@/plugins/runtime/invocation/services/managedProviderRequestOutage').ManagedProviderRequestOutageReport): Promise<boolean>;
             readSharedGatewayAccess(options?: Readonly<{ signal?: AbortSignal }>): Promise<RunnerDaemonSharedGatewayHttpBindingV1>;
             materialize(input: Readonly<{
@@ -591,22 +588,12 @@ export async function prepareRunnerDaemonPluginServices(
         | null = null;
     let prepareRevision = 0;
     let managedProviderRetention:
-        RunnerDaemonManagedProviderRetentionV1 | null = null;
+        RunnerDaemonProviderRetentionV1 | null = null;
     let refreshManagedServicesBinding:
         (() => void) | null = null;
     let launchEnvironmentTransformer:
         ((environment: Readonly<Record<string, string>>) =>
             Readonly<Record<string, string>>) | null = null;
-    const retainedFromBootstrap = (
-        bootstrap: RunnerDaemonManagedProviderBootstrapV1,
-    ): RunnerDaemonManagedProviderRetentionV1 => Object.freeze({
-        v: 1 as const,
-        scope: bootstrap.scope,
-        ...(bootstrap.custody ? { custody: bootstrap.custody } : {}),
-        providerPluginHardRevocationRevisionAtAdmission:
-            bootstrap
-                .providerPluginHardRevocationRevisionAtAdmission,
-    });
     const startPreparedManagedProvider = async (
         snapshot: PreparedRunnerDaemonPluginServicesSnapshotV1,
         send: RunnerDaemonPluginServicesDispatchV1 = dispatchInInvocation,
@@ -616,7 +603,7 @@ export async function prepareRunnerDaemonPluginServices(
             kind: 'plugin_services.managed_provider.start_v1',
             requestId: randomUUID(),
             invocationId: input.invocationId,
-            retained: retainedFromBootstrap(
+            retained: retainRunnerDaemonProvider(
                 snapshot.managedProvider,
             ),
         });
@@ -649,18 +636,9 @@ export async function prepareRunnerDaemonPluginServices(
             prepareRevision += 1;
             if (
                 requestedRetention
-                && snapshot.managedProvider
-                && (
-                    !sameManagedProviderRetentionScope(
-                        requestedRetention.scope,
-                        snapshot.managedProvider.scope,
-                    )
-                    || snapshot.managedProvider
-                        .providerPluginHardRevocationRevisionAtAdmission
-                        !== requestedRetention
-                            .providerPluginHardRevocationRevisionAtAdmission
-                    || snapshot.managedProvider.custody !== requestedRetention.custody
-                )
+                && (!snapshot.managedProvider
+                    ? 'connectedAccount' in requestedRetention
+                    : !isDeepStrictEqual(requestedRetention, retainRunnerDaemonProvider(snapshot.managedProvider)))
             ) {
                 throw new PluginError({
                     code:
@@ -674,7 +652,7 @@ export async function prepareRunnerDaemonPluginServices(
             if (refreshManagedServicesBinding) {
                 await startPreparedManagedProvider(snapshot, send);
                 managedProviderRetention = snapshot.managedProvider
-                    ? retainedFromBootstrap(
+                    ? retainRunnerDaemonProvider(
                         snapshot.managedProvider,
                     )
                     : requestedRetention;
@@ -3118,7 +3096,7 @@ export async function prepareRunnerDaemonPluginServices(
                     exec, launch, signal, nativeLaunch, 'managedService'),
                 connectedAccounts,
                 exec: localExec,
-                managedProvider: bootstrap
+                managedProvider: bootstrap && 'scope' in bootstrap
                     ? Object.freeze({
                         bootstrap,
                         connectedAccounts:
@@ -3142,7 +3120,7 @@ export async function prepareRunnerDaemonPluginServices(
         refreshManagedServicesBinding();
         await startPreparedManagedProvider(prepared, dispatch);
         managedProviderRetention = prepared.managedProvider
-            ? retainedFromBootstrap(prepared.managedProvider)
+            ? retainRunnerDaemonProvider(prepared.managedProvider)
             : null;
         if (
             prepared.managedProvider
@@ -3162,7 +3140,7 @@ export async function prepareRunnerDaemonPluginServices(
                     return RunnerDaemonSharedGatewayHttpBindingV1Schema.parse(await dispatch({
                         kind: 'plugin_services.managed_provider.read_shared_gateway_access_v1',
                         requestId: randomUUID(), invocationId: input.invocationId,
-                        retained: retainedFromBootstrap(currentBootstrap),
+                        retained: retainRunnerDaemonProvider(currentBootstrap),
                     }, options));
                 },
                 async reportSharedGatewayOutage(outage) {
@@ -3171,7 +3149,7 @@ export async function prepareRunnerDaemonPluginServices(
                     return await dispatch({
                         kind: 'plugin_services.managed_provider.read_shared_gateway_access_v1',
                         requestId: randomUUID(), invocationId: input.invocationId,
-                        retained: retainedFromBootstrap(currentBootstrap), outage,
+                        retained: retainRunnerDaemonProvider(currentBootstrap), outage,
                     }) === true;
                 },
                 registerLaunchEnvironmentTransformer(transform) {
@@ -3195,7 +3173,7 @@ export async function prepareRunnerDaemonPluginServices(
                         requestId: randomUUID(),
                         invocationId: input.invocationId,
                         retained:
-                            retainedFromBootstrap(bootstrap),
+                            retainRunnerDaemonProvider(bootstrap),
                         endpointUrl,
                         credentialPlaceholder,
                     });

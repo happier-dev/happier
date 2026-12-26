@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { buildBackendTargetKeyV2, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, ProviderContributionV1Schema } from '@happier-dev/protocol';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
@@ -32,7 +33,7 @@ import { prepareRunnerProviderTransition } from '@/daemon/spawn/prepareRunnerPro
 import { prepareDaemonProviderLaunch } from '@/daemon/spawn/prepareDaemonProviderLaunch';
 import { prepareDaemonSpawnChildEnvironment } from '@/daemon/spawn/prepareDaemonSpawnChildEnvironment';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { createManagedRunLaunchFixture, MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import { createManagedRunLaunchFixture, MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV, materializeFixtureRunnerConnectedAccount } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import {
@@ -215,10 +216,11 @@ it.each([
         providerAgentTargetKey: prepared.agentTargetKey, providerDiagnosticRedactionLease: redaction,
         launchResourceScope: resources });
       if (!child.ok) throw new Error(JSON.stringify(child.result));
-      const daemonHandoff = child.spawnEnvironment.providerBindingLaunchHandoff;
-      if (!daemonHandoff) throw new Error('Expected the daemon’s Connected Account launch');
+      const { handoff: runnerHandoff, environment: initialEnvironment } = await materializeFixtureRunnerConnectedAccount({
+        child, fixture, lease, resources, sessionId: rawSession.id, processEnv,
+      });
       const initialHandoff = consumeProviderBindingLaunchHandoffFromEnvironments([{
-        [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]: serializeProviderBindingLaunchHandoffForEnv(daemonHandoff),
+        [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]: serializeProviderBindingLaunchHandoffForEnv(runnerHandoff),
       }]);
       const connectedAccountBinding = initialHandoff?.connectedAccountBinding;
       expect(initialHandoff).toMatchObject({ connectedAccountBinding: { target: { kind: 'account',
@@ -306,8 +308,8 @@ it.each([
         sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
         sessionInput: buildPluginSessionBindingInput({ credentials: { token: 'fixture', encryption: null },
           directory: homeDir, backendTarget, modelSelection: kept, startedBy,
-          resolveLateEnvironment: async () => ({ environmentVariables: { ...child.extraEnvForChild,
-            [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]: serializeProviderBindingLaunchHandoffForEnv(daemonHandoff) },
+          resolveLateEnvironment: async () => ({ environmentVariables: { ...initialEnvironment,
+            [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]: serializeProviderBindingLaunchHandoffForEnv(runnerHandoff) },
             unsetEnvironmentVariables: [], sensitiveEnvironmentVariableNames: [] }), }),
         prepareProviderBindingReplacement: ({ selection, signal }) => replacement(selection, child.trackedSpawnOptions, signal),
         runtime: { sessions: { async open(request, context) {
@@ -315,11 +317,25 @@ it.each([
           const launchEnvironment = request.launchEnvironment?.values;
           if (!model || !launchEnvironment) throw new Error('Expected the native model and launch environment');
           const providerBinding = request.providerBinding;
+          let nativeEndpoint: string | undefined;
           if (bundledAgent) {
             if (providerBinding?.materialization.kind !== 'configFile') throw new Error('Expected the bundled Agent Provider files');
             bindingProtocols.push(providerBinding.upstream.protocol);
             const { rootPath, relativePaths } = providerBinding.materialization;
-            expect(await readFile(join(rootPath, relativePaths[0]!), 'utf8')).toContain(model);
+            const nativePath = join(rootPath, relativePaths[0]!);
+            const nativeConfig = await readFile(nativePath, 'utf8');
+            expect(nativeConfig).toContain(model);
+            if (fixture.agentId === 'ohMyPi') {
+              const { default: activate } = await import(/* @vite-ignore */ pathToFileURL(nativePath).href);
+              activate({
+                registerProvider: (_id: string, config: { baseUrl: string }) => { nativeEndpoint = config.baseUrl; },
+                on: () => {},
+              });
+            } else {
+              const { providers } = JSON.parse(nativeConfig) as { providers: Record<string, { baseUrl: string }> };
+              nativeEndpoint = Object.values(providers)[0]?.baseUrl;
+            }
+            if (!nativeEndpoint) throw new Error('Expected the Agent Provider URL in its native configuration');
           }
           if (model === 'default') {
             expect(request.providerBinding).toBeUndefined();
@@ -342,11 +358,11 @@ it.each([
             async send(input) {
               if (model === 'default') nativeInputs.push(input.input.text);
               else if (model === 'example') namedProviderInputs.push(input.input.text);
-              else if (bundledAgent && providerBinding) {
+              else if (bundledAgent && providerBinding && nativeEndpoint) {
                 const token = launchEnvironment[bundledAgent === 'pi'
                   ? 'HAPPIER_PI_PROVIDER_API_KEY' : 'HAPPIER_OH_MY_PI_PROVIDER_API_KEY'];
-                const { protocol, normalizedUrl } = providerBinding.upstream;
-                await send(normalizedUrl, token!, protocol === 'openai-chat' ? '/chat/completions' : '/responses', model, input.input.text);
+                const { protocol } = providerBinding.upstream;
+                await send(nativeEndpoint, token!, protocol === 'openai-chat' ? '/chat/completions' : '/responses', model, input.input.text);
               } else await send(launchEnvironment.RUN_PROVIDER_URL!, launchEnvironment.RUN_PROVIDER_TOKEN!, '/responses', model, input.input.text);
               const emit = (event: Record<string, unknown>) => listener?.({ sessionId: context.session.id,
                 emittedAtMs: ++sequence, sequence, ...event } as AgentSessionRuntimeEvent);

@@ -13,6 +13,6 @@ export async function readScopedSessionStartProject(home: Parameters<typeof read
     requester: ExternalActionRequesterHttpProjectionV1;
   }>> {
   const read = await readScopedSessionGrants(home, sessionId, requester, { bringsProject: true }, signal);
-  if (read?.grants.startProject) return { project: read.grants.startProject, authorization: read.authorization, requester: read.requester };
+  if (read && 'grants' in read && read.grants.startProject) return { project: read.grants.startProject, authorization: read.authorization, requester: read.requester };
   throw Object.assign(new Error(startProjectMissing.message), { code: startProjectMissing.code });
 }

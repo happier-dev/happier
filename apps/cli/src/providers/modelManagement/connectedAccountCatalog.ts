@@ -77,7 +77,7 @@ export type CatalogObservationSource = Omit<CatalogDeclaration, 'endpoints'> & R
   selection: Pick<Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>, 'binding' | 'resolved'>;
 }>;
 
-function readConnectedAccountCatalogDeclarations(input: ConnectedAccountCatalogDeclarationQuery) {
+export function readConnectedAccountCatalogDeclarations(input: ConnectedAccountCatalogDeclarationQuery) {
   const providers = input.provider ? [input.provider] : input.registry.providersByContributionKey.values();
   const service = input.target.kind === 'account' ? input.target.account.service : input.target.service;
   return [...providers].flatMap(provider => {

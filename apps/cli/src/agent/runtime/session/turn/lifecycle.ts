@@ -42,11 +42,14 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 });
                 else if (evidence?.managedGatewayFailure) {
                     const gatewayFailure = evidence.managedGatewayFailure;
+                    const grantRefusal = gatewayFailure.actionCause?.phase === 'session.connected_account_grant'
+                        ? gatewayFailure.actionCause.errorCode : null;
                     const authorityUnavailable = gatewayFailure.actionCause?.errorCode === NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE;
                     issue = classifyPrimarySessionRuntimeIssue({
                         provider: params.agentId, cause: 'session_error',
                         error: {
-                            code: authorityUnavailable ? NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE : 'provider_endpoint_unavailable',
+                            code: grantRefusal ?? (authorityUnavailable ? NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE : 'provider_endpoint_unavailable'),
+                            ...(grantRefusal ? { data: { error: { type: 'permission_error', code: grantRefusal } } } : {}),
                             failureCause: { ...gatewayFailure, phase: 'turn', failureReason: 'unknown',
                                 ...(authorityUnavailable ? { code: NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE } : {}) },
                         },

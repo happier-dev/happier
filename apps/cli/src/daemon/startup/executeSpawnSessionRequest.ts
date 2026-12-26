@@ -2370,7 +2370,7 @@ export async function executeSpawnSessionRequest(
                             }
                             : {}),
                         providerBindingActive: Boolean(
-                            spawnEnvironment.providerBindingLaunchHandoff,
+                            spawnEnvironment.providerBindingLaunchHandoff ?? trackedSpawnOptions.connectedAccountProviderAdmissionV1,
                         ),
                         ...(admittedConfiguredAcp ? { configuredAcpLaunch: Object.freeze({
                             definitionId: admittedConfiguredAcp.facts.definitionId,

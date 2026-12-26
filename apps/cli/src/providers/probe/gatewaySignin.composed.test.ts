@@ -30,6 +30,7 @@ import { createProviderConnectionHttpTransport } from '@/providers/broker/provid
 import { openConnectedAccountProviderTransport } from '@/providers/broker/connectedAccountTransport';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
 import { openPinnedHttpStream } from '@/network/pinnedHttp';
+import { materializeRunnerConnectedAccountForTest } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
@@ -275,7 +276,8 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
       materializeAccount.mockClear();
       if (!prepared.ok || !prepared.managedPurpose) throw new Error('Expected admitted Gateway Session launch');
       const credentials = { token: 'fixture-home-token', encryption: null };
-      const committedOptions = { ...prepared.options, existingSessionId: 'gateway-claude-session',
+      const sessionId = 'gateway-claude-session';
+      const committedOptions = { ...prepared.options, existingSessionId: sessionId,
         connectedServiceMaterializationIdentityV1: resolveConnectedServiceMaterializationIdentityForSpawn({ options: prepared.options }),
       };
       const agentAuth = await prepareDaemonConnectedServices({
@@ -303,11 +305,12 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
         contents: process.platform === 'win32' ? '@echo off\r\nexit /b 1\r\n' : '#!/bin/sh\nexit 1\n',
       });
       const claudeRuntime = resolveAgentCliRuntimeSpecForLookupId(agentId, { catalogSnapshot: fixture.registry.contributes });
+      const processEnv = { PATH: homeDir, [resolveAgentCliOverrideEnvKey(claudeRuntime.id)]: claudeExecutable };
       const child = await prepareDaemonSpawnChildEnvironment({
         options: agentAuth.options,
         effectiveModelSelection: selection, terminal: undefined, resolvedAgentId: agentId,
         profileEnvironmentVariables: {}, daemonSpawnHooks: null, pluginRuntimeRegistry: fixture.registry,
-        processEnv: { PATH: homeDir, [resolveAgentCliOverrideEnvKey(claudeRuntime.id)]: claudeExecutable },
+        processEnv,
         connectedServiceAuth: agentAuth.auth, connectedServiceMaterializationIdentity: agentAuth.materializationIdentity,
         providerBindingAttempt: null, managedPurpose: prepared.managedPurpose, providerAgentTargetKey: prepared.agentTargetKey,
         providerDiagnosticRedactionLease: redaction, launchResourceScope: scope,
@@ -316,7 +319,16 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
         const reason = redaction.redact(child.result.errorMessage.replaceAll(vendorToken, '[redacted]'));
         throw new Error(`Gateway child environment refused (${child.result.errorCode}, ${reason}) before ${admissions.mock.calls.length} broker admissions`);
       }
-      const handoff = child.spawnEnvironment.providerBindingLaunchHandoff;
+      expect(resolveSelection).toHaveBeenCalledTimes(1);
+      const runnerScope = createProviderLaunchResourceScope();
+      defer(() => runnerScope.retire());
+      const { handoff, environment: env } = await materializeRunnerConnectedAccountForTest({
+        child, resources: runnerScope, sessionId, processEnv,
+        provider: {
+          ...directAccountRuntime, lease: fixture.lease, agentId, machineId, happyHomeDir: fixture.happyHomeDir,
+          resolveManagedPurposeBindingIntentSelection: resolveSelection,
+        },
+      });
       expect(handoff).toMatchObject({
         selection: selection.ref,
         providerBinding: {
@@ -324,8 +336,9 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
           upstream: { protocol: 'anthropic', credential: 'apiKey' },
         },
       });
-      const env = child.extraEnvForChild;
-      expect(parseSessionConnectedServicesBindingsJson(env[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] ?? null))
+      expect(parseSessionConnectedServicesBindingsJson(
+        child.extraEnvForChild[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] ?? null,
+      ))
         .toEqual(connectedServices);
       const endpoint = env.ANTHROPIC_BASE_URL;
       const localToken = env.ANTHROPIC_AUTH_TOKEN;
@@ -335,7 +348,7 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
       expect(JSON.stringify({ env, handoff }).includes(vendorToken)).toBe(false);
       expect(JSON.stringify({ env, handoff })).not.toContain('ai-gateway.vercel.sh');
       expect(JSON.stringify({ env, handoff })).not.toContain(teamId);
-      expect(resolveSelection).toHaveBeenCalledTimes(1);
+      expect(resolveSelection).toHaveBeenCalledTimes(2);
       expect(admissions).toHaveBeenCalledTimes(1);
       expect(lookupRequestAuth).not.toHaveBeenCalled();
 
@@ -386,6 +399,7 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
         expect(upstream.requests).toHaveLength(beforeRunRequest + 1);
         const upstreamRequest = upstream.requests.at(-1)!;
         expect(new URL(upstreamRequest.pathAndQuery, upstream.origin).searchParams.getAll('teamId')).toEqual([teamId]);
+        expect(headerValues(upstreamRequest.rawHeaders, 'authorization').join() === `Bearer ${currentToken}`).toBe(true);
         expect(headerValues(upstreamRequest.rawHeaders, 'x-vercel-ai-gateway-team')).toEqual([teamId]);
       };
       if (scenario === 'warm attached child Run') {
@@ -427,7 +441,7 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
       };
       await turn('first Claude turn');
       expect(lookupRequestAuth).toHaveBeenCalledTimes(1);
-      expect(lookupRequestAuth.mock.calls[0]?.[0].subject.parentSessionId).toBe('gateway-claude-session');
+      expect(lookupRequestAuth.mock.calls[0]?.[0].subject.parentSessionId).toBe(sessionId);
       expect(materializeAccount).toHaveBeenCalledTimes(1);
       const subsequentTurns = ['second Claude turn', 'third Claude turn'];
       for (const text of subsequentTurns) await turn(text);
@@ -435,7 +449,7 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
       expect(materializeAccount).toHaveBeenCalledTimes(1);
       expect(lookupRequestAuth).toHaveBeenCalledTimes(forwardedTurns);
       expect(resolveCurrentBinding).toHaveBeenCalledTimes(forwardedTurns);
-      expect(resolveSelection).toHaveBeenCalledTimes(1);
+      expect(resolveSelection).toHaveBeenCalledTimes(2);
       expect(admissions).toHaveBeenCalledTimes(1);
 
       const inference = upstream.requests.filter(request => request.method === 'POST');

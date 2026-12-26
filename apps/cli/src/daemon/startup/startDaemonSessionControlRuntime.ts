@@ -1,3 +1,6 @@
+import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
+import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
+import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
 import { createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
@@ -8157,6 +8160,50 @@ export async function startDaemonSessionControlRuntime(
     });
   };
   const runnerDaemonPluginServicesHost = createDaemonRunnerInvocationServices({
+    async readConnectedAccountProviderPorts({ requester, tracked, lease, admission, sessionId, signal }) {
+      let lent = tracked.lentConnectedAccountsOwner;
+      if (!lent && keepsAccountContentClosed(tracked, params.externalActionAccountId)) {
+        const { target } = admission.binding;
+        const connectedSelection = target.kind === 'account' ? readRestrictedSpawnConnectedServiceSelectionV1({
+          connectedServices: { v: 2, bindingsByServiceId: {
+            [buildQualifiedPluginContributionKey(target.account.service)]: {
+              source: 'connected', selection: 'profile', profileId: target.account.accountId,
+            },
+          } },
+        }) : null;
+        const signed = connectedSelection && tracked.scopedSessionRequester ? await readScopedSessionGrants({
+          token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
+        }, sessionId, tracked.scopedSessionRequester, { connectedSelection }, signal) : null;
+        const refusal = createScopedConnectedAccountGrantRefusal(signed);
+        if (refusal) throw refusal;
+        if (!signed || !('grants' in signed) || !signed.grants.connectedServices.size) {
+          throw createForegroundProviderError('connected_service_credential_reconnect_required');
+        }
+        lent = createSessionGrantConnectedAccounts({
+          grants: signed.grants.connectedServices, registry: lease.registry, reloadController: pluginRuntimeController,
+        }).owner;
+      }
+      if (lent) {
+        const operations = params.managedProviderOperationAuthority;
+        return { happyHomeDir: configuration.happyHomeDir,
+          purposeBindings: lent, resolveManagedPurposeBindingIntentSelection: lent.resolveBindingIntentSelection,
+          connectedAccountRequestAuth: connectedAccountRequestAuthService,
+          accountAuthority: operations ? { readCredentials: async () => null, connectedAccountsOwner: lent,
+            operationAuthority: operations.forPurposeBindingOwner(lent) } : null,
+        };
+      }
+      if (!requester && isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null)) {
+        throw createForegroundProviderError('provider_authorization_changed');
+      }
+      const activate = requester ? requester.activatePurposeBindings : params.activatePurposeBindings;
+      return { happyHomeDir: requester?.activeServerDir ?? configuration.happyHomeDir,
+        purposeBindings: activate ? { activatePurposeBindings: activate } : undefined,
+        resolveManagedPurposeBindingIntentSelection: requester
+          ? requester.resolveManagedPurposeBindingIntentSelection : params.resolveManagedPurposeBindingIntentSelection,
+        connectedAccountRequestAuth: connectedAccountRequestAuthService,
+        accountAuthority: managedProviderAccountAuthorityFor(requester),
+      };
+    },
     readLentRunAccounts: input => executionRunConnectedServicesBridge.readLentRunAccounts(input),
     prepareProviderTransition: async ({ selection, requester, tracked, lease, agentId, launchResourceScope, sessionId, signal }) =>
       await withSessionAccountHome(requester, async () => {

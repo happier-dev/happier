@@ -3,7 +3,7 @@ import { RunnerDaemonManagedProviderBootstrapV1Schema } from './agentRuntimeDaem
 export function managedProviderBootstrap(
     activationOccurrenceId: string,
 ) {
-    return RunnerDaemonManagedProviderBootstrapV1Schema.parse({
+    const bootstrap = RunnerDaemonManagedProviderBootstrapV1Schema.parse({
         v: 1,
         scope: {
             v: 1,
@@ -73,4 +73,5 @@ export function managedProviderBootstrap(
         requestAuth: null,
         providerPluginHardRevocationRevisionAtAdmission: 3,
     });
+    return { ...bootstrap, scope: bootstrap.scope };
 }

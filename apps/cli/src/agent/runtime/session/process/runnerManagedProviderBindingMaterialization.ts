@@ -1,9 +1,30 @@
 import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import type { AgentProviderBindingMaterializationV1 } from '@happier-dev/protocol';
 
+import type { ConnectedAccountProviderSessionAdmissionV1 } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
+import type { ProviderBindingLaunchHandoffV1 } from '@/plugins/runtime/providerBindings/handoff';
 import {
     readCredentialRedactionValues,
 } from '@/plugins/runtime/invocation/services/credentialRedactionValues';
+
+export function projectRunnerConnectedAccountProviderHandoff(
+    admission: ConnectedAccountProviderSessionAdmissionV1,
+    materialization: ProviderBindingLaunchHandoffV1['materialization'],
+): ProviderBindingLaunchHandoffV1 {
+    return Object.freeze({
+        v: 1,
+        materialization,
+        selection: admission.selection,
+        connectedAccountBinding: admission.binding,
+        providerBinding: {
+            source: { kind: 'connected_account' as const, purpose: admission.binding.purpose,
+                account: admission.accountAtAdmission },
+            model: admission.model,
+            upstream: { protocol: admission.protocol, normalizedUrl: null, credential: 'apiKey' as const },
+            materialization,
+        },
+    });
+}
 
 function containsMarker(
     value: unknown,
