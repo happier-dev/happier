@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { clearCachedMachineDoctorSnapshot, readCachedMachineDoctorSnapshot } from './machineDoctorSnapshotCache';
 
 const rpcMock = vi.hoisted(() => vi.fn());
@@ -10,7 +9,10 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     return createServerScopedMachineRpcBoundaryMock(rpcMock);
 });
-vi.mock('@/text', () => createTextModuleMock({ translate: (key: string) => key }));
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key: string) => key });
+});
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
