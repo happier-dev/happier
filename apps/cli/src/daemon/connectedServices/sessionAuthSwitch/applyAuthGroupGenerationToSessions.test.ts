@@ -257,7 +257,6 @@ describe('applyConnectedServiceAuthGroupGenerationToSessions', () => {
         return {
           ok: true as const,
           mode: 'hot_apply' as const,
-          providerApplication: 'applied' as const,
           verificationByServiceId: {
             'happier.agent.codex/openai-codex': {
               status: 'verified' as const,

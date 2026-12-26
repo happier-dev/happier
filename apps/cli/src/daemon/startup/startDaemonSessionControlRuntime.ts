@@ -675,6 +675,7 @@ import { readConnectedServiceProviderAdoptedAuthGroupGenerationsFromMetadata } f
 import {
   hasConnectedServiceAuthGroupGenerationScope,
   matchesMaterializedPoolGeneration,
+  readRegisteredMaterializationAdoption,
   reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget,
   reconcileConnectedServiceDirectCredentialRevisions,
 } from '../connectedServices/accountGroups/generation/reconcileConnectedServiceAuthGroupGenerations';
@@ -752,6 +753,7 @@ import {
   InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
   type ConnectedServiceAuthGroupGenerationApplyFailure,
   type ConnectedServiceAuthGroupGenerationApplyResult,
+  type ConnectedServiceAuthGroupSwitchCoordinator,
 } from '../connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import {
   createProviderAccountUsagePersistenceScheduler,
@@ -7470,6 +7472,7 @@ export async function startDaemonSessionControlRuntime(
         reason: string;
         allowRestart?: boolean;
         executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
+        prepareApplication?: Parameters<ConnectedServiceAuthGroupSwitchCoordinator['applyCommittedGeneration']>[0]['prepareApplication'];
       }>,
     ): Promise<ConnectedServiceCommittedGenerationApplyResult> => {
       const sessionId = input.sessionId.trim();
@@ -12029,12 +12032,7 @@ export async function startDaemonSessionControlRuntime(
         const admissionSessionIds = [
           ...new Set(applicationCohortSessionIds ?? [sessionId]),
         ];
-        const admissions = await enforceGenerationProviderInputAdmissions(sessionRuntimeRegistry, accountContext, {
-          target,
-          sessionIds: admissionSessionIds,
-          executionAuthority,
-        });
-        if (admissions.status === 'failed') return admissions.result;
+        let admissionsBySessionId: ReadonlyMap<string, EnforcedCurrentTruthProviderInputAdmission> | undefined;
         const tracked = findTrackedSessionByHappySessionId(
           params.trackedSessionsByKey.values(),
           sessionId,
@@ -12056,11 +12054,27 @@ export async function startDaemonSessionControlRuntime(
               reason: generationApplyReason,
               allowRestart: executionAuthority !== 'passive_projection',
               executionAuthority,
+              prepareApplication: async (currentTarget) => {
+                await assertSessionAccountCurrent(sessionId, accountContext);
+                const runtime = sessionRuntimeRegistry.getBySessionId(sessionId);
+                const adopted = currentTarget && runtime
+                  ? readRegisteredMaterializationAdoption(runtimeGenerationTarget(runtime), currentTarget)
+                  : null;
+                if (adopted) return {
+                  reconciliationDisposition: 'converged', errorCode: null, providerAdoptedTarget: adopted,
+                };
+                const admissions = await enforceGenerationProviderInputAdmissions(sessionRuntimeRegistry, accountContext, {
+                  target, sessionIds: admissionSessionIds, executionAuthority,
+                });
+                if (admissions.status === 'failed') return admissions.result;
+                admissionsBySessionId = admissions.admissionsBySessionId;
+                return null;
+              },
             },
           );
-        if (result.providerAdoptedTarget) {
+        if (result.providerAdoptedTarget && admissionsBySessionId) {
           recordGenerationProviderInputAdmissions({
-            admissionsBySessionId: admissions.admissionsBySessionId,
+            admissionsBySessionId,
             adoptedTarget: result.providerAdoptedTarget,
           });
         }
@@ -12080,6 +12094,7 @@ export async function startDaemonSessionControlRuntime(
         createDurableGenerationConsumer({
           accountContext,
           sessionId: input.sessions[0]?.sessionId,
+          qualifiedPoolChanges: new Set([input.committedGeneration.decisionCommittedTarget.serviceId]),
         }).consume(input),
       );
     });

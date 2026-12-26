@@ -804,13 +804,23 @@ async function runSdkStreamUntilEof() {
       safeAppendJsonl(logPath, { type: 'sdk_continuation_accepted', invocationId, sessionId, ts: Date.now() });
     }
 
-    if (scenario === 'usage-limit-on-pool-account') {
-      const accessToken = readNativeOauthAccessToken();
+    if (scenario === 'usage-limit-on-pool-account' || scenario === 'credit-refusal-on-pool-account') {
+      const accessToken = scenario === 'credit-refusal-on-pool-account'
+        ? process.env.ANTHROPIC_API_KEY
+        : readNativeOauthAccessToken();
       const account = accessToken === 'pool-continuation-account-a' ? 'a'
         : accessToken === 'pool-continuation-account-b' ? 'b' : 'unexpected';
       const input = submittedPrompt.trimEnd().split('\n').at(-1);
       const refused = account === 'a' && input?.startsWith('pool continuation birch');
       safeAppendJsonl(logPath, { type: 'sdk_pool_input', input, refused, account, model: sdkModel, invocationId, ts: now });
+      const continuationSignal = process.env.HAPPIER_E2E_FAKE_CLAUDE_POOL_CONTINUATION_SIGNAL;
+      if (account === 'b' && input === 'Continue where you left off' && continuationSignal) {
+        const deadline = Date.now() + 30_000;
+        while (!fs.existsSync(continuationSignal)) {
+          if (Date.now() >= deadline) throw new Error('pool_continuation_signal_timeout');
+          await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+        }
+      }
       if (refused) {
         const refusalSignal = process.env.HAPPIER_E2E_FAKE_CLAUDE_POOL_REFUSAL_SIGNAL;
         const refusalDeadline = Date.now() + 30_000;
@@ -820,6 +830,20 @@ async function runSdkStreamUntilEof() {
         }
         if (input === 'pool continuation birch after partial output') {
           emitSdk(createAssistantMessage([{ type: 'text', text: 'I started work on birch.' }]));
+        }
+        if (scenario === 'credit-refusal-on-pool-account') {
+          const toolUseId = 'toolu_' + randomUUID().replace(/-/g, '');
+          emitSdk(createAssistantMessage([
+            { type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: 'printf birch' } },
+          ]));
+          emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId, content: 'birch' }]));
+          safeAppendJsonl(logPath, { type: 'sdk_pool_tool_result', invocationId, ts: Date.now() });
+          const text = 'Credit balance is too low';
+          const refusal = { api_error_type: 'invalid_request_error', api_error_status: 400 };
+          emitSdk({ ...createAssistantMessage([{ type: 'text', text }]), ...refusal,
+            error: 'billing_error', is_api_error_message: true });
+          emitSdk({ ...createResultSuccess(), ...refusal, is_error: true, result: text });
+          continue;
         }
         emitSdk({
           type: 'rate_limit_event',

@@ -311,7 +311,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
                     return { ok: true, mode: 'hot_apply' };
                 }
                 if (!activeProfileId || !appliedRevision) throw new Error('Fixture requires an exact native target');
-                return { ok: true, mode: 'hot_apply', providerApplication: 'applied', verificationByServiceId: {
+                return { ok: true, mode: 'hot_apply', verificationByServiceId: {
                     [serviceId]: { status: 'verified', proofStrength: 'exact', providerAccountId: activeProfileId,
                         generationApplication: { serviceId, groupId: 'team', profileId: activeProfileId, generation,
                             credentialRevision: appliedRevision, credentialFingerprint: `${activeProfileId}:${generation}` } },

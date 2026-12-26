@@ -40,6 +40,22 @@ export function matchesMaterializedPoolGeneration(
     && group.activeProfileId === materialized.profileId && group.generation === materialized.generation;
 }
 
+export function readRegisteredMaterializationAdoption(
+  runtime: Pick<ConnectedServiceGenerationRuntimeTarget, 'activeBindings' | 'connectedServiceMaterializationIdentityV1'>,
+  target: Omit<ConnectedServiceProviderAdoptedGenerationTarget, 'proof'>,
+): ConnectedServiceProviderAdoptedGenerationTarget | null {
+  const credentialRevision = target.credentialRevision;
+  if (!credentialRevision || !readNonEmptyString(runtime.connectedServiceMaterializationIdentityV1?.id)) return null;
+  const exactBinding = runtime.activeBindings.some(binding =>
+    binding.serviceId === target.serviceId && binding.groupId === target.groupId
+    && binding.profileId === target.profileId && binding.generation === target.generation
+    && binding.credentialRevision === credentialRevision);
+  return exactBinding ? {
+    ...target,
+    proof: { status: 'verified', source: 'spawn_materialization', credentialRevision },
+  } : null;
+}
+
 export class ConnectedServiceGenerationReconciliationNotAcknowledgeableError extends Error {
   constructor() {
     super('connected_service_generation_reconciliation_not_acknowledgeable');
@@ -244,19 +260,6 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       continue;
     }
     const samePoolGeneration = matchesMaterializedPoolGeneration(group, materialized);
-    if (samePoolGeneration && credentialPresence.status === 'present' && credentialRevision !== null
-      && materialized?.credentialRevision === credentialRevision) {
-      const settlement = await params.consumer.settleExactRecipientApplication({ sessionId,
-        providerAdoptedTarget: { serviceId: group.serviceId, groupId: group.groupId, profileId: activeProfileId,
-          generation: group.generation, credentialRevision,
-          proof: { status: 'verified', source: 'spawn_materialization', credentialRevision } },
-      });
-      if (settlement?.status === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
-      continue;
-    }
-    // The Home can publish a credential revision without moving the pool.
-    // The credential-update owner applies renewals to this runner.
-    if (params.executionAuthority === 'runtime_recovery' && samePoolGeneration) continue;
     const decisionCommittedTarget = {
       serviceId: group.serviceId,
       groupId: group.groupId,
@@ -264,6 +267,19 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       generation: group.generation,
       credentialRevision,
     } as const;
+    const materializedAdoption = credentialPresence.status === 'present'
+      ? readRegisteredMaterializationAdoption(params.target, decisionCommittedTarget)
+      : null;
+    if (materializedAdoption) {
+      const settlement = await params.consumer.settleExactRecipientApplication({
+        sessionId, providerAdoptedTarget: materializedAdoption,
+      });
+      if (settlement?.status === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+      continue;
+    }
+    // The Home can publish a credential revision without moving the pool.
+    // The credential-update owner applies renewals to this runner.
+    if (params.executionAuthority === 'runtime_recovery' && samePoolGeneration) continue;
     const committedGeneration = buildConnectedServiceAuthGroupCommittedGenerationFact({
       decisionId: buildConnectedServiceAuthGroupTargetEpochIdentity(decisionCommittedTarget),
       provenance: 'reconciliation',

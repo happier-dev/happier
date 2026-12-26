@@ -19212,6 +19212,7 @@ describe('startDaemonSessionControlRuntime', () => {
         { agent: 'muse', pluginId: 'happier.agent.muse', localId: 'muse-account', legacyService: null },
         { agent: 'pi', pluginId: 'happier.voice.openai', localId: 'openai', legacyService: 'openai' },
         { agent: 'copilot', pluginId: 'happier.voice.openai', localId: 'openai', legacyService: 'openai' },
+        { agent: 'codex', pluginId: 'happier.agent.codex', localId: 'openai-codex', legacyService: 'openai-codex' },
     ] as const;
 
     it.each([
@@ -19231,9 +19232,13 @@ describe('startDaemonSessionControlRuntime', () => {
         const terminal = scenario === 'terminal automatic' || scenario === 'terminal manual';
         const startedBy = terminal ? 'happy directly - likely by user from terminal' : 'daemon';
         const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${terminal ? 'local' : 'remote'} --started-by ${terminal ? 'terminal' : 'daemon'}`;
+        const hotApply = agent === 'codex';
         const piRecovery = scenario === 'Pi startup during machine recovery';
         const service = { pluginId, localId };
-        const authenticationModeId = legacyService === 'github' ? 'fine-grained-pat' : 'api-key';
+        const authenticationModeId = hotApply ? 'oauth' : legacyService === 'github' ? 'fine-grained-pat' : 'api-key';
+        const { ConnectedServiceCredentialRecordV1Schema } = await import('@happier-dev/protocol');
+        const { SessionConnectedServiceAuthApplyGenerationRequestV1Schema, SessionConnectedServiceAuthApplyGenerationResponseV1Schema } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc');
+        const { buildCodexCloudAuthFile } = await import('../../../../../packages/plugins/codex/src/agent/auth/services/openai/cloud/authFile');
         const { createSessionProviderInputConsumer } = await import('@/agent/runtime/session/input/sessionProviderInputConsumer');
         const { registerSessionProviderInputAdmissionRpc } = await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
         const application = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')>(
@@ -19249,7 +19254,7 @@ describe('startDaemonSessionControlRuntime', () => {
         onTestFinished(() => { coordinatorMock.mockImplementation(previousCoordinator); });
         const home = await mkdtemp(join(tmpdir(), 'happier-claude-pool-'));
         const originalScope = { happyHomeDir: configuration.happyHomeDir, activeServerDir: configuration.activeServerDir };
-        if (scenario === 'second move after reattachment') {
+        if (scenario === 'second move after reattachment' || hotApply) {
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
         const serviceId = buildQualifiedPluginContributionKey(service);
@@ -19257,6 +19262,10 @@ describe('startDaemonSessionControlRuntime', () => {
         const sessionId = 'claude-manual-pool-move';
         const accountA = 'account-a';
         const accountB = 'account-b';
+        const codexOAuth = (accountId: string) => ({
+            accessToken: 'fixture-access-for-' + accountId, refreshToken: 'fixture-refresh-for-' + accountId,
+            idToken: null, scope: null, tokenType: null, providerAccountId: accountId, providerEmail: null,
+        });
         const revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
         const revisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
         const bindings = { v: 2 as const, bindingsByServiceId: {
@@ -19288,6 +19297,10 @@ describe('startDaemonSessionControlRuntime', () => {
         const releaseGroupRead = Promise.withResolvers<void>();
         const homeRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const request = new URL(String(url));
+            if (request.pathname === '/v1/account/encryption/currentness') {
+                return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
+                    contentKeyFingerprint: null, updatedAt: 1 } };
+            }
             if (request.pathname === '/v1/account/profile') {
                 return { status: 200, data: { id: 'pool-owner', connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] } };
             }
@@ -19295,7 +19308,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
                     accounts: [accountA, accountB].map((accountId, index) => ({ ref: { service, accountId }, status: 'connected',
                         authenticationModeId, revisionSemantics: 'revisioned', credentialRevision: index ? revisionB : revisionA,
-                        configurationReady: true, configurationRevision: null, scopes: [], kind: 'token' })),
+                        configurationReady: true, configurationRevision: null, scopes: [],
+                        ...(hotApply ? { kind: 'oauth', expiresAt: null } : { kind: 'token' }) })),
                 }) };
             }
             if (request.pathname === '/v4/connect/qualified/group') {
@@ -19318,7 +19332,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
                     ref, revisionSemantics: 'revisioned', credentialRevision: ref.accountId === accountB ? revisionB : revisionA,
                     authenticationModeId, configurationRevision: null, metadata: { scopes: [] },
-                    content: { t: 'plain', v: legacyService ? buildConnectedServiceCredentialRecord({
+                    content: { t: 'plain', v: hotApply ? buildConnectedServiceCredentialRecord({
+                        now: 1, serviceId: 'openai-codex', profileId: ref.accountId, kind: 'oauth',
+                        expiresAt: null, oauth: codexOAuth(ref.accountId),
+                    }) : legacyService ? buildConnectedServiceCredentialRecord({
                         now: 1, serviceId: legacyService, profileId: ref.accountId, kind: 'token',
                         token: { token: `fixture-key-for-${ref.accountId}`, providerAccountId: null, providerEmail: null },
                     }) : { apiKey: `fixture-key-for-${ref.accountId}` } },
@@ -19361,6 +19378,7 @@ describe('startDaemonSessionControlRuntime', () => {
             pool = { accountId: accountB, generation: 2 };
         }
         let runner = predecessor;
+        let vendorAccount = accountA;
         vi.mocked(callSessionRpc).mockImplementation(async ({ method, request, signal }) => {
             if (method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)) {
                 const action = Reflect.get(request as object, 'action');
@@ -19372,6 +19390,27 @@ describe('startDaemonSessionControlRuntime', () => {
                     return { status: 'released' };
                 }
                 return await runner.handleAdmission(request);
+            }
+            if (hotApply && method.endsWith(SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION)) {
+                expect(predecessor.consumer.readProviderInputAdmission()).toMatchObject({
+                    kind: 'action_required', reason: 'generation_pending',
+                });
+                await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                expect(pending).toEqual(['birch']);
+                const apply = SessionConnectedServiceAuthApplyGenerationRequestV1Schema.parse(request);
+                expect(apply.expected).toMatchObject({ profileId: accountB, groupId, generation: 2, credentialRevision: revisionB });
+                const credential = ConnectedServiceCredentialRecordV1Schema.parse(apply.authGeneration.credential);
+                expect(credential).toMatchObject({ kind: 'oauth', oauth: codexOAuth(accountB) });
+                if (credential.kind !== 'oauth' || !credential.oauth.providerAccountId) throw new Error('Expected OAuth account');
+                vendorAccount = credential.oauth.providerAccountId;
+                return SessionConnectedServiceAuthApplyGenerationResponseV1Schema.parse({
+                    ok: true, appliedVia: 'direct_live_hot_auth', activeAccountId: vendorAccount,
+                    durability: { persisted: true },
+                    verification: {
+                        providerAccountId: vendorAccount, proofStrength: 'exact', source: 'applied_credential',
+                        generationApplication: { ...apply.expected, serviceId: apply.serviceId, credentialFingerprint: 'fixture-codex-fingerprint' },
+                    },
+                });
             }
             if (method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)) return { runs: [] };
             return { type: 'no_pending' };
@@ -19439,16 +19478,24 @@ describe('startDaemonSessionControlRuntime', () => {
             materializeAccount: async ({ request, account, observeMaterializationSecretValues }) => {
                 const value = 'fixture-key-for-' + account.accountId;
                 observeMaterializationSecretValues?.([value]);
+                if (hotApply && request.kind === 'files') {
+                    const oauth = codexOAuth(account.accountId);
+                    observeMaterializationSecretValues?.([oauth.accessToken, oauth.refreshToken]);
+                    return { kind: 'files', files: { 'auth.json': Buffer.from(JSON.stringify(buildCodexCloudAuthFile({
+                        accessToken: oauth.accessToken, idToken: oauth.idToken, accountId: oauth.providerAccountId,
+                        lastRefreshIso: new Date(1).toISOString(),
+                    }))) } };
+                }
                 if (request.kind !== 'environment') throw new Error('Unexpected native material');
                 return { kind: 'environment', env: Object.fromEntries(request.keys.map(name => [name, value])) };
             },
         });
         const plugins = await serveBundledAgentsWithAccounts(
             [`happier.agent.${agent}`, ...(legacyService === 'github' ? [pluginId] : [])],
-            piRecovery ? accounts : undefined,
+            piRecovery || hotApply ? accounts : undefined,
         );
         let unregisterPredecessorSecrets: (() => Promise<void>) | undefined;
-        if (scenario === 'second move after reattachment' || piRecovery) {
+        if (scenario === 'second move after reattachment' || piRecovery || hotApply) {
             const registryLease = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation()!;
             acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async (...args) => {
                 const lease = await registryLease(...args);
@@ -19485,7 +19532,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
         const runtime = await startRuntime(trackedSessions, registry,
-            scenario === 'second move after reattachment' || piRecovery ? accounts.activatePurposeBindings : undefined);
+            scenario === 'second move after reattachment' || piRecovery || hotApply ? accounts.activatePurposeBindings : undefined);
         onTestFinished(() => runtime.stopControlServer());
         try {
             const authorizeRetainedTurn = async (inputId: string, seq: number) => {
@@ -19582,7 +19629,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(spawn).not.toHaveBeenCalled();
                 return;
             }
-            if (duringReattachment) {
+            if (duringReattachment && hotApply) releaseGroupRead.resolve();
+            if (duringReattachment && !hotApply) {
                 expect(await Promise.race([groupRead.promise.then(() => 'Home read'), settlement])).toBe('Home read');
                 const oldInput = predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
                 expect(pending).toEqual(['birch']);
@@ -19623,6 +19671,19 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(pending).toEqual(['birch']);
                 expect(vendor).not.toHaveBeenCalled();
                 await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
+            }
+            if (hotApply) {
+                const settled = await Promise.race([settlement, retirement]);
+                expect(settled).toBeNull();
+                expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual([
+                    expect.objectContaining({ serviceId, groupId, profileId: accountB, groupGeneration: 2 }),
+                ]);
+                expect(spawn).not.toHaveBeenCalled();
+                expect(predecessor.consumer.readProviderInputAdmission()).not.toMatchObject({ kind: 'action_required' });
+                const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                if (next) vendor(vendorAccount, next.message);
+                expect(vendor.mock.calls).toEqual([[accountB, 'birch']]);
+                return;
             }
             expect(await Promise.race([retirement, settlement])).toBe('runner exit');
             expect(predecessor.consumer.readProviderInputAdmission()).toMatchObject({

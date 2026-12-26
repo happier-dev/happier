@@ -390,6 +390,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
   serviceId: ConnectedServiceId;
   profileId: string;
   providerEmail: string;
+  apiKey?: string;
   accessToken?: string;
   refreshToken?: string;
   idToken?: string | null;
@@ -409,7 +410,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
   });
   const payload = QualifiedConnectedAccountCredentialPayloadV1Schema.parse({
     v: 1,
-    values: {
+    values: params.apiKey === undefined ? {
       accessToken: params.accessToken ?? `access-${params.profileId}`,
       refreshToken: params.refreshToken ?? `refresh-${params.profileId}`,
       ...(params.idToken === null ? {} : { idToken: params.idToken ?? `id-${params.profileId}` }),
@@ -419,7 +420,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
       providerEmail: params.providerEmail,
       ...(params.providerOrganizationId ? { organizationUuid: params.providerOrganizationId } : {}),
       expiresAtMs: String(expiresAt),
-    },
+    } : { token: params.apiKey },
   });
   const content = sealQualifiedConnectedAccountContentEnvelope({
     writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: params.fixture.serverBaseUrl, token: params.fixture.auth.token }),
@@ -435,15 +436,15 @@ export async function createConnectedServiceProfile(params: Readonly<{
     randomBytes: (length) => randomBytes(length),
   });
   const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({
-    ref, authenticationModeId: 'oauth', content,
+    ref, authenticationModeId: params.apiKey === undefined ? 'oauth' : 'api-key', content,
     ...(params.expectedQualifiedCredentialRevision
       ? { expectedCredentialRevision: ConnectedServiceCredentialRevisionV1Schema.parse(params.expectedQualifiedCredentialRevision), expectedConfigurationRevision: null }
       : { expectedCredentialRevision: null }),
-    metadata: {
+    metadata: params.apiKey === undefined ? {
       scopes: [...new Set(params.scope?.split(/\s+/).filter(Boolean) ?? [])],
       providerIdentity: { accountId: providerAccountId, email: params.providerEmail,
         ...(params.providerOrganizationId ? { organizationId: params.providerOrganizationId } : {}) },
-    },
+    } : {},
   });
   const response = await fetchJson<unknown>(`${params.fixture.serverBaseUrl}/v4/connect/qualified/credential`, {
     method: 'POST',
@@ -717,6 +718,7 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
   serverExtraEnv?: Record<string, string>;
   extraEnv?: Record<string, string>;
   homeRequestProxy?: Omit<Parameters<typeof startHttpRequestRecordingProxy>[0], 'targetBaseUrl'>;
+  sessionEncryption?: 'legacy' | 'dataKey';
   /** Exercise the current terminal sign-in boundary for daemon disk credentials. */
   terminalCredential?: true;
   dbProvider?: Parameters<typeof startServerLight>[0]['dbProvider'];
@@ -756,13 +758,15 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
       cliHome: daemonHomeDir,
       serverUrl: serverBaseUrl,
       auth: daemonAuth,
-      mode: 'legacy',
+      mode: params.sessionEncryption ?? 'legacy',
     });
 
     await upsertEncryptedAccountSettingsV2({
       baseUrl: serverBaseUrl,
       token: auth.token,
-      secret,
+      ...(params.sessionEncryption === 'dataKey' ? {
+        material: { type: 'dataKey', machineKey: auth.accountMachineKey, contentRoot: deriveAccountContentRootV2(secret) },
+      } : { secret }),
       settings: {
         claudeUnifiedTerminalEnabled: true,
         claudeUnifiedTerminalHost: 'auto',
@@ -879,6 +883,7 @@ export async function spawnConnectedClaudeGroupSession(params: Readonly<{
   sessionId: string;
   groupId: string;
   profileId: string;
+  serviceId?: 'anthropic' | typeof CLAUDE_SUBSCRIPTION_SERVICE_ID;
   initialPrompt?: string;
   modelId?: string;
   environmentVariables?: Record<string, string>;
@@ -891,11 +896,13 @@ export async function spawnConnectedClaudeSession(params: Readonly<{
   sessionId: string;
   groupId?: string;
   profileId: string;
+  serviceId?: 'anthropic' | typeof CLAUDE_SUBSCRIPTION_SERVICE_ID;
   initialPrompt?: string;
   modelId?: string;
   environmentVariables?: Record<string, string>;
 }>): Promise<string> {
-  const serviceKey = ConnectedAccountServiceKeyIngressSchema.parse(CLAUDE_SUBSCRIPTION_SERVICE_ID);
+  const serviceId = params.serviceId ?? CLAUDE_SUBSCRIPTION_SERVICE_ID;
+  const serviceKey = ConnectedAccountServiceKeyIngressSchema.parse(serviceId);
   const response = await daemonControlPostJson<{ success?: boolean; sessionId?: unknown; error?: string }>({
     port: params.fixture.daemonPort,
     path: '/spawn-session',
@@ -916,7 +923,7 @@ export async function spawnConnectedClaudeSession(params: Readonly<{
         HAPPIER_SERVER_URL: params.fixture.serverBaseUrl,
         HAPPIER_WEBAPP_URL: params.fixture.serverBaseUrl,
         HAPPIER_E2E_FAKE_CLAUDE_LOG: params.fixture.fakeClaudeLogPath,
-        HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1',
+        ...(serviceId === CLAUDE_SUBSCRIPTION_SERVICE_ID ? { HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1' } : {}),
         ...(params.fixture.fakeClaudeScenario
           ? { HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: params.fixture.fakeClaudeScenario }
           : {}),

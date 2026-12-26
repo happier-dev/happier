@@ -2532,7 +2532,7 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
             credentialRevision: evidence === 'missing_revision' ? null : replacementCredentialRevision,
             credentialFingerprint: 'fixture-provider-B',
           };
-          return { ok: true, mode: 'hot_apply', providerApplication: 'applied',
+          return { ok: true, mode: 'hot_apply',
           ...(evidence === 'missing' ? {} : { verificationByServiceId: { [serviceKey]: {
             status: evidence === 'weak' ? 'weakly_verified' : 'verified', proofStrength: 'exact',
             ...(evidence === 'shared_surface' ? { sharedAuthSurfaceId: 'surface-B', source: 'shared_auth_surface' } : { providerAccountId: 'provider-B' }),

@@ -31,7 +31,7 @@ import type { AcceptedConnectedServiceAccountVerificationByServiceId } from '../
 import { readConnectedServiceApplicationTargetCredentialRevision, readConnectedServiceProviderAdoptedGenerationTarget } from '../../accountTransitions/acceptedConnectedServiceAccountVerification';
 import { buildConnectedServiceAuthGroupCommittedGenerationFact, buildConnectedServiceAuthGroupTargetEpochIdentity,
     readConnectedServiceAccountApplicationCredentialError,
-    type ConnectedServiceCommittedGenerationApplyResult, type ConnectedServiceMaterializedTargetsByServiceId,
+    type ConnectedServiceAuthGroupGenerationTarget, type ConnectedServiceCommittedGenerationApplyResult, type ConnectedServiceMaterializedTargetsByServiceId,
 } from '../../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
@@ -157,7 +157,6 @@ export type ConnectedServiceAuthGroupGenerationApplyInput<
 type ConnectedServiceAccountSwitchMode = 'hot_apply' | 'restart_resume' | 'spawn_next_turn';
 
 type ConnectedServiceGenerationApplyEvidence = Readonly<{
-    providerApplication?: string;
     verificationByServiceId?: AcceptedConnectedServiceAccountVerificationByServiceId;
     materializedTargetByServiceId?: ConnectedServiceMaterializedTargetsByServiceId;
 }>;
@@ -167,7 +166,6 @@ function generationApplyEvidenceFields(input: ConnectedServiceGenerationApplyEvi
 }>): ConnectedServiceGenerationApplyEvidence & Readonly<{ mode?: ConnectedServiceAccountSwitchMode }> {
     return {
         ...(input.mode ? { mode: input.mode } : {}),
-        ...(input.providerApplication ? { providerApplication: input.providerApplication } : {}),
         ...(input.verificationByServiceId ? { verificationByServiceId: input.verificationByServiceId } : {}),
         ...(input.materializedTargetByServiceId ? { materializedTargetByServiceId: input.materializedTargetByServiceId } : {}),
     };
@@ -2397,6 +2395,11 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         generation: number;
         credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
         reason: string;
+        prepareApplication?: (currentTarget: ConnectedServiceAuthGroupGenerationTarget | null) => Promise<
+            | Readonly<{ reconciliationDisposition: 'converged'; errorCode: null; providerAdoptedTarget: NonNullable<ConnectedServiceCommittedGenerationApplyResult['providerAdoptedTarget']> }>
+            | Readonly<{ reconciliationDisposition: 'failed'; errorCode: string }>
+            | null
+        >;
     }>): Promise<Omit<ObservedGenerationApplyResult, 'reconciliationDisposition'> & ConnectedServiceCommittedGenerationApplyResult> {
         const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(typeof input.serviceId === 'string'
             ? input.serviceId : buildQualifiedPluginContributionKey(QualifiedConnectedAccountServiceRefSchema.parse(input.serviceId)));
@@ -2411,6 +2414,18 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             ? { ...input, activeProfileId: current.activeProfileId, generation: current.generation,
                 credentialRevision: current.credentialRevision }
             : input;
+        const currentTarget = current.activeProfileId === input.activeProfileId && current.generation === input.generation
+            && (input.credentialRevision == null || input.credentialRevision === current.credentialRevision)
+            ? { serviceId, groupId: input.groupId, profileId: input.activeProfileId,
+                generation: input.generation, credentialRevision: current.credentialRevision ?? null }
+            : null;
+        const prepared = await input.prepareApplication?.(currentTarget);
+        if (prepared) return {
+            status: prepared.reconciliationDisposition === 'converged' ? 'observed_generation' : 'generation_apply_failed',
+            activeProfileId: input.activeProfileId,
+            generation: input.generation,
+            ...prepared,
+        };
         const result = await this.applyObservedGeneration({
             sessionId: target.sessionId,
             serviceId: target.serviceId,
@@ -2440,7 +2455,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 ? { ...result, reconciliationDisposition: 'deferred_restart', restartRequested: false }
                 : { ...result, reconciliationDisposition: 'failed' };
         }
-        const adopted = result.providerApplication === 'applied' && result.activeProfileId === input.activeProfileId
+        const adopted = result.activeProfileId === input.activeProfileId
             && result.generation === input.generation
             ? readConnectedServiceProviderAdoptedGenerationTarget({ target: requestedTarget,
                 verificationByServiceId: result.verificationByServiceId }) : null;
