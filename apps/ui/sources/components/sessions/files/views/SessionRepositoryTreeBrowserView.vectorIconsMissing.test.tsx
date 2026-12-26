@@ -5,11 +5,11 @@ import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepa
 
 installSessionFilesViewBoundaries();
 vi.mock('@expo/vector-icons', async () => ({
-    ...(await import('@/dev/testkit')).createExpoVectorIconsMock(),
+    ...(await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock(),
     // Reproduce the native icon export boundary failure without replacing browser logic.
     Ionicons: undefined,
 }));
-vi.mock('@/text', async () => (await import('@/dev/testkit')).createTextModuleMock({ translate: key => key }));
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
 
 describe('Session browser icon boundary', () => {
     let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
