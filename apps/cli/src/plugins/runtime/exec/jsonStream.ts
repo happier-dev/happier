@@ -5,6 +5,7 @@ import type {
 } from './privateContract';
 
 import { attachJsonlLineReader } from '@/agent/runtime/jsonl/attachJsonlLineReader';
+import { logger } from '@/ui/logger';
 
 import {
     PluginExecClientError,
@@ -28,6 +29,7 @@ export type CreateJsonStreamProcessClientParams = Readonly<{
     encoding?: BufferEncoding;
     maxFrameBytes?: number;
     readStderrPreview?: () => string;
+    onFailure?: (error: Error) => void;
     recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
     /**
      * A held Agent's adopt contract (`sessionHolderAdoption.ts`, with the
@@ -101,6 +103,7 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
             return;
         }
         settleClosed(error);
+        params.onFailure?.(error);
     }
 
     const deliveryQueue = createPluginProtocolCallbackQueue({
@@ -147,21 +150,27 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
     }) ?? null;
 
     function handleLine(line: string): void {
-        if (line.trim().length === 0) {
+        if (closedSettled || line.trim().length === 0) {
             return;
         }
         if (Buffer.byteLength(line) > maxFrameBytes) {
             failClient(createPluginExecClientProtocolError('JSON stream record exceeded the configured size limit', undefined, readStderrPreview()));
             return;
         }
+        let parsed = false;
         try {
             let record: unknown = JSON.parse(line);
+            parsed = true;
             if (adoption && isRecordObject(record)) {
                 record = adoption.incoming(record);
                 if (record === null) return;
             }
             enqueueRecord(record, Buffer.byteLength(line));
         } catch (error) {
+            if (!parsed) {
+                logger.infoFile('[PluginExec] Skipped a non-JSON stdout line in a JSON stream');
+                return;
+            }
             failClient(createPluginExecClientProtocolError('Invalid JSON stream record', error, readStderrPreview()));
         }
     }
@@ -275,7 +284,7 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
                 return;
             }
             cleanStreamEndCanYieldToProcessExit = false;
-            failClient(error);
+            settleClosed(error);
         },
         settleExit(error: Error) {
             if (!closedSettled && adoption?.waitForExitedReplayRelease()) {
@@ -290,9 +299,7 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
                 disposedError = error;
                 return;
             }
-            if (!closedSettled) {
-                failClient(error);
-            }
+            settleClosed(error);
         },
     });
 }

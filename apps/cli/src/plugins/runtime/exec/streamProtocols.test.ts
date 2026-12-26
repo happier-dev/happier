@@ -68,7 +68,7 @@ describe('A.13p.1 stream protocol clients', () => {
         protocol.dispose(new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'disposed'));
     });
 
-    it('rejects invalid JSON stream records with a typed protocol error', async () => {
+    it('skips non-JSON lines between valid JSON stream records', async () => {
         const stdout = new PassThrough();
         const writes: Array<string | Uint8Array> = [];
         const protocol = createJsonStreamProcessClient({
@@ -79,11 +79,13 @@ describe('A.13p.1 stream protocol clients', () => {
             },
         });
 
-        stdout.end('not-json\n');
+        const received: unknown[] = [];
+        protocol.client.subscribe((record) => { received.push(record); });
+        stdout.write('{"first":true}\nnot-json\n{"last":true}\n');
 
-        await expect(protocol.client.closed).rejects.toMatchObject({
-            code: 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR',
-        });
+        await expect.poll(() => received).toEqual([{ first: true }, { last: true }]);
+        stdout.end();
+        await expect(protocol.client.closed).resolves.toBeUndefined();
     });
 
     it('rejects inbound JSON stream records that exceed maxFrameBytes', async () => {

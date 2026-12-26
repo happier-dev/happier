@@ -12,6 +12,7 @@ import { createJsonRpcApplicationError as createApplicationError, type JsonRpcAp
 import { createJsonlRequestCorrelator } from '@/plugins/runtime/jsonlRequestCorrelator';
 
 import { attachJsonlLineReader } from '@/agent/runtime/jsonl/attachJsonlLineReader';
+import { logger } from '@/ui/logger';
 
 import {
     PluginExecClientError,
@@ -449,21 +450,27 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
     }) ?? null;
 
     function handleLine(line: string): void {
-        if (line.trim().length === 0) {
+        if (disposedError || line.trim().length === 0) {
             return;
         }
         if (maxFrameBytes !== undefined && Buffer.byteLength(line) > maxFrameBytes) {
             rejectOversizedFrame(line, maxFrameBytes);
             return;
         }
+        let parsed = false;
         try {
             let message: unknown = JSON.parse(line);
+            parsed = true;
             if (adoption && isObject(message)) {
                 message = adoption.incoming(message);
                 if (message === null) return;
             }
             dispatchFrame(message, line);
         } catch (error) {
+            if (!parsed && params.framing !== 'webSocket' && params.framing !== 'contentLength') {
+                logger.infoFile('[PluginExec] Skipped a non-JSON stdout line in a JSON-RPC stream');
+                return;
+            }
             const failure = createPluginExecClientProtocolError('Invalid JSON-RPC frame', error, readStderrPreview());
             if (rejectCorrelatedFrame(line, failure)) return;
             failClient(failure);

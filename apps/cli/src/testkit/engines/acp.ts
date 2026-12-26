@@ -33,7 +33,7 @@ import { fillRecording } from './recordings/fill';
 import { createUnreadEventReport } from './recordings/unreadEvents';
 import { logger } from '@/ui/logger';
 import { vi } from 'vitest';
-import type { VendorPrompt, WithSimulatedEngine } from './types';
+import type { SimulatedEngine, VendorPrompt, WithSimulatedEngine } from './types';
 
 type AcpPromptRecording = readonly (
   | { update: object }
@@ -62,7 +62,9 @@ type Message = Readonly<{ id?: number | string; method?: string; params?: any; r
 
 /** An Agent that speaks ACP over its own stdio process. The process only relays its bytes to this test. */
 const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: AcpWire = {}) => (
-  run: Parameters<WithSimulatedEngine>[0],
+  run: (engine: SimulatedEngine & {
+    vendor: { emitStdout(line: string): void };
+  }) => Promise<void>,
   holdCancelledReply?: (reply: () => Promise<void>) => void,
 ) =>
   withTempDir(`happier-engine-${agentId}-`, async cwd => {
@@ -382,6 +384,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         services: { exec, settings, connectedAccounts, logger: { debug() {}, info() {}, warn() {}, error() {} } },
         readLiveRelayClients: () => sockets.size,
         model: 'chosen-model', effort: 'low', effortOption, vendor: {
+          emitStdout(line) { readLive().socket.write(line + '\n'); },
           prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
           acp: {
             notify(method, update, childSessionId) {

@@ -6,6 +6,7 @@ export async function createManagedJsonRpcTestClient(params: Readonly<{
     command: string;
     args: readonly string[];
     environment?: Readonly<Record<string, string>>;
+    framing?: 'webSocket' | 'jsonLines';
     maxFrameBytes?: number;
     requestTimeoutMs?: number;
 }>) {
@@ -16,7 +17,7 @@ export async function createManagedJsonRpcTestClient(params: Readonly<{
         resolveExecutable: async () => ({ command: params.command }),
         resolvePath: async () => params.cwd,
     });
-    return await exec.clients.spawn({ kind: 'jsonRpc', framing: 'webSocket',
+    return await exec.clients.spawn({ kind: 'jsonRpc', framing: params.framing ?? 'webSocket',
         maxFrameBytes: params.maxFrameBytes, requestTimeoutMs: params.requestTimeoutMs,
         launch: { executable, args: params.args, cwd: { root: 'workspace', relativePath: '' } },
     });

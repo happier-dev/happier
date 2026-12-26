@@ -2463,22 +2463,35 @@ describe('createStablePluginExecService', () => {
         expect((await handle.wait()).termination.requestedBy).toEqual({ kind: 'dispose', reason: 'caller' });
     });
 
-    it('terminates a live process when unsolicited malformed JSON framing fails the protocol owner', async () => {
+    it.each([
+        { kind: 'jsonRpc', framing: 'jsonLines' },
+        { kind: 'jsonStream' },
+    ] as const)('terminates a live $kind process when an oversized line arrives after the first output', async (spec) => {
         const service = createService();
         const handle = await service.clients.spawn({
-            kind: 'jsonRpc',
+            ...spec,
             launch: {
                 executable,
-                args: ['-e', 'process.stdout.write("not-json\\n"); setInterval(() => {}, 1000)'],
+                args: ['-e', [
+                    'process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "fixture/started" }) + "\\n");',
+                    'process.stdin.once("data", () => process.stdout.write(JSON.stringify({ text: "x".repeat(4096) }) + "\\n"));',
+                    'process.stdin.resume();',
+                ].join('')],
             },
-            framing: 'jsonLines',
             maxFrameBytes: 4096,
         });
         try {
-            // Real OS cleanup uses the package harness budget, not a shorter
-            // phase-local stopwatch that fails while native census is pending.
-            const result = await handle.wait();
-            expect(result).toMatchObject({
+            let started = false;
+            if ('subscribe' in handle.client) {
+                handle.client.subscribe(() => { started = true; });
+            } else {
+                handle.client.onNotification(() => { started = true; });
+            }
+            await expect.poll(() => started).toBe(true);
+            await handle.process.write(new Uint8Array([10]));
+            let result: Awaited<ReturnType<typeof handle.wait>> | undefined;
+            void handle.wait().then(value => { result = value; });
+            await expect.poll(() => result).toMatchObject({
                 termination: { requestedBy: { kind: 'dispose', reason: 'runtimeRecovery' } },
             });
         } finally {

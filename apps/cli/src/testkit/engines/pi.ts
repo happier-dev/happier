@@ -8,17 +8,20 @@ import extensionRecording from './recordings/pi-extension.conversation.json';
 import { createUnreadEventReport } from './recordings/unreadEvents';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { PI_ASSISTANT_USAGE_RECORD_TYPE } from '../../../../../packages/plugins/pi/src/agent/tools/extensionSource';
+import { spawnEngineJsonStreamPeer } from './stdioPeer';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt, VendorUse } from './types';
 
 type PiVendor = SimulatedVendor & {
   /** The turn ends with the model provider's error, as Pi passes it on. */
   failTurn(errorMessage: string): Promise<void>;
+  emitStdout(line: string): void;
 };
 
 type Command = Readonly<{ id?: string; type: string; message?: string; streamingBehavior?: string;
   provider?: string; modelId?: string; level?: string; confirmed?: boolean }>;
 const CATALOG = ['claude-sonnet-5-5', 'claude-opus-5-5'].map(id => ({ provider: 'anthropic', id }));
 type Native = ReturnType<typeof hostBoundaries>;
+type LiveProcess = Pick<Native, 'emit' | 'finish'> & { emitStdout?(line: string): void };
 
 const exited = (observed: { kind: 'exit'; exitCode: number } | { kind: 'signal'; signal: string }, stderr = '') => ({
   termination: { observed, requestedBy: { kind: 'none' } }, stdout: new Uint8Array(), stderr: new TextEncoder().encode(stderr),
@@ -26,12 +29,12 @@ const exited = (observed: { kind: 'exit'; exitCode: number } | { kind: 'signal';
 }) as Parameters<Native['finish']>[0];
 
 /** Pi's RPC mode: one JSON record per line over its own process. */
-export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor }) => Promise<void>) => withTempDir('happier-engine-pi-', async cwd => {
+export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor }) => Promise<void>, rawStdout = false) => withTempDir('happier-engine-pi-', async cwd => {
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   const queued: string[] = [];
   const answers = new Map<string, (confirmed: boolean) => void>();
-  let live: Native | null = null;
+  let live: LiveProcess | null = null;
   let answer = '';
   const replies: { text: string; use: VendorUse }[] = [];
   const recordedSessions = new Set<string>();
@@ -77,14 +80,15 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     await native.emit({ type: 'agent_end', willRetry: false });
   };
   const spawn = async (spec: Parameters<Native['spawn']>[0]) => {
-    const native = hostBoundaries();
+    const fixture = hostBoundaries();
+    let native: LiveProcess = fixture;
     const args = spec.launch.args ?? [];
     const resumed = args.includes('--session') ? args[args.indexOf('--session') + 1]! : null;
     const sessionId = resumed ?? `pi-native-${++conversations}`;
     let model = CATALOG[0]!;
     let effort = 'medium';
     let catalogSent = !args.some(arg => arg.endsWith('model-discovery.mjs'));
-    native.write.mockImplementation(async record => {
+    const write = async (record: JsonValue) => {
       const command = record as Command;
       const reply = (data: Readonly<Record<string, JsonValue>> = {}) =>
         native.emit({ type: 'response', id: command.id!, command: command.type, success: true, data });
@@ -136,11 +140,24 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
         if (live === native) await endTurn({ stopReason: 'aborted' });
       }
       return reply();
-    });
+    };
+    const peer = rawStdout ? await spawnEngineJsonStreamPeer(cwd, spec, write) : undefined;
+    if (peer) {
+      native = {
+        async emit(record) { peer.emitLine(JSON.stringify(record)); },
+        emitStdout: peer.emitLine,
+        finish: peer.finish,
+      };
+    } else {
+      fixture.write.mockImplementation(write);
+    }
     if (refusal !== null) native.finish(exited({ kind: 'exit', exitCode: 1 }, refusal));
-    const client = await native.spawn(spec);
+    const client = peer?.handle ?? await fixture.spawn(spec);
     running += 1;
-    void client.wait().then(() => { running -= 1; });
+    void client.wait().then(() => {
+      running -= 1;
+      if (live === native) live = null;
+    });
     return client;
   };
   const unreadEvents = createUnreadEventReport('Pi');
@@ -156,6 +173,11 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     model: 'anthropic/claude-opus-5-5', effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       say,
+      emitStdout(line) {
+        const emit = readLive().emitStdout;
+        if (!emit) throw new Error('Pi fixture was opened without raw stdout');
+        emit(line);
+      },
       reportUnreadEvents: unreadEvents.report,
       async replay(frames, onStop) {
         unreadEvents.start();

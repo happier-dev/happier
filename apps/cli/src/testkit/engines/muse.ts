@@ -20,7 +20,7 @@ type Message = Readonly<{ id?: number | string; method?: string; params?: any }>
 
 /** Muse's `serve` process, which speaks MSP (JSON-RPC lines on stdio). The process only relays its bytes to this test. */
 export const withMuseEngine = (run: (engine: SimulatedEngine & {
-  vendor: SimulatedEngine['vendor'] & { finishAcrossGap(text: string): void };
+  vendor: SimulatedEngine['vendor'] & { finishAcrossGap(text: string): void; emitStdout(line: string): void };
 }) => Promise<void>) => withTempDir('happier-engine-muse-', async cwd => {
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
@@ -119,6 +119,7 @@ export const withMuseEngine = (run: (engine: SimulatedEngine & {
       grantableTool: { name: 'network', input: { command: 'curl https://example.test' } },
       services: { exec, logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} } }, vendor: {
         prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
+        emitStdout(line) { readLive().socket.write(line + '\n'); },
         async say(text) {
           const item = { itemId: `message-${++calls}`, kind: 'agentMessage', turnId: readLive().turnId };
           notify('item/started', { item: { ...item, revision: 1, status: 'inProgress', text: '' } });

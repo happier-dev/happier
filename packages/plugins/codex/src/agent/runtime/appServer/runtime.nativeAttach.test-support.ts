@@ -1,8 +1,10 @@
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { AgentExecutionRunConversationRuntimeV1, AgentExecutionRunRuntimeContextV1, AgentSessionConfigurationSnapshot, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -129,6 +131,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   skills?: AgentSessionOpenRequest['skills'];
   startupInstructions?: Extract<AgentSessionOpenRequest, { kind: 'create' }>['startupInstructions'] | null;
   appServerTransport?: 'daemonProxy';
+  stdioMaxFrameBytes?: number;
   rejectExtraRootsSet?: boolean;
   nativeSpawnFailure?: Error;
   nativeCleanupFailure?: Error;
@@ -377,11 +380,24 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     server.once('error', reject);
     server.listen(socketPath, resolve);
   });
+  // Keep the fixture's app-server handlers and send their bytes over the native LF transport.
+  const stdioRelay = [
+    'const { WebSocket } = require(process.argv[2]);',
+    'const peer = new WebSocket(`ws+unix://${process.argv[1]}:/`);',
+    'const lines = require("node:readline").createInterface({ input: process.stdin });',
+    'lines.pause(); peer.on("open", () => lines.resume());',
+    'lines.on("line", line => peer.send(line));',
+    'peer.on("message", bytes => process.stdout.write(bytes.toString() + "\\n"));',
+    'peer.on("close", () => process.exit(0)); peer.on("error", () => process.exit(1));',
+  ].join(' ');
   const connectClient = (request?: { maxFrameBytes?: number; requestTimeoutMs?: number }) => createManagedJsonRpcTestClient({
-    cwd: root, command: process.execPath, args: options.nativeProxyStderr === undefined
+    cwd: root, command: process.execPath, args: options.stdioMaxFrameBytes !== undefined
+      ? ['-e', stdioRelay, socketPath, createRequire(import.meta.url).resolve('ws')]
+      : options.nativeProxyStderr === undefined
       ? ['-e', CODEX_RAW_PROXY_FIXTURE_SCRIPT, socketPath]
       : ['-e', 'process.stderr.write(process.argv[1], () => process.exit(23))', options.nativeProxyStderr],
-    maxFrameBytes: request?.maxFrameBytes, requestTimeoutMs: request?.requestTimeoutMs,
+    framing: options.stdioMaxFrameBytes !== undefined ? 'jsonLines' : 'webSocket',
+    maxFrameBytes: options.stdioMaxFrameBytes ?? request?.maxFrameBytes, requestTimeoutMs: request?.requestTimeoutMs,
   });
   // Substitute the native executable with a byte relay; host framing and RPC remain real.
   const exec = {
@@ -398,7 +414,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     // Observe the real config/argv owner at the process boundary; this fixture substitutes Unix transport for the process.
     options.observer?.recordLaunch({ argv: buildCodexAppServerArgs({ ...request, env: request?.processEnv ?? {} }), env: request?.processEnv });
     return await createCodexNativeAppServerClient({
-      exec, processEnv: request?.processEnv ?? {}, toolRestrictionRequired: request?.toolRestrictionRequired, toolRestrictionAllowedMcpServerKeys: request?.toolRestrictionAllowedMcpServerKeys, transport: { kind: 'unixWebSocket', socketPath, realtimeConversationAdvertised: true },
+      exec, processEnv: request?.processEnv ?? {}, toolRestrictionRequired: request?.toolRestrictionRequired, toolRestrictionAllowedMcpServerKeys: request?.toolRestrictionAllowedMcpServerKeys,
+      transport: options.stdioMaxFrameBytes !== undefined ? { kind: 'stdio' } : { kind: 'unixWebSocket', socketPath, realtimeConversationAdvertised: true },
     });
   };
   const runtime = createCodexAppServerRuntime({
@@ -424,6 +441,9 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   const nativeExec = {
     ...exec,
     prepareNativeSocketDirectory: async () => {
+      if (options.stdioMaxFrameBytes !== undefined) {
+        throw new PluginError({ code: 'plugin_exec_native_socket_unavailable', message: 'Fixture exposes a stdio process' });
+      }
       const directory = await prepareTestNativeSocketDirectory();
       return { ...directory, nativeProxy: options.nativeProxyStderr !== undefined, dispose: async () => {
         await directory.dispose();

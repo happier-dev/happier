@@ -18,11 +18,13 @@ type CodexEngine = SimulatedEngine & {
   vendor: {
     requestCommandApproval(params: Record<string, unknown>): Promise<unknown>;
     finishWithoutTerminal(): void;
+    emitStdout(line: string): void;
   };
 };
 
 /** Codex's app server, its default route, over its own JSON-RPC socket. */
-export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void) => {
+export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
+  stdioMaxFrameBytes?: number) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;
@@ -81,6 +83,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
         info() {}, warn() {}, error() {},
       } }, vendor: {
+        emitStdout(line) { readNative().socket.send(line); },
         get prompts() {
           let resumed: string | null = null;
           return requests.flatMap(({ method, params }): VendorPrompt[] => {
@@ -187,6 +190,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
       } });
   }, {
+    ...(stdioMaxFrameBytes === undefined ? {} : { stdioMaxFrameBytes }),
     threadStartModel: MODEL, threadResumeModel: MODEL,
     modelListResponse: { data: [{ id: MODEL, model: MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, defaultReasoningEffort: DEFAULT_EFFORT,
       supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: '' })) }], nextCursor: null },

@@ -2554,6 +2554,11 @@ export function createStablePluginExecService(params: Readonly<{
             write: async (data) => supervised.handle.write(new Uint8Array(Buffer.from(data, 'utf8'))),
             maxFrameBytes: spec.maxFrameBytes,
             readStderrPreview,
+            onFailure: () => {
+                void supervised.dispose('runtimeRecovery').catch(() => {
+                    logger.infoFile('[PluginExec] Could not confirm process termination after JSON stream failure');
+                });
+            },
             // As for JSON-RPC, with the request shape the plugin declared.
             ...(adoptHandshake ? { sessionHolderAdoption: (deliver: (record: Record<string, unknown>) => void) =>
                 createSessionHolderAdoption({ child: supervised.child, handshake: adoptHandshake, deliver }) } : {}),

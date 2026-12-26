@@ -410,30 +410,30 @@ describe('A.13p spawned protocol client runtime', () => {
         protocol.dispose();
     });
 
-    it('rejects pending requests when a malformed frame arrives', async () => {
+    it('keeps processing JSON-RPC requests after a non-JSON stdout line', async () => {
         const { stdout, protocol } = createInMemoryJsonRpcProcess();
 
         const pending = protocol.client.request('child/work', {});
-        stdout.write('not-json\n');
+        stdout.write('not-json\n{"jsonrpc":"2.0","id":1,"result":{"alive":true}}\n');
 
-        await expect(pending).rejects.toMatchObject({
-            code: 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR',
-        });
+        await expect(pending).resolves.toEqual({ alive: true });
+        protocol.dispose();
     });
 
-    it('rejects only the matching request when a newline-complete response is malformed', async () => {
+    it('rejects only the matching request when a content-length response is malformed', async () => {
         const onFailure = vi.fn();
-        const { stdout, protocol } = createInMemoryJsonRpcProcess({ onFailure });
+        const { stdout, protocol } = createInMemoryJsonRpcProcess({ framing: 'contentLength', onFailure });
+        const frame = (value: string) => encodeContentLengthFrame(Buffer.from(value));
 
         const malformed = protocol.client.request('child/malformed', {});
-        stdout.write('{"jsonrpc":"2.0","id":1,"result":{"payload":"unterminated}\n');
+        stdout.write(frame('{"jsonrpc":"2.0","id":1,"result":{"payload":"unterminated}'));
 
         await expect(malformed).rejects.toMatchObject({
             code: 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR',
         });
 
         const after = protocol.client.request('child/after', {});
-        stdout.write('{"jsonrpc":"2.0","id":2,"result":{"alive":true}}\n');
+        stdout.write(frame('{"jsonrpc":"2.0","id":2,"result":{"alive":true}}'));
         await expect(after).resolves.toEqual({ alive: true });
         expect(onFailure).not.toHaveBeenCalled();
         protocol.dispose();
@@ -441,10 +441,12 @@ describe('A.13p spawned protocol client runtime', () => {
 
     it('fatally rejects a malformed child request even when its id matches a pending host request', async () => {
         const onFailure = vi.fn();
-        const { stdout, protocol } = createInMemoryJsonRpcProcess({ onFailure });
+        const { stdout, protocol } = createInMemoryJsonRpcProcess({ framing: 'contentLength', onFailure });
 
         const pending = protocol.client.request('child/pending', {});
-        stdout.write('{"jsonrpc":"2.0","id":1,"method":"host/request","params":{"payload":"unterminated}\n');
+        stdout.write(encodeContentLengthFrame(Buffer.from(
+            '{"jsonrpc":"2.0","id":1,"method":"host/request","params":{"payload":"unterminated}',
+        )));
 
         await expect(pending).rejects.toMatchObject({
             code: 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR',
