@@ -49,8 +49,9 @@ import { useDeploymentDomainIngressFields, type DomainIngressInspection } from '
 import { DeploymentTabState } from './DeploymentTabState';
 import { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
 import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
-import { isDeploymentDomainAttachedV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
+import { isDeploymentDomainAttachedV1, isDeploymentReadDemandActiveV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
 import { DeploymentDomainsList, projectDeploymentBuiltInAddresses, type DeploymentDomainRowActions, type DomainCredentialRole, type DomainItem } from './DeploymentDomainRow';
+import { isProviderDomainSettingUp } from './deploymentDomainAttention';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
@@ -204,6 +205,32 @@ export function DeploymentDomainsPanel(
     editing?.onChanged();
     void refresh();
   }, [editing, refresh]);
+  const observeSetup = useEventCallback(async (item: DomainItem, signal: AbortSignal) => {
+    if (!editing) return;
+    const result = await editing.actions.verifyDomain(domainOperands(props.environmentId, editing, item), { signal });
+    if (!signal.aborted && result.ok && result.domain.revision !== item.domain.revision) onSettled();
+  });
+  const observeSetupOnOpen = deploy && editing !== null && editing !== undefined && isDeploymentReadDemandActiveV1(props.demand);
+  const setupObservation = React.useRef<{ abort: AbortController; seen: Set<string> } | null>(null);
+  React.useEffect(() => {
+    if (!observeSetupOnOpen) return;
+    const abort = new AbortController();
+    setupObservation.current = { abort, seen: new Set() };
+    return () => {
+      setupObservation.current = null;
+      abort.abort();
+    };
+  }, [observeSetupOnOpen, props.controller, props.environmentId]);
+  React.useEffect(() => {
+    const observation = setupObservation.current;
+    if (!observation) return;
+    for (const item of rowItems) {
+      if (!item.attached || !item.domain.providerPlacement || !item.content.hostname || observation.seen.has(item.domain.id)
+        || !isProviderDomainSettingUp(item.domain.state, item.content.providerObservation)) continue;
+      observation.seen.add(item.domain.id);
+      void observeSetup(item, observation.abort.signal).catch(() => undefined);
+    }
+  }, [observeSetup, observeSetupOnOpen, props.controller, props.environmentId, rowItems]);
   const change = useDeploymentChangePress(editing?.review ?? null, onSettled);
   const { running, outcome, press, cleanupWarnings } = change;
   const cleanupMachineIds = React.useMemo(() => cleanupWarnings.map(warning => warning.machineId), [cleanupWarnings]);

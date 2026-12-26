@@ -23,6 +23,10 @@ type DomainLifecycle =
   | 'outcome_unknown'
   | 'cancelled';
 
+export function isProviderDomainSettingUp(lifecycle: DomainLifecycle, provider: DomainItem['content']['providerObservation']) {
+  return lifecycle === 'warning' && provider?.state === 'pending' && provider.dns.length === 0 && !provider.failureCause;
+}
+
 /**
  * What a Domain needs from the person, as one line: its lifecycle first, then a credential it lacks, then whether
  * its name reaches this Machine, then its health. A settled address that is healthy says nothing. The Domains row
@@ -52,8 +56,7 @@ export function deploymentDomainAttention(
   // A name that does not reach this Machine explains the failed health check after it, so it leads.
   const health = dnsState(item.domain.dnsHealth) ?? healthState(item.health);
   // The platform still sets the address up and lists no record to add: the person only waits.
-  const provider = item.content?.providerObservation;
-  if (lifecycle === 'warning' && provider?.state === 'pending' && provider.dns.length === 0 && !provider.failureCause)
+  if (isProviderDomainSettingUp(lifecycle, item.content?.providerObservation))
     return health ?? domainState('pending');
   // "Needs a look" alone hides why: a warning carries the cause beside it (DEPLOY-ACCEPT-143 A4).
   if (lifecycle === 'warning' && state && health) return { variant: health.variant, label: `${state.label} · ${health.label}` };

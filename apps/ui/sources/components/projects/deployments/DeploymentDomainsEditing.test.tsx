@@ -286,6 +286,7 @@ type DomainBoundary = {
   observeDomainHealth?: (settlement: Promise<unknown>) => void;
   setBindings?: ActionBoundary;
   previewDomainDns?: ActionBoundary;
+  verifyDomain?: ActionBoundary;
   createDomainDns?: ActionBoundary;
   inspectPlatformTarget?: DomainIngressInspection;
   offerDomainAddress?: ActionBoundary;
@@ -411,6 +412,9 @@ async function connectDomainActions(environment: Detail['environment'], boundary
   });
   if (previewDomainDns) await answerExternalActionAccountForHome(homes, serverId, {
     ...common, actionId: 'deployments.domains.verify', execute: input => previewDomainDns(input),
+  });
+  if (boundary.verifyDomain) await answerExternalActionAccountForHome(homes, serverId, {
+    ...common, actionId: 'deployments.domains.verify', execute: boundary.verifyDomain,
   });
   if (offerDomainAddress) await answerExternalActionAccountForHome(homes, serverId, {
     ...common, actionId: 'deployments.domains.verify', execute: async input => ({
@@ -618,7 +622,7 @@ it('keeps a failed retained Domain recovery available', async () => {
 function platformDetail(targetKind = 'vercel', content: Detail['targetLinks'][number]['content'] = {}) {
   return createDeploymentEnvironmentDetailV1({ targetLinks: [{ content,
     targetLink: createDeploymentTargetLinkHeaderV1({ source: { kind: 'plugin',
-      contribution: { pluginId: `happier.deploy.${targetKind === 'workers' ? 'cloudflare' : 'vercel'}`, localId: 'runtime' } },
+      contribution: { pluginId: `happier.deploy.${targetKind === 'workers' ? 'cloudflare' : targetKind}`, localId: 'runtime' } },
       targetKind, machines: [], members: [], machineId: 'machine-a', installationId: 'installation-a' }),
   }] });
 }
@@ -1917,6 +1921,34 @@ describe('Environment → Domains: where an address leads (DEPLOY-REACCEPT-1113 
 });
 
 describe('Environment → Domains: the platform\'s built-in address', () => {
+  it('shows an assigned address as Serving when the provider settles it before Domains opens', async () => {
+    const detail = platformDetail('railway');
+    const hostname = 'checkout-staging.up.railway.app';
+    const item = domain('assigned', hostname, { target: { kind: 'provider' }, healthCheck: undefined,
+      providerObservation: { v: 1, hostname, state: 'pending', dns: [] } });
+    const domainId = item.domain.id;
+    const environmentId = detail.environment.id;
+    const pending = { ...item, domain: { ...item.domain, state: 'warning' as const, provider: true as const,
+      providerPlacement: { serverId: scope.serverId, accountId: scope.accountId, environmentId, domainId, targetLinkId: item.domain.targetLinkId,
+        controller: { machineId: detail.environment.controllerMachineId!, installationId: 'installation-a' },
+        actionOperationId: 'assign-address', requestId: 'assign-request' } } };
+    const verifyDomain = vi.fn(async () => {
+      const active = { ...pending, domain: { ...pending.domain, state: 'active' as const, revision: 2,
+        contentArtifactId: 'active-address-content' }, content: { ...item.content,
+        providerObservation: { v: 1 as const, hostname, state: 'active' as const, dns: [] } } };
+      await seedDomains(environmentId, [active]);
+      return { ok: true, environmentId, revision: detail.environment.revision, domain: active.domain };
+    });
+    const { screen, controller, settle } = await renderDomains(detail, [pending], { ...domainActions(detail), verifyDomain });
+    try {
+      const row = 'project-deployments.environment.domains.assigned';
+      expect(await settle(row)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.root.findAll(node => typeof node.props?.label === 'string'
+        && node.props.testID === `${row}.state`)[0]?.props.label).toBe('Serving'));
+      expect(verifyDomain).toHaveBeenCalledTimes(1);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   // A Vercel or Workers Environment keeps its stable *.vercel.app / *.workers.dev address: it leads the list, read-only.
   async function renderPanel(items: readonly DeploymentDomainReadItemV1[], builtInUrls: readonly string[]) {
     const { DeploymentDomainsPanel } = await import('./DeploymentDomainsPanel');
