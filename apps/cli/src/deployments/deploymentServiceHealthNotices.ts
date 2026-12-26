@@ -199,7 +199,7 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         input.signal.throwIfAborted();
         const recovered = transition.transition === 'recovered';
         const degraded = !recovered && transition.failureStatus === 'degraded';
-        const checkLabel = check.name?.trim() || check.checkId;
+        const checkLabel = check.name?.trim() || 'check';
         const probeCoverage = transition.vantage === 'sameMachine'
             ? ' Checked from the server itself, not from outside.'
             : transition.vantage === 'outside' ? ' Checked from outside.' : '';

@@ -121,11 +121,14 @@ it('commits one configured-check condition, keeps equal failures silent, and rec
     expect(JSON.stringify(header)).not.toContain('secret-path');
 });
 
-it('uses a check custom name in the inbox notice title when present', async () => {
+it.each([
+    { name: 'Checkout API', title: 'Web server: Checkout API needs attention' },
+    { name: undefined, title: 'Web server: check needs attention' },
+])('names a check in the inbox by its own name, never by its id ($title)', async ({ name, title }) => {
     const f = createPlainAccountArtifactHttpBoundary();
     const subject = { kind: 'machineService' as const, machineId: 'machine-1', serviceId: 'web' };
     const caller = { machineId: 'observer-1', pluginId: 'happier.machine.services', materializationId: 'm1' };
-    const sourceConfig = { v: 1, subject, checks: [{ checkId: 'http', name: 'Checkout API',
+    const sourceConfig = { v: 1, subject, checks: [{ checkId: 'http', ...(name ? { name } : {}),
         kind: { pluginId: caller.pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
         config: { endpoint: 'https://shop.example/health', expectStatus: 200 }, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 }] };
     const definition = AutomationEventSourceDefinitionV1Schema.parse({ observationOnly: { kind: 'observationOnly' },
@@ -150,7 +153,7 @@ it('uses a check custom name in the inbox notice title when present', async () =
         definition, admitted: true, observation, signal: new AbortController().signal });
     const storedHeader = [...f.rows.values()][0]!.header;
     if (typeof storedHeader !== 'string') throw new Error('Expected encoded header');
-    expect(decodePlainArtifactStoredContent(storedHeader)).toMatchObject({ title: 'Web server: Checkout API needs attention' });
+    expect(decodePlainArtifactStoredContent(storedHeader)).toMatchObject({ title });
 });
 
 it.each([
