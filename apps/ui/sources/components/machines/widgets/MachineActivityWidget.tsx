@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -22,7 +23,7 @@ import type { MachineGuardStatus } from '@/sync/domains/machines/guard/machineGu
 import { useMachineListForServer, useMachineListForServerSelection, useServerScopedMachineRecords } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 
 import {
   MachineWidgetColumn,
@@ -402,38 +403,13 @@ function groupByDay(
   return groups;
 }
 
-let cachedWeekdayFormatterCtor: typeof Intl.DateTimeFormat | null = null;
-let cachedWeekdayFormatterLocale: string | undefined = undefined;
-let cachedWeekdayFormatter: Intl.DateTimeFormat | null = null;
-
-function formatActivityWeekday(dayStart: number, locale: string | undefined): string {
-  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.DateTimeFormat : undefined;
-  if (typeof Ctor === 'function') {
-    if (
-      cachedWeekdayFormatterCtor !== Ctor
-      || cachedWeekdayFormatterLocale !== locale
-      || cachedWeekdayFormatter === null
-    ) {
-      cachedWeekdayFormatterCtor = Ctor;
-      cachedWeekdayFormatterLocale = locale;
-      try {
-        cachedWeekdayFormatter = new Ctor(locale, { weekday: 'long' });
-      } catch {
-        cachedWeekdayFormatter = null;
-      }
-    }
-    if (cachedWeekdayFormatter !== null) {
-      return cachedWeekdayFormatter.format(dayStart);
-    }
-  }
-  return new Date(dayStart).toDateString();
-}
+const ACTIVITY_WEEKDAY = Object.freeze({ weekday: 'long' } as const);
 
 function describeDay(dayStart: number, today: number): string {
   if (dayStart === today) return t('machines.widgets.body.activity.todayGroup');
   if (dayStart === startOfDay(today - 1))
     return t('machines.widgets.body.activity.yesterdayGroup');
-  return formatActivityWeekday(dayStart, getPreferredLanguage());
+  return formatWithCachedDateTimeFormatter(dayStart, undefined, ACTIVITY_WEEKDAY);
 }
 
 /** One receipt through the one Activity row; its way back runs on its own machine (Resume, Start again, Undo). */

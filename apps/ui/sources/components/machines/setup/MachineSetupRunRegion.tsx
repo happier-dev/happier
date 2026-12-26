@@ -1,9 +1,9 @@
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { TriageFailureSubjectV1 } from '@happier-dev/triage-protocol/v1';
-import { formatHappierAsOfTime } from '@happier-dev/plugin-ui/presentation';
 
 import { ActionOperationRows } from '@/components/inbox/actionOperations/ActionOperationLedger';
 import { ActionOperationSudoQuestion } from '@/components/inbox/actionOperations/ActionOperationSudoQuestion';
@@ -22,7 +22,7 @@ import {
   type ActionOperationProjection,
 } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import type { MachineSetupState } from './useMachineSetup';
 
 type StoppedNoticeProps = Readonly<{
@@ -221,7 +221,7 @@ export function MachineSetupRunRegion(
     : null;
   const finishedLine = finishedTitle && typeof finished?.settledAt === 'number'
     ? t(props.checkedAfter ? 'machinePresets.setup.tab.finishedAndChecked' : 'machinePresets.setup.tab.finishedAt', {
-        time: formatHappierAsOfTime(finished.settledAt, Date.now(), getPreferredLanguage()),
+        time: formatAsOfTime(finished.settledAt),
       })
     : null;
   // The step that asks: the one waiting on the person, else the one running when the question came.

@@ -1,3 +1,4 @@
+import { formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { HAPPIER_TYPE_SCALE, formatHappierDataBytesParts, resolveHappierSeriesAreaWash } from '@happier-dev/plugin-ui/presentation';
 
 import { t } from '@/text';
@@ -11,65 +12,29 @@ const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
-let cachedNumberFormatCtor: typeof Intl.NumberFormat | undefined;
-let cachedWholeNumberFormat: Intl.NumberFormat | undefined;
-let cachedOneDecimalNumberFormat: Intl.NumberFormat | undefined;
-let cachedTwoDecimalNumberFormat: Intl.NumberFormat | undefined;
-
-function getCachedVitalsNumberFormat(kind: 'whole' | 'oneDecimal' | 'twoDecimal'): Intl.NumberFormat | null {
-  const Ctor = typeof Intl !== 'undefined' ? Intl.NumberFormat : undefined;
-  if (typeof Ctor !== 'function') return null;
-  if (cachedNumberFormatCtor !== Ctor) {
-    cachedNumberFormatCtor = Ctor;
-    cachedWholeNumberFormat = undefined;
-    cachedOneDecimalNumberFormat = undefined;
-    cachedTwoDecimalNumberFormat = undefined;
-  }
-  if (kind === 'whole') {
-    cachedWholeNumberFormat ??= new Ctor();
-    return cachedWholeNumberFormat;
-  }
-  if (kind === 'oneDecimal') {
-    cachedOneDecimalNumberFormat ??= new Ctor(undefined, { maximumFractionDigits: 1 });
-    return cachedOneDecimalNumberFormat;
-  }
-  cachedTwoDecimalNumberFormat ??= new Ctor(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return cachedTwoDecimalNumberFormat;
-}
+const ONE_DECIMAL = Object.freeze({ maximumFractionDigits: 1 });
+const TWO_DECIMALS = Object.freeze({ minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** "12", "0.4": whole percent from one, one decimal below it, so an idle machine never reads "0". */
 export function formatVitalsPercent(value: number): string {
   if (value > 0 && value < 1) {
-    const rounded = Math.round(value * 10) / 10;
-    const formatter = getCachedVitalsNumberFormat('oneDecimal');
-    return formatter ? formatter.format(rounded) : rounded.toLocaleString(undefined, { maximumFractionDigits: 1 });
+    return formatWithCachedNumberFormatter(Math.round(value * 10) / 10, undefined, ONE_DECIMAL);
   }
-  const rounded = Math.round(value);
-  const formatter = getCachedVitalsNumberFormat('whole');
-  return formatter ? formatter.format(rounded) : rounded.toLocaleString();
+  return formatWithCachedNumberFormatter(Math.round(value));
 }
 
 export function formatVitalsLoad(value: number): string {
-  const formatter = getCachedVitalsNumberFormat('twoDecimal');
-  return formatter ? formatter.format(value) : value.toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  return formatWithCachedNumberFormatter(value, undefined, TWO_DECIMALS);
 }
 
 /** A transfer rate in the storage base ("2.1 MB/s", "340 KB/s"). */
 export function formatVitalsRate(bytesPerSecond: number): string {
-  const parts = formatHappierDataBytesParts(bytesPerSecond, {
-    kind: 'storage',
-  });
+  const parts = formatVitalsRateParts(bytesPerSecond);
   return t('machineVitals.rate', { value: parts.value, unit: parts.unit });
 }
 
 export function formatVitalsRateParts(bytesPerSecond: number) {
-  return formatHappierDataBytesParts(bytesPerSecond, { kind: 'storage' });
+  return formatHappierDataBytesParts(bytesPerSecond, { kind: 'storage', locale: getAppFormattingLocale() });
 }
 
 /** A history point's time, as the lens titles it. */

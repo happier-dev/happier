@@ -1,3 +1,4 @@
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { SpawnCapabilitiesPreviewOutputV1, SessionCapabilitiesGetOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import type { SessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import type { SessionCapabilityOverrideV1, SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
@@ -72,16 +73,10 @@ export type SessionCapabilitiesModelInput = Readonly<{
     change?: SessionCapabilityApplyChange | null; machineOnline?: boolean | null; machineName?: string; turnSettled?: boolean;
 }>;
 
-let cachedCompactNumberFormatCtor: typeof Intl.NumberFormat | undefined;
-let cachedCompactNumberFormat: Intl.NumberFormat | null = null;
+const COMPACT_TOKEN_COUNT = Object.freeze({ notation: 'compact', maximumFractionDigits: 1 } as const);
 
 function formatTokenCount(value: number): string {
-    const Ctor = Intl.NumberFormat;
-    if (cachedCompactNumberFormatCtor !== Ctor || !cachedCompactNumberFormat) {
-        cachedCompactNumberFormatCtor = Ctor;
-        cachedCompactNumberFormat = new Ctor(undefined, { notation: 'compact', maximumFractionDigits: 1 });
-    }
-    return cachedCompactNumberFormat.format(value).toLowerCase();
+    return formatWithCachedNumberFormatter(value, undefined, COMPACT_TOKEN_COUNT).toLowerCase();
 }
 
 export type SessionCapabilitiesChipSummary = Readonly<{
