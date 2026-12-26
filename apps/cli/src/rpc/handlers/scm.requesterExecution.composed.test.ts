@@ -2334,10 +2334,13 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     expect(gitLaunches()).toEqual([]);
   });
 
-  // The positive: a Can use member's push in their own folder authenticates with their own connected account only.
-  // The daemon brokers HTTP authentication into the member child; the token never reaches the daemon's Git, another
-  // member's request, the result or the repository configuration.
-  it('pushes for a Can use member with their own connected account, brokered into their member child only', async () => {
+  // The same broker must honor custody from direct ingress and from the retained Action ingress on replay.
+  // Each test starts one member child and verifies its Git and account boundaries.
+  it.each([
+    { path: 'direct ingress', accountId: 'member-account', uid: 2401, fromReplay: false },
+    { path: 'retained Action ingress', accountId: 'member-account', uid: 2401, fromReplay: true },
+    { path: 'another member’s ingress', accountId: 'other-account', uid: 2402, fromReplay: false },
+  ])('brokers a Can use member push only for their own account and folder ($path)', async ({ accountId, uid, fromReplay }) => {
     const memberToken = 'synthetic-member-hosting-token-1126';
     const otherToken = 'synthetic-other-member-hosting-token-1126';
     const materialized: string[] = [];
@@ -2345,8 +2348,6 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
       ['member-account', hostingAccountOwner('member-account', memberToken, materialized)],
       ['other-account', hostingAccountOwner('other-account', otherToken, materialized)],
     ]) });
-    git(f.memberRepository, 'config', 'user.name', 'Member test');
-    git(f.memberRepository, 'config', 'user.email', 'member@example.invalid');
     const basic = (token: string) => `Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`;
     const forge = await startGitSmartHttpFixture({ authorization: basic(memberToken), branch: 'main' });
     onTestFinished(() => forge.close());
@@ -2371,32 +2372,25 @@ globalThis.fetch = (resource, init) => {
     git(f.memberRepository, 'config', 'http.https://github.com.proxy', 'http://127.0.0.1:9');
     os.subprocessWorker = true;
     os.subprocessPreload = preload;
+    const custody = admittedCustody(f, accountId);
     const pushed = await f.invoke(RPC_METHODS.SCM_REMOTE_PUSH, { cwd: f.memberRepository, remote: 'origin', branch: 'guest-work' },
-      'member-account', 'use', undefined, undefined, undefined, admittedCustody(f, 'member-account'));
-    expect(pushed, JSON.stringify(pushed)).toMatchObject({ success: true });
-    expect(execFileSync('git', ['--git-dir', forge.bareRepositoryPath, 'rev-parse', 'guest-work'], { encoding: 'utf8' }).trim())
-      .toBe(head(f.memberRepository));
-    expect(forge.requests.length).toBeGreaterThan(0);
-    expect(forge.requests.every(request => request.hadAuthorizationHeader && request.status !== 401)).toBe(true);
-    expect(materialized).toEqual(['member-account']);
-    // The same push replayed from an Action whose admitted custody travels only in the retained original ingress
-    // (SEC-RU2-1127A F1): the member's own account, in their child, again.
-    await commitFile(f.memberRepository, 'replayed.txt', 'replayed', 'replayed');
-    const replayed = await f.invoke(RPC_METHODS.SCM_REMOTE_PUSH, { cwd: f.memberRepository, remote: 'origin', branch: 'guest-work' },
-      'member-account', 'use', undefined, { externalActionExecutionAuthorization: admittedCustody(f, 'member-account') });
-    expect(replayed, JSON.stringify(replayed)).toMatchObject({ success: true });
-    expect(execFileSync('git', ['--git-dir', forge.bareRepositoryPath, 'rev-parse', 'guest-work'], { encoding: 'utf8' }).trim())
-      .toBe(head(f.memberRepository));
-    expect(forge.requests.every(request => request.hadAuthorizationHeader && request.status !== 401)).toBe(true);
-    expect(materialized).toEqual(['member-account', 'member-account']);
-    // The other member's own request into this folder never reaches it, and never uses this member's account.
-    expect(await f.invoke(RPC_METHODS.SCM_REMOTE_PUSH, { cwd: f.memberRepository, remote: 'origin', branch: 'guest-work' },
-      'other-account', 'use', undefined, undefined, undefined, admittedCustody(f, 'other-account')))
-      .toMatchObject({ success: false, errorCode: 'INVALID_PATH' });
-    expect(materialized).toEqual(['member-account', 'member-account']);
-    const captured = [JSON.stringify(pushed), JSON.stringify(replayed), readFileSync(join(f.memberRepository, '.git', 'config'), 'utf8')].join('\n');
+      accountId, 'use', undefined, fromReplay ? { externalActionExecutionAuthorization: custody } : undefined,
+      undefined, fromReplay ? undefined : custody);
+    if (accountId === 'member-account') {
+      expect(pushed, JSON.stringify(pushed)).toMatchObject({ success: true });
+      expect(execFileSync('git', ['--git-dir', forge.bareRepositoryPath, 'rev-parse', 'guest-work'], { encoding: 'utf8' }).trim())
+        .toBe(head(f.memberRepository));
+      expect(forge.requests.length).toBeGreaterThan(0);
+      expect(forge.requests.every(request => request.hadAuthorizationHeader && request.status !== 401)).toBe(true);
+      expect(materialized).toEqual([accountId]);
+    } else {
+      expect(pushed).toMatchObject({ success: false, errorCode: 'INVALID_PATH' });
+      expect(forge.requests).toEqual([]);
+      expect(materialized).toEqual([]);
+    }
+    const captured = [JSON.stringify(pushed), readFileSync(join(f.memberRepository, '.git', 'config'), 'utf8')].join('\n');
     expect(captured.includes(memberToken) || captured.includes(Buffer.from(`x-access-token:${memberToken}`).toString('base64'))).toBe(false);
-    expect(new Set(os.runAs.map(run => run.uid))).toEqual(new Set([2401, 2402]));
+    expect(new Set(os.runAs.map(run => run.uid))).toEqual(new Set([uid]));
     expect(daemonGit().length - forgeSetupGit).toBe(forge.requests.filter(request => request.status !== 401).length);
   });
   // SEC-RU2-1127B T1 (reviewer case B5; Coordination 2026-11-26 12:32Z negatives for the suggestion-apply Use row):
