@@ -68,6 +68,7 @@ it.each([
             if (actionId === 'deployments.environments.get') return {
                 ok: true, environment, targetLinks: [], retainedTargetLinkCleanupCompleteIds: [],
             };
+            if (actionId === 'deployments.domains.list') return { ok: true, environmentId: environment.id, revision: environment.revision, domains: [], nextCursor: null };
             if (actionId === 'deployments.receipts.list') return { ok: true, items: [], nextCursor: null };
             return unexpectedRead();
         },
@@ -102,6 +103,7 @@ it('refuses a foreign Environment receipt before reading Artifacts for Source Mo
             if (actionId === 'deployments.environments.get') return {
                 ok: true, environment, targetLinks: [], retainedTargetLinkCleanupCompleteIds: [],
             };
+            if (actionId === 'deployments.domains.list') return { ok: true, environmentId: environment.id, revision: environment.revision, domains: [], nextCursor: null };
             if (actionId === 'deployments.receipts.list') return { ok: true, items: [
                 createDeploymentReceiptHeaderV1({ environmentId: environment.id }),
                 createDeploymentReceiptHeaderV1({ id: 'foreign-receipt', environmentId: 'foreign-environment' }),
@@ -150,6 +152,7 @@ it.each([
             if (actionId === 'deployments.environments.get') return {
                 ok: true, environment, targetLinks: [], retainedTargetLinkCleanupCompleteIds: [],
             };
+            if (actionId === 'deployments.domains.list') return { ok: true, environmentId: environment.id, revision: environment.revision, domains: [], nextCursor: null };
             if (actionId === 'deployments.receipts.list') return { ok: true, items: [], nextCursor: null };
             return unexpectedRead();
         },
@@ -201,6 +204,7 @@ it('overlaps environments.get, receipts.list page-1, and readDefaults in one rou
                 await gate('environments.get');
                 return { ok: true, environment, targetLinks: [], retainedTargetLinkCleanupCompleteIds: [] };
             }
+            if (actionId === 'deployments.domains.list') return { ok: true, environmentId: environment.id, revision: environment.revision, domains: [], nextCursor: null };
             if (actionId === 'deployments.receipts.list') {
                 await gate('receipts.list');
                 return { ok: true, items: [], nextCursor: null };
@@ -271,6 +275,7 @@ it('admits a post-flip re-run when the target Team already owns the Source and r
             if (actionId === 'deployments.environments.get') return {
                 ok: true, environment, targetLinks: [], retainedTargetLinkCleanupCompleteIds: [],
             };
+            if (actionId === 'deployments.domains.list') return { ok: true, environmentId: environment.id, revision: environment.revision, domains: [], nextCursor: null };
             if (actionId === 'deployments.receipts.list') return { ok: true, items: [], nextCursor: null };
             throw new Error(`Unexpected deployment action: ${actionId}`);
         },

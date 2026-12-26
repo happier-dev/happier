@@ -161,6 +161,8 @@ describe('projectSourceTeamMove CI token reissue', () => {
                     return { ok: true, environment, targetLinks: [], retainedTargetLinkCleanupCompleteIds: [] };
                 }
                 if (actionId === 'deployments.receipts.list') return { ok: true, items: [], nextCursor: null };
+                if (actionId === 'deployments.domains.list') return { ok: true, environmentId: environment.id,
+                    revision: environment.revision, domains: [], nextCursor: null };
                 throw new Error(`Unexpected deploymentAction: ${actionId}`);
             },
             machineAccessAction: async () => { throw new Error('Unexpected machineAccessAction'); },

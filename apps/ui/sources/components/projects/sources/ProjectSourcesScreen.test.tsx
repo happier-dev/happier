@@ -36,7 +36,7 @@ const shared = vi.hoisted(() => ({
   routes: { params: {} as Record<string, string> },
   navigation: [] as unknown[],
   createOutcomes: [] as Array<'unknown'>,
-  moveRefused: false,
+  moveRefusal: null as 'recipient_encryption_incompatible' | 'source_move_documents_unavailable' | 'deployment_conflict' | 'deployment_content_unavailable' | null,
   /** The Machine cannot answer address checks while set. */
   addressUnavailable: false,
   artifacts: {} as Record<string, unknown>,
@@ -108,8 +108,8 @@ async function installSourceHostPorts() {
     if (actionId === 'projects.sources.moveToTeam') {
       const current = shared.sources.find((row: any) => row.id === input.sourceId) as any;
       if (!current) return { ok: false, error: 'source_unavailable' };
-      if (shared.moveRefused) return { kind: 'partial', source: current, childOperations: [],
-        failure: { ok: false, errorCode: 'recipient_encryption_incompatible', error: 'recipient_encryption_incompatible' } };
+      if (shared.moveRefusal) return { kind: 'partial', source: current, childOperations: [],
+        failure: { ok: false, errorCode: shared.moveRefusal, error: shared.moveRefusal } };
       const moved = { ...current, revision: current.revision + 1, owner: { kind: 'team', teamId: input.teamId } };
       shared.sources = shared.sources.map((row: any) => (row.id === input.sourceId ? moved : row));
       return { kind: 'completed', source: moved, childOperations: [] };
@@ -212,7 +212,7 @@ afterEach(() => {
   shared.navigation = [];
   shared.routes.params = {};
   shared.createOutcomes = [];
-  shared.moveRefused = false;
+  shared.moveRefusal = null;
   shared.addressUnavailable = false;
   shared.readGate = null;
   shared.confirm.mockClear();
@@ -1039,9 +1039,9 @@ describe('Projects › Sources', () => {
     } finally { releaseFirstRead.resolve(); await homes.dispose(); }
   });
 
-  it.each(['completed', 'refused'] as const)('shows the outcome of the registered Move Action from the detail menu (%s)', async (outcome) => {
+  it.each(['completed', 'recipient_encryption_incompatible', 'source_move_documents_unavailable', 'deployment_conflict', 'deployment_content_unavailable'] as const)('shows the outcome of the registered Move Action from the detail menu (%s)', async (outcome) => {
     signIn();
-    shared.moveRefused = outcome === 'refused';
+    shared.moveRefusal = outcome === 'completed' ? null : outcome;
     shared.sources = [{
       id: 'personal-source', revision: 2, name: 'Billing API',
       owner: { kind: 'account', accountId: 'account-1' },
@@ -1098,10 +1098,11 @@ describe('Projects › Sources', () => {
         },
       },
     ]);
-    if (outcome === 'refused') {
+    if (outcome !== 'completed') {
       expect(controller.getSnapshot().current).toMatchObject({ owner: { kind: 'account', accountId: 'account-1' } });
       await screen.update(renderDetail());
-      expect(screen.getTextContent()).toContain(t('projects.sources.moveReview.encryptedComputers'));
+      expect(screen.getTextContent()).toContain(t(outcome === 'recipient_encryption_incompatible'
+        ? 'projects.sources.moveReview.encryptedComputers' : 'projects.sources.moveDocumentsUnavailable'));
       await screen.unmount();
       controller.dispose();
       return;

@@ -4,7 +4,7 @@ import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTo
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1,
     type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { ProjectSourcesUpdateOutputV1Schema,
+import { PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1, ProjectSourcesUpdateOutputV1Schema,
     type ProjectSourcesMoveToTeamOutputV1, type ProjectSourceV1, type ProjectSourceMoveResourceEffectsV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -182,7 +182,12 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     const owner = ProjectSourcesUpdateOutputV1Schema.parse(await invoke('projects.sources.update', 'source-owner', {
                         serverId: input.serverId, sourceId: input.sourceId, expectedRevision: input.expectedRevision, patch: { owner: teamPrincipal(input.teamId) },
                     }));
-                    if (!owner.ok) return changed ? { kind: 'partial', source: owner.current ?? source, childOperations, resourceEffects } : owner;
+                    if (!owner.ok) {
+                        if (!changed && !PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1.some(code => code === owner.error)) return owner;
+                        return { kind: changed ? 'partial' : 'held', source: owner.current ?? source, childOperations, resourceEffects,
+                            failure: { ...moveFailure(owner.error),
+                                ...(owner.effectAttempted === undefined ? {} : { effectAttempted: owner.effectAttempted }) } };
+                    }
                     changed = true;
                     source = owner.source;
                 }

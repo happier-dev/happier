@@ -218,6 +218,11 @@ function stubTeamMoveHttp(
         )) {
             return { status: 200, data: { ok: true, items: [], nextCursor: null } };
         }
+        for (const { environment } of [detail1, detail2]) {
+            if (method === 'GET' && path === `/v1/deployments/environments/${environment.id}/domains`) {
+                return { status: 200, data: { ok: true, environmentId: environment.id, revision: environment.revision, domains: [], nextCursor: null } };
+            }
+        }
         if (method === 'GET' && path.startsWith('/v1/machines/') && path.endsWith('/access')) {
             const machineId = decodeURIComponent(path.slice('/v1/machines/'.length, -'/access'.length));
             const custodian = { accountId: OWNER_ID, displayName: 'Owner' };

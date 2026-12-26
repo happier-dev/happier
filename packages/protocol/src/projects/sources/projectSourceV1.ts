@@ -182,7 +182,12 @@ export const ProjectSourcesDeleteInputV1Schema = lazyZodSchema(() => z.strictObj
 export const ProjectSourcesMoveToTeamInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: id, sourceId: id, expectedRevision: revision, teamId: id, requestKey: id,
 }));
-export const ProjectSourcesFailureV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(false), error: z.enum(['source_unavailable', 'source_access_denied', 'source_invalid', 'source_conflict', 'artifact_unavailable', 'artifact_wrong_kind', 'source_backend_unavailable', 'managed_default_machine_not_member_usable']), effectAttempted: z.optional(z.boolean()), current: z.optional(ProjectSourceV1Schema) }));
+export const PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1 = [
+  'source_move_computers_unavailable', 'source_move_documents_unavailable', 'source_move_secrets_unavailable',
+] as const;
+export type ProjectSourceMoveContinuityFailureV1 = typeof PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1[number];
+
+export const ProjectSourcesFailureV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(false), error: z.enum(['source_unavailable', 'source_access_denied', 'source_invalid', 'source_conflict', ...PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1, 'artifact_unavailable', 'artifact_wrong_kind', 'source_backend_unavailable', 'managed_default_machine_not_member_usable']), effectAttempted: z.optional(z.boolean()), current: z.optional(ProjectSourceV1Schema) }));
 export type ProjectSourcesFailureV1 = z.infer<typeof ProjectSourcesFailureV1Schema>;
 const ProjectSourcesReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), source: ProjectSourceV1Schema, canManage: z.boolean(),
   /** Source owner side only (the Account owner, or the owning Team's settings managers); audience admins never manage the owner. Absent = not disclosed. */

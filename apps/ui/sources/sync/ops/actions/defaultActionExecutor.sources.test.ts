@@ -127,7 +127,7 @@ async function requireMoveReview(serverId: string, secret?: Uint8Array) {
     } } });
 }
 
-async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' | 'token-unknown' | 'grant-pending' | 'grant-mixed' | 'secret-preparation-pending' | 'trigger-refused';
+async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-unavailable' | 'token-unknown' | 'grant-pending' | 'grant-mixed' | 'secret-preparation-pending' | 'trigger-refused';
     mode?: 'plain' | 'e2ee'; scopedRequire?: boolean; reviewPolicy?: 'default' | 'waived' }> = {}) {
     const mode = options.mode ?? (options.failure === 'secret-preparation-pending' ? 'e2ee' : 'plain');
     const accountSecret = new Uint8Array(32).fill(11);
@@ -150,6 +150,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     const receipt = encryptedMove ? createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
         environmentId: detail.environment.id, targetLinkId: detail.targetLinks[0]!.targetLink.id,
     }) }) : null;
+    if (receipt) detail.targetLinks[0]!.targetLink.activeDeploymentId = receipt.deployment.id;
     const effects: string[] = [];
     const preparedArtifactIds = new Set<string>();
     const preparedSecretIds = new Set<string>();
@@ -157,7 +158,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     homes.answer(serverId, 'PATCH /v1/projects/sources/source-app', { select: raw => {
         const input = ProjectSourcesUpdateInputV1Schema.parse(raw);
         effects.push(input.patch.owner ? 'source-owner' : 'source-audience');
-        if (options.failure === 'source-conflict') return { body: { ok: false, error: 'source_conflict', current: source } };
+        if (options.failure === 'move-documents-unavailable') return { status: 409, body: { ok: false, error: 'source_move_documents_unavailable', current: source } };
         expect(input.expectedRevision).toBe(source.revision);
         if (input.patch.owner) {
             expect(effects).toContain('bindings');
@@ -192,6 +193,9 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
         ...(cleanupRequested ? { retainedTargetLinkCleanupCompleteIds: [] } : {}),
     } }; } });
     homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}/deployments`, { body: { ok: true, items: receipt ? [receipt.deployment] : [], nextCursor: null } });
+    homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}/domains`, { body: {
+        ok: true, environmentId: detail.environment.id, revision: detail.environment.revision, domains: [], nextCursor: null,
+    } });
     const custodian = { accountId: encryptedMove ? 'account-owner' : 'other-machine-owner', displayName: 'Machine owner' };
     const machineAccess = MachineAccessGrantsListResponseV1Schema.parse({
         machineId: 'machine-a', custodian, access: { custodian, role: 'manage', resourceMode: encryptedMove ? 'e2ee' : 'plain', accessState: 'ready' },
@@ -837,7 +841,7 @@ describe('Source admission through the default Account Action host', () => {
         expect(homes.requestsFor('/v1/actions/deployments.bindings.set')).toHaveLength(1);
     });
 
-    it.each(['source-conflict', 'token-unknown', 'grant-pending'] as const)('preserves old grants and the last proved Source after %s', async failure => {
+    it.each(['move-documents-unavailable', 'token-unknown', 'grant-pending'] as const)('preserves old grants and the last proved Source after %s', async failure => {
         const scenario = await openMoveScenario({ failure });
         const result = await executeReviewedMove(scenario.input, async () => true, {
             presentReissuedApiToken: async () => true,
@@ -847,6 +851,9 @@ describe('Source admission through the default Account Action host', () => {
             resourceEffects: { secretCopies: failure === 'grant-pending' ? [] : [{ ref: expect.any(String), resourceRevision: 1 }],
                 bindings: failure === 'grant-pending' ? [] : [{ environmentId: scenario.detail.environment.id, revision: 2 }],
                 renewedTokenIds: failure === 'token-unknown' ? [expect.any(String)] : [], renewedTriggers: [] },
+        } });
+        if (failure === 'move-documents-unavailable') expect(result).toMatchObject({ ok: true, result: {
+            failure: { errorCode: 'source_move_documents_unavailable' },
         } });
         expect(scenario.effects).not.toContain('machine-withdraw');
         expect(scenario.effects).not.toContain('source-audience');
@@ -944,7 +951,7 @@ describe('Source admission through the default Account Action host', () => {
         answerMoveDefaults(serverId, source.id, source.revision);
         homes.answer(serverId, '/v1/projects/sources/source-app', { body: { ok: true, source, canManage: true } });
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId,
-            controllerMachineId: 'controller', buildMachineId: 'builder', ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' } }) });
+            controllerMachineId: 'controller', buildMachineId: 'builder', telemetryMachineId: 'collector', ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' } }) });
         const binding = createDeploymentSecretVariableBindingV1({ name: 'DATABASE_PASSWORD', phase: 'runtime', resourceId: 'used-secret', resourceRevision: 2 });
         detail.content.bindings = [binding, createDeploymentSecretVariableBindingV1({ name: 'BUILD_PASSWORD', phase: 'build', resourceId: 'used-secret', resourceRevision: 2 })];
         const retained = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId, id: 'retained-env',
@@ -955,33 +962,62 @@ describe('Source admission through the default Account Action host', () => {
             }, { targetLink: createDeploymentTargetLinkHeaderV1({ id: 'cleaned-link', environmentId: 'retained-env', contentArtifactId: 'cleaned-link-content',
                 deletedAtMs: 2000, machines: ['decommissioned-cleaned'], members: [{ machineId: 'decommissioned-cleaned', installationId: 'cleaned-installation', state: 'active' }] }), content: {} }] });
         retained.content.bindings = [createDeploymentSecretVariableBindingV1({ name: 'HISTORICAL', phase: 'runtime', resourceId: 'retired-secret', resourceRevision: 1 })];
+        detail.targetLinks.push({
+            targetLink: createDeploymentTargetLinkHeaderV1({ id: 'prior-template-link', environmentId: detail.environment.id,
+                contentArtifactId: 'prior-template-content', deletedAtMs: 2000, machines: ['decommissioned-template'],
+                members: [{ machineId: 'decommissioned-template', installationId: 'prior-installation', state: 'active' }] }),
+            content: {},
+        });
         const previewDetail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId, id: 'preview-env', purpose: 'preview',
             contentArtifactId: 'preview-content', controllerMachineId: 'controller', buildMachineId: 'builder', runtimeTargetLinkId: 'preview-link',
-            previewTemplateEnvironmentId: detail.environment.id, previewRepositoryId: 'repository', previewPullRequestId: '1', previewTargetLinkId: 'target-link' }),
+            previewTemplateEnvironmentId: detail.environment.id, previewRepositoryId: 'repository', previewPullRequestId: '1', previewTargetLinkId: 'prior-template-link' }),
             targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({ id: 'preview-link', environmentId: 'preview-env', contentArtifactId: 'preview-link-content' }), content: {} }] });
+        const fullyCleaned = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId, id: 'fully-cleaned-env',
+            deletedAtMs: 2000, contentArtifactId: 'fully-cleaned-content', runtimeTargetLinkId: 'fully-cleaned-link',
+            controllerMachineId: 'decommissioned-cleaned' }), targetLinks: [{
+                targetLink: createDeploymentTargetLinkHeaderV1({ id: 'fully-cleaned-link', environmentId: 'fully-cleaned-env',
+                    contentArtifactId: 'fully-cleaned-link-content', deletedAtMs: 2000, machines: ['decommissioned-cleaned'],
+                    members: [{ machineId: 'decommissioned-cleaned', installationId: 'fully-cleaned-installation', state: 'active' }] }), content: {},
+            }] });
         const historyBase = createDeploymentReceiptDetailV1();
         const history = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'history', environmentId: retained.environment.id,
             targetLinkId: 'retained-link', contentArtifactId: 'history-content', state: 'succeeded' }),
             content: DeploymentOwnServerContentV1Schema.parse({ ...historyBase.content,
                 machines: ['decommissioned-history'], buildMachineId: 'decommissioned-builder',
                 machineResults: [{ ...historyBase.content.machineResults[0]!, machineId: 'decommissioned-history' }] }) });
-        const all = [detail, retained, previewDetail];
+        const cleanedHistory = createDeploymentReceiptHeaderV1({ id: 'cleaned-history', environmentId: fullyCleaned.environment.id,
+            targetLinkId: 'fully-cleaned-link', contentArtifactId: 'cleaned-history-content', state: 'skipped' });
+        const serving = createDeploymentReceiptHeaderV1({ id: 'serving', environmentId: detail.environment.id,
+            targetLinkId: detail.targetLinks[0]!.targetLink.id, state: 'running_unverified', contentArtifactId: 'serving-content' });
+        detail.targetLinks[0]!.targetLink.activeDeploymentId = serving.id;
+        const all = [detail, retained, fullyCleaned, previewDetail];
         await requireMoveReview(serverId, mode === 'e2ee' ? secret : undefined);
         homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: all.map(item => item.environment), nextCursor: null } });
-        homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}/deployments`, { body: { ok: true, items: [], nextCursor: null } });
-        for (const item of [retained, previewDetail]) {
+        homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}/deployments`, { body: { ok: true, items: [serving], nextCursor: null } });
+        for (const item of all) {
+            const environmentId = item.environment.id;
+            homes.answer(serverId, `/v1/deployments/environments/${environmentId}/domains`, { body: { ok: true, environmentId,
+                revision: item.environment.revision, nextCursor: null, domains: item === detail || item === retained ? [{
+                    v: 1, id: item === detail ? 'domain' : 'retained-domain', environmentId,
+                    targetLinkId: item === detail ? serving.targetLinkId : 'retained-link', revision: 1, state: 'active',
+                    createdByAccountId: 'account-owner', createdAtMs: 1, updatedAtMs: 1, contentArtifactId: item === detail ? 'domain-content' : 'retained-domain-content',
+                    contentHeaderVersion: 1, contentBodyVersion: 1,
+                }] : [],
+            } });
+        }
+        for (const item of [retained, fullyCleaned, previewDetail]) {
             homes.answer(serverId, `/v1/deployments/environments/${item.environment.id}`, { body: { ok: true, environment: item.environment,
-                targetLinks: item.targetLinks.map(link => link.targetLink), retainedTargetLinkCleanupCompleteIds: item === retained ? ['cleaned-link'] : [] } });
+                targetLinks: item.targetLinks.map(link => link.targetLink), retainedTargetLinkCleanupCompleteIds: item === retained ? ['cleaned-link'] : item === fullyCleaned ? ['fully-cleaned-link'] : [] } });
             homes.answer(serverId, `/v1/deployments/environments/${item.environment.id}/deployments`, { body: { ok: true,
-                items: item === retained ? [history.deployment] : [], nextCursor: null } });
+                items: item === retained ? [history.deployment] : item === fullyCleaned ? [cleanedHistory] : [], nextCursor: null } });
         }
         homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: { ok: true, environment: detail.environment,
-            targetLinks: detail.targetLinks.map(link => link.targetLink), retainedTargetLinkCleanupCompleteIds: [] } });
+            targetLinks: detail.targetLinks.map(link => link.targetLink), retainedTargetLinkCleanupCompleteIds: ['prior-template-link'] } });
         homes.answer(serverId, `GET /v1/projects/${source.id}/deployment-defaults`, { body: ProjectDeploymentDefaultsOutputV1Schema.parse({
             ok: true, projectSourceId: source.id, sourceRevision: source.revision, revision: 1,
             content: { contentArtifactId: 'defaults-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
         }) });
-        for (const machineId of ['machine-a', 'controller', 'builder', 'edge', 'cleanup-machine']) answerMoveMachine(serverId, machineId);
+        for (const machineId of ['machine-a', 'controller', 'builder', 'edge', 'collector', 'cleanup-machine']) answerMoveMachine(serverId, machineId);
         const { captureLazyActionAccountContext } = await import('./actionAccountContext');
         const writer = await captureLazyActionAccountContext(serverId);
         const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials(writer.credentials) : null;
@@ -1017,17 +1053,24 @@ describe('Source admission through the default Account Action host', () => {
         expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
         expect(preview).toMatchObject({ moveToTeam: { teamId: 'team', source,
             environments: expect.arrayContaining([expect.objectContaining({ environmentId: detail.environment.id, revision: detail.environment.revision }),
-                expect.objectContaining({ environmentId: retained.environment.id, deletedAtMs: 2000, receiptIds: ['history'] })]),
+                expect.objectContaining({ environmentId: retained.environment.id, name: retained.content.name, deletedAtMs: 2000, receiptIds: ['history'] }),
+                expect.objectContaining({ environmentId: fullyCleaned.environment.id, name: fullyCleaned.content.name, deletedAtMs: 2000,
+                    receiptIds: ['cleaned-history'] })]),
             machines: expect.arrayContaining([
                 { machineId: 'machine-a', roles: ['runtime'], encrypted: false },
                 { machineId: 'builder', roles: ['build'], encrypted: false },
                 { machineId: 'controller', roles: ['controller'], encrypted: false },
                 { machineId: 'edge', roles: ['edge'], encrypted: false },
+                { machineId: 'collector', roles: ['telemetry'], encrypted: false },
                 { machineId: 'cleanup-machine', roles: ['runtime', 'cleanup'], encrypted: false },
             ]),
             usedSecrets: [{ ref: binding.source.ref, resourceRevision: 2 }],
-            artifactIds: expect.arrayContaining(['retained-content', 'retained-link-content', 'cleaned-link-content', 'history-content', 'defaults-content', 'preview-content']),
-            previews: [{ environmentId: 'preview-env', previewTemplateEnvironmentId: detail.environment.id, previewTargetLinkId: 'target-link' }],
+            artifactIds: expect.arrayContaining([
+                'retained-content', 'retained-link-content', 'cleaned-link-content', 'history-content', 'prior-template-content',
+                'serving-content', 'domain-content', 'defaults-content', 'preview-content', 'retained-domain-content',
+                'fully-cleaned-content', 'fully-cleaned-link-content', 'cleaned-history-content',
+            ]),
+            previews: [{ environmentId: 'preview-env', previewTemplateEnvironmentId: detail.environment.id, previewTargetLinkId: 'prior-template-link' }],
             ciTokens: [{ tokenId: token.tokenId, label: token.label, hasUnattendedTeamAccess: false, activeChildCount: 1 }],
         } });
         expect(reviews).toBe(1);
@@ -1039,9 +1082,17 @@ describe('Source admission through the default Account Action host', () => {
         // is issued, and no retained preview becomes child execution authority.
         expect(requests.filter(request => request.path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1)).toHaveLength(1);
         expect(requests.some(request => request.path.includes('/v1/machines/decommissioned-'))).toBe(false);
+
+        homes.answer(serverId, `/v1/deployments/environments/${fullyCleaned.environment.id}`, {
+            status: 409, body: { ok: false, error: 'deployment_conflict' },
+        });
+        expect(await executeReviewedMove({ serverId, sourceId: source.id,
+            expectedRevision: source.revision, teamId: 'team', requestKey: 'move-stale' }, review))
+            .toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+        expect(reviews).toBe(1);
     });
 
-    it('recovers all 1,000 receipt grants in a 20-Environment Move after a midway refusal', async () => {
+    it('recovers all 1,000 settled receipt grants in a 20-Environment Move after a midway refusal', async () => {
         const serverId = await homes.addHome({ name: 'Large Move Home', serverUrl: 'https://large-source-move.test',
             accountId: 'account-owner', currentAccount: true });
         let source = ProjectSourceV1Schema.parse({ id: 'source-app', revision: 4, name: 'App',
@@ -1080,7 +1131,7 @@ describe('Source admission through the default Account Action host', () => {
             const items = Array.from({ length: 50 }, (_, index) => {
                 const id = `${environment.id}-receipt-${index}`;
                 return createDeploymentReceiptHeaderV1({ id, environmentId: environment.id, actionOperationId: id,
-                    contentArtifactId: `${id}-content` });
+                    contentArtifactId: `${id}-content`, state: 'succeeded' });
             });
             homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, {
                 body: { ok: true, environment, targetLinks: [], retainedTargetLinkCleanupCompleteIds: [] },
@@ -1088,6 +1139,9 @@ describe('Source admission through the default Account Action host', () => {
             homes.answer(serverId, `/v1/deployments/environments/${environment.id}/deployments`, {
                 body: { ok: true, items, nextCursor: null },
             });
+            homes.answer(serverId, `/v1/deployments/environments/${environment.id}/domains`, { body: {
+                ok: true, environmentId: environment.id, revision: environment.revision, domains: [], nextCursor: null,
+            } });
             return items.map(item => item.contentArtifactId!);
         });
         const artifacts = homes.artifacts(serverId);
@@ -1114,7 +1168,7 @@ describe('Source admission through the default Account Action host', () => {
             request.method === 'PUT' && /^\/v1\/artifacts\/[^/]+\/access\/grants$/.test(request.path));
         let reviews = 0;
         const move = () => executeReviewedMove({ serverId, sourceId: source.id, expectedRevision: source.revision,
-            teamId: 'team', requestKey: 'move-large-history' }, async () => { reviews++; return true; });
+            teamId: 'team', requestKey: 'move-large-inventory' }, async () => { reviews++; return true; });
         const before = allGrantRequests().length;
         const partial = await move();
         expect(partial, JSON.stringify(partial).slice(0, 250)).toMatchObject({ ok: true, result: { kind: 'partial',

@@ -92,7 +92,7 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
             : [];
         const domains = includesKind(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1)
             ? await tx.deploymentDomain.findMany({
-                where: { ...environmentWhere, ...artifactWhere },
+                where: { ...environmentWhere, ...artifactWhere, ...('sourceIds' in input ? { deletedAt: null } : {}) },
                 select: { environment: { select: { projectSourceId: true } }, ...contentSelect } })
             : [];
         for (const row of defaults) if (row.contentArtifactId && row.contentHeaderVersion !== null && row.contentBodyVersion !== null) {

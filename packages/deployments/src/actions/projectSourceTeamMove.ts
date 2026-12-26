@@ -5,7 +5,8 @@ import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-d
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ProjectSourcesMoveToTeamInputV1Schema, type ProjectSourcesFailureV1,
     type ProjectSourcesMoveToTeamInputV1, type ProjectSourcesReadOutputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
+import { DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentDomainListResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
     decodeDeploymentReceiptHistoryPageV1, deploymentInProgressStates,
     type DeploymentEnvironmentHeaderV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ProjectDeploymentDefaultsOutputV1 } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
@@ -33,7 +34,7 @@ export class ProjectSourceTeamMoveReadFailure extends Error {
     constructor(readonly result: ActionExecuteFailure | ProjectSourcesFailureV1) { super('project_source_move_read_failed'); }
 }
 
-type MachineRole = DeploymentTargetLinkHeaderV1['role'] | 'build' | 'controller' | 'edge' | 'backup' | 'cleanup';
+type MachineRole = DeploymentTargetLinkHeaderV1['role'] | 'build' | 'controller' | 'edge' | 'telemetry' | 'backup' | 'cleanup';
 const refuse: (code: string) => never = (code) => { throw new ProjectSourceTeamMoveReadFailure(moveFailure(code)); };
 const isArray: (value: unknown) => value is readonly unknown[] = Array.isArray;
 
@@ -88,13 +89,15 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
         headers.push(...page.items);
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
+    const activeReceiptStates = new Set(deploymentInProgressStates());
     const [environmentsSettled, defaultsSettled] = await Promise.allSettled([
         Promise.all(headers.map(async header => {
-            const [detailSettled, firstReceiptSettled] = await Promise.allSettled([
+            const address = { serverId: input.serverId, environmentId: header.id };
+            const [detailSettled, firstReceiptSettled, domainsSettled] = await Promise.allSettled([
                 ports.deploymentAction('deployments.environments.get', { serverId: input.serverId,
                     environmentId: header.id, includeRetainedTargetLinkCleanup: true }, context),
-                ports.deploymentAction('deployments.receipts.list', { serverId: input.serverId,
-                    environmentId: header.id }, context),
+                ports.deploymentAction('deployments.receipts.list', address, context),
+                readSourceMoveDomainArtifacts(ports, address, context),
             ]);
             if (detailSettled.status === 'rejected') throw detailSettled.reason;
             const response = detailSettled.value;
@@ -102,10 +105,12 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
             if (failure) throw new ProjectSourceTeamMoveReadFailure(failure);
             const detail = DeploymentEnvironmentGetResultV1Schema.parse(response);
             if (!detail.ok) return refuse(detail.error);
-            if (!detail.retainedTargetLinkCleanupCompleteIds) return refuse('deployment_content_unavailable');
+            const cleanupCompleteIds = detail.retainedTargetLinkCleanupCompleteIds;
+            if (!cleanupCompleteIds) return refuse('deployment_content_unavailable');
             if (detail.environment.id !== header.id || detail.environment.projectSourceId !== source.id
                 || !ports.isSameHome(detail.environment.serverId, input.serverId)) return refuse('deployment_invalid');
             if (firstReceiptSettled.status === 'rejected') throw firstReceiptSettled.reason;
+            const cleanupCompleteLinkIds = new Set(cleanupCompleteIds);
             const receipts = [];
             let receiptResponse = firstReceiptSettled.value;
             let receiptCursor: string | undefined;
@@ -120,7 +125,9 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
                 receiptResponse = await ports.deploymentAction('deployments.receipts.list', { serverId: input.serverId,
                     environmentId: header.id, cursor: receiptCursor }, context);
             }
-            return { ...detail, retainedTargetLinkCleanupCompleteIds: detail.retainedTargetLinkCleanupCompleteIds, receipts };
+            if (domainsSettled.status === 'rejected') throw domainsSettled.reason;
+            return { environment: detail.environment, targetLinks: detail.targetLinks, receipts, cleanupCompleteLinkIds,
+                domainArtifactIds: domainsSettled.value };
         })),
         ports.readDefaults(source.id, context),
     ]);
@@ -131,13 +138,12 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
     if ('errorCode' in defaults) throw new ProjectSourceTeamMoveReadFailure(defaults);
     if (!defaults.ok) refuse(defaults.error);
     if (defaults.sourceRevision !== source.revision || defaults.projectSourceId !== source.id) refuse('source_conflict');
-    const artifacts = [...new Set(environments.flatMap(detail => [detail.environment.contentArtifactId,
-        ...detail.targetLinks.map(link => link.contentArtifactId), ...detail.receipts.flatMap(receipt => receipt.contentArtifactId ?? [])])
-        .concat(defaults.content ? [defaults.content.contentArtifactId] : []))];
-    // Only Environment bodies supply Move operands. The existing sharing writer
-    // opens every other Artifact when it prepares that grant's recipients.
-    const environmentArtifactIds = [...new Set(environments.map(detail => detail.environment.contentArtifactId))];
-    const documents = await ports.readArtifactContents(environmentArtifactIds, context);
+    const environmentArtifactIds = [...new Set(environments.map(({ environment }) => environment.contentArtifactId))];
+    const artifacts = [...new Set([...environments.flatMap(detail => [
+        detail.environment.contentArtifactId, ...detail.domainArtifactIds, ...detail.targetLinks.map(link => link.contentArtifactId),
+        ...detail.receipts.flatMap(receipt => receipt.contentArtifactId ?? []),
+    ]), ...(defaults.content ? [defaults.content.contentArtifactId] : [])])];
+    const documents = environmentArtifactIds.length ? await ports.readArtifactContents(environmentArtifactIds, context) : [];
     const opened = new Map(documents.map((document, index) => {
         if (document.status === 'rejected') {
             const failure = parseActionExecuteFailure(document.reason);
@@ -146,7 +152,6 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
         return [environmentArtifactIds[index]!, document.value] as const;
     }));
     const machines = new Map<string, Set<MachineRole>>();
-    const activeReceiptStates = new Set(deploymentInProgressStates());
     const usedSecrets = new Map<string, Readonly<{ ref: string; resourceRevision: number }>>();
     const addMachine = (machineId: string | null | undefined, role: MachineRole) => {
         if (!machineId) return;
@@ -154,20 +159,25 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
         roles.add(role); machines.set(machineId, roles);
     };
     const details = environments.map(detail => {
-        const content = readDeploymentEnvironmentArtifactV1(detail.environment, opened.get(detail.environment.contentArtifactId) ?? null);
-        if (!content.ok) throw new ProjectSourceTeamMoveReadFailure({ ...content, errorCode: content.error });
         const environment = detail.environment;
+        const content = readDeploymentEnvironmentArtifactV1(environment, opened.get(environment.contentArtifactId) ?? null);
+        if (!content.ok) throw new ProjectSourceTeamMoveReadFailure({ ...content, errorCode: content.error });
         if (environment.deletedAtMs === undefined) {
             addMachine(environment.controllerMachineId, 'controller');
             addMachine(environment.buildMachineId, 'build');
+            addMachine(environment.telemetryMachineId, 'telemetry');
             if (environment.ingress?.kind === 'edgeCaddy') addMachine(environment.ingress.edgeMachineId, 'edge');
             // Backup executes on this Environment's existing controller/runtime placement;
             // destination configuration is opaque provider data, never a Machine selector.
             if (content.content.backup && !('notNeeded' in content.content.backup)) addMachine(environment.controllerMachineId, 'backup');
+            for (const binding of content.content.bindings) if (binding.source.kind === 'secret') {
+                const reference = { ref: binding.source.ref, resourceRevision: binding.source.resourceRevision };
+                usedSecrets.set(JSON.stringify([reference.ref, reference.resourceRevision]), reference);
+            }
         }
         for (const link of detail.targetLinks) {
             const retained = environment.deletedAtMs !== undefined || link.deletedAtMs !== undefined || link.detachedAtMs !== undefined;
-            if (retained && detail.retainedTargetLinkCleanupCompleteIds.includes(link.id)) continue;
+            if (retained && detail.cleanupCompleteLinkIds.has(link.id)) continue;
             for (const machineId of [...link.machines, ...(link.machineId ? [link.machineId] : [])]) {
                 addMachine(machineId, link.role);
                 if (retained) addMachine(machineId, 'cleanup');
@@ -178,13 +188,9 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
             addMachine(receipt.acceptedExecution?.controller.machineId, 'controller');
             addMachine(receipt.acceptedExecution?.builder?.machineId, 'build');
         }
-        for (const binding of environment.deletedAtMs === undefined ? content.content.bindings : []) if (binding.source.kind === 'secret') {
-            const reference = { ref: binding.source.ref, resourceRevision: binding.source.resourceRevision };
-            usedSecrets.set(JSON.stringify([reference.ref, reference.resourceRevision]), reference);
-        }
         return { ...detail, content: content.content };
     });
-    for (const detail of details) if (detail.environment.purpose === 'preview') {
+    for (const detail of details) if (detail.environment.purpose === 'preview' && detail.environment.deletedAtMs === undefined) {
         const template = details.find(candidate => candidate.environment.id === detail.environment.previewTemplateEnvironmentId);
         if (!template || template.environment.purpose !== 'standard'
             || !template.targetLinks.some(link => link.id === detail.environment.previewTargetLinkId)) refuse('deployment_invalid');
@@ -224,6 +230,23 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
     return { input, source, environments: details, artifacts, machines: machineAccess, usedSecrets: [...usedSecrets.values()],
         ciTokens: tokens, triggers, defaults: defaults };
 }
+async function readSourceMoveDomainArtifacts(ports: ProjectSourceTeamMoveReadPortsV1,
+    address: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext): Promise<string[]> {
+    const artifactIds: string[] = [];
+    let cursor: string | null = null;
+    do {
+        const response = await ports.deploymentAction(DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, { ...address, ...(cursor ? { cursor } : {}) }, context);
+        const failure = readActionFailureEnvelope(response);
+        if (failure) throw new ProjectSourceTeamMoveReadFailure(failure);
+        const page = DeploymentDomainListResultV1Schema.parse(response);
+        if (!page.ok) refuse(page.error);
+        if (page.environmentId !== address.environmentId) refuse('deployment_invalid');
+        artifactIds.push(...page.domains.map(domain => domain.contentArtifactId));
+        cursor = page.nextCursor;
+    } while (cursor);
+    return artifactIds;
+}
+
 export type ProjectSourceTeamMoveInventory = Awaited<ReturnType<typeof readProjectSourceTeamMoveInventoryV1>>;
 export function projectSourceTeamMoveInputKey(input: ProjectSourcesMoveToTeamInputV1): string {
     return JSON.stringify([input.serverId, input.sourceId, input.expectedRevision, input.teamId, input.requestKey]);

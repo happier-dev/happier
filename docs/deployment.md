@@ -2546,20 +2546,24 @@ Its Environment GET opts into `includeRetainedTargetLinkCleanup: true`. Only
 that read returns `retainedTargetLinkCleanupCompleteIds`, including an empty
 array when no retained link is proven clean. Omission is unavailable evidence,
 not an empty cleanup set. The server derives this fact from the existing signed
-teardown owner after ordinary Source/content admission; the client does not
-classify cleanup from deletion flags or receipt state. Ordinary GETs do not
-perform these cleanup reads.
+teardown owner after ordinary Source admission; the client does not
+classify cleanup from deletion flags or receipt state. Ordinary GETs omit
+cleanup reads.
 
-Before its Source owner CAS, Move must share every referenced Environment,
-target-link, receipt and defaults Artifact through the existing Artifact grant
-writer. Its recipient preparation shares the Artifact's content key and separate
-private-provenance key; retained revisions use those same keys. An acknowledged
-grant with recipient preparation still pending is not proof that Team members can
-open history. The client Move composition consumes this preparation through the
-existing writer, not a new transfer service, per-revision key format or server
-decryption path. The canonical approval-scope resolver follows a preview's
-admitted template relationship, whose repository identity must equal its Source
-identity. Preview children therefore consume the template's live approval
+Before updating the Source owner, Move uses the existing Artifact grant writer
+for deployment defaults and every Environment's document, all of its target link
+documents, all receipts with content, and all non-deleted Domains. This includes
+removed Environments so their pages and release history remain readable. An
+unavailable document stops the move with a document-specific reason.
+Move also prepares access to the computers those deployments use, including a
+configured telemetry computer. The grant writer prepares the content key and any
+separate private-provenance key for encrypted recipients. The Home checks those
+keys against current recipient bindings. Team members with unencrypted Accounts
+keep their existing access to unencrypted documents and cannot open encrypted
+ones. A failed continuity check returns HTTP 409 with the current Source and a
+reason for computers, documents or saved secrets. The canonical approval-scope
+resolver follows the preview’s admitted template relationship. Its repository
+identity must equal the Source’s identity. Preview children therefore consume the template's live approval
 preferences rather than copying a waiver or inferring identity from PR content.
 
 Used-secret copying likewise consumes the existing create owner's recipient
@@ -5309,6 +5313,11 @@ Standalone restore shares the rollback path's serving-generation runtime and
 restore producers, and leaves deployment receipts and the active code pointer
 unchanged. Its signed native admission admits the Source/deployer once and scopes
 capture/current-generation reads and installed-secret acquisition to that job.
+When the admitted PostgreSQL service is down, Prepare returns
+`restore_destination_not_running` before it can back up or replace the data.
+For a supported database, the App offers the existing cross-Environment copy,
+which reads the recorded backup and writes to the copy's running database.
+The source service and its storage are left in place.
 PostgreSQL integrity uses the engine's `pg_amcheck` default corruption checks
 when the amcheck extension is already installed. An own-server custom archive
 restore into a destination that already uses amcheck installs amcheck on the fresh

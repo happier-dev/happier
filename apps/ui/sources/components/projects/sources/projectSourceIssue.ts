@@ -1,6 +1,15 @@
+import type { ProjectSourceMoveContinuityFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+
+const moveContinuityMessages = {
+  source_move_computers_unavailable: 'projects.sources.moveComputersUnavailable',
+  source_move_documents_unavailable: 'projects.sources.moveDocumentsUnavailable',
+  source_move_secrets_unavailable: 'projects.sources.moveSecretsUnavailable',
+  deployment_conflict: 'projects.sources.moveDocumentsUnavailable',
+  deployment_content_unavailable: 'projects.sources.moveDocumentsUnavailable',
+} satisfies Record<ProjectSourceMoveContinuityFailureV1 | 'deployment_conflict' | 'deployment_content_unavailable', Parameters<typeof t>[0]>;
 
 /** What a Source's issue tells the person (its page banner, and Deploy an app when saving a pasted repository). */
 export function presentProjectSourceIssue(
@@ -20,7 +29,8 @@ export function presentProjectSourceIssue(
     case 'move_failed': {
       const title = issue === 'move_partial' ? t('projects.sources.moveIncomplete') : t('projects.sources.moveFailed');
       if (!moveFailure) return { title, tone: 'warning' };
-      const description = moveFailure.errorCode === 'recipient_encryption_incompatible'
+      const continuityMessage = Object.entries(moveContinuityMessages).find(([code]) => code === moveFailure.errorCode)?.[1];
+      const description = continuityMessage ? t(continuityMessage) : moveFailure.errorCode === 'recipient_encryption_incompatible'
         ? t('projects.sources.moveReview.encryptedComputers')
         : resolveActionExecutionFailureMessage(moveFailure, title, { closedCodesOnly: true });
       return { title, ...(description && description !== title ? { description } : {}), details: [moveFailure.errorCode], tone: 'warning' };

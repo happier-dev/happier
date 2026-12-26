@@ -10,6 +10,14 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { deleteDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDispositionService';
+import { listDeploymentDomainsInTx } from '@/app/deployments/deploymentDomainService';
+import { readDeploymentEnvironmentInTx, readDeploymentReceiptInTx } from '@/app/deployments/deploymentReadService';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { applySqliteMigrations } from '../../../../scripts/prismaMigrations';
@@ -441,6 +449,208 @@ describe('Source catalog real SQLite owner', () => {
         if (!result.ok) throw new Error(result.error);
         return result.source;
     }
+    it.each([
+        'encrypted members', 'a plain member and a fully cleaned removed Environment', 'a plain member and a retired link',
+        'a plain member and an earlier release', 'a plain member and a removed Environment with keep running',
+    ] as const)(
+        'moves a serving App to its Team with %s', async scenario => {
+            const clean = scenario === 'a plain member and a fully cleaned removed Environment';
+            const keepRunning = scenario === 'a plain member and a removed Environment with keep running';
+            const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+            const { accountId: memberId } = await createRotatedE2eeAccount();
+            const plain = await account();
+            const team = await db.team.create({ data: { name: 'Deployment Team', memberships: { create: [
+                { accountId: owner.id, role: 'owner' }, { accountId: memberId, role: clean || keepRunning ? 'admin' : 'member' },
+                { accountId: plain.id, role: 'member', status: scenario === 'encrypted members' ? 'suspended' : 'active' },
+            ] } } });
+            const project = await source(owner.id);
+            const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+                metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey } });
+            await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team',
+                teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id } });
+            const current = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [memberId]))).get(memberId);
+            if (!current) throw new Error('Missing current recipient binding');
+            const kem = await loadXWingDraft11();
+            const withheld = new Map<string, () => Promise<void>>();
+            async function document(kind: string, shared: boolean) {
+                const dataKey = tweetnacl.randomBytes(32);
+                const wrap = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+                    recipient: current!.recipient, dataKey, purpose: 'artifact', kem, randomBytes: tweetnacl.randomBytes,
+                });
+                const artifact = await db.artifact.create({ data: {
+                    id: crypto.randomUUID(), accountId: owner.id, kind, headerVersion: 1, bodyVersion: 1,
+                    header: new Uint8Array([1]), body: new Uint8Array([2]),
+                    dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact',
+                        suite: 'legacy', dataKey, recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
+                } });
+                const share = async () => {
+                    await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'team', teamId: team.id,
+                        accessLevel: 'admin', createdByAccountId: owner.id } });
+                    await db.artifactKeyEnvelope.create({ data: { ...wrap, artifactId: artifact.id,
+                        encryptedDataKey: privacyKit.decodeBase64(wrap.encryptedDataKey) } });
+                }
+                if (shared) await share();
+                else withheld.set(artifact.id, share);
+                return { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            }
+            const createEnvironment = async (shared: boolean) => db.deploymentEnvironment.create({ data: {
+                projectSourceId: project.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'members', referencedSavedSecretRevisions: [],
+                ...await document(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, shared),
+            } });
+            const production = await createEnvironment(true);
+            const link = await db.deploymentTargetLink.create({ data: {
+                environmentId: production.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+                hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
+                machineId: machine.id, installationId: machine.installationId,
+                ...await document(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, true),
+            } });
+            const receipt = async (shared: boolean, state: 'running_unverified' | 'succeeded' = 'running_unverified') => db.deployment.create({ data: {
+                environmentId: production.id, targetLinkId: link.id, operation: 'deploy', state,
+                requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), requestedByAccountId: owner.id,
+                settledAt: new Date(), ...await document(DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, shared),
+            } });
+            await db.deploymentEnvironment.update({ where: { id: production.id }, data: { runtimeTargetLinkId: link.id } });
+            const deploymentHomeId = await getOrCreateServerIdentityId();
+            const readEnvironment = (environmentId: string, forMove = false, actorAccountId = owner.id) => inTx(tx => readDeploymentEnvironmentInTx(tx, actorAccountId, {
+                serverId: deploymentHomeId, environmentId,
+                ...(forMove ? { includeRetainedTargetLinkCleanup: true } : {}),
+            }));
+            let ordinaryRead: ((actorAccountId?: string) => Promise<unknown>) | undefined;
+            let missingArtifactId: string | null = null;
+            let staleReceiptArtifactId: string | null = null;
+            if (scenario === 'a plain member and a retired link') {
+                const retired = await db.deploymentTargetLink.create({ data: {
+                    environmentId: production.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+                    hostTargetId: 'old-server', targetKind: 'ownServer', state: 'configured', deletedAt: new Date(),
+                    ...await document(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, false),
+                } });
+                expect(await readEnvironment(production.id, true)).toMatchObject({
+                    ok: true, retainedTargetLinkCleanupCompleteIds: [retired.id],
+                });
+                const preview = await db.deploymentEnvironment.create({ data: {
+                    projectSourceId: project.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
+                    protection: 'nonProduction', purpose: 'preview', deployerMode: 'members', referencedSavedSecretRevisions: [],
+                    previewTemplateEnvironmentId: production.id, previewTargetLinkId: retired.id,
+                    previewRepositoryId: project.id, previewPullRequestId: '42',
+                    ...await document(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, true),
+                } });
+                missingArtifactId = retired.contentArtifactId;
+                ordinaryRead = async () => {
+                    expect(await readEnvironment(preview.id)).toMatchObject({
+                        ok: true, environment: { previewTemplateEnvironmentId: production.id, previewTargetLinkId: retired.id },
+                    });
+                    return readEnvironment(production.id);
+                };
+            }
+            if (scenario === 'a plain member and an earlier release') {
+                const earlier = await receipt(false, 'succeeded');
+                missingArtifactId = earlier.contentArtifactId;
+                staleReceiptArtifactId = earlier.contentArtifactId;
+                ordinaryRead = (actorAccountId = owner.id) => inTx(tx => readDeploymentReceiptInTx(tx, actorAccountId, {
+                    serverId: deploymentHomeId, environmentId: production.id, deploymentId: earlier.id,
+                }));
+            }
+            if (clean || keepRunning) {
+                const removed = await createEnvironment(keepRunning);
+                const removedLink = await db.deploymentTargetLink.create({ data: {
+                    environmentId: removed.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+                    hostTargetId: 'own-server', targetKind: 'ownServer', state: keepRunning ? 'deployed' : 'configured',
+                    machineId: machine.id, installationId: machine.installationId,
+                    ...await document(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, true),
+                } });
+                await db.deploymentEnvironment.update({ where: { id: removed.id }, data: { runtimeTargetLinkId: removedLink.id } });
+                const history = await db.deployment.create({ data: {
+                    environmentId: removed.id, targetLinkId: removedLink.id, operation: 'deploy',
+                    state: keepRunning ? 'running_unverified' : 'skipped', settledAt: new Date(),
+                    requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), requestedByAccountId: owner.id,
+                    ...await document(DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, true),
+                } });
+                const createDomain = async (deleted: boolean) => db.deploymentDomain.create({ data: {
+                    environmentId: removed.id, targetLinkId: removedLink.id, createdByAccountId: owner.id, state: 'active',
+                    ...(deleted ? { deletedAt: new Date() } : {}),
+                    ...await document(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, false),
+                } });
+                const domain = keepRunning ? await createDomain(false) : null;
+                if (keepRunning) {
+                    await createDomain(true);
+                    await db.deploymentTargetLink.update({ where: { id: removedLink.id }, data: { activeDeploymentId: history.id } });
+                }
+                expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, owner.id, {
+                    serverId: deploymentHomeId, environmentId: removed.id, expectedRevision: removed.revision,
+                    requestKey: crypto.randomUUID(), detachKeepRunning: keepRunning,
+                }))).toMatchObject({ ok: true, detached: keepRunning });
+                expect(await readEnvironment(removed.id, true)).toMatchObject({
+                    ok: true, retainedTargetLinkCleanupCompleteIds: clean ? [removedLink.id] : [],
+                });
+
+                missingArtifactId = domain ? domain.contentArtifactId : removed.contentArtifactId;
+                staleReceiptArtifactId = history.contentArtifactId;
+                ordinaryRead = async (actorAccountId = owner.id) => {
+                    expect(await readEnvironment(removed.id, false, actorAccountId)).toMatchObject({
+                        ok: true, environment: { id: removed.id, deletedAtMs: expect.any(Number) },
+                        targetLinks: [expect.objectContaining({ id: removedLink.id })],
+                    });
+                    expect(await inTx(tx => readDeploymentReceiptInTx(tx, actorAccountId, {
+                        serverId: deploymentHomeId, environmentId: removed.id, deploymentId: history.id,
+                    }))).toMatchObject({ ok: true, deployment: { id: history.id, contentArtifactId: history.contentArtifactId } });
+                    if (domain) {
+                        expect(await inTx(tx => listDeploymentDomainsInTx(tx, actorAccountId, {
+                            serverId: deploymentHomeId, environmentId: removed.id,
+                        }))).toMatchObject({ ok: true, domains: [{ id: domain.id, contentArtifactId: domain.contentArtifactId }] });
+                        expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, {
+                            actorAccountId, artifactId: domain.contentArtifactId,
+                        }))).toMatchObject({ ok: true });
+                    }
+                    return { ok: true };
+                };
+            }
+            if (ordinaryRead) expect(await ordinaryRead()).toMatchObject({ ok: true });
+            const serving = await receipt(true);
+            await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: serving.id } });
+            await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+                const move = () => app.inject({ method: 'PATCH', url: `/v1/projects/sources/${project.id}`,
+                    headers: { 'x-test-user-id': owner.id }, payload: { serverId, sourceId: project.id,
+                        expectedRevision: project.revision, patch: { owner: { kind: 'team', teamId: team.id } } } });
+                if (scenario !== 'encrypted members') {
+                    const grant = await db.artifactGrant.findFirstOrThrow({ where: { artifactId: serving.contentArtifactId! } });
+                    await db.artifactGrant.delete({ where: { id: grant.id } });
+                    const refused = await move();
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toMatchObject({ ok: false, error: 'source_move_documents_unavailable',
+                        current: { id: project.id, revision: project.revision } });
+                    await db.artifactGrant.create({ data: grant });
+                }
+                if (missingArtifactId && ordinaryRead) {
+                    const refused = await move();
+                    // A premature success must also pass the ordinary reader.
+                    if (refused.statusCode === 200) expect(await ordinaryRead(clean || keepRunning ? memberId : owner.id)).toMatchObject({ ok: true });
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toMatchObject({ ok: false, error: 'source_move_documents_unavailable',
+                        current: { id: project.id, revision: project.revision } });
+                    await withheld.get(missingArtifactId)!();
+                    if (staleReceiptArtifactId) {
+                        await db.artifact.update({ where: { id: staleReceiptArtifactId }, data: { bodyVersion: 2 } });
+                        const stale = await move();
+                        expect(stale.statusCode, stale.body).toBe(409);
+                        expect(stale.json()).toMatchObject({ ok: false, error: 'source_move_documents_unavailable' });
+                        await db.artifact.update({ where: { id: staleReceiptArtifactId }, data: { bodyVersion: 1 } });
+                    }
+                }
+                const moved = await move();
+                expect(moved.statusCode, moved.body).toBe(200);
+                expect(moved.json()).toMatchObject({ ok: true, source: { owner: { kind: 'team', teamId: team.id }, repository } });
+                if (ordinaryRead) {
+                    expect(await ordinaryRead()).toMatchObject({ ok: true });
+                    if (clean || keepRunning) expect(await ordinaryRead(memberId)).toMatchObject({ ok: true });
+                }
+            });
+            const readServing = (actorAccountId: string) => inTx(tx => readArtifactHeaderForCallerInTx(tx, {
+                actorAccountId, artifactId: serving.contentArtifactId!,
+            }));
+            expect(await readServing(memberId)).toMatchObject({ ok: true });
+            expect(await readServing(plain.id)).toMatchObject({ ok: false });
+        });
     it.each([
         ['rename', { name: 'Renamed in the authorized catalog' }],
         ['combined metadata edit', { name: 'Renamed in the authorized catalog', defaultRef: 'release', subdir: 'services/backend' }],

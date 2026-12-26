@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { hasProjectSourceOwnerContinuityInTx } from './projectSourceOwnerContinuity';
+import { readProjectSourceOwnerContinuityFailureInTx } from './projectSourceOwnerContinuity';
 import { createHash } from 'node:crypto';
 import { z } from 'zod/mini';
 import * as privacyKit from 'privacy-kit';
@@ -816,9 +816,9 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     }
     const nextOwner = sourceOwner(next);
     const ownerChanged = !isDeepStrictEqual(loaded.owner, nextOwner);
-    if (ownerChanged
-        && !await hasProjectSourceOwnerContinuityInTx(tx, actorAccountId, { source: next, owner: nextOwner })) {
-        return { ok: false, error: 'source_conflict', current: source };
+    if (ownerChanged) {
+        const failure = await readProjectSourceOwnerContinuityFailureInTx(tx, actorAccountId, { source: next, owner: nextOwner });
+        if (failure) return { ok: false, error: failure, current: source };
     }
     const result = await tx.projectSource.updateMany({ where: { id: source.id, revision: source.revision }, data: {
         name: next.name, repository: next.repository === undefined ? prismaRuntime.DbNull : json(next.repository),

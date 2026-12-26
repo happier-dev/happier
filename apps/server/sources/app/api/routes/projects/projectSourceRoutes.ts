@@ -11,7 +11,7 @@ import {
     ProjectSourcesCreateInputV1Schema, ProjectSourcesCreateOutputV1Schema,
     ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema,
     ProjectSourcesDeleteInputV1Schema, ProjectSourcesDeleteOutputV1Schema,
-    ProjectSourcesFailureV1Schema,
+    PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1, ProjectSourcesFailureV1Schema,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sources/projectSourceSetupLinkV1';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -39,7 +39,8 @@ function resultStatus(result: { ok: boolean; error?: 'source_invalid' | 'source_
 function resultStatus(result: { ok: boolean; error?: string }): 200 | 400 | 403 | 404 | 409 | 503;
 function resultStatus(result: { ok: boolean; error?: string }): 200 | 400 | 403 | 404 | 409 | 503 {
     return result.ok ? 200
-    : result.error === 'source_conflict' ? 409
+    : result.error === 'source_conflict'
+        || PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1.some(code => code === result.error) ? 409
     : result.error === 'source_access_denied' ? 403
     : result.error === 'source_unavailable' ? 404
     : result.error === 'artifact_unavailable' || result.error === 'source_backend_unavailable' ? 503 : 400;

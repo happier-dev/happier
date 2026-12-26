@@ -12,7 +12,7 @@ import {
     preflightDirectorySourceRemovalForActor,
 } from "./directorySourceAdministration";
 import { readProjectSourceContentReferencesInTx } from "@/app/projects/sources/projectSourceContentReferences";
-import { hasProjectSourceOwnerContinuityInTx } from "@/app/projects/sources/projectSourceOwnerContinuity";
+import { readProjectSourceOwnerContinuityFailureInTx } from "@/app/projects/sources/projectSourceOwnerContinuity";
 import { createProjectSourceInTx } from "@/app/projects/sources/projectSourceService";
 
 type CapturedRequest = Readonly<{
@@ -317,7 +317,7 @@ describe("Wave-20 directory projection & project sources SQL cost and tx seriali
         expect(preflight.maxConcurrentTxOps).toBe(1);
     });
 
-    it("serializes interactive tx queries in hasProjectSourceOwnerContinuityInTx and readProjectSourceContentReferencesInTx, skipping reference scans on empty sources", async () => {
+    it("serializes interactive tx queries in readProjectSourceOwnerContinuityFailureInTx and readProjectSourceContentReferencesInTx, skipping reference scans on empty sources", async () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: `Proj Continuity ${randomUUID()}` } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
@@ -331,13 +331,13 @@ describe("Wave-20 directory projection & project sources SQL cost and tx seriali
         expect(created.ok).toBe(true);
         if (!created.ok) throw new Error(`Failed to create source: ${created.error}`);
 
-        // Empty source: hasProjectSourceOwnerContinuityInTx must return true with maxConcurrentTxOps === 1
+        // Empty source: readProjectSourceOwnerContinuityFailureInTx must return no failure with maxConcurrentTxOps === 1
         // and 0 DeploymentTargetLink / Deployment / DeploymentDomain reference queries.
-        const continuity = await measureSqliteRequests(() => inTx(async (tx) => hasProjectSourceOwnerContinuityInTx(tx, owner.id, {
+        const continuity = await measureSqliteRequests(() => inTx(async (tx) => readProjectSourceOwnerContinuityFailureInTx(tx, owner.id, {
             source: created.source,
             owner: { kind: "team", teamId: team.id },
         })));
-        expect(continuity.result).toBe(true);
+        expect(continuity.result).toBeNull();
         expect(continuity.maxConcurrentTxOps).toBe(1);
         const refTableQueries = continuity.requests.filter(
             (r) => r.model === "DeploymentTargetLink" || r.model === "Deployment" || r.model === "DeploymentDomain",

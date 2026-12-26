@@ -25,7 +25,7 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { createDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readLiveReferencedDeploymentIdsInTx } from '@/app/deployments/deploymentLiveReferences';
 import { retireDeploymentPreviewsForSourceReplacementInTx } from '@/app/deployments/deploymentPreviewRetirement';
-import { hasProjectSourceOwnerContinuityInTx } from '@/app/projects/sources/projectSourceOwnerContinuity';
+import { readProjectSourceOwnerContinuityFailureInTx } from '@/app/projects/sources/projectSourceOwnerContinuity';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -66,7 +66,7 @@ describe('W37-C Deployments continuity, preview retirement & live references SQL
         await harness?.close();
     });
 
-    it('1. hasProjectSourceOwnerContinuityInTx batches recipient census across N=25 plain & E2EE artifacts (O(1) SQL + full authorization/provenance checks)', async () => {
+    it('1. readProjectSourceOwnerContinuityFailureInTx batches recipient census across N=25 plain & E2EE artifacts (O(1) SQL + full authorization/provenance checks)', async () => {
         // --- A. Plain mode scale test: N=5 vs N=25 referenced artifacts with a 2-member Team audience ---
         async function buildPlainContinuityFixture(envCount: number, linksPerEnv: number) {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -192,7 +192,7 @@ describe('W37-C Deployments continuity, preview retirement & live references SQL
 
         const tSmall0 = performance.now();
         const smallRun = await captureSqlTelemetry(() =>
-            inTx((tx) => hasProjectSourceOwnerContinuityInTx(tx, small.owner.id, {
+            inTx((tx) => readProjectSourceOwnerContinuityFailureInTx(tx, small.owner.id, {
                 source: small.source,
                 owner: { kind: 'team', teamId: small.team.id },
             })),
@@ -200,15 +200,15 @@ describe('W37-C Deployments continuity, preview retirement & live references SQL
         const smallMs = performance.now() - tSmall0;
         const tLarge0 = performance.now();
         const largeRun = await captureSqlTelemetry(() =>
-            inTx((tx) => hasProjectSourceOwnerContinuityInTx(tx, large.owner.id, {
+            inTx((tx) => readProjectSourceOwnerContinuityFailureInTx(tx, large.owner.id, {
                 source: large.source,
                 owner: { kind: 'team', teamId: large.team.id },
             })),
         );
         const largeMs = performance.now() - tLarge0;
 
-        expect(smallRun.result).toBe(true);
-        expect(largeRun.result).toBe(true);
+        expect(smallRun.result).toBeNull();
+        expect(largeRun.result).toBeNull();
         const largeSummary = largeRun.summary!;
         const smallSummary = smallRun.summary!;
 
@@ -383,23 +383,23 @@ describe('W37-C Deployments continuity, preview retirement & live references SQL
 
         // Positive E2EE check as owner (15 artifacts in O(1) SQL)
         const e2eeOwnerRun = await captureSqlTelemetry(() =>
-            inTx((tx) => hasProjectSourceOwnerContinuityInTx(tx, e2eeOwner.id, {
+            inTx((tx) => readProjectSourceOwnerContinuityFailureInTx(tx, e2eeOwner.id, {
                 source: e2eeSourceRes.source,
                 owner: { kind: 'team', teamId: e2eeTeam.id },
             })),
         );
-        expect(e2eeOwnerRun.result).toBe(true);
+        expect(e2eeOwnerRun.result).toBeNull();
         expect(countTableVerb(e2eeOwnerRun.summary!, 'SELECT', 'ArtifactKeyEnvelope')).toBeLessThanOrEqual(2);
         expect(e2eeOwnerRun.summary!.sqlCount).toBeLessThanOrEqual(70);
 
         // Positive E2EE check as non-owner team admin (tests non-owner ownerKey/provenance lookup path!)
         const e2eeMemberRun = await captureSqlTelemetry(() =>
-            inTx((tx) => hasProjectSourceOwnerContinuityInTx(tx, e2eeMember.id, {
+            inTx((tx) => readProjectSourceOwnerContinuityFailureInTx(tx, e2eeMember.id, {
                 source: e2eeSourceRes.source,
                 owner: { kind: 'team', teamId: e2eeTeam.id },
             })),
         );
-        expect(e2eeMemberRun.result).toBe(true);
+        expect(e2eeMemberRun.result).toBeNull();
         expect(countTableVerb(e2eeMemberRun.summary!, 'SELECT', 'ArtifactKeyEnvelope')).toBeLessThanOrEqual(2);
 
         // Negative E2EE 1: missing encryptedProvenanceDataKey fails for BOTH owner and non-owner callers!
@@ -407,14 +407,14 @@ describe('W37-C Deployments continuity, preview retirement & live references SQL
             where: { artifactId_recipientAccountId: { artifactId: provenanceArtifactId, recipientAccountId: e2eeMember.id } },
             data: { encryptedProvenanceDataKey: null },
         });
-        expect(await inTx((tx) => hasProjectSourceOwnerContinuityInTx(tx, e2eeOwner.id, {
+        expect(await inTx((tx) => readProjectSourceOwnerContinuityFailureInTx(tx, e2eeOwner.id, {
             source: e2eeSourceRes.source,
             owner: { kind: 'team', teamId: e2eeTeam.id },
-        }))).toBe(false);
-        expect(await inTx((tx) => hasProjectSourceOwnerContinuityInTx(tx, e2eeMember.id, {
+        }))).toBe('source_move_documents_unavailable');
+        expect(await inTx((tx) => readProjectSourceOwnerContinuityFailureInTx(tx, e2eeMember.id, {
             source: e2eeSourceRes.source,
             owner: { kind: 'team', teamId: e2eeTeam.id },
-        }))).toBe(false);
+        }))).toBe('source_move_documents_unavailable');
         // Restore provenance key
         await db.artifactKeyEnvelope.update({
             where: { artifactId_recipientAccountId: { artifactId: provenanceArtifactId, recipientAccountId: e2eeMember.id } },
@@ -427,19 +427,19 @@ describe('W37-C Deployments continuity, preview retirement & live references SQL
             where: { artifactId_recipientAccountId: { artifactId: targetEnvelopeId, recipientAccountId: e2eeMember.id } },
             data: { recipientContentPublicKeyFingerprint: ownerFp },
         });
-        expect(await inTx((tx) => hasProjectSourceOwnerContinuityInTx(tx, e2eeOwner.id, {
+        expect(await inTx((tx) => readProjectSourceOwnerContinuityFailureInTx(tx, e2eeOwner.id, {
             source: e2eeSourceRes.source,
             owner: { kind: 'team', teamId: e2eeTeam.id },
-        }))).toBe(false);
+        }))).toBe('source_move_documents_unavailable');
 
         // Restore fingerprint and verify missing envelope fails cleanly
         await db.artifactKeyEnvelope.delete({
             where: { artifactId_recipientAccountId: { artifactId: targetEnvelopeId, recipientAccountId: e2eeMember.id } },
         });
-        expect(await inTx((tx) => hasProjectSourceOwnerContinuityInTx(tx, e2eeOwner.id, {
+        expect(await inTx((tx) => readProjectSourceOwnerContinuityFailureInTx(tx, e2eeOwner.id, {
             source: e2eeSourceRes.source,
             owner: { kind: 'team', teamId: e2eeTeam.id },
-        }))).toBe(false);
+        }))).toBe('source_move_documents_unavailable');
     }, 120_000);
 
     it('2. retireDeploymentPreviewsForSourceReplacementInTx batches N=20 preview admission retirements in O(1) SQL and preserves triggers, catalog revision, changes & events', async () => {
