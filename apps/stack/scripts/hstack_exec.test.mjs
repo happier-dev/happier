@@ -31,7 +31,7 @@ function checkout(t) {
   write('packages/c/package.json', '{"name":"plain-name","version":"1.0.0","main":"src/index.js"}');
   write('packages/c/src/index.js', 'module.exports = "linked";\n');
   write('packages/b/package.json', JSON.stringify({ name: '@happier-dev/b', version: '1.0.0',
-    dependencies: { '@happier-dev/a': 'workspace:*', 'plain-name': 'workspace:*' }, scripts: { greet: 'node -p "process.argv.slice(1).join()"' } }));
+    dependencies: { '@happier-dev/a': 'workspace:*', 'plain-name': 'workspace:*' }, scripts: { greet: 'node -p "process.argv.slice(1).join()"', 'typecheck:local': 'echo checked' } }));
   write('gone.txt', 'here');
   write('.gitignore', 'node_modules\n');
   mkdirSync(join(repo, 'apps/stack/bin'), { recursive: true });
@@ -275,12 +275,18 @@ test('a lost connection is not reported as the result of the command', { skip },
 });
 
 test('a script goes to a worker from a checkout whose runs wait for memory, and stays here with --local', { skip }, t => {
-  const { run, repo, base } = checkout(t);
+  const { run, repo, base, write } = checkout(t);
   execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
   execFileSync('git', ['config', 'happier.directTestFreeMemory', '0'], { cwd: repo });
+  write('packages/tests/package.json', '{"name":"tests","scripts":{"typecheck:local":"echo checked"}}');
   const there = run('--cwd=packages/b', '--script=greet', 'x');
   assert.equal(there.stdout.trim(), 'x', there.stderr);
   assert.match(there.stderr, /running on w/);
+  // People wait for the types of one package before they land.
+  const types = run('--cwd=packages/b', '--script=typecheck:local');
+  assert.equal(types.stdout.trim(), 'checked', types.stderr);
+  assert.doesNotMatch(types.stderr, /running on/);
+  assert.match(run('--cwd=packages/tests', '--script=typecheck:local').stderr, /running on w/);
   // Only the workers listed for it take part in the automatic choice.
   assert.doesNotMatch(readFileSync(join(base, 'asked'), 'utf8'), /resting/);
   const here = run('--cwd=packages/b', '--local', '--local-reason=measures this host', '--script=greet', 'x');
@@ -809,6 +815,28 @@ test('of the runs that wait for a worker, the one that has waited longest goes f
   const late = wait('late');
   assert.deepEqual((await Promise.all([long.ended, late.ended])).map(([status]) => status), [0, 0]);
   assert.deepEqual(order, ['long', 'late']);
+});
+
+test('the types of one package go before the small runs that came earlier', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, worker, launcher: command } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 1 }], commandExecution: { targets: ['w'] } }));
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  const holder = spawn('flock', ['-F', join(worker, '.happier-stack/run/places/small-1'), 'sleep', '50'], { stdio: 'ignore' });
+  t.after(() => holder.kill());
+  const order = [];
+  const wait = text => {
+    const child = spawn(command, ['--worker', '--', 'sh', '-c', `echo done; : ${text}`], { cwd: repo, env, detached: true });
+    t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
+    child.stdout.on('data', () => order.push(text));
+    return { ended: once(child, 'close'), full: new Promise(resolve => child.stderr.on('data', data => { if (/are taken|came earlier/.test(data)) resolve(); })) };
+  };
+  const tests = wait('x.test.mjs');
+  await tests.full;
+  const types = wait('--dir packages/b typecheck');
+  await types.full;
+  holder.kill();
+  await Promise.all([tests.ended, types.ended]);
+  assert.deepEqual(order, ['--dir packages/b typecheck', 'x.test.mjs']);
 });
 
 test('a worker keeps disk free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {

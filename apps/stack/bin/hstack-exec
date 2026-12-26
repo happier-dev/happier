@@ -16,7 +16,8 @@
 # installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
-# and sends --script runs to a worker unless --local is given. happier.workerConfig names the JSON file that lists the
+# and sends --script runs to a worker unless --local is given; the types of one package are checked here.
+# happier.workerConfig names the JSON file that lists the
 # workers; --workers=FILE names another one. A checkout named with --repo that does not set the first has it from this one.
 
 say() { printf '[hstack-exec] %s\n' "$*" >&2; }
@@ -62,6 +63,11 @@ parse() {
   if [ -n "${CI-}${HAPPIER_DEV_TARGET_EXECUTION-}" ] || [ "${HSTACK_RUNNING-}" = worker ]; then where=here; fi
   if [ -n "$script" ]; then
     set -- pnpm --silent run "$script" "$@"
+    case "$PWD/ $script" in
+      # One package takes 3 GB and under a minute; people wait for it before they land.
+      "$root"/packages/tests/*) ;;
+      "$root"/packages/*' typecheck'*) local=1 ;;
+    esac
     if [ "$direct$local" = true ]; then where=worker target=${target-}; fi
   fi
   if [ $# = 0 ]; then say 'name a command after --, or --script=NAME'; exit 64; fi
@@ -560,7 +566,7 @@ run_there() {
       [ -z "$one" ] || git -C "$root" apply --cached "$one" || { say "$one does not apply to $base"; exit 1; }
     done <<<"$patches"
   fi
-  size=large needs=-; [ -z "$base" ] || size=small
+  size=large needs=- front=''; [ -z "$base" ] || size=small
   case "$folder $*" in
     # Builds every package before the first test.
     *apps/cli*vitest.integration.config*) size=large ;;
@@ -570,7 +576,7 @@ run_there() {
     *apps/docs*types:check*|*apps/docs*typecheck*|*apps/docs*check:content*) size=small ;;
     # The types of one package take 2 GB of memory; those of an app and of the test package, which reads the apps, more.
     *apps/*typecheck*|*apps/*runTypeScriptCli*|*packages/tests*typecheck*|*tsc\ -p\ packages/tests*) size=large ;;
-    *packages/*typecheck*|*packages/*runTypeScriptCli*|*tsc\ -p\ packages/*) size=small ;;
+    *packages/*typecheck*|*packages/*runTypeScriptCli*|*tsc\ -p\ packages/*) size=small front=0 ;;
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
   [ -z "$large" ] || size=large
@@ -584,10 +590,10 @@ run_there() {
   answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
   functions=$(declare -f say discard end_programs after_me end_run link_modules lock free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory gives_way lacks probe_worker list_files list_mirror names name_tests run_scoped build_native serve)
-  # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
+  # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
-    turn=$answers/turn.$size${large:+.20}.$needs.${first:-0}; mkdir -p "$turn"; turn=$turn/$(date +%s%N).$$
+    turn=$answers/turn.$size${large:+.20}.$needs.${first:-0}; mkdir -p "$turn"; turn=$turn/$front$(date +%s%N).$$
     exec 7>"$turn"; lock 7
     kind=${turn%/*}; kind=${kind##*/turn.}
   fi
